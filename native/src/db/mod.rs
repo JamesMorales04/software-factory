@@ -773,6 +773,11 @@ impl Database {
             .acquire_timeout(Duration::from_secs(30))
             .connect_with(options)
             .await?;
+        // Migration 0045 rebuilds `provider_turn_reservations` with DROP TABLE,
+        // which fails on a populated v44 database whose child tables still
+        // reference it. Repair that intermediate state deterministically and
+        // let the canonical migrator record 0045/0046 and their checksums.
+        upgrade_subscription_turn_cost::prepare(&pool).await?;
         migrate!("../migrations").run(&pool).await?;
         #[cfg(any(test, feature = "test-support"))]
         install_test_subscription_dispatch_admissions(&pool).await?;
@@ -1253,6 +1258,7 @@ pub use planning::{
 pub use wave12_fixture::TRACE_RETRY_REQUEST as WAVE12_TRACE_RETRY_REQUEST;
 mod quality;
 mod tool_gateway;
+mod upgrade_subscription_turn_cost;
 mod workers;
 pub use workers::AssignedProviderGrant;
 mod workflow;
@@ -1350,6 +1356,12 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Test-only deterministic fault point for the 0045 upgrade preflight.
+    /// Compiled out of release builds and never reachable in production.
+    pub fn set_test_subscription_upgrade_failure(after_egress: bool) {
+        upgrade_subscription_turn_cost::set_test_failure_after_egress(after_egress);
     }
 }
 
