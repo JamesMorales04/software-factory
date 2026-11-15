@@ -134,8 +134,10 @@ async fn prepare_locked(transaction: &mut Transaction<'_, Sqlite>) -> Result<(),
             .fetch_one(connection)
             .await?;
     if violations != 0 {
+        // This is a whole-database count, not a preflight delta. A violation
+        // may predate the repair, so the diagnostic must not blame the rebuild.
         return Err(upgrade_error(format!(
-            "preflight left {violations} foreign key violation(s)"
+            "database has {violations} foreign key violation(s); refusing automatic repair"
         )));
     }
     Ok(())
