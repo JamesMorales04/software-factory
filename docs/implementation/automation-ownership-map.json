@@ -95,8 +95,8 @@
       "command": "podman compose -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml run --rm --no-deps e2e-core health --url http://core-control:8765"
     },
     "stageOwnership": {
-      "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "health/get/wait HTTP", "cassette shape/redaction"],
-      "python": ["compose_intake stage bodies", "common recovery/manifest/HTTP helpers used by oracles", "real-recovery/bind/provision checks", "independent unit/integration tests"]
+      "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "prepare Git/model layout", "summary projection", "health/get/wait HTTP", "cassette shape/redaction"],
+      "python": ["start/enroll/import/freeze/delegate/settings/intake/assess/approve/gate/restart stage bodies", "common recovery/manifest/HTTP helpers used by oracles", "real-recovery/bind/provision checks", "independent unit/integration tests"]
     },
     "tests": {
       "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 4 passed; fmt/clippy PASS",

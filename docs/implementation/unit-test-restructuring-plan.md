@@ -1045,6 +1045,10 @@ Additional Rust coordination checkpoint (not compiled this round because a
 Cargo job was active in another worktree; reviewer findings fixed in source):
 
 - `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
+- `factory-e2e-core prepare --run-dir DIR [--cassette FILE]` for the Rust
+  Git/model/run-layout stage;
+- `factory-e2e-core summary --state FILE --artifacts DIR` for the Rust
+  candidate-bound summary stage;
 - `factory-e2e-core cassette --path FILE` for provider-cassette shape,
   Python-compatible canonical hashing, secret redaction and byte bounds;
 - `e2e-core` one-shot Compose profile on `factory-control`, read-only,

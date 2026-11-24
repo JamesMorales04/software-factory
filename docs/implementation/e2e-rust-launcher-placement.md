@@ -100,13 +100,14 @@ Rust-owned:
 - project/port/run-root ownership and scoped cleanup;
 - inclusive stage planning (`factory-e2e plan --from ... --to ...`);
 - in-Compose readiness (`health`), dotted JSON checks (`get`/`wait`);
-- in-Compose provider-cassette shape/redaction validation (`cassette`).
+- in-Compose provider-cassette shape/redaction validation (`cassette`);
+- Rust stage bodies for `prepare` (Git/model/run layout, state) and `summary`
+  (state validation and artifacts summary).
 
 Still Python-owned independent oracles:
 
-- stage bodies in `scripts/e2e/compose_intake.py` for prepare, enroll,
-  import, freeze, delegate, settings, intake, assess, approve, gate, restart
-  and summary;
+- stage bodies in `scripts/e2e/compose_intake.py` for start, enroll, import,
+  freeze, delegate, settings, intake, assess, approve, gate and restart;
 - `scripts/e2e/common.py` recovery/manifest/HTTP helpers used by those stage
   oracles;
 - real-recovery, bind and provisioning checks under `scripts/e2e/`;

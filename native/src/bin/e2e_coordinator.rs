@@ -7,7 +7,8 @@
 
 use std::env;
 use std::fs;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -94,6 +95,14 @@ async fn run(args: &[String]) -> Result<(), String> {
             }
         }
         Some("cassette") => validate_cassette_file(&flag(&args[1..], "--path")?),
+        Some("prepare") => prepare_stage(
+            &PathBuf::from(flag(&args[1..], "--run-dir")?),
+            optional_flag(&args[1..], "--cassette").as_deref(),
+        ),
+        Some("summary") => summary_stage(
+            &PathBuf::from(flag(&args[1..], "--state")?),
+            &PathBuf::from(flag(&args[1..], "--artifacts")?),
+        ),
         Some(other) => Err(format!("unknown command {other:?}")),
     }
 }
@@ -108,6 +117,8 @@ Usage:
   factory-e2e-core wait   --url URL --json-path dotted.path --expect VALUE [--bearer TOKEN]
                            [--timeout-secs N] [--interval-ms N]
   factory-e2e-core cassette --path FILE
+  factory-e2e-core prepare --run-dir DIR [--cassette FILE]
+  factory-e2e-core summary --state FILE --artifacts DIR
 
 This binary runs inside Compose. It has no Podman/Compose client and no socket."
     );
@@ -237,6 +248,173 @@ async fn get_json(common: &Common) -> Result<Value, String> {
         .json::<Value>()
         .await
         .map_err(|error| format!("invalid JSON response: {error}"))
+}
+
+fn prepare_stage(run_dir: &Path, cassette: Option<&str>) -> Result<(), String> {
+    let git_dir = run_dir.join("git");
+    let model_dir = run_dir.join("model");
+    for directory in [
+        run_dir.to_path_buf(),
+        run_dir.join("artifacts"),
+        git_dir.join("source/src"),
+        git_dir.join("server"),
+        model_dir.clone(),
+        run_dir.join("tmp"),
+    ] {
+        fs::create_dir_all(directory)
+            .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    }
+    if let Some(path) = cassette {
+        fs::copy(path, model_dir.join("cassette.json"))
+            .map_err(|error| format!("cannot copy cassette: {error}"))?;
+    }
+    let source = git_dir.join("source");
+    if !source.join(".git").exists() {
+        git(&source, &["init", "-q"])?;
+        git(&source, &["config", "user.name", "Compose E2E"])?;
+        git(
+            &source,
+            &["config", "user.email", "compose-e2e@example.invalid"],
+        )?;
+        fs::write(source.join("src/seed.txt"), "seed\n")
+            .map_err(|error| format!("cannot seed Git fixture: {error}"))?;
+        git(&source, &["add", "src/seed.txt"])?;
+        git(&source, &["commit", "-qm", "seed"])?;
+    }
+    let server = git_dir.join("server");
+    let repository = server.join("repo.git");
+    if !repository.exists() {
+        git(
+            &server,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                source.to_string_lossy().as_ref(),
+                "repo.git",
+            ],
+        )?;
+        git(&repository, &["update-server-info"])?;
+    }
+    let state_path = run_dir.join("state.json");
+    let mut state = if state_path.exists() {
+        read_json(&state_path)?
+    } else {
+        serde_json::json!({
+            "schema": "factory-e2e-state-v1",
+            "createdAt": timestamp()
+        })
+    };
+    if let Some(object) = state.as_object_mut() {
+        object.insert(
+            "git_server".into(),
+            Value::String(repository.to_string_lossy().into_owned()),
+        );
+        object.insert(
+            "model_dir".into(),
+            Value::String(model_dir.to_string_lossy().into_owned()),
+        );
+        object.insert(
+            "run_dir".into(),
+            Value::String(run_dir.to_string_lossy().into_owned()),
+        );
+        object.insert("updatedAt".into(), Value::Number(timestamp().into()));
+    }
+    write_json(&state_path, &state)?;
+    println!("e2e-core: PASS prepare");
+    Ok(())
+}
+
+fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let required = [
+        "project_id",
+        "campaign_id",
+        "candidate_id",
+        "candidate_commit",
+        "intake_id",
+        "plan_hash",
+        "profile_revision_id",
+        "verifier_receipt_id",
+        "reviewer_receipt_id",
+        "gate_outcome",
+    ];
+    for key in required {
+        if !state.get(key).is_some_and(|value| !value.is_null()) {
+            return Err(format!("resume state is incomplete; missing {key}"));
+        }
+    }
+    let clean = state.get("dirty") != Some(&Value::Bool(true));
+    let status = if state.get("restart_persistence") == Some(&Value::Bool(true)) && clean {
+        "PASS"
+    } else {
+        "PARTIAL"
+    };
+    let summary = serde_json::json!({
+        "status": status,
+        "diagnosticOnly": !clean,
+        "project_id": state.get("project_id"),
+        "action_id": state.get("action_id"),
+        "intake_request_id": state.get("intake_id"),
+        "intake_campaign_id": state.get("campaign_id"),
+        "intake_attempt_id": state.get("attempt_id"),
+        "intake_candidate_id": state.get("candidate_id"),
+        "intake_candidate_commit": state.get("candidate_commit"),
+        "intake_plan_hash": state.get("plan_hash"),
+        "intake_profile_revision_id": state.get("profile_revision_id"),
+        "intake_verifier_receipt_id": state.get("verifier_receipt_id"),
+        "intake_reviewer_receipt_id": state.get("reviewer_receipt_id"),
+        "gate": state.get("gate_outcome"),
+        "model_mechanism": "DETERMINISTIC_FIXTURE",
+        "restart_persistence": state.get("restart_persistence").cloned().unwrap_or(Value::Bool(false)),
+        "browser": state.get("browser_office").cloned().unwrap_or_else(|| Value::String("NOT_RUN".into())),
+        "paid_inference": false
+    });
+    fs::create_dir_all(artifacts)
+        .map_err(|error| format!("cannot create artifacts directory: {error}"))?;
+    write_json(&artifacts.join("summary.json"), &summary)?;
+    if let Some(object) = state.as_object_mut() {
+        object.insert("summary".into(), summary);
+    }
+    write_json(state_path, &state)?;
+    println!("e2e-core: PASS summary status={status}");
+    Ok(())
+}
+
+fn git(cwd: &Path, arguments: &[&str]) -> Result<(), String> {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(cwd)
+        .output()
+        .map_err(|error| format!("git {:?} failed: {error}", arguments))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "git {:?} failed: {}",
+            arguments,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    serde_json::from_str(&raw)
+        .map_err(|error| format!("invalid JSON in {}: {error}", path.display()))
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let encoded = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("cannot encode {}: {error}", path.display()))?;
+    fs::write(path, encoded).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 fn validate_cassette_file(path: &str) -> Result<(), String> {
@@ -548,6 +726,27 @@ mod tests {
             canonical_request_sha256(&request).unwrap(),
             "939176089dd609646de3db703c7bb0b3ef0a50a4bfd75ea73238dbf5e088ad43"
         );
+    }
+
+    #[test]
+    fn summary_requires_identity_and_writes_pass_only_with_restart_and_clean_state() {
+        let root = env::temp_dir().join(format!("factory-e2e-summary-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let state_path = root.join("state.json");
+        let state = serde_json::json!({
+            "project_id": "p", "campaign_id": "c", "candidate_id": "cand",
+            "candidate_commit": "a".repeat(40), "intake_id": "i", "plan_hash": "h",
+            "profile_revision_id": "r", "verifier_receipt_id": "v",
+            "reviewer_receipt_id": "rev", "gate_outcome": "ACCEPTED",
+            "restart_persistence": true, "dirty": false
+        });
+        write_json(&state_path, &state).unwrap();
+        summary_stage(&state_path, &root.join("artifacts")).unwrap();
+        let summary = read_json(&root.join("artifacts/summary.json")).unwrap();
+        assert_eq!(summary["status"].as_str(), Some("PASS"));
+        assert_eq!(summary["paid_inference"].as_bool(), Some(false));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
