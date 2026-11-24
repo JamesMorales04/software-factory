@@ -51,9 +51,7 @@ pub fn parse_du(output: &str, expected_paths: &[String]) -> Option<u64> {
         if line.is_empty() {
             continue;
         }
-        let Some((count, name)) = line.split_once('\t') else {
-            return None;
-        };
+        let (count, name) = line.split_once('\t')?;
         let kib = count.parse::<i64>().ok()?;
         if kib < 0 {
             return None;
