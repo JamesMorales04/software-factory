@@ -371,6 +371,391 @@ fn validate_nixpkgs_pin(plan: &Value) -> Result<(), EnvironmentError> {
     Ok(())
 }
 
+fn is_identifier_char(character: char) -> bool {
+    character.is_ascii()
+        && (character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '\''))
+}
+
+fn config_assignment_offsets(chars: &[char]) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < chars.len() {
+        let character = chars[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if chars[index..].starts_with(&['c', 'o', 'n', 'f', 'i', 'g'])
+            && (index == 0 || !is_identifier_char(chars[index - 1]))
+        {
+            let boundary = index + "config".len();
+            if boundary >= chars.len() || !is_identifier_char(chars[boundary]) {
+                let mut cursor = boundary;
+                while cursor < chars.len() && chars[cursor].is_whitespace() {
+                    cursor += 1;
+                }
+                if cursor < chars.len() && chars[cursor] == '=' {
+                    offsets.push(cursor + 1);
+                }
+            }
+        }
+        index += 1;
+    }
+    offsets
+}
+
+fn expression_end(chars: &[char], start: usize) -> usize {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut seen = false;
+    let mut index = start;
+    while index < chars.len() {
+        let character = chars[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '"' {
+            in_string = true;
+            seen = true;
+            index += 1;
+            continue;
+        }
+        if matches!(character, '(' | '[' | '{') {
+            depth += 1;
+            seen = true;
+            index += 1;
+            continue;
+        }
+        if matches!(character, ')' | ']' | '}') {
+            if depth == 0 {
+                return index;
+            }
+            depth -= 1;
+            if depth == 0 {
+                return index + 1;
+            }
+            index += 1;
+            continue;
+        }
+        if depth == 0 && seen && matches!(character, ',' | ';') {
+            return index;
+        }
+        if depth == 0 && character == '}' {
+            return index;
+        }
+        if !character.is_whitespace() {
+            seen = true;
+        }
+        index += 1;
+    }
+    chars.len()
+}
+
+fn matching_delimiter(chars: &[char], start: usize) -> Option<usize> {
+    let opening = *chars.get(start)?;
+    let closing = match opening {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        _ => return None,
+    };
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = start;
+    while index < chars.len() {
+        let character = chars[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if character == opening {
+            depth += 1;
+        } else if character == closing {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+fn strip_outer_parens(chars: &[char]) -> Vec<char> {
+    let mut start = 0usize;
+    let mut end = chars.len();
+    loop {
+        while start < end && chars[start].is_whitespace() {
+            start += 1;
+        }
+        while end > start && chars[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        if start < end
+            && chars[start] == '('
+            && matching_delimiter(&chars[..end], start) == Some(end - 1)
+        {
+            start += 1;
+            end -= 1;
+            continue;
+        }
+        break;
+    }
+    chars[start..end].to_vec()
+}
+
+fn is_literal_attrset(chars: &[char]) -> bool {
+    let trimmed = strip_outer_parens(chars);
+    !trimmed.is_empty()
+        && trimmed[0] == '{'
+        && matching_delimiter(&trimmed, 0) == Some(trimmed.len() - 1)
+}
+
+fn split_top_level_merges(chars: &[char]) -> Vec<Vec<char>> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let character = chars[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if matches!(character, '(' | '[' | '{') {
+            depth += 1;
+        } else if matches!(character, ')' | ']' | '}') {
+            depth -= 1;
+        } else if depth == 0
+            && character == '/'
+            && index + 1 < chars.len()
+            && chars[index + 1] == '/'
+        {
+            parts.push(chars[start..index].to_vec());
+            start = index + 2;
+            index += 1;
+        }
+        index += 1;
+    }
+    parts.push(chars[start..].to_vec());
+    parts
+}
+
+fn contains_dynamic_key(part: &[char]) -> bool {
+    part.windows(3)
+        .any(|window| window == ['"', '$', '{'].as_slice())
+}
+
+pub fn reject_dynamic_config_ast(ast: &str, filename: &str) -> Result<(), EnvironmentError> {
+    let chars: Vec<char> = ast.chars().collect();
+    let mut search_from = 0usize;
+    loop {
+        let offsets: Vec<usize> = config_assignment_offsets(&chars)
+            .into_iter()
+            .filter(|offset| *offset >= search_from)
+            .collect();
+        let Some(start) = offsets.first().copied() else {
+            return Ok(());
+        };
+        let end = expression_end(&chars, start);
+        let expression = strip_outer_parens(&chars[start..end]);
+        let parts = split_top_level_merges(&expression);
+        if parts.iter().any(|part| !is_literal_attrset(part)) {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentSandboxDenied,
+                format!(
+                    "{filename} uses a non-literal nixpkgs config expression; use a literal attrset or a merge of literal attrsets"
+                ),
+            ));
+        }
+        if parts.iter().any(|part| contains_dynamic_key(part)) {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentSandboxDenied,
+                format!("{filename} uses a dynamic attribute key in nixpkgs config"),
+            ));
+        }
+        search_from = if end > start { end } else { start + 1 };
+    }
+}
+
+fn argument_span(chars: &[char], start: usize) -> usize {
+    let mut index = start;
+    while index < chars.len() && chars[index].is_whitespace() {
+        index += 1;
+    }
+    if index >= chars.len() {
+        return index;
+    }
+    if matches!(chars[index], '(' | '[' | '{') {
+        return matching_delimiter(chars, index)
+            .map(|closing| closing + 1)
+            .unwrap_or(chars.len());
+    }
+    while index < chars.len()
+        && !chars[index].is_whitespace()
+        && !matches!(chars[index], ')' | ']' | '}' | ',' | ';')
+    {
+        index += 1;
+    }
+    index
+}
+
+pub fn reject_computed_nixpkgs_import(
+    ast: &str,
+    filename: &str,
+) -> Result<(), EnvironmentError> {
+    static IMPORT_ALIAS: OnceLock<Regex> = OnceLock::new();
+    let alias = IMPORT_ALIAS.get_or_init(|| {
+        Regex::new(r"\bimport\s*(?:;|\bin\b)").expect("static import alias pattern")
+    });
+    if alias.is_match(ast) {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentSandboxDenied,
+            format!("{filename} aliases import; committed Nix may only call import nixpkgs directly"),
+        ));
+    }
+    let chars: Vec<char> = ast.chars().collect();
+    let mut index = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < chars.len() {
+        let character = chars[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if chars[index..].starts_with(&['i', 'm', 'p', 'o', 'r', 't'])
+            && (index == 0 || !is_identifier_char(chars[index - 1]))
+        {
+            let boundary = index + "import".len();
+            if boundary < chars.len() && is_identifier_char(chars[boundary]) {
+                index += 1;
+                continue;
+            }
+            let mut cursor = boundary;
+            while cursor < chars.len() && chars[cursor].is_whitespace() {
+                cursor += 1;
+            }
+            if !chars[cursor..].starts_with(&['n', 'i', 'x', 'p', 'k', 'g', 's']) {
+                index += 1;
+                continue;
+            }
+            let target_end = cursor + "nixpkgs".len();
+            if target_end < chars.len() && is_identifier_char(chars[target_end]) {
+                index += 1;
+                continue;
+            }
+            let mut argument_start = target_end;
+            while argument_start < chars.len() && chars[argument_start].is_whitespace() {
+                argument_start += 1;
+            }
+            if argument_start >= chars.len()
+                || matches!(chars[argument_start], ')' | ']' | ',' | ';')
+            {
+                index = target_end;
+                continue;
+            }
+            let argument_end = argument_span(&chars, argument_start);
+            let argument = strip_outer_parens(&chars[argument_start..argument_end]);
+            let parts = split_top_level_merges(&argument);
+            if parts.iter().any(|part| !is_literal_attrset(part)) {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentSandboxDenied,
+                    format!(
+                        "{filename} passes a non-literal/aliased argument to import nixpkgs; use a literal attrset or a merge of literal attrsets"
+                    ),
+                ));
+            }
+            if parts.iter().any(|part| contains_dynamic_key(part)) {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentSandboxDenied,
+                    format!(
+                        "{filename} uses a dynamic attribute name in the import nixpkgs argument"
+                    ),
+                ));
+            }
+            index = argument_end;
+            continue;
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+pub fn validate_nix_config_ast(files: &[EnvironmentFile]) -> Result<(), EnvironmentError> {
+    for file in files {
+        if !file.path.ends_with(".nix") {
+            continue;
+        }
+        let ast = super::nix::nix_parse(&file.content, &file.path, std::time::Duration::from_secs(60))?;
+        reject_dynamic_config_ast(&ast, &file.path)?;
+        reject_computed_nixpkgs_import(&ast, &file.path)?;
+    }
+    Ok(())
+}
+
 pub fn validate_resolution_plan(
     plan: &Value,
     source_workspace: &Path,
@@ -2162,6 +2547,26 @@ mod tests {
         )
         .is_ok());
         assert!(validate_pinned_url("github:NixOS/nixpkgs/main", "input", false).is_err());
+    }
+
+    #[test]
+    fn dynamic_config_and_aliased_import_are_rejected() {
+        assert!(
+            reject_dynamic_config_ast("config = args;", "flake.nix").is_err()
+        );
+        assert!(
+            reject_dynamic_config_ast("config = { allowUnfree = true; };", "flake.nix").is_ok()
+        );
+        assert!(
+            reject_computed_nixpkgs_import("import nixpkgs args", "flake.nix").is_err()
+        );
+        assert!(
+            reject_computed_nixpkgs_import(
+                "import nixpkgs { config = { allowUnfree = true; }; }",
+                "flake.nix"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
