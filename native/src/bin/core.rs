@@ -29465,7 +29465,7 @@ mod tests {
             .unwrap();
             std::fs::write(
                 repository.join("devenv.lock"),
-                "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"1111111111111111111111111111111111111111\"}}}}\n",
+                "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"ac62194c3917d5f474c1a844b6fd6da2db95077d\"}}}}\n",
             )
             .unwrap();
             for arguments in [vec!["add", "--all"], vec!["commit", "-qm", "seed"]] {
@@ -30733,6 +30733,167 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
+        const LICENCE_TEST_BEARER: &[u8] = b"scoped-environment-bearer-0123456789abcdef";
+
+        #[cfg(feature = "test-support")]
+        fn licence_asset() -> Value {
+            serde_json::from_str(
+                factory_native::planning::license_decision::VERSIONED_SOURCE_EVIDENCE_JSON,
+            )
+            .expect("shared licence asset")
+        }
+
+        #[cfg(feature = "test-support")]
+        fn licence_review_content() -> String {
+            let asset = licence_asset();
+            let identity = &asset["identities"][0];
+            let evidence = identity["licenseEvidence"]
+                .as_array()
+                .expect("licence evidence");
+            let fact = evidence
+                .iter()
+                .find(|entry| entry["path"] == "ed.h")
+                .expect("ed.h fact");
+            let output_files = identity["outputFiles"].as_array().expect("output files");
+            let info = output_files
+                .iter()
+                .find(|entry| entry["path"] == "share/info/ed.info")
+                .expect("ed.info");
+            let man = output_files
+                .iter()
+                .find(|entry| entry["path"] == "share/man/man1/ed.1.gz")
+                .expect("ed man page");
+            let fdl = evidence
+                .iter()
+                .find(|entry| entry["path"] == "doc/fdl.texi")
+                .expect("fdl text");
+            json!({
+                "decision": "ACCEPT",
+                "pin": identity["pin"],
+                "name": identity["name"],
+                "version": identity["version"],
+                "outputDrvPath": identity["output"]["drvPath"],
+                "outputStorePath": identity["output"]["storePath"],
+                "outputNarHash": identity["output"]["narHash"],
+                "sourceDrvPath": identity["source"]["drvPath"],
+                "sourceStorePath": identity["source"]["storePath"],
+                "sourceOutputHash": identity["source"]["outputHash"],
+                "licenseExpression": identity["license"],
+                "softwareTextSha256": fact["sha256"],
+                "softwareTexts": [{
+                    "path": fact["path"],
+                    "license": fact["license"],
+                    "sha256": fact["sha256"]
+                }],
+                "selectedBranch": identity["license"],
+                "documentation": [
+                    {
+                        "path": info["path"],
+                        "license": info["license"],
+                        "outputSha256": info["sha256"],
+                        "licenseTextPath": fdl["path"],
+                        "licenseTextSha256": fdl["sha256"],
+                        "obligations": ["notice", "source"]
+                    },
+                    {
+                        "path": man["path"],
+                        "license": man["license"],
+                        "outputSha256": man["sha256"],
+                        "licenseTextPath": fact["path"],
+                        "licenseTextSha256": fact["sha256"],
+                        "obligations": ["notice", "source"]
+                    }
+                ],
+                "useContext": "commercial-development",
+                "commercialUse": true,
+                "paymentRequired": false,
+                "obligationsReviewed": true,
+                "softwareObligations": ["notice", "source"],
+                "documentationObligations": ["notice", "source"]
+            })
+            .to_string()
+        }
+
+        #[cfg(feature = "test-support")]
+        fn licence_identity_receipt(
+            challenge: &factory_native::planning::identity_facts::IdentityFactsChallenge,
+        ) -> factory_native::planning::identity_facts::IdentityFactsReceipt {
+            use factory_native::planning::identity_facts::{
+                IDENTITY_FACTS_CONTEXT, IdentityFact, IdentityFactsEnvelope, IdentityFactsManifest,
+                closure_manifest_sha256, sign,
+            };
+            let asset = licence_asset();
+            let output = &asset["identities"][0]["output"];
+            let store_path = output["storePath"]
+                .as_str()
+                .expect("asset output store path")
+                .to_owned();
+            let fact = IdentityFact {
+                store_path: store_path.clone(),
+                deriver: output["drvPath"].as_str().map(str::to_owned),
+                nar_hash: output["narHash"]
+                    .as_str()
+                    .expect("asset output nar")
+                    .to_owned(),
+                outputs: vec![store_path.clone()],
+            };
+            let facts = vec![fact];
+            let envelope = IdentityFactsEnvelope {
+                schema_version: 1,
+                context: IDENTITY_FACTS_CONTEXT.into(),
+                challenge: challenge.clone(),
+                manifest: IdentityFactsManifest {
+                    observed_root: store_path,
+                    fact_count: 1,
+                    closure_manifest_sha256: closure_manifest_sha256(&facts),
+                    facts,
+                    truncated: false,
+                },
+            };
+            let signature = sign(&envelope, LICENCE_TEST_BEARER).expect("signed licence receipt");
+            factory_native::planning::identity_facts::IdentityFactsReceipt {
+                envelope,
+                signature,
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        fn signed_fixture_identity_receipt(
+            challenge: &factory_native::planning::identity_facts::IdentityFactsChallenge,
+            seed: &str,
+        ) -> factory_native::planning::identity_facts::VerifiedIdentityFacts {
+            use factory_native::planning::identity_facts::{
+                IDENTITY_FACTS_CONTEXT, IdentityFact, IdentityFactsEnvelope, IdentityFactsManifest,
+                closure_manifest_sha256, fixture_store_path, sign, verify,
+            };
+            let path = fixture_store_path(seed);
+            let facts = vec![IdentityFact {
+                store_path: path.clone(),
+                deriver: None,
+                nar_hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                outputs: vec![path.clone()],
+            }];
+            let envelope = IdentityFactsEnvelope {
+                schema_version: 1,
+                context: IDENTITY_FACTS_CONTEXT.into(),
+                challenge: challenge.clone(),
+                manifest: IdentityFactsManifest {
+                    observed_root: path,
+                    fact_count: 1,
+                    closure_manifest_sha256: closure_manifest_sha256(&facts),
+                    facts,
+                    truncated: false,
+                },
+            };
+            let signature = sign(&envelope, LICENCE_TEST_BEARER).expect("signed fixture receipt");
+            let receipt = factory_native::planning::identity_facts::IdentityFactsReceipt {
+                envelope,
+                signature,
+            };
+            verify(&receipt, LICENCE_TEST_BEARER, challenge).expect("verified fixture receipt")
+        }
+
+        #[cfg(feature = "test-support")]
         async fn autopilot_upstream() -> (String, Arc<Mutex<Vec<Value>>>) {
             use axum::{Router, routing::post};
             async fn chat(
@@ -30754,6 +30915,10 @@ mod tests {
                     .unwrap_or_default();
                 let content = if system.contains("Software Factory Planner") {
                     planner_model_content()
+                } else if user.contains(
+                    "bounded Intelligent Lead reviewing the exact licence identity evidence",
+                ) {
+                    licence_review_content()
                 } else if user.contains("Review exactly one frozen Candidate EnvironmentPlan") {
                     let marker = "EnvironmentPlan:\n";
                     let start = user
@@ -35851,6 +36016,161 @@ mod tests {
             let _ = std::fs::remove_dir_all(fixture.repository);
         }
 
+        /// Negative probe for the current contract: a signed post-decision
+        /// build retry changes the receipt nonce/digest, so the next recovery
+        /// run re-enters the licence step and the exact idempotency context
+        /// conflicts instead of starting a Campaign. This asserts the known
+        /// current failure; it is not autonomy acceptance and must be revisited
+        /// when the receipt-recovery contract is decided.
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn autopilot_licence_gate_stale_receipt_blocks_recovery_probe() {
+            let (fixture, app, calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-licence-gate").await;
+            let builder = std::sync::Arc::new(LicenceGateBuilder::new());
+            app.set_environment_builder(builder.clone());
+            unsafe {
+                std::env::set_var(
+                    "FACTORY_RUNTIME_BROKER_TOKEN",
+                    std::str::from_utf8(LICENCE_TEST_BEARER).expect("test bearer"),
+                );
+            }
+            let request = app.db.intake_request(&intake_id).await.unwrap();
+            let owner = app
+                .db
+                .create_agentic_owner_decision(&factory_native::db::NewAgenticOwnerDecision {
+                    project_id: &request.project_id,
+                    request_id: None,
+                    campaign_id: None,
+                    matter: factory_native::db::LICENSE_DELEGATION_MATTER,
+                    risk: factory_native::lead::RiskClass::R0,
+                    options: &[
+                        factory_native::db::LICENSE_DELEGATION_OPTION.into(),
+                        "DENY_DELEGATION".into(),
+                    ],
+                    evidence: &json!({
+                        "domain": "licenses-identity-evidence",
+                        "pin": "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d",
+                        "useContext": "commercial-development",
+                        "economicCriterion": "no-mandatory-fee-commercial-use",
+                        "revision": 1
+                    }),
+                    recommendation: "Project-scoped bounded licence delegation.",
+                    deadline: &(chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                })
+                .await
+                .unwrap();
+            app.db
+                .resolve_agentic_owner_decision(
+                    &owner.id,
+                    factory_native::db::LICENSE_DELEGATION_OPTION,
+                    "Owner approved the project/pin bounded delegation.",
+                    "operator-token",
+                )
+                .await
+                .unwrap();
+
+            let first = run_autopilot_inner(&app, &intake_id).await;
+            assert!(
+                first.is_err(),
+                "the deterministic second build failure must stop the first run: {first:?}"
+            );
+            eprintln!("first run result: {first:?}");
+            if let Ok(plan) = app.db.latest_environment_plan(&intake_id).await {
+                eprintln!("plan pin: {}", plan.plan.nix.nixpkgs);
+            }
+            let after_first = app.db.intake_request(&intake_id).await.unwrap();
+            assert!(
+                after_first.campaign_id.is_none(),
+                "no Campaign before the recovery build"
+            );
+            let decisions = app.db.license_decisions(&request.project_id).await.unwrap();
+            assert_eq!(decisions.len(), 1, "exactly one v4 decision");
+            assert_eq!(decisions[0].decision, "ACCEPT");
+            let man = decisions[0]
+                .documentation
+                .iter()
+                .find(|document| document.path == "share/man/man1/ed.1.gz")
+                .expect("man page decision");
+            assert_eq!(man.licensing_fact_path, "ed.h");
+            assert_eq!(man.license_text_path, "COPYING");
+            let first_receipt = builder.first_receipt.lock().unwrap().clone();
+            let latest = app
+                .db
+                .latest_identity_facts_receipt(
+                    &app.db
+                        .latest_environment_plan(&intake_id)
+                        .await
+                        .unwrap()
+                        .plan_sha256,
+                )
+                .await
+                .unwrap();
+            let envelope: Value = serde_json::from_str(&latest.envelope_json).unwrap();
+            let verified =
+                factory_native::planning::license_decision::verify_stored_identity_facts(
+                    &latest,
+                    LICENCE_TEST_BEARER,
+                )
+                .unwrap();
+            let latest_digest =
+                factory_native::planning::license_decision::identity_facts_receipt_digest(
+                    &verified,
+                );
+            let calls_after_first = calls.lock().unwrap().len();
+            let second = run_autopilot_inner(&app, &intake_id).await;
+            let after_second = app.db.intake_request(&intake_id).await.unwrap();
+            eprintln!(
+                "receipt-diff {}",
+                json!({
+                    "decisionDigest": decisions[0].identity_facts_receipt_digest,
+                    "latestDigest": latest_digest,
+                    "decisionStage": decisions[0].stage,
+                    "latestNonce": envelope["challenge"]["nonce"],
+                    "latestOperationId": envelope["challenge"]["operationId"],
+                    "latestPin": envelope["challenge"]["pin"],
+                    "latestPlanSha256": envelope["challenge"]["planSha256"],
+                    "latestSpecSha256": envelope["challenge"]["specSha256"],
+                    "latestStage": envelope["challenge"]["stage"],
+                    "latestObservedRoot": envelope["manifest"]["observedRoot"],
+                    "latestFactCount": envelope["manifest"]["factCount"],
+                    "latestClosureSha256": envelope["manifest"]["closureManifestSha256"],
+                    "firstReceipt": first_receipt,
+                    "error": second.as_ref().err().map(ToString::to_string)
+                })
+            );
+            assert!(
+                after_second.campaign_id.is_none(),
+                "the current guard must not start a Campaign from a stale receipt"
+            );
+            assert!(
+                second.as_ref().err().is_some_and(|error| {
+                    error
+                        .to_string()
+                        .contains("idempotency key reused with a different result payload")
+                }),
+                "the current guard must stop on the rebound receipt/idempotency conflict: {second:?}"
+            );
+            assert_eq!(
+                calls_after_first,
+                calls.lock().unwrap().len(),
+                "stale recovery must not repeat assessment, planner or licence review inference"
+            );
+            assert_eq!(
+                app.db
+                    .license_decisions(&request.project_id)
+                    .await
+                    .unwrap()
+                    .len(),
+                1,
+                "restart must not duplicate the licence decision"
+            );
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
         #[cfg(feature = "test-support")]
         #[tokio::test]
         async fn autopilot_prepares_unseeded_planning_and_starts_a_campaign() {
@@ -38921,6 +39241,217 @@ mod tests {
                             &plan.plan_sha256,
                         ),
                     )
+                })
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        struct LicenceGateBuilder {
+            builds: std::sync::atomic::AtomicUsize,
+            first_receipt: std::sync::Mutex<Option<Value>>,
+        }
+
+        #[cfg(feature = "test-support")]
+        impl LicenceGateBuilder {
+            fn new() -> Self {
+                Self {
+                    builds: std::sync::atomic::AtomicUsize::new(0),
+                    first_receipt: std::sync::Mutex::new(None),
+                }
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        impl factory_native::planning::environment::EnvironmentBuilder for LicenceGateBuilder {
+            fn descriptor(
+                &self,
+            ) -> factory_native::planning::environment::EnvironmentBuilderDescriptor {
+                use factory_native::planning::environment::{
+                    ENVIRONMENT_POLICY_REVISION, EnvironmentBuilderDescriptor,
+                    EnvironmentBuilderStatus,
+                };
+                EnvironmentBuilderDescriptor {
+                    image: "factory/environment-builder".into(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    platform: "x86_64-linux".into(),
+                    policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
+                    default_nixpkgs:
+                        "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d".into(),
+                    status: EnvironmentBuilderStatus::Ready,
+                }
+            }
+
+            fn resolve<'a>(
+                &'a self,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _workspace: Option<&'a std::path::Path>,
+            ) -> factory_native::planning::environment::EnvironmentResolutionFuture<'a>
+            {
+                Box::pin(async move {
+                    use factory_native::planning::environment::{
+                        ClosureLicense, ENVIRONMENT_SCHEMA_VERSION, EnvironmentFile,
+                        EnvironmentFileOrigin, EnvironmentResolution, VerifiedPackage,
+                    };
+                    let content = "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"ac62194c3917d5f474c1a844b6fd6da2db95077d\"}}}}"
+                        .to_string();
+                    let packages = plan
+                        .packages
+                        .iter()
+                        .map(|package| {
+                            let attr = if package.attr.trim().is_empty() {
+                                package.name.trim().to_owned()
+                            } else {
+                                package.attr.trim().to_owned()
+                            };
+                            VerifiedPackage {
+                                name: package.name.clone(),
+                                attr,
+                                store_path: format!(
+                                    "/nix/store/{}-{}",
+                                    "c".repeat(32),
+                                    package.name
+                                ),
+                                version: package.version.clone(),
+                                version_constraint: package.version.clone(),
+                                license: package.license.clone(),
+                                unfree: package.unfree,
+                            }
+                        })
+                        .collect();
+                    Ok(EnvironmentResolution {
+                        schema_version: ENVIRONMENT_SCHEMA_VERSION,
+                        plan_sha256: plan.plan_sha256.clone(),
+                        files: vec![EnvironmentFile {
+                            path: "flake.lock".into(),
+                            sha256: factory_native::planning::environment::sha256_hex(
+                                content.as_bytes(),
+                            ),
+                            origin: EnvironmentFileOrigin::Generated,
+                            content: Some(content),
+                        }],
+                        nix_version: "2.28.3".into(),
+                        devenv_version: "1.11.2".into(),
+                        packages,
+                        closure_licenses: vec![ClosureLicense {
+                            path: format!("/nix/store/{}-bash-5.2", "b".repeat(32)),
+                            name: "bash".into(),
+                            version: "5.2".into(),
+                            version_state:
+                                factory_native::planning::environment::LicenseVersionState::Known,
+                            license: "GPL-3.0-or-later".into(),
+                            unfree: false,
+                            source_origin: None,
+                        }],
+                    })
+                })
+            }
+
+            fn build<'a>(
+                &'a self,
+                spec: &'a factory_native::planning::environment::EnvironmentSpec,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _workspace: Option<&'a std::path::Path>,
+            ) -> factory_native::planning::environment::EnvironmentBuilderFuture<'a> {
+                Box::pin(async move {
+                    use factory_native::planning::environment::{
+                        ENVIRONMENT_POLICY_REVISION, ENVIRONMENT_SCHEMA_VERSION,
+                        EnvironmentBlockerCode, EnvironmentBuildReceipt, EnvironmentBuilderStatus,
+                        EnvironmentError, SandboxAttestation,
+                    };
+                    let call = self
+                        .builds
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1;
+                    if call == 1 {
+                        return Err(EnvironmentError::new(
+                            EnvironmentBlockerCode::EnvironmentLicenseUnknown,
+                            "Python-2.0 helper requires the exact licence decision",
+                        ));
+                    }
+                    if call == 2 {
+                        return Err(EnvironmentError::new(
+                            EnvironmentBlockerCode::EnvironmentBuildFailed,
+                            "deterministic second build failure for restart recovery",
+                        ));
+                    }
+                    Ok(EnvironmentBuildReceipt {
+                        schema_version: ENVIRONMENT_SCHEMA_VERSION,
+                        receipt_id: "licence-gate-receipt".into(),
+                        spec_sha256: spec.spec_sha256.clone(),
+                        platform: spec.platform.clone(),
+                        builder_image: spec.builder_image.clone(),
+                        builder_image_digest: spec.builder_image_digest.clone(),
+                        builder_policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
+                        status: EnvironmentBuilderStatus::Succeeded,
+                        store_path: factory_native::planning::identity_facts::fixture_store_path(
+                            &plan.plan_sha256,
+                        ),
+                        output_sha256: "b".repeat(64),
+                        sbom_sha256: spec.sbom_sha256.clone(),
+                        log_ref: "evidence/licence-gate.log".into(),
+                        sandbox_attestation: SandboxAttestation {
+                            non_root: true,
+                            no_secrets: true,
+                            no_host_network: true,
+                            no_host_socket: true,
+                            no_host_mount: true,
+                            sandbox: true,
+                            impure: false,
+                            bounded_resources: true,
+                        },
+                        blockers: Vec::new(),
+                        duration_ms: 1,
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    })
+                })
+            }
+
+            fn identity_facts<'a>(
+                &'a self,
+                challenge: &'a factory_native::planning::identity_facts::IdentityFactsChallenge,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _spec: &'a factory_native::planning::environment::EnvironmentSpec,
+            ) -> factory_native::planning::environment::EnvironmentIdentityFactsFuture<'a>
+            {
+                Box::pin(async move {
+                    use factory_native::planning::environment::{
+                        EnvironmentBlockerCode, EnvironmentError,
+                    };
+                    let builds = self.builds.load(std::sync::atomic::Ordering::SeqCst);
+                    let receipt = if builds <= 2 {
+                        let receipt = licence_identity_receipt(challenge);
+                        if builds == 1 {
+                            *self.first_receipt.lock().unwrap() = Some(json!({
+                                "nonce": receipt.envelope.challenge.nonce,
+                                "operationId": receipt.envelope.challenge.operation_id,
+                                "pin": receipt.envelope.challenge.pin,
+                                "planSha256": receipt.envelope.challenge.plan_sha256,
+                                "specSha256": receipt.envelope.challenge.spec_sha256,
+                                "stage": format!("{:?}", receipt.envelope.challenge.stage),
+                                "observedRoot": receipt.envelope.manifest.observed_root,
+                                "factCount": receipt.envelope.manifest.fact_count,
+                                "closureManifestSha256": receipt.envelope.manifest.closure_manifest_sha256,
+                                "facts": receipt.envelope.manifest.facts,
+                                "signatureLen": receipt.signature.len()
+                            }));
+                        }
+                        factory_native::planning::identity_facts::verify(
+                            &receipt,
+                            LICENCE_TEST_BEARER,
+                            challenge,
+                        )
+                    } else {
+                        Ok(signed_fixture_identity_receipt(
+                            challenge,
+                            &plan.plan_sha256,
+                        ))
+                    };
+                    receipt.map_err(|error| {
+                        EnvironmentError::new(
+                            EnvironmentBlockerCode::EnvironmentIdentityFactsRefused,
+                            error.to_string(),
+                        )
+                    })
                 })
             }
         }
