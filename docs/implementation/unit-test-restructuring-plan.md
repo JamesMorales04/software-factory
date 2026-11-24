@@ -1067,9 +1067,17 @@ Repair checkpoint `0d0b6e1f` addresses reviewer AUT-F1…F11 in source: missing
 `optional_flag`, one-shot Compose service, removal of arbitrary host `run`,
 ownership check before `down -v`, Git/model directory provisioning, post-down
 empty verification, Python-compatible cassette hashing, bounded retry, host
-allowlist/redirect-off, cassette byte bounds and negative tests. It is **not
-compiled or container-tested this round** because the shared Cargo lane is
-active; do not treat it as PASS.
+allowlist/redirect-off, cassette byte bounds and negative tests.
+
+The later checkpoint `ba3dedff` adds Rust `prepare`/`summary` stage bodies and
+addresses addendum R1–R7: exact typed ownership lines with prefix tests,
+read-only repo/target mounts plus non-root user and a scoped run volume, strict
+summary gating (`ACCEPTED`, receipt/candidate binding, explicit paid-inference
+evidence), `--profile e2e-core` docs, Python float exponent hashing, and no
+compile/service/cleanup claim.
+
+These checkpoints are **not compiled or container-tested this round** because
+the shared Cargo lane is active; do not treat them as PASS.
 
 ## 15. Open questions for Root and Reviewer70
 

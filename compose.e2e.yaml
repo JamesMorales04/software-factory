@@ -27,6 +27,7 @@ services:
   e2e-core:
     image: ${FACTORY_E2E_CORE_IMAGE:-software-factory-dev:local}
     profiles: ["e2e-core"]
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
     working_dir: /workspaces/software-factory
     entrypoint: ["/target/debug/factory-e2e-core"]
     command: ["--help"]
@@ -36,8 +37,27 @@ services:
     security_opt:
       - no-new-privileges:true
     volumes:
-      - .:/workspaces/software-factory
-      - factory-dev-target:/target
+      - .:/workspaces/software-factory:ro
+      - factory-dev-target:/target:ro
+    networks:
+      - factory-control
+    restart: "no"
+  e2e-core-stage:
+    image: ${FACTORY_E2E_CORE_IMAGE:-software-factory-dev:local}
+    profiles: ["e2e-core-stage"]
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
+    working_dir: /workspaces/software-factory
+    entrypoint: ["/target/debug/factory-e2e-core"]
+    command: ["prepare", "--run-dir", "/run"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - .:/workspaces/software-factory:ro
+      - factory-dev-target:/target:ro
+      - factory-e2e-run:/run:rw
     networks:
       - factory-control
     restart: "no"
@@ -74,3 +94,6 @@ services:
       timeout: 3s
       retries: 20
     restart: "no"
+
+volumes:
+  factory-e2e-run:

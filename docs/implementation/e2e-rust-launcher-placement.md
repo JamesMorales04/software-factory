@@ -104,6 +104,13 @@ Rust-owned:
 - Rust stage bodies for `prepare` (Git/model/run layout, state) and `summary`
   (state validation and artifacts summary).
 
+The runtime service mounts the repository and target read-only, runs as the
+explicit non-root dev UID/GID and has no arbitrary host mount. `prepare` and
+`summary` use the separate scoped named volume `factory-e2e-run:/run:rw` under
+the `e2e-core-stage` profile. `summary` only reports `PASS` when the gate is
+`ACCEPTED`, receipt/candidate bindings are exact, paid inference is explicitly
+false and restart/clean state is proven; otherwise it reports `PARTIAL`.
+
 Still Python-owned independent oracles:
 
 - stage bodies in `scripts/e2e/compose_intake.py` for start, enroll, import,
@@ -124,8 +131,18 @@ the existing dev image/target volume; it is one-shot, `read_only`, `cap_drop:
 ALL`, `no-new-privileges`, no socket and no persistent service. Example:
 
 ```sh
-podman compose -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml \
+podman compose --profile e2e-core -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml \
   run --rm --no-deps e2e-core health --url http://core-control:8765
+```
+
+Stage bodies that write `prepare`/`summary` use the separate `e2e-core-stage`
+profile and the scoped named volume `factory-e2e-run:/run:rw`; the repository
+and target mounts remain read-only. There is no arbitrary host bind mount:
+
+```sh
+podman compose --profile e2e-core-stage \
+  -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml \
+  run --rm --no-deps e2e-core-stage
 ```
 
 The image ID/digest and artifact SHA-256 must be recorded with the invocation.

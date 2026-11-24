@@ -345,7 +345,36 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
         }
     }
     let clean = state.get("dirty") != Some(&Value::Bool(true));
-    let status = if state.get("restart_persistence") == Some(&Value::Bool(true)) && clean {
+    let candidate = state
+        .get("candidate_commit")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit()));
+    let accepted = state.get("gate_outcome").and_then(Value::as_str) == Some("ACCEPTED");
+    let receipts_bound = candidate.is_some_and(|candidate| {
+        state
+            .get("verifier_receipt_id")
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.is_empty())
+            && state
+                .get("reviewer_receipt_id")
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+            && state
+                .get("verifier_candidate_commit")
+                .and_then(Value::as_str)
+                == Some(candidate)
+            && state
+                .get("reviewer_candidate_commit")
+                .and_then(Value::as_str)
+                == Some(candidate)
+    });
+    let paid_ok = state.get("paid_inference") == Some(&Value::Bool(false));
+    let status = if accepted
+        && receipts_bound
+        && paid_ok
+        && clean
+        && state.get("restart_persistence") == Some(&Value::Bool(true))
+    {
         "PASS"
     } else {
         "PARTIAL"
@@ -368,7 +397,7 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
         "model_mechanism": "DETERMINISTIC_FIXTURE",
         "restart_persistence": state.get("restart_persistence").cloned().unwrap_or(Value::Bool(false)),
         "browser": state.get("browser_office").cloned().unwrap_or_else(|| Value::String("NOT_RUN".into())),
-        "paid_inference": false
+        "paid_inference": state.get("paid_inference").cloned().unwrap_or_else(|| Value::String("NOT_RECORDED".into()))
     });
     fs::create_dir_all(artifacts)
         .map_err(|error| format!("cannot create artifacts directory: {error}"))?;
@@ -531,7 +560,7 @@ fn write_python_json(value: &Value, output: &mut String) -> Result<(), String> {
     match value {
         Value::Null => output.push_str("null"),
         Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
-        Value::Number(value) => output.push_str(&value.to_string()),
+        Value::Number(value) => write_python_number(value, output),
         Value::String(value) => write_python_string(value, output),
         Value::Array(items) => {
             output.push('[');
@@ -562,6 +591,35 @@ fn write_python_json(value: &Value, output: &mut String) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn write_python_number(value: &serde_json::Number, output: &mut String) {
+    if let Some(integer) = value.as_i64() {
+        output.push_str(&integer.to_string());
+    } else if let Some(integer) = value.as_u64() {
+        output.push_str(&integer.to_string());
+    } else if let Some(float) = value.as_f64() {
+        output.push_str(&python_float(float));
+    } else {
+        output.push_str(&value.to_string());
+    }
+}
+
+fn python_float(value: f64) -> String {
+    let absolute = value.abs();
+    let mut encoded = if absolute != 0.0 && (absolute < 1e-4 || absolute >= 1e16) {
+        format!("{value:e}")
+    } else {
+        format!("{value}")
+    };
+    if let Some((mantissa, exponent)) = encoded.split_once('e') {
+        let exponent = exponent.parse::<i32>().unwrap_or(0);
+        let sign = if exponent < 0 { '-' } else { '+' };
+        encoded = format!("{mantissa}e{sign}{:02}", exponent.abs());
+    } else if !encoded.contains('.') {
+        encoded.push_str(".0");
+    }
+    encoded
 }
 
 fn write_python_string(value: &str, output: &mut String) {
@@ -715,6 +773,15 @@ mod tests {
     }
 
     #[test]
+    fn canonical_hash_matches_python_for_float_exponents() {
+        let request = serde_json::json!({"big": 1e20, "small": 1e-7, "x": 1.0, "n": 3});
+        assert_eq!(
+            canonical_request_sha256(&request).unwrap(),
+            "6e5af7e14e1c7c37582682290fe092864d3b97f682cdb113233590cdf139d285"
+        );
+    }
+
+    #[test]
     fn canonical_hash_matches_python_for_non_ascii_and_escapes() {
         let request = serde_json::json!({
             "prompt": "café",
@@ -738,14 +805,22 @@ mod tests {
             "project_id": "p", "campaign_id": "c", "candidate_id": "cand",
             "candidate_commit": "a".repeat(40), "intake_id": "i", "plan_hash": "h",
             "profile_revision_id": "r", "verifier_receipt_id": "v",
-            "reviewer_receipt_id": "rev", "gate_outcome": "ACCEPTED",
-            "restart_persistence": true, "dirty": false
+            "reviewer_receipt_id": "rev", "verifier_candidate_commit": "a".repeat(40),
+            "reviewer_candidate_commit": "a".repeat(40), "gate_outcome": "ACCEPTED",
+            "paid_inference": false, "restart_persistence": true, "dirty": false
         });
         write_json(&state_path, &state).unwrap();
         summary_stage(&state_path, &root.join("artifacts")).unwrap();
         let summary = read_json(&root.join("artifacts/summary.json")).unwrap();
         assert_eq!(summary["status"].as_str(), Some("PASS"));
         assert_eq!(summary["paid_inference"].as_bool(), Some(false));
+
+        let mut repair = state;
+        repair["gate_outcome"] = serde_json::json!("REPAIR_REQUIRED");
+        write_json(&state_path, &repair).unwrap();
+        summary_stage(&state_path, &root.join("artifacts-repair")).unwrap();
+        let summary = read_json(&root.join("artifacts-repair/summary.json")).unwrap();
+        assert_eq!(summary["status"].as_str(), Some("PARTIAL"));
         let _ = fs::remove_dir_all(root);
     }
 

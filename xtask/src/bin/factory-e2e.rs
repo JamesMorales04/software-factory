@@ -257,6 +257,43 @@ fn validate_port(port: u16) -> Result<u16, String> {
     Ok(port)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunMarker {
+    project: String,
+    port: u16,
+}
+
+fn parse_run_marker(content: &str) -> Result<RunMarker, String> {
+    let mut project = None;
+    let mut port = None;
+    for line in content.lines().filter(|line| !line.trim().is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("invalid ownership line: {line:?}"))?;
+        match key {
+            "project" => {
+                if project.replace(value.to_string()).is_some() {
+                    return Err("duplicate project in ownership marker".into());
+                }
+            }
+            "port" => {
+                let parsed = value
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid ownership port: {value:?}"))?;
+                if port.replace(parsed).is_some() {
+                    return Err("duplicate port in ownership marker".into());
+                }
+            }
+            "created" => {}
+            other => return Err(format!("unknown ownership key: {other:?}")),
+        }
+    }
+    Ok(RunMarker {
+        project: project.ok_or_else(|| "ownership marker missing project".to_string())?,
+        port: port.ok_or_else(|| "ownership marker missing port".to_string())?,
+    })
+}
+
 fn validate_owned_run(options: &Options) -> Result<(), String> {
     let marker = options.run_dir.join("run.json");
     if !marker.is_file() {
@@ -267,9 +304,8 @@ fn validate_owned_run(options: &Options) -> Result<(), String> {
     }
     let content = fs::read_to_string(&marker)
         .map_err(|error| format!("cannot read ownership marker: {error}"))?;
-    if !content.contains(&format!("project={}", options.project))
-        || !content.contains(&format!("port={}", options.port))
-    {
+    let parsed = parse_run_marker(&content)?;
+    if parsed.project != options.project || parsed.port != options.port {
         return Err("run directory belongs to another project or port".into());
     }
     Ok(())
@@ -518,6 +554,14 @@ mod tests {
         ensure_run_dir(&options).unwrap();
         options.project = "factory-e2e-other".into();
         assert!(ensure_run_dir(&options).is_err());
+        let mut prefix = parse_options(&base_args()).unwrap();
+        prefix.run_dir = run_dir.clone();
+        prefix.project = "factory-e2e-test-prefix".into();
+        assert!(validate_owned_run(&prefix).is_err());
+        let mut port_prefix = parse_options(&base_args()).unwrap();
+        port_prefix.run_dir = run_dir.clone();
+        port_prefix.port = 1909;
+        assert!(validate_owned_run(&port_prefix).is_err());
         let _ = fs::remove_dir_all(run_dir);
     }
 }
