@@ -454,7 +454,7 @@ mod tests {
         let argv = vec![
             "/bin/sh".into(),
             "-c".into(),
-            "trap '' HUP; sleep 30 & printf x; exit 0".into(),
+            "python3 -c 'import subprocess,sys; subprocess.Popen([\"sleep\",\"30\"]); sys.stdout.write(\"x\"); sys.stdout.flush()'".into(),
         ];
         let argv_ref = argv.clone();
         let started = Instant::now();
