@@ -316,6 +316,46 @@ fn validate_owned_run(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+fn host_identity() -> (u32, u32) {
+    unsafe { (libc::geteuid(), libc::getegid()) }
+}
+
+fn validate_dev_identity_values(
+    host_uid: u32,
+    host_gid: u32,
+    dev_uid: Option<&str>,
+    dev_gid: Option<&str>,
+) -> Result<(), String> {
+    for (name, observed, expected) in [
+        ("DEV_UID", dev_uid, host_uid),
+        ("DEV_GID", dev_gid, host_gid),
+    ] {
+        if let Some(observed) = observed {
+            let parsed = observed
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("{name} must be numeric: {observed:?}"))?;
+            if parsed != expected {
+                return Err(format!(
+                    "{name}={parsed} does not match the invoking host id {expected}; refusing to map a different container user"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_dev_identity() -> Result<(u32, u32), String> {
+    let (uid, gid) = host_identity();
+    validate_dev_identity_values(
+        uid,
+        gid,
+        env::var("DEV_UID").ok().as_deref(),
+        env::var("DEV_GID").ok().as_deref(),
+    )?;
+    Ok((uid, gid))
+}
+
 fn ensure_run_dir(options: &Options) -> Result<(), String> {
     if options.run_dir.exists() {
         return validate_owned_run(options);
@@ -343,6 +383,7 @@ fn timestamp() -> u64 {
 }
 
 fn compose(options: &Options, arguments: &[&str]) -> Command {
+    let (uid, gid) = host_identity();
     let mut command = Command::new("podman");
     command.arg("compose").arg("-p").arg(&options.project);
     for file in COMPOSE_FILES {
@@ -352,6 +393,8 @@ fn compose(options: &Options, arguments: &[&str]) -> Command {
     command
         .current_dir(env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
         .env("COMPOSE_PROJECT_NAME", &options.project)
+        .env("DEV_UID", uid.to_string())
+        .env("DEV_GID", gid.to_string())
         .env("FACTORY_PORT", options.port.to_string())
         .env("FACTORY_E2E_ROOT", &options.run_dir)
         .env("FACTORY_E2E_RUN_DIR", &options.run_dir)
@@ -365,6 +408,7 @@ fn compose(options: &Options, arguments: &[&str]) -> Command {
 }
 
 fn up(options: &Options) -> Result<(), String> {
+    validate_dev_identity()?;
     ensure_run_dir(options)?;
     let mode = if options.build {
         "--build"
@@ -386,6 +430,7 @@ fn up(options: &Options) -> Result<(), String> {
 }
 
 fn down(options: &Options) -> Result<(), String> {
+    validate_dev_identity()?;
     validate_owned_run(options)?;
     let status = compose(options, &["down", "-v", "--remove-orphans"])
         .status()
@@ -456,6 +501,7 @@ fn verify_project_empty(options: &Options) -> Result<(), String> {
 }
 
 fn restart_core(options: &Options) -> Result<(), String> {
+    validate_dev_identity()?;
     let status = compose(options, &["restart", "core"])
         .status()
         .map_err(|error| format!("cannot restart Core: {error}"))?;
@@ -468,6 +514,7 @@ fn restart_core(options: &Options) -> Result<(), String> {
 }
 
 fn bootstrap_code(options: &Options) -> Result<(), String> {
+    validate_dev_identity()?;
     validate_owned_run(options)?;
     let output = compose(
         options,
@@ -592,6 +639,15 @@ mod tests {
         );
         assert!(selected_stages("gate", "start").is_err());
         assert!(selected_stages("missing", "summary").is_err());
+    }
+
+    #[test]
+    fn dev_identity_must_match_the_invoking_host_ids() {
+        assert!(validate_dev_identity_values(1000, 1000, None, None).is_ok());
+        assert!(validate_dev_identity_values(1000, 1000, Some("1000"), Some("1000")).is_ok());
+        assert!(validate_dev_identity_values(1000, 1000, Some("1001"), Some("1000")).is_err());
+        assert!(validate_dev_identity_values(1000, 1000, Some("1000"), Some("1001")).is_err());
+        assert!(validate_dev_identity_values(1000, 1000, Some("abc"), None).is_err());
     }
 
     #[test]

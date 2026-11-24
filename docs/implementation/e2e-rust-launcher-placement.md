@@ -145,11 +145,15 @@ freeze requires `project_id`, `project_base_commit` and
 microseconds. Timeout errors are reported as `TIMEOUT`, not generic `failed`;
 state-write mock coverage is still pending. Source HTTP mock tests cover success, authorization header, 401 code-only
 errors, oversized/chunked response rejection, token-before-network, redirect
-non-follow and timeout; they are not executed until the Cargo lane is free.
-State-write mock coverage remains pending.
+non-follow, timeout and import state-write; they are not executed until the
+Cargo lane is free.
 
 The runtime service mounts the repository and target read-only, runs as the
-explicit non-root dev UID/GID and has no arbitrary host mount. Shadow
+explicit non-root dev UID/GID and has no arbitrary host mount. The host
+bootstrap derives `DEV_UID`/`DEV_GID` from the invoking host's effective ids,
+rejects any preset value that differs, and never runs `chown`, root or an
+arbitrary identity mapping. The container default `1000` is not assumed on a
+host with different ids. Shadow
 `prepare`/`summary` use the same scoped `FACTORY_E2E_RUN_DIR` mount as the
 Git/model fixtures (`/run/git/server`, `/run/model`), so a container-prepared
 layout feeds the fixtures rather than a separate named volume. The stage

@@ -2067,6 +2067,58 @@ mod tests {
         server.join().unwrap();
     }
 
+    fn mock_server_repeating(
+        response: Vec<u8>,
+        count: usize,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..count {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut request = [0u8; 8192];
+                    let _ = stream.read(&mut request);
+                    let _ = stream.write_all(&response);
+                }
+            }
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    #[tokio::test]
+    async fn mock_http_import_writes_state_only_after_success() {
+        let body = br#"{"id":"550e8400-e29b-41d4-a716-446655440000","revision":1,"configHash":"hash","baseCommit":"base"}"#;
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        let (url, server) = mock_server_repeating(response, 3);
+        let root = env::temp_dir().join(format!("factory-e2e-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let state_path = root.join("state.json");
+        write_json(
+            &state_path,
+            &serde_json::json!({"schema": "factory-e2e-state-v1"}),
+        )
+        .unwrap();
+        let common = Common {
+            url,
+            bearer: Some("test-token".into()),
+        };
+        import_stage(&state_path, &common, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let state = read_json(&state_path).unwrap();
+        assert_eq!(state["project_config_hash"].as_str(), Some("hash"));
+        assert_eq!(state["project_base_commit"].as_str(), Some("base"));
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn mock_http_401_is_code_only_and_never_echoes_raw_body() {
         let body = br#"{"code":"UNAUTHORIZED","error":"secret body"}"#;
