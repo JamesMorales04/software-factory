@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::recovery::{FailureClass, RecoveryInput};
 
@@ -36,6 +37,7 @@ pub const MAX_EXPOSED_HOLDS: usize = 16;
 /// Ordered stages of the governed Campaign pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum Stage {
     Request,
     Lead,
@@ -89,6 +91,7 @@ impl Stage {
 /// only the Gate stage can make the Campaign accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum StageStatus {
     NoRun,
     Skipped,
@@ -104,6 +107,7 @@ pub enum StageStatus {
 /// Bounded typed cause. No free-form error text is serialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum StageCause {
     None,
     NotReached,
@@ -143,6 +147,7 @@ pub enum StageCause {
 /// stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum WaitTarget {
     #[default]
     None,
@@ -157,6 +162,7 @@ pub enum WaitTarget {
 /// Completeness of observed model/provider usage for one stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum UsageCoverage {
     /// The stage does not call a provider by design.
     #[default]
@@ -172,6 +178,7 @@ pub enum UsageCoverage {
 /// Basis used to derive a stage start/finish pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum TimingBasis {
     /// Both timestamps come from durable row record/update fields.
     Record,
@@ -187,6 +194,7 @@ pub enum TimingBasis {
 /// Coverage of the telemetry read itself, not of Campaign acceptance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum TelemetryCoverage {
     Complete,
     Partial,
@@ -197,6 +205,7 @@ pub enum TelemetryCoverage {
 /// Stable reason a telemetry read is not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum CoverageReason {
     UsageUnmeasured,
     TruncatedRecords,
@@ -208,6 +217,7 @@ pub enum CoverageReason {
 /// Whether the stage's provider-call source was actually attributed and read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum UsageAttribution {
     /// The stage is deterministic and has no provider calls by design.
     #[default]
@@ -224,6 +234,7 @@ pub enum UsageAttribution {
 /// stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(TS)]
 pub enum CleanupState {
     #[default]
     NotApplicable,
@@ -236,6 +247,7 @@ pub enum CleanupState {
 /// unknown usage is never converted to zero.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(TS)]
 pub struct StageUsage {
     pub attribution: UsageAttribution,
     pub coverage: UsageCoverage,
@@ -244,8 +256,11 @@ pub struct StageUsage {
     pub unknown_calls: u32,
     pub pending_calls: u32,
     pub released_calls: u32,
+    #[ts(type = "number")]
     pub input_tokens: u64,
+    #[ts(type = "number")]
     pub output_tokens: u64,
+    #[ts(type = "number")]
     pub cost_micros: u64,
     /// True when a bounded query stopped before all calls for the stage were
     /// read. Counters and tokens are then lower bounds, not totals.
@@ -311,6 +326,7 @@ impl StageUsage {
 /// One ordered stage row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(TS)]
 pub struct StageTelemetry {
     pub stage: Stage,
     pub status: StageStatus,
@@ -327,6 +343,7 @@ pub struct StageTelemetry {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     /// Computed only when both timestamps are present and parse in order.
+    #[ts(type = "number | null")]
     pub duration_ms: Option<u64>,
     pub timing_basis: TimingBasis,
     pub wait: WaitTarget,
@@ -351,6 +368,7 @@ pub struct StageTelemetry {
 /// One open deterministic progress hold, exposed without its free-form reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(TS)]
 pub struct RecoveryHoldTelemetry {
     pub work_item_id: String,
     pub state: String,
@@ -361,14 +379,21 @@ pub struct RecoveryHoldTelemetry {
 /// Bounded recovery/wait summary derived from durable progress rows.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(TS)]
 pub struct RecoveryTelemetry {
     pub open_holds: u32,
     pub holds: Vec<RecoveryHoldTelemetry>,
+    #[ts(type = "number")]
     pub stagnant_checkpoints: u64,
+    #[ts(type = "number")]
     pub diagnose_decisions: u64,
+    #[ts(type = "number")]
     pub replan_decisions: u64,
+    #[ts(type = "number")]
     pub escalate_decisions: u64,
+    #[ts(type = "number")]
     pub awaiting_authorization: u64,
+    #[ts(type = "number")]
     pub awaiting_reconciliation: u64,
     pub latest_checkpoint_at: Option<String>,
     pub truncated: bool,
@@ -377,7 +402,9 @@ pub struct RecoveryTelemetry {
 /// Complete bounded projection returned for one Campaign.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(TS)]
 pub struct CampaignStageTelemetry {
+    #[ts(type = "1")]
     pub schema_version: u32,
     pub campaign_id: String,
     pub action_id: String,
@@ -393,6 +420,7 @@ pub struct CampaignStageTelemetry {
     pub coverage_reasons: Vec<CoverageReason>,
     /// Committed global event-ledger head observed in the same read
     /// transaction. A monotonic stale signal without a wall-clock timestamp.
+    #[ts(type = "number")]
     pub ledger_sequence: i64,
     /// Any bounded query reached its limit. All counters/tokens marked
     /// truncated are lower bounds.
@@ -1195,5 +1223,56 @@ mod tests {
         assert!(!json.contains("secret"));
         assert!(json.contains("\"stage\":\"RUN\""));
         assert!(json.contains("\"status\":\"FAILED\""));
+    }
+}
+
+#[cfg(test)]
+mod stage_telemetry_bindings {
+    use super::*;
+    use std::path::PathBuf;
+    use ts_rs::{Config, TS};
+
+    /// Regenerate the single TypeScript surface from the actual Rust DTO.
+    /// `scripts/ci/check-stage-telemetry-generated.sh` sets the output path and
+    /// fails on drift. This is a codegen test, not product acceptance.
+    #[test]
+    fn export_stage_telemetry_bindings() {
+        let dir = std::env::var_os("TS_RS_EXPORT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("office/src/generated"));
+        let path = dir.join("stageTelemetry.ts");
+        let cfg = Config::default();
+        let mut output = String::from(
+            "// @generated by the repository ts-rs codegen test from\n// native/src/stage_telemetry.rs. Do not edit.\n// Regenerate with scripts/ci/check-stage-telemetry-generated.sh.\n\n",
+        );
+        for declaration in [
+            Stage::decl(&cfg),
+            StageStatus::decl(&cfg),
+            StageCause::decl(&cfg),
+            WaitTarget::decl(&cfg),
+            UsageCoverage::decl(&cfg),
+            TimingBasis::decl(&cfg),
+            TelemetryCoverage::decl(&cfg),
+            CoverageReason::decl(&cfg),
+            UsageAttribution::decl(&cfg),
+            CleanupState::decl(&cfg),
+            StageUsage::decl(&cfg),
+            StageTelemetry::decl(&cfg),
+            RecoveryHoldTelemetry::decl(&cfg),
+            RecoveryTelemetry::decl(&cfg),
+            CampaignStageTelemetry::decl(&cfg),
+        ] {
+            output.push_str("export ");
+            output.push_str(&declaration);
+            output.push_str("\n\n");
+        }
+        let body = output
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let normalized = format!("{}\n", body.trim_end());
+        std::fs::create_dir_all(&dir).expect("create bindings directory");
+        std::fs::write(path, normalized).expect("write stage telemetry bindings");
     }
 }

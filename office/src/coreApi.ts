@@ -1,3 +1,7 @@
+import type { CampaignStageTelemetry } from "./generated/stageTelemetry";
+
+export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
+
 export type CheckKind =
   | "format"
   | "lint"
@@ -5151,6 +5155,10 @@ export const coreApi = {
   listCampaigns: () => request<Campaign[]>("/campaigns"),
   getCampaignDetail: (id: string) =>
     request<CampaignDetail>(`/campaigns/${encodeURIComponent(id)}`),
+  getCampaignStageTelemetry: (id: string) =>
+    request<CampaignStageTelemetry>(
+      `/campaigns/${encodeURIComponent(id)}/telemetry`,
+    ),
   getCandidateDiff: (campaignId: string, candidateId: string) =>
     request<CandidateDiffSummary>(
       `/campaigns/${encodeURIComponent(campaignId)}/candidates/${encodeURIComponent(candidateId)}/diff`,

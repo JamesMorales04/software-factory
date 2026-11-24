@@ -16,6 +16,11 @@ import { CandidatePullRequest } from "../components/office/CandidatePullRequest"
 import { CheapOpsPanel } from "../components/office/CheapOpsPanel";
 import { LinkedIssues } from "../components/office/LinkedIssues";
 import { ParticipantSessionList } from "../components/office/ParticipantSessionList";
+import { StageTelemetry } from "../components/office/StageTelemetry";
+import {
+  StageTelemetryUsagePanel,
+  useCampaignStageTelemetry,
+} from "../components/office/StageTelemetryPanel";
 import { StatusBadge } from "../components/office/StatusBadge";
 import { WorkGraphPanel } from "../components/office/WorkGraph";
 import { Button, buttonClass } from "../components/ui/Button";
@@ -206,6 +211,7 @@ export function CampaignDetail() {
   const [notice, setNotice] = useState<string | null>(null);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
   const alive = useRef(true);
+  const stageTelemetry = useCampaignStageTelemetry(campaignId);
 
   const selectTab = (next: string) => {
     const params = new URLSearchParams(searchParams);
@@ -830,6 +836,11 @@ export function CampaignDetail() {
 
           {tab === "execution" && (
             <TabPanel id="execution">
+              <StageTelemetry
+                state={stageTelemetry.state}
+                refreshing={stageTelemetry.refreshing}
+                onRefresh={stageTelemetry.refresh}
+              />
               <Panel>
                 <div className="section-heading">
                   <h2>{t("campaignDetail.execution.title")}</h2>
@@ -1113,6 +1124,11 @@ export function CampaignDetail() {
 
           {tab === "budget" && (
             <TabPanel id="budget">
+              <StageTelemetryUsagePanel
+                state={stageTelemetry.state}
+                refreshing={stageTelemetry.refreshing}
+                onRefresh={stageTelemetry.refresh}
+              />
               <Panel>
                 <div className="section-heading">
                   <h2>{t("campaignDetail.budget.title")}</h2>

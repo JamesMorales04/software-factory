@@ -8,6 +8,7 @@ mod check;
 mod e2e;
 mod governance;
 mod process;
+mod stage_telemetry;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -22,6 +23,17 @@ fn main() -> ExitCode {
         ("migrate", None) => check::migrate(),
         ("security", None) => check::security(),
         ("office", None) => check::office(),
+        ("stage-telemetry", Some("codegen")) => stage_telemetry::codegen(),
+        ("stage-telemetry", Some("node")) => stage_telemetry::node(),
+        ("stage-telemetry", Some("both")) => stage_telemetry::both(),
+        ("stage-telemetry", Some(_)) => {
+            eprintln!("unknown stage-telemetry command: {}", args.join(" "));
+            return ExitCode::FAILURE;
+        }
+        ("stage-telemetry", None) => {
+            eprintln!("usage: cargo xtask stage-telemetry <codegen|node|both>");
+            return ExitCode::FAILURE;
+        }
         ("validate-architecture", None) => governance::architecture(),
         ("governance", None) => governance::governance(),
         ("e2e", Some("recovery")) => e2e::recovery(),
@@ -62,6 +74,9 @@ Commands:
   migrate                 verify migrations against a disposable SQLite database
   security                sandbox isolation tests and repository hygiene audit
   office                  Office typecheck, lint and production build
+  stage-telemetry codegen Rust ts-rs export + generated TS drift gate
+  stage-telemetry node    Focused StageTelemetry parser/UI Node checks
+  stage-telemetry both    Codegen first, then focused Node checks
   validate-architecture   native architecture and capability consistency
   governance              architecture consistency plus legacy inventory
   e2e recovery            process-level Core restart and durable-state recovery
