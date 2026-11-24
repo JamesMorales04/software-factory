@@ -31,8 +31,9 @@ The negative reproducer is `c6d32b8e` (tests only). It identified two layers:
 the earlier invalid `fixture_verified_receipt` was a test artifact; after
 replacing it with a valid signed receipt, the remaining mismatch is the receipt
 identity (nonce/operation/digest) with identical facts/root/pin/plan/spec. This
-ADR addresses the remaining contract question. It is **Proposed**, not accepted
-and not an authorization to change product code.
+ADR addresses the remaining contract question as a **Proposed clarification of
+the existing binding rule**. It is not accepted, does not change authority or
+the binding rule, and is not an authorization to change product code.
 
 ## Decision drivers and invariants
 
@@ -55,19 +56,20 @@ and not an authorization to change product code.
 ### A. Decision-bound receipt evidence plus a separate fresh build receipt (preferred)
 
 The decision keeps the exact receipt digest it reviewed as immutable licence
-evidence. Overlay verification selects the receipt by the decision's recorded
-digest/nonce/context, not by "latest". A successful or failed fresh build may
-store its own receipt as execution evidence; it is not automatically the
-decision's evidence. A fresh receipt is usable for the overlay only if Core
-proves the exact equivalence context below.
+evidence. Overlay verification **always** selects and verifies that original
+decision-bound receipt by its recorded digest/nonce/context, never by "latest".
+A successful or failed fresh build stores its own receipt as separate execution
+proof. The exact comparison below may allow the build to continue with coherent
+proofs, but it never substitutes, rebinds or changes the decision's receipt,
+digest, context, provenance or raw review.
 
 ### B. Retain or hide failed-build observations
 
 Core could stop persisting a failed-build receipt when a decision already exists,
 or mark it observe-only. This can avoid the observed conflict, but it loses
-recovery evidence for the failed realisation unless the full observation is
-preserved elsewhere. It is acceptable only with lossless audit and the same
-divergence guards; it does not by itself make different facts equivalent.
+recovery evidence unless the full observation is preserved elsewhere. It is
+**not selected** by this proposal and requires a separate explicit review; it
+never makes different facts equivalent.
 
 ### C. Re-review or re-decide after every fresh receipt
 
@@ -88,8 +90,10 @@ Adopt **A** as the preferred direction:
    plus plan/spec/stage/pin/runtime/candidate/inventory/source context.
 2. Overlay verification resolves the decision-bound receipt first. `latest` is
    only a candidate lookup hint; it never overrides the recorded identity.
-3. A fresh receipt may be compared with the decision-bound receipt using the
-   exact equivalence context:
+3. Overlay verification always uses the decision-bound receipt. A fresh build
+   receipt is compared with it using the exact equivalence context only to
+   decide whether the build may continue with coherent proofs; the comparison
+   never selects the fresh receipt as the overlay evidence:
    - valid MAC and matching runtime broker context;
    - equal plan SHA/revision, spec SHA or both absent, stage and root binding;
    - equal pin and runtime/builder identity (image/digest and policy revision);
@@ -107,24 +111,25 @@ Adopt **A** as the preferred direction:
    receipt, invalid MAC, expired/revoked delegation or ambiguous receipt match
    fails closed with a typed `WaitOwner`/recoverable outcome. It must not trigger
    an automatic model re-review or a silent rebind.
-5. If a fresh build receipt is admitted as equivalent, it is recorded as fresh
-   execution proof and the decision remains bound to its original evidence. If
-   it is not equivalent, the environment remains blocked truthfully and the
-   operator/Lead must use the existing explicit recovery path.
+5. If the fresh proof is coherent, the build may continue; it is recorded as
+   separate execution proof and the decision remains bound to its original
+   receipt/digest/context/provenance/raw review. If it is not coherent, the
+   environment remains blocked truthfully and the operator/Lead must use the
+   existing explicit recovery path.
 6. The autonomous runner must not re-enter the licence review when a current
    accepted decision exists and the receipt is equivalent; if it does, the
    typed idempotency conflict is reported, not retried.
 
-**Option B** remains a possible implementation detail only if it preserves the
-failed realisation in a lossless audit record and applies every guard above;
-its tradeoff is reduced recovery observability versus simpler storage. It does
-not authorize treating different facts as equal.
+**Option B is not selected.** It may be considered only in a separate explicit
+review, with a lossless audit of every failed realisation and every guard above.
+It does not authorize treating different facts as equal.
 
 ### Scope, risk and authority
 
 - Risk class R3: this changes the licence/identity evidence contract and
   autonomous recovery behavior.
-- Action: `F1-S10-RECEIPT-RECOVERY-01` (proposed; see implementation plan).
+- Action: `F1-S10-RECEIPT-RECOVERY-01` (contract proposal) and
+`F1-S10-RECEIPT-RECOVERY-02` (separate proposed implementation Action).
 - Owner standing reference: seq 562, free-commercial/no-mandatory-fee criterion,
   project/pin/use/criterion/revision/deadline scope. This ADR does **not** create
   or widen Owner authority, a new delegation, a new admission or a new lease.
@@ -138,8 +143,8 @@ the full identity is equal; divergence remains fail-closed.
 
 Negative: Core needs a deterministic lookup/equivalence routine and explicit
 decision provenance for the receipt nonce/digest; a genuinely changed environment
-still requires an explicit re-review/re-decision. Option B may reduce failure
-telemetry.
+still requires an explicit re-review/re-decision. Every attempt remains in the
+audit; a divergent fresh proof can never be hidden by the old decision receipt.
 
 Compatibility: no internal compatibility shim; existing v3 decisions and
 receipts remain historical. No new database table is assumed; reuse existing
@@ -149,7 +154,8 @@ stored there.
 ## Verification (planned, not run here)
 
 See `docs/implementation/licence-receipt-recovery-test-plan.md`. Required:
-- positive nonce-only fresh receipt -> one decision, one Campaign, no model;
+- positive nonce-only fresh proof with the original decision receipt always
+  selected -> one decision, one Campaign, no additional review/model;
 - missing/expired/revoked delegation -> typed WaitOwner;
 - changed facts/root/plan/spec/source/candidate/inventory/runtime -> fail closed;
 - invalid MAC -> fail closed;

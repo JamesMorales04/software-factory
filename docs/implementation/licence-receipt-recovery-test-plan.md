@@ -5,10 +5,12 @@ Companion to ADR-0048 and `F1-S10-RECEIPT-RECOVERY-01`.
 
 ## Oracle
 
-A licence decision is exact evidence. A fresh build receipt may be used for the
-same decision only when Core deterministically proves the exact equivalence
-context below. Any difference outside the allowed metadata is a typed
-owner/recoverable stop, never a model re-review, a silent rebind or a Campaign.
+A licence decision is exact evidence. The overlay **always** selects and
+verifies the original decision-bound receipt. A fresh build receipt is separate
+execution proof; the exact comparison below may allow the build to continue with
+coherent proofs, but never substitutes or rebinds the decision receipt. Any
+difference outside the allowed metadata is a typed owner/recoverable stop,
+never a model re-review, a silent rebind or a Campaign.
 
 ## Exact equivalence context
 
@@ -60,7 +62,7 @@ absent. All other differences fail closed.
    metadata difference.
 10. Review re-entry after a decision must not create a second model call or a
     duplicate decision; the current probe expects the typed idempotency conflict
-    until the contract is implemented.
+    and it must not be swallowed.
 
 ## Existing oracle/probe
 

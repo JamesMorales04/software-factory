@@ -7,7 +7,8 @@ document.
 
 ## Identity
 
-- Action: `F1-S10-RECEIPT-RECOVERY-01`
+- Action: `F1-S10-RECEIPT-RECOVERY-01` (contract) and
+  `F1-S10-RECEIPT-RECOVERY-02` (implementation, separate GO)
 - Base: `main` `12f420936224c3553745020e9d6385007b499d98`, tree
   `cd6a43ab75acdf4e24c44069aa0243594a8a3dd1`.
 - Author branch/worktree: `factory/autopilot-e2e-20261124` at isolated probe
@@ -27,6 +28,8 @@ document.
 - `docs/architecture/decisions/README.md` (index entry only)
 - `docs/implementation/licence-receipt-recovery-action.md`
 - `docs/implementation/licence-receipt-recovery-test-plan.md`
+- `docs/implementation/licence-receipt-recovery-action-02.md` (separate proposed
+  implementation Action; requires its own Root GO)
 
 No file outside this list may change in this Action. Product implementation
 paths (`native/src/...`, migrations, Office, Compose, builder) are explicitly
@@ -38,18 +41,21 @@ authorized.
 1. A licence decision remains bound to the exact identity-facts receipt it
    reviewed. Its persisted stage/provenance records the receipt digest and, if
    needed for deterministic lookup, the nonce/context needed to resolve it.
-2. Overlay verification selects that decision-bound receipt; `latest` is only a
-   lookup candidate and cannot overrule the recorded identity.
-3. A fresh build receipt is treated as separate execution proof. It may be used
-   for the overlay only after exact equivalence is proved across facts, root,
-   plan, spec, stage, pin, runtime, inventory, source, candidate, policy and
-   delegation scope. Only nonce/operation/observed-at/MAC bytes may differ.
+2. Overlay verification **always** selects and verifies that original
+   decision-bound receipt; `latest` is only a lookup candidate and cannot
+   overrule the recorded identity.
+3. A fresh build receipt is separate execution proof. Exact comparison across
+   facts, root, plan, spec, stage, pin, runtime, inventory, source, candidate,
+   policy and delegation scope may allow the build to continue with coherent
+   proofs, but it never substitutes, rebinds or changes the decision receipt,
+   digest, context, provenance or raw review. Only nonce/operation/observed-at/
+   MAC bytes may differ.
 4. Missing receipt, invalid MAC, expiry/revocation, ambiguity or any divergence
    fails closed with a typed owner/recoverable outcome; no automatic model
    re-review, no silent rebind, no retroactive preserve, no new table/module.
-5. Option B (retain/observe-only failed receipt) is acceptable only if audit is
-   lossless and the same divergence guards hold; it is not preferred without a
-   demonstrated operational need.
+5. Option B (retain/observe-only failed receipt) is **not selected**; it
+   requires a separate explicit review with lossless audit and the same
+   divergence guards.
 
 ## Observable acceptance (later implementation, not this Action)
 
