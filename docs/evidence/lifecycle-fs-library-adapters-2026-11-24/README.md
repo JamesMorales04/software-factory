@@ -4,6 +4,10 @@
 not independent verification, acceptance or merge authorization. The independent
 reviewer and Quality Gate remain authoritative.
 
+**Follow-up:** the `core.rs` private comparison was later removed in
+`4d74d2dc8462968641d5b6ce63b8374d163783ef`; see `core-dedup/` for the focused
+evidence. The 1204-test full-suite log below remains bound to `7efe4a48`.
+
 ## Candidate binding
 
 | Field | Value |
