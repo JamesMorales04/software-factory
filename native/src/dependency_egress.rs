@@ -68,9 +68,7 @@ impl PeerSubnet {
             )));
         }
         let subnet = Ipv4Net::new(network, prefix).map_err(|_| {
-            EgressProxyError::InvalidSubnet(format!(
-                "{value:?} prefix must be between 1 and 32"
-            ))
+            EgressProxyError::InvalidSubnet(format!("{value:?} prefix must be between 1 and 32"))
         })?;
         if subnet.addr() != subnet.network() {
             return Err(EgressProxyError::InvalidSubnet(format!(

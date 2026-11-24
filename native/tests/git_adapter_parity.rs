@@ -168,12 +168,14 @@ fn assert_head_matches_oracle(repo: &TempRepo) -> GitHeadRead {
     let head_tree = oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
     assert_eq!(head.commit.commit.as_str(), head_commit.as_str());
     assert_eq!(head.commit.tree.as_str(), head_tree.as_str());
-    let head_line = oracle_git(
-        repo.path(),
-        &["rev-list", "--parents", "-n", "1", "HEAD"],
-    );
+    let head_line = oracle_git(repo.path(), &["rev-list", "--parents", "-n", "1", "HEAD"]);
     let expected_parents: Vec<&str> = head_line.split_whitespace().skip(1).collect();
-    let actual_parents: Vec<&str> = head.commit.parents.iter().map(GitObjectId::as_str).collect();
+    let actual_parents: Vec<&str> = head
+        .commit
+        .parents
+        .iter()
+        .map(GitObjectId::as_str)
+        .collect();
     assert_eq!(actual_parents, expected_parents);
     assert_eq!(
         head.reference,

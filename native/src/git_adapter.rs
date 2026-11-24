@@ -147,18 +147,13 @@ impl GitReader {
         let path = std::fs::canonicalize(path)
             .map_err(|error| GitReadError::InvalidPath(error.to_string()))?;
         if !path.is_dir() {
-            return Err(GitReadError::InvalidPath(
-                "path must be a directory".into(),
-            ));
+            return Err(GitReadError::InvalidPath("path must be a directory".into()));
         }
         let alloc_limit = format!("gitoxide.objects.allocLimit={MAX_OBJECT_ALLOC_BYTES}");
         let options = gix::open::Options::isolated()
             .bail_if_untrusted(true)
             .strict_config(true)
-            .cli_overrides([
-                "core.useReplaceRefs=false".to_owned(),
-                alloc_limit,
-            ]);
+            .cli_overrides(["core.useReplaceRefs=false".to_owned(), alloc_limit]);
         let repository = gix::open_opts(path.clone(), options).map_err(|error| {
             if error.is_permission_denied() {
                 GitReadError::Open(
