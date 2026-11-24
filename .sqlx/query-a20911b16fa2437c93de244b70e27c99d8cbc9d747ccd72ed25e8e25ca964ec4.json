@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!: String\" FROM device_pairing_challenges WHERE status IN ('AVAILABLE','PENDING','APPROVED')",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a20911b16fa2437c93de244b70e27c99d8cbc9d747ccd72ed25e8e25ca964ec4"
+}

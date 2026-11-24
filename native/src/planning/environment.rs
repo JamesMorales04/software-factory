@@ -756,7 +756,10 @@ fn extract_pins(kind: ConventionFileKind, path: &str, content: &str) -> Vec<Conv
         ConventionFileKind::VersionPin => {
             let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
             let value = match name.as_str() {
-                "rust-toolchain.toml" => parse_toml_string(content, "channel"),
+                "rust-toolchain.toml" => {
+                    crate::toml_config::lookup_string(content, &["toolchain", "channel"])
+                        .or_else(|| crate::toml_config::lookup_string(content, &["channel"]))
+                }
                 "rust-toolchain" => first_meaningful_line(content),
                 ".nvmrc" => first_meaningful_line(content),
                 ".python-version" => first_meaningful_line(content),
@@ -840,23 +843,6 @@ fn extract_pins(kind: ConventionFileKind, path: &str, content: &str) -> Vec<Conv
     pins
 }
 
-fn parse_toml_string(content: &str, key: &str) -> Option<String> {
-    for line in content.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        if name.trim() != key {
-            continue;
-        }
-        let value = value.trim().trim_matches('"').trim_matches('\'');
-        if !value.is_empty() {
-            return Some(value.to_owned());
-        }
-    }
-    None
-}
-
 fn first_meaningful_line(content: &str) -> Option<String> {
     content
         .lines()
@@ -878,6 +864,9 @@ fn parse_json_string(content: &str, path: &[&str]) -> Option<String> {
 }
 
 fn parse_tool_versions(content: &str) -> Vec<(String, String)> {
+    if let Some(values) = crate::toml_config::tool_versions(content) {
+        return values;
+    }
     let mut values = Vec::new();
     let has_tools_section = content
         .lines()

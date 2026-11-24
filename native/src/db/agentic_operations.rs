@@ -42,29 +42,23 @@ impl Database {
         &self,
         request_id: &str,
     ) -> Result<AgenticOperationRecord, Error> {
-        let row = sqlx::query::query(
-            "SELECT id,request_id,project_id,director_id,operation_manager_id,priority,
-                    status,worktree_policy,created_at,updated_at
-             FROM agentic_operations WHERE request_id=?1",
+        sqlx::query_as!(
+            AgenticOperationRecord,
+            "SELECT id AS \"id!: String\",request_id,project_id,director_id,operation_manager_id,priority,status,worktree_policy,created_at,updated_at FROM agentic_operations WHERE request_id=?1",
+            request_id
         )
-        .bind(request_id)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or(Error::NotFound)?;
-        from_row(&row)
+        .ok_or(Error::NotFound)
     }
 
     pub async fn queued_agentic_operations(&self) -> Result<Vec<AgenticOperationRecord>, Error> {
-        let rows = sqlx::query::query(
-            "SELECT id,request_id,project_id,director_id,operation_manager_id,priority,
-                    status,worktree_policy,created_at,updated_at
-             FROM agentic_operations
-             WHERE status IN ('QUEUED','STARTING')
-             ORDER BY priority ASC,created_at ASC",
+        Ok(sqlx::query_as!(
+            AgenticOperationRecord,
+            "SELECT id AS \"id!: String\",request_id,project_id,director_id,operation_manager_id,priority,status,worktree_policy,created_at,updated_at FROM agentic_operations WHERE status IN ('QUEUED','STARTING') ORDER BY priority ASC,created_at ASC"
         )
         .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(from_row).collect()
+        .await?)
     }
 
     pub async fn set_agentic_operation_status(
@@ -86,12 +80,12 @@ impl Database {
             return Err(Error::Invalid("agentic operation status"));
         }
         let _write = self.write_lock.lock().await;
-        sqlx::query::query(
+        sqlx::query!(
             "UPDATE agentic_operations SET status=?1,updated_at=?2 WHERE request_id=?3",
+            status,
+            Utc::now().to_rfc3339(),
+            request_id
         )
-        .bind(status)
-        .bind(Utc::now().to_rfc3339())
-        .bind(request_id)
         .execute(&self.pool)
         .await?;
         self.agentic_operation_for_request(request_id).await
@@ -106,12 +100,12 @@ impl Database {
             return Err(Error::Invalid("agentic operation priority"));
         }
         let _write = self.write_lock.lock().await;
-        sqlx::query::query(
+        sqlx::query!(
             "UPDATE agentic_operations SET priority=?1,updated_at=?2 WHERE request_id=?3",
+            priority,
+            Utc::now().to_rfc3339(),
+            request_id
         )
-        .bind(priority)
-        .bind(Utc::now().to_rfc3339())
-        .bind(request_id)
         .execute(&self.pool)
         .await?;
         self.agentic_operation_for_request(request_id).await
@@ -122,6 +116,11 @@ impl Database {
     /// Reconcile the operation projection with the authoritative Campaign and
     /// Gate records. The operation row is derived state: a cancelled Campaign
     /// must never leave an operation claiming to be executing.
+    ///
+    /// This projection joins optional intake/Lead/Campaign/Gate state and is
+    /// intentionally still runtime-typed; it is the next static-conversion
+    /// candidate once its derived-column nullability metadata is generated in
+    /// the canonical SQLx offline pipeline.
     pub async fn reconcile_agentic_operations(&self) -> Result<Vec<AgenticOperationRecord>, Error> {
         let rows = sqlx::query::query(
             "SELECT o.id,o.request_id,o.project_id,o.director_id,o.operation_manager_id,

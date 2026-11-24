@@ -16,11 +16,17 @@ use sqlx_sqlite::SqliteConnection;
 /// Fold non-negative `INTEGER` columns from a row stream in checked `u128`
 /// arithmetic. `binds` are bound in order; `columns` are read by name from each
 /// row and returned in the same order. Values above `u64::MAX` saturate.
+///
+/// The SQL and column names are `&'static` by construction. This is the
+/// equivalent validation for the one legitimate dynamic-SQL seam in the
+/// accounting stream: callers can only pass literal/`const` query text, never
+/// request, provider or model input. It intentionally does not use a query
+/// macro because the caller chooses one of several reviewed projections.
 pub(crate) async fn checked_stream_totals(
     connection: &mut SqliteConnection,
-    sql: &str,
+    sql: &'static str,
     binds: &[&str],
-    columns: &[&str],
+    columns: &'static [&'static str],
     field: &'static str,
 ) -> Result<Vec<u64>, Error> {
     if columns.is_empty() {

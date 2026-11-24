@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device_session_audit(session_id,actor,action,recorded_at_ms) VALUES (?1,?2,'revoked_all',?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "999d47f0c7fdb09c66529f42c2b873ce5b8464710d11655121f4ba79f32e6121"
+}

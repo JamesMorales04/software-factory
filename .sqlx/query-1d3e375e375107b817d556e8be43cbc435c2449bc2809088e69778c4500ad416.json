@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agentic_operations SET status=?1,updated_at=?2 WHERE request_id=?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "1d3e375e375107b817d556e8be43cbc435c2449bc2809088e69778c4500ad416"
+}

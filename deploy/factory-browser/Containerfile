@@ -14,6 +14,7 @@ FROM rust:${RUST_VERSION}-bookworm AS browser-builder
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor vendor
 COPY factory-cli/Cargo.toml factory-cli/Cargo.toml
 COPY factory-cli/src factory-cli/src
 COPY native/Cargo.toml native/Cargo.toml
@@ -21,6 +22,9 @@ COPY native/src native/src
 COPY native/fixtures native/fixtures
 COPY xtask/Cargo.toml xtask/Cargo.toml
 COPY xtask/src xtask/src
+COPY migrations migrations
+COPY .sqlx .sqlx
+ENV SQLX_OFFLINE=true
 RUN cargo build --locked --release -p factory-native --bin factory-browser
 
 FROM ${NIX_IMAGE}

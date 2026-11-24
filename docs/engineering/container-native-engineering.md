@@ -84,7 +84,8 @@ podman compose logs -f core
 ```
 
 `check-container` runs format, strict Clippy, the workspace tests that do not
-require host user namespaces, build, docs and audit inside the pinned image. It
+require host user namespaces, build, docs, the SQLx offline metadata gate and
+audit inside the pinned image. It
 skips the bubblewrap-dependent provider/campaign/Codex fixtures plus the pure
 bubblewrap boundary tests because the development container cannot mount the
 nested proc/user namespace. It does **not** replace the migration check,
