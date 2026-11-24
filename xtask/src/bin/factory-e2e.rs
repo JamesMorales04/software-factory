@@ -79,6 +79,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             print_stages();
             Ok(())
         }
+        Some("plan") => plan(&args[1..]),
         Some("doctor") => doctor(),
         Some("up") => {
             let options = parse_options(&args[1..])?;
@@ -110,6 +111,7 @@ fn print_help() {
 
 Usage:
   factory-e2e list
+  factory-e2e plan [--from STAGE] [--to STAGE]
   factory-e2e doctor
   factory-e2e up   --project NAME --port PORT --run-dir DIR [--build] [--keep]
   factory-e2e down --project NAME --port PORT --run-dir DIR
@@ -127,6 +129,26 @@ fn print_stages() {
     for (name, description) in STAGES {
         println!("{name:<12} {description}");
     }
+}
+
+fn plan(args: &[String]) -> Result<(), String> {
+    let from = optional_flag(args, "--from").unwrap_or_else(|| STAGES[0].0.into());
+    let to = optional_flag(args, "--to").unwrap_or_else(|| STAGES[STAGES.len() - 1].0.into());
+    let from_index = STAGES
+        .iter()
+        .position(|(name, _)| *name == from)
+        .ok_or_else(|| format!("unknown stage: {from:?}"))?;
+    let to_index = STAGES
+        .iter()
+        .position(|(name, _)| *name == to)
+        .ok_or_else(|| format!("unknown stage: {to:?}"))?;
+    if from_index > to_index {
+        return Err(format!("stage range is reversed: {from} -> {to}"));
+    }
+    for (name, _) in &STAGES[from_index..=to_index] {
+        println!("{name}");
+    }
+    Ok(())
 }
 
 fn doctor() -> Result<(), String> {

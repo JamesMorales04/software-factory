@@ -1041,7 +1041,16 @@ Container evidence at source `6d34ea8e`:
 - in-Compose `factory-e2e-core`: 3 Rust tests PASS, fmt/clippy PASS;
 - CLI `list`/`help` PASS.
 
-No product dependency on `xtask` was introduced.
+Additional Rust coordination checkpoint (not compiled this round because a
+Cargo job was active in another worktree):
+
+- `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
+- `factory-e2e-core cassette --path FILE` for provider-cassette shape and
+  secret-redaction validation.
+
+No Python bridge is used. Python stage bodies and independent oracles remain
+authoritative until cutover evidence. No product dependency on `xtask` was
+introduced.
 
 ## 15. Open questions for Root and Reviewer70
 

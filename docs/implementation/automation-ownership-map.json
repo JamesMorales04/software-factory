@@ -68,6 +68,21 @@
       "authority": "Compose control network HTTP only; no Podman/Compose client and no socket"
     },
     "placementDoc": "docs/implementation/e2e-rust-launcher-placement.md",
+    "stagePlanning": {
+      "artifact": "xtask/src/bin/factory-e2e.rs",
+      "command": "plan --from STAGE --to STAGE",
+      "status": "CHECKPOINT_NOT_COMPILED_THIS_ROUND"
+    },
+    "cassetteValidation": {
+      "artifact": "native/src/bin/e2e_coordinator.rs",
+      "command": "cassette --path FILE",
+      "status": "CHECKPOINT_NOT_COMPILED_THIS_ROUND",
+      "pythonAuthority": "scripts/e2e/cassette.py remains the independent oracle until cutover evidence"
+    },
+    "stageOwnership": {
+      "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "health/get/wait HTTP", "cassette shape/redaction"],
+      "python": ["compose_intake stage bodies", "common recovery/manifest/HTTP helpers used by oracles", "real-recovery/bind/provision checks", "independent unit/integration tests"]
+    },
     "tests": {
       "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 4 passed; fmt/clippy PASS",
       "hostBootstrapLog": "/tmp/opencode/unit-test-plan/rust-e2e/cargo-test-2.log",

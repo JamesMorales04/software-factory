@@ -92,6 +92,29 @@ directory visible for reconciliation; no blind deletion occurs.
 - No installed-product dependency on `xtask` or `factory-e2e`.
 - No weakening of Python oracles, quality policy or protected negatives.
 
+## Stage ownership at this checkpoint
+
+Rust-owned:
+
+- host Compose lifecycle `up`/`down`/`restart-core`/read-only `status`;
+- project/port/run-root ownership and scoped cleanup;
+- inclusive stage planning (`factory-e2e plan --from ... --to ...`);
+- in-Compose readiness (`health`), dotted JSON checks (`get`/`wait`);
+- in-Compose provider-cassette shape/redaction validation (`cassette`).
+
+Still Python-owned independent oracles:
+
+- stage bodies in `scripts/e2e/compose_intake.py` for prepare, enroll,
+  import, freeze, delegate, settings, intake, assess, approve, gate, restart
+  and summary;
+- `scripts/e2e/common.py` recovery/manifest/HTTP helpers used by those stage
+  oracles;
+- real-recovery, bind and provisioning checks under `scripts/e2e/`;
+- Python unit/integration tests.
+
+No Python bridge is used by the Rust bootstrap or coordinator. Python stage
+tests remain independent and are not replaced by string wrappers.
+
 ## Container test evidence
 
 At source `6d34ea8e`:
@@ -103,6 +126,12 @@ At source `6d34ea8e`:
 
 Logs are under `/tmp/opencode/unit-test-plan/rust-e2e/`. No host bootstrap was
 executed. Host execution remains pending Reviewer70.
+
+The subsequent `plan` and `cassette` Rust additions are a **checkpoint**, not
+compiled evidence: another Cargo job was active in a different worktree, so this
+round did not launch a competing build. Files:
+`xtask/src/bin/factory-e2e.rs` and `native/src/bin/e2e_coordinator.rs`. Compile
+and container tests are the first action when the shared Cargo lane is free.
 
 ## Open H requirement
 
