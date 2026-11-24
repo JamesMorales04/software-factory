@@ -27,10 +27,11 @@ a named substitute and a separate removal gate.
 
 ## 2. Method and evidence limits
 
-This cut is **static analysis only**. No `cargo test`, `pytest`, `vitest`,
-Playwright, Compose or browser execution was performed. There are therefore no
-current per-suite timings in this document. Historical measurements are cited
-only as historical provenance and are not claims about this base.
+This cut is **static analysis plus one host-only, two-test coordinator check**.
+No Rust/Office/Playwright/Compose/browser suite or build was executed. There
+are therefore no current per-suite timings in this document. Historical
+measurements are cited only as provenance and are not claims about this base;
+the host-only coordinator run is explicitly not container accreditation.
 
 The inventory uses exact paths and, where useful, exact test names/lines. It is
 deliberately clustered: listing all 1,650 Rust annotations would be noise. The
@@ -228,8 +229,11 @@ tests: for example `provider_chaos.rs:447/471` duplicate
 `provider_chaos.rs:324/343` overlap `provider_reliability.rs:304`, and
 `provider_chaos.rs:498/513` overlap `provider_reliability.rs:318` and
 `provider_session.rs:415/598`. **RETIRE-CANDIDATE** only the redundant copies
-after the named substitute is confirmed in the default lane; keep the HTTP/
-Core-boundary `provider_chaos.rs:789` and the real-process checks.
+after the named substitute is confirmed in the default lane. The protected
+provider negatives remain **KEEP-PROTECTED** and are not part of that
+candidate: `provider_chaos.rs:366` (reconnect exhaustion), `:396` (missing
+terminal), `:425` (provider error terminal), `:789` (HTTP settle/release
+conflict) and `:850` (cleanup receipt honesty).
 
 `xtask/src/e2e.rs:159,174` assert only that a `Command` argv contains a path
 string; a renamed script can pass or fail for the wrong reason.
@@ -397,9 +401,10 @@ They protect separate implementations.
   `check-office-parity.py` and `test_check_office_parity.py:54`, and the YAML
   test skips when PyYAML is absent. **RETIRE-CANDIDATE** after the governance
   lane is confirmed as the sole oracle.
-- `test_check_pr_architecture_impact.py:223` parses workflow YAML text. It
-  mirrors the workflow rather than exercising it. **REPLACE** with a check of
-  the workflow’s actual inputs/decision function, or rely on the CI run.
+- `.github/scripts/test_check_pr_architecture_impact.py:223` parses workflow
+  YAML text. It mirrors the workflow rather than exercising it. **REPLACE**
+  with a check of the workflow’s actual inputs/decision function, or rely on
+  the CI run.
 - `test_builder.py:864` embeds the wrapper snippet and asserts the test’s own
   script; `:879` asserts generated Nix text substrings; `:604` asserts private
   builder expression strings. **REPLACE/MOVE** toward public boundary outputs.
@@ -956,17 +961,18 @@ The readable map is summarized below; exact callers/resources are in
   `scripts/environment-check-reproduce.sh` and `scripts/identity-facts-*` are
   outside this programme (forbidden builder/Podman ownership).
 
-**First action (implemented, host-only):** `scripts/compose-e2e.sh` is a
-one-line compatibility wrapper around `scripts/e2e/scenario.py`, and
+**First action (implemented):** `scripts/compose-e2e.sh` is a one-line
+compatibility wrapper around `scripts/e2e/scenario.py`, and
 `cargo xtask e2e scenario` already forwards the same arguments. I added
-`scripts/e2e/tests/test_coordinator_contract.py` to pin wrapper/runner
-behavioral equivalence for `--list` and `--help`. It does not start Compose,
-Podman, a browser, a provider or a model. Host run: 2 tests / 1.603 s / PASS
-(log `/tmp/opencode/unit-test-plan/final-coordinator-test.log`, SHA-256
-`c2998111f262694f655d9d86ac87c364c465154e756cc5d607dd90b4e420efc2`).
+`scripts/e2e/tests/test_coordinator_contract.py` with two focal checks:
 
-**This is HOST_ONLY and is not container/Compose evidence.** Do not accredit
-the coordinator test until it runs in the canonical Compose dev image:
+1. positive `--list`/`--help`: exit 0, non-empty output, known stages/usage,
+   wrapper and runner equivalent;
+2. missing authoritative runner: fail closed with `AssertionError`, never
+   `SkipTest`.
+
+Host smoke: 2 tests PASS. **This is not container accreditation.** A light
+Root window authorizes exactly this target in the canonical Compose dev image:
 
 ```sh
 PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
@@ -975,8 +981,9 @@ podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
     -p test_coordinator_contract.py -v'
 ```
 
-That command is prepared for the next Root-approved light window; it is not
-executed in this cut.
+No Cargo build, image build, host network or full suite is part of that run.
+The candidate-bound exit/log hash/cleanup is recorded in the handoff after the
+run; the map marks canonical evidence `PENDING` until then.
 
 **Cutover remains phased because the wrapper is a gate input:**
 
@@ -984,7 +991,8 @@ executed in this cut.
    are existence-validated by `check-office-parity.py:142-144` and
    `architecture_check.rs:427-441`.
 2. `.github/scripts/check-pr-architecture-impact.py:509` contains the literal
-   wrapper command, asserted by `test_check_pr_architecture_impact.py:70,114`.
+   wrapper command, asserted by
+   `.github/scripts/test_check_pr_architecture_impact.py:70,114`.
 3. `.github/workflows/compose-e2e.yml:19-28` installs only Podman; repointing
    it to `cargo xtask` would add a Rust toolchain to that lane.
 

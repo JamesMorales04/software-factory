@@ -6,13 +6,13 @@
   "notes": "Active Python/Shell coordination map. Independent assertions stay in the test suite; xtask may launch/aggregate, not become the sole oracle. Forbidden: environment builder, Git/Podman ownership, Core product logic.",
   "firstAction": {
     "id": "compose-e2e-wrapper-equivalence",
-    "status": "HOST_ONLY_PASS",
+    "status": "AUTHORIZED_LIGHT_WINDOW",
     "test": "scripts/e2e/tests/test_coordinator_contract.py",
-    "result": "2 tests PASS in 1.603s on host; HOST_ONLY, not Compose-accredited",
-    "scope": "Pins scripts/compose-e2e.sh to scripts/e2e/scenario.py for --list and --help. No Compose/Podman/browser/provider/model run.",
+    "result": "Host smoke PASS; canonical Compose evidence pending after new SHA",
+    "scope": "Two focal checks: positive --list/--help exit 0, non-empty known output and wrapper/runner equivalence; missing runner fails closed, never skip.",
     "retirement": "BLOCKED until parity/registry, architecture-impact fixture and Compose CI toolchain cutover are authorized; no retirement until canonical gate evidence",
     "canonicalEvidence": "PENDING",
-    "nextCommand": "PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev sh -c 'python3 -m unittest discover -s scripts/e2e/tests -p test_coordinator_contract.py -v'"
+    "nextCommand": "PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose podman compose -p factory-unit-test-plan-light -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev sh -c 'python3 -m unittest discover -s scripts/e2e/tests -p test_coordinator_contract.py -v'"
   },
   "entries": [
     {
