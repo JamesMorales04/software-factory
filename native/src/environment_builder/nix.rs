@@ -20,8 +20,8 @@ use super::disk::DiskBudget;
 use super::policy::EnvironmentFile;
 use super::process::{CaptureLimits, CommandSpec, run_captured};
 use super::util::{
-    builder_error, canonical_json, child_environment as filtered_child_environment,
-    filter_environment, redact, sha256_json, sha256_text,
+    builder_error, canonical_json, child_environment as filtered_child_environment, redact,
+    sha256_json, sha256_text,
 };
 
 pub const MAX_LOG_BYTES: usize = 1024 * 1024;
@@ -652,12 +652,11 @@ pub fn run_logged(
     allow_exit: &[i32],
     disk_budget: Option<&DiskBudget>,
 ) -> Result<(), EnvironmentError> {
-    let environment = filter_environment(env.iter().cloned());
     log.write(&format!("$ {}\n", argv.join(" ")));
     let captured = run_captured(&command_spec(
         argv,
         Some(cwd),
-        Some(environment.as_slice()),
+        Some(env),
         timeout,
         CaptureLimits {
             stdout: MAX_LOG_BYTES,

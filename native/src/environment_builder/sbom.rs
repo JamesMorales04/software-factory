@@ -342,6 +342,29 @@ pub fn build_sbom(
     }))
 }
 
+/// Report duplicated `bom-ref` values without changing the frozen output.
+///
+/// The inherited Python SBOM can emit one `pkg:<name>@<version>` for a selected
+/// package and again for the same transitive closure path with `scope=excluded`.
+/// CycloneDX 1.5 requires unique `bom-ref`; this helper is diagnostic evidence for
+/// a reviewed contract change, not an enforcement mechanism.
+pub fn duplicate_bom_refs(sbom: &Value) -> Vec<String> {
+    let mut counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    if let Some(components) = sbom.get("components").and_then(Value::as_array) {
+        for component in components {
+            if let Some(bom_ref) = component.get("bom-ref").and_then(Value::as_str) {
+                *counts.entry(bom_ref.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count > 1)
+        .map(|(bom_ref, _)| bom_ref)
+        .collect()
+}
+
 pub fn sbom_text(sbom: &Value) -> Result<String, EnvironmentError> {
     pretty_json(sbom).map_err(|error| {
         builder_error(

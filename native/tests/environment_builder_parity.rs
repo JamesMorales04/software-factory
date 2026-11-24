@@ -15,7 +15,9 @@ use factory_native::environment_builder::nix::ClosureEntry;
 use factory_native::environment_builder::request::{
     descriptor_from, parse_request, self_test_value,
 };
-use factory_native::environment_builder::sbom::{build_sbom, sbom_text};
+use factory_native::environment_builder::sbom::{
+    build_sbom, duplicate_bom_refs, sbom_text,
+};
 use factory_native::environment_builder::util::{
     canonical_json, json_spaced, pretty_json, sha256_json,
 };
@@ -260,6 +262,19 @@ fn sbom_matches_the_python_golden_exactly() {
     assert_eq!(
         sbom_text(&document).unwrap(),
         fixture_text("sbom.succeeded.json")
+    );
+}
+
+#[test]
+fn sbom_golden_exposes_the_inherited_duplicate_bom_ref() {
+    // CycloneDX 1.5 requires unique bom-ref values. The Python builder emits the
+    // selected package and its transitive closure entry with the same
+    // pkg:<name>@<version>. This test records the inherited defect; it does not
+    // make the duplicate acceptable and does not change the frozen output.
+    let golden = fixture("sbom.succeeded.json");
+    assert_eq!(
+        duplicate_bom_refs(&golden),
+        vec!["pkg:nodejs@22.20.0".to_owned()]
     );
 }
 

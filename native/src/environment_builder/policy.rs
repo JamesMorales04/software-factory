@@ -2567,6 +2567,24 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(
+            reject_dynamic_config_ast(
+                "config = { a = 1; } // { b = 2; };",
+                "flake.nix"
+            )
+            .is_ok()
+        );
+        assert!(
+            reject_dynamic_config_ast("config = { \"${key}\" = 1; };", "flake.nix")
+                .is_err()
+        );
+        assert!(
+            reject_computed_nixpkgs_import(
+                "let f = import; in f nixpkgs { config = {}; }",
+                "flake.nix"
+            )
+            .is_err()
+        );
     }
 
     #[test]

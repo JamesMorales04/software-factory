@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::util::filter_environment;
+
 /// Marker between the retained stderr head and tail. Kept byte-identical to
 /// the Python builder so diagnostics do not change shape across the port.
 pub const STDERR_TRUNCATION_MARKER: &[u8] = b"\n...[stderr truncated; head and tail retained]...\n";
@@ -108,8 +110,11 @@ pub fn run_captured(spec: &CommandSpec<'_>) -> Result<Captured, ProcessError> {
         command.current_dir(cwd);
     }
     if let Some(environment) = spec.env {
+        // Enforce the narrow child allowlist at the single process sink. Every
+        // caller, including check and executable probes, inherits this filter.
+        let environment = filter_environment(environment.iter().cloned());
         command.env_clear();
-        command.envs(environment.iter().map(|(name, value)| (name, value)));
+        command.envs(environment);
     }
     #[cfg(unix)]
     {
@@ -482,6 +487,19 @@ mod tests {
         assert!(captured.stderr.ends_with(b"TAIL"));
     }
 
+    #[cfg(target_os = "linux")]
+    fn process_is_dead_or_gone(pid: u32) -> bool {
+        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            Err(_) => return true,
+        };
+        let Some(close) = stat.rfind(')') else {
+            return false;
+        };
+        stat[close + 1..].split_whitespace().next() == Some("Z")
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn child_holding_the_pipe_is_bounded_and_cleaned_up() {
         // The main process exits but its child inherits stdout/stderr and holds
@@ -514,14 +532,13 @@ mod tests {
             .expect("descendant pid");
         assert!(captured.stdout_truncated);
         assert!(!captured.timed_out);
-        let proc_path = format!("/proc/{pid}");
         let deadline = Instant::now() + Duration::from_secs(2);
-        while Path::new(&proc_path).exists() && Instant::now() < deadline {
+        while !process_is_dead_or_gone(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            !Path::new(&proc_path).exists(),
-            "descendant {pid} is still alive after bounded cleanup"
+            process_is_dead_or_gone(pid),
+            "descendant {pid} is still live after bounded cleanup"
         );
     }
 }
