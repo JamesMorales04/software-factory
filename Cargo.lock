@@ -614,6 +614,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "gix",
+ "httparse",
  "ipnet",
  "jsonschema",
  "libc",
