@@ -106,6 +106,46 @@ policy. The Nix closure catalogue, identity facts and source-origin evidence are
 not a universal SPDX parser input. A crate is adopted only when Python fixture
 parity and the current contract are both reproduced.
 
+### `cyclonedx-bom` 0.9.0 concrete incompatibilities (evaluated 2026-11-24)
+
+The crate was inspected at `cyclonedx-bom 0.9.0` (published 2026-11-06). It is
+not adopted for the frozen SBOM. The specific gaps are:
+
+- `Bom` fields are `version: u32`, `serial_number: Option<UrnUuid>`,
+  `metadata: Option<Metadata>`, `components: Option<Components>` and
+  `spec_version: SpecVersion`. `Bom::default()` creates a **random** serial;
+  the frozen contract uses the deterministic UUIDv5
+  `uuid5(NAMESPACE_URL, "software-factory:environment:<specSha256>")`. An
+  adapter would have to construct `UrnUuid` from that exact UUID.
+- `Component` fields relevant to this contract are `component_type:
+  Classification`, `name: NormalizedString`, `version:
+  Option<NormalizedString>`, `scope: Option<Scope>`, `hashes: Option<Hashes>`,
+  `licenses: Option<Licenses>`, `properties: Option<Properties>` and
+  `bom_ref: Option<String>`.
+- The frozen contract represents `NOASSERTION` as `"licenses": []` plus
+  `factory:license-status=NOASSERTION`. The crate type is
+  `Option<Licenses>` with its own validation; whether `Some(empty)` is accepted
+  and serializes as `[]` is not proven. A generic `LicenseChoice` default would
+  emit a different value.
+- Substrate versions contain spaces (`"pinned by builder receipt"`). The crate
+  stores them in `NormalizedString`; byte-preserving normalization must be
+  proven before adoption.
+- `Metadata`/`Tools` use the crate's own type shape, which must be checked
+  against the frozen `metadata.tools: {"components": [...]}` object. The crate
+  also owns timestamp formatting.
+- `Bom::output_as_json` controls key order and indentation. The frozen contract
+  is Python `json.dumps(..., indent=2, sort_keys=True) + "\n"`; an adapter would
+  have to build the crate value, convert it back to `serde_json::Value` and
+  re-serialize through the existing sorted writer. That adapter is not
+  implemented because the `Licenses`/`NormalizedString`/`Tools` gaps are not
+  proven byte-preserving.
+
+`spdx 0.13.6` is not used as a second policy parser. Core's
+`planning::license_policy` is the existing reviewed evaluator; a second SPDX
+parser could disagree with its legacy policy precedence. The deterministic
+serializer is retained with this concrete incompatibility evidence, not merely
+because "the shape changes".
+
 ## 5. First-slice implementation
 
 Implemented and unit-tested:
