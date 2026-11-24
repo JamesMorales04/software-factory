@@ -74,24 +74,7 @@ impl Api {
             .await
             .map_err(|error| format!("HTTP {path} failed: {error}"))?;
         let status = response.status();
-        if let Some(length) = response.content_length()
-            && length > MAX_RESPONSE_BYTES as u64
-        {
-            return Err(format!(
-                "HTTP {path} response exceeds {MAX_RESPONSE_BYTES} bytes before parse"
-            ));
-        }
-        let mut bytes = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| format!("HTTP {path} read failed: {error}"))?;
-            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(format!(
-                    "HTTP {path} response exceeds {MAX_RESPONSE_BYTES} bytes while streaming"
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_bounded_response(response, path).await?;
         if !status.is_success() {
             return Err(api_error_message(status.as_u16(), path, &bytes));
         }
@@ -131,11 +114,13 @@ async fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("health") => {
+            reject_unknown_flags(&args[1..], &["--url", "--timeout-secs"])?;
             let common = parse_common(&args[1..])?;
             let deadline = deadline(&args[1..], 120)?;
             wait_health(&common, deadline).await
         }
         Some("get") => {
+            reject_unknown_flags(&args[1..], &["--url", "--json-path", "--expect"])?;
             let common = parse_common(&args[1..])?;
             let path = flag(&args[1..], "--json-path")?;
             let expected = flag(&args[1..], "--expect")?;
@@ -151,6 +136,16 @@ async fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("wait") => {
+            reject_unknown_flags(
+                &args[1..],
+                &[
+                    "--url",
+                    "--json-path",
+                    "--expect",
+                    "--timeout-secs",
+                    "--interval-ms",
+                ],
+            )?;
             let common = parse_common(&args[1..])?;
             let path = flag(&args[1..], "--json-path")?;
             let expected = flag(&args[1..], "--expect")?;
@@ -179,13 +174,20 @@ async fn run(args: &[String]) -> Result<(), String> {
                 tokio::time::sleep(interval).await;
             }
         }
-        Some("cassette") => validate_cassette_file(&flag(&args[1..], "--path")?),
-        Some("prepare") => prepare_stage(
-            &PathBuf::from(flag(&args[1..], "--run-dir")?),
-            optional_flag(&args[1..], "--cassette").as_deref(),
-        ),
+        Some("cassette") => {
+            reject_unknown_flags(&args[1..], &["--path"])?;
+            validate_cassette_file(&flag(&args[1..], "--path")?)
+        }
+        Some("prepare") => {
+            reject_unknown_flags(&args[1..], &["--run-dir", "--cassette"])?;
+            prepare_stage(
+                &PathBuf::from(flag(&args[1..], "--run-dir")?),
+                optional_flag(&args[1..], "--cassette").as_deref(),
+            )
+        }
         Some("import") => {
-            let timeout = Duration::from_secs(parse_u64_flag(&args[1..], "--timeout-secs", 60)?);
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
             import_stage(
                 &PathBuf::from(flag(&args[1..], "--state")?),
                 &parse_common(&args[1..])?,
@@ -193,10 +195,13 @@ async fn run(args: &[String]) -> Result<(), String> {
             )
             .await
         }
-        Some("summary") => summary_stage(
-            &PathBuf::from(flag(&args[1..], "--state")?),
-            &PathBuf::from(flag(&args[1..], "--artifacts")?),
-        ),
+        Some("summary") => {
+            reject_unknown_flags(&args[1..], &["--state", "--artifacts"])?;
+            summary_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &PathBuf::from(flag(&args[1..], "--artifacts")?),
+            )
+        }
         Some(other) => Err(format!("unknown command {other:?}")),
     }
 }
@@ -267,9 +272,13 @@ fn credential_token() -> Result<Option<String>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err("token file must have mode 0600".into());
+        if metadata.permissions().mode() & 0o777 != 0o600 {
+            return Err("token file must have mode exactly 0600".into());
         }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
     }
     let token = fs::read_to_string(&path)
         .map_err(|error| format!("cannot read token file: {error}"))?
@@ -300,8 +309,25 @@ fn parse_u64_flag(args: &[String], name: &str, default: u64) -> Result<u64, Stri
         .unwrap_or(Ok(default))
 }
 
+fn reject_unknown_flags(args: &[String], allowed: &[&str]) -> Result<(), String> {
+    for argument in args.iter().filter(|argument| argument.starts_with("--")) {
+        if !allowed.contains(&argument.as_str()) {
+            return Err(format!("unknown option: {argument:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn timeout_secs(args: &[String], default_secs: u64) -> Result<u64, String> {
+    let value = parse_u64_flag(args, "--timeout-secs", default_secs)?;
+    if value == 0 || value > 3600 {
+        return Err("--timeout-secs must be 1..=3600".into());
+    }
+    Ok(value)
+}
+
 fn deadline(args: &[String], default_secs: u64) -> Result<Instant, String> {
-    let secs = parse_u64_flag(args, "--timeout-secs", default_secs)?;
+    let secs = timeout_secs(args, default_secs)?;
     Ok(Instant::now() + Duration::from_secs(secs))
 }
 
@@ -350,6 +376,13 @@ fn api_error_message(status: u16, path: &str, body: &[u8]) -> String {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value.chars().all(|character| {
+                    character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+                })
+        })
         .unwrap_or_else(|| "UNKNOWN".into());
     format!("HTTP {path} returned {status} code={code}")
 }
@@ -383,13 +416,35 @@ async fn get_json(common: &Common) -> Result<Value, String> {
         .send()
         .await
         .map_err(|error| format!("HTTP request failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP status {}", response.status()));
+    let status = response.status();
+    let bytes = read_bounded_response(response, &common.url).await?;
+    if !status.is_success() {
+        return Err(api_error_message(status.as_u16(), &common.url, &bytes));
     }
-    response
-        .json::<Value>()
-        .await
+    serde_json::from_slice::<Value>(&bytes)
         .map_err(|error| format!("invalid JSON response: {error}"))
+}
+
+async fn read_bounded_response(response: reqwest::Response, path: &str) -> Result<Vec<u8>, String> {
+    if let Some(length) = response.content_length()
+        && length > MAX_RESPONSE_BYTES as u64
+    {
+        return Err(format!(
+            "HTTP {path} response exceeds {MAX_RESPONSE_BYTES} bytes before parse"
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| format!("HTTP {path} read failed: {error}"))?;
+        if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(format!(
+                "HTTP {path} response exceeds {MAX_RESPONSE_BYTES} bytes while streaming"
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn safe_identifier(value: &str) -> bool {
@@ -1080,6 +1135,27 @@ mod tests {
                 br#"{"code":"UNAUTHORIZED","error":"secret"}"#
             ),
             "HTTP /projects returned 401 code=UNAUTHORIZED"
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_flags_and_invalid_timeouts() {
+        assert!(
+            reject_unknown_flags(
+                &[
+                    "--url".into(),
+                    "http://core-control:8765".into(),
+                    "--bearer".into()
+                ],
+                &["--url"]
+            )
+            .is_err()
+        );
+        assert!(timeout_secs(&["--timeout-secs".into(), "0".into()], 60).is_err());
+        assert!(timeout_secs(&["--timeout-secs".into(), "3601".into()], 60).is_err());
+        assert_eq!(
+            timeout_secs(&["--timeout-secs".into(), "60".into()], 60).unwrap(),
+            60
         );
     }
 
