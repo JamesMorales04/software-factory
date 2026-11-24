@@ -350,13 +350,11 @@ fn shallow_repository_roots_match_hardened_cli() {
         .iter()
         .map(ToString::to_string)
         .collect();
-    let expected: Vec<String> = oracle_git(
-        shallow.path(),
-        &["rev-list", "--max-parents=0", "HEAD"],
-    )
-    .split_whitespace()
-    .map(str::to_owned)
-    .collect();
+    let expected: Vec<String> =
+        oracle_git(shallow.path(), &["rev-list", "--max-parents=0", "HEAD"])
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
     assert_eq!(roots, expected);
     assert_eq!(roots.len(), 1);
 }

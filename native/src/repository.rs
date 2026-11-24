@@ -309,13 +309,7 @@ mod tests {
         let source = format!("file://{}", origin.0.display());
         git(
             &origin.0,
-            &[
-                "clone",
-                "-q",
-                "--depth=1",
-                &source,
-                clone.to_str().unwrap(),
-            ],
+            &["clone", "-q", "--depth=1", &source, clone.to_str().unwrap()],
         );
         let inspected = inspect(&clone, &["main".into()]).unwrap();
         let expected = git(&clone, &["rev-list", "--max-parents=0", "HEAD"]);
