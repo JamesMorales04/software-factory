@@ -1090,16 +1090,6 @@ pub fn validate_operation_cli(args: &[String]) -> Result<(), String> {
         .map_err(|error| error.message)
 }
 
-// Keep the concrete blocker for the not-yet-wired operations in one place.
-pub fn unsupported(command: &str) -> EnvironmentError {
-    builder_error(
-        EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
-        format!(
-            "the Rust environment-builder does not implement {command} yet; the Python builder entrypoint remains authoritative until parity"
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1129,12 +1119,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unsupported_commands_fail_closed() {
-        let error = unsupported("build");
-        assert_eq!(
-            error.code,
-            EnvironmentBlockerCode::EnvironmentBuilderUnavailable
-        );
-    }
 }

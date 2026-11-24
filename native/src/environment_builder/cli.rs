@@ -1,9 +1,8 @@
 //! Command-line entrypoint for the Rust environment builder.
 //!
-//! Implemented: `descriptor`, `self-test`, `check`.
-//! `resolve`, `build` and `fetch` remain explicit unavailable results until
-//! their package/closure metadata path is ported; the Python entrypoint remains
-//! authoritative in the builder image until behavior parity is proven.
+//! Implemented: `descriptor`, `self-test`, `resolve`, `build`, `fetch`, `check`.
+//! The Python entrypoint remains authoritative in the builder image until
+//! independent compile/Compose parity evidence and review are complete.
 
 use std::process::ExitCode;
 
@@ -125,19 +124,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unported_commands_fail_closed_with_a_typed_code() {
-        let error = commands::unsupported("build");
-        assert_eq!(
-            error.code,
-            EnvironmentBlockerCode::EnvironmentBuilderUnavailable
-        );
-        assert!(error.message.contains("does not implement build"));
-    }
-
-    #[test]
     fn failure_shape_matches_the_python_cli() {
-        let value = failure(&commands::unsupported("build"));
+        let error = builder_error(
+            EnvironmentBlockerCode::EnvironmentNetworkDenied,
+            "offline miss",
+        );
+        let value = failure(&error);
         assert_eq!(value["status"], "FAILED");
-        assert_eq!(value["blocker"]["code"], "ENVIRONMENT_BUILDER_UNAVAILABLE");
+        assert_eq!(value["blocker"]["code"], "ENVIRONMENT_NETWORK_DENIED");
     }
 }
