@@ -430,7 +430,7 @@ mod tests {
         let argv = vec![
             "/bin/sh".into(),
             "-c".into(),
-            "head -c 300 /dev/zero | tr '\\0' a; printf 'TAIL'".into(),
+            "head -c 300 /dev/zero | tr '\\0' a >&2; printf 'TAIL' >&2".into(),
         ];
         let argv_ref = argv.clone();
         let captured = run_captured(&CommandSpec {
@@ -454,7 +454,7 @@ mod tests {
         let argv = vec![
             "/bin/sh".into(),
             "-c".into(),
-            "sleep 30 & printf x; exit 0".into(),
+            "trap '' HUP; sleep 30 & printf x; exit 0".into(),
         ];
         let argv_ref = argv.clone();
         let started = Instant::now();
