@@ -127,7 +127,6 @@ struct ValidatedRequest {
     files: Vec<policy::EnvironmentFile>,
     resources: crate::planning::environment::ResourceLimits,
     frozen_sbom_sha256: String,
-    environment_digest: String,
 }
 
 fn validate_request(
@@ -173,14 +172,13 @@ fn validate_request(
     policy::validate_sandbox(nix.get("sandbox").unwrap_or(&null))?;
     let resources = policy::validate_resources(plan.get("resources").unwrap_or(&null))?;
     let user = std::env::var("FACTORY_ENVIRONMENT_BUILDER_REQUEST_ID").unwrap_or_default();
-    let environment_digest = policy::validate_environment_digest(&spec, &plan, &user)?;
+    let _environment_digest = policy::validate_environment_digest(&spec, &plan, &user)?;
     Ok(ValidatedRequest {
         spec,
         plan,
         files,
         resources,
         frozen_sbom_sha256,
-        environment_digest,
     })
 }
 
