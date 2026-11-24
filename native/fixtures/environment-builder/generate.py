@@ -22,7 +22,7 @@ from environment_builder import (  # noqa: E402
     BUILDER_POLICY_REVISION,
     SCHEMA_VERSION,
 )
-from environment_builder import cli, receipt  # noqa: E402
+from environment_builder import cli, receipt, sbom  # noqa: E402
 from environment_builder.disk import DiskBudget  # noqa: E402
 
 OUT = Path(__file__).resolve().parent
@@ -130,6 +130,82 @@ def main() -> int:
 
     budget = DiskBudget(1, [])
     write("disk-failure.json", budget.failure_record("pre-build", 2 * 1024 * 1024, True))
+
+    sbom_spec = {
+        "specSha256": "a" * 64,
+        "platform": "x86_64-linux",
+        "frozenAt": "2026-11-24T00:00:00Z",
+    }
+    sbom_plan = {
+        "planSha256": "b" * 64,
+        "licenseInventory": {
+            "entries": [
+                {
+                    "name": "nodejs",
+                    "version": "22.20.0",
+                    "license": "MIT",
+                    "source": "nixpkgs",
+                    "sha256": "",
+                    "unfree": False,
+                    "ownerOverrideId": None,
+                    "attribution": "Node.js is MIT licensed.",
+                }
+            ]
+        },
+        "packages": [
+            {
+                "name": "nodejs",
+                "version": "22.20.0",
+                "license": "MIT",
+                "source": "nixpkgs:nodejs_22",
+                "attr": "nodejs_22",
+                "sha256": "",
+                "unfree": False,
+                "attribution": "Node.js is MIT licensed.",
+            }
+        ],
+        "browsers": [],
+    }
+    sbom_packages = [
+        {
+            "name": "nodejs",
+            "attr": "nodejs_22",
+            "storePath": "/nix/store/" + "c" * 32 + "-nodejs-22.20.0",
+            "version": "22.20.0",
+            "versionConstraint": "22.20.0",
+            "license": "MIT",
+            "unfree": False,
+        }
+    ]
+    sbom_manifest = [
+        {
+            "path": "/nix/store/" + "c" * 32 + "-nodejs-22.20.0",
+            "narHash": "sha256-" + "A" * 43 + "=",
+            "narSize": 1024,
+            "deriver": "/nix/store/" + "d" * 32 + "-nodejs-22.20.0.drv",
+            "references": [],
+        }
+    ]
+    sbom_closure = [
+        {
+            "path": "/nix/store/" + "c" * 32 + "-nodejs-22.20.0",
+            "name": "nodejs",
+            "version": "22.20.0",
+            "versionState": "known",
+            "license": "MIT",
+            "unfree": False,
+        }
+    ]
+    document = sbom.build_sbom(
+        spec=sbom_spec,
+        plan=sbom_plan,
+        manifest=sbom_manifest,
+        closure_licenses=sbom_closure,
+        packages=sbom_packages,
+        nix_version="2.28.3",
+        devenv_version="1.11.2",
+    )
+    write_exact("sbom.succeeded.json", sbom.sbom_text(document))
 
     self_test = {
         "schemaVersion": SCHEMA_VERSION,

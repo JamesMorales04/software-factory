@@ -11,14 +11,17 @@ use serde_json::Value;
 
 use factory_native::environment_builder::disk::DiskBudget;
 use factory_native::environment_builder::receipt::{ReceiptBinding, ReceiptInput, build_receipt};
+use factory_native::environment_builder::nix::ClosureEntry;
 use factory_native::environment_builder::request::{
     descriptor_from, parse_request, self_test_value,
 };
+use factory_native::environment_builder::sbom::{build_sbom, sbom_text};
 use factory_native::environment_builder::util::{
     canonical_json, json_spaced, pretty_json, sha256_json,
 };
 use factory_native::planning::environment::{
-    EnvironmentBlocker, EnvironmentBuilderStatus, SandboxAttestation,
+    ClosureLicense, EnvironmentBlocker, EnvironmentBuilderStatus, LicenseVersionState,
+    SandboxAttestation,
 };
 
 fn fixture_text(name: &str) -> String {
@@ -183,6 +186,80 @@ fn canonical_json_and_hash_match_python_exactly() {
     assert_eq!(
         sha256_json(&sample).unwrap(),
         fixture_text("canonical.sample.sha256").trim()
+    );
+}
+
+#[test]
+fn sbom_matches_the_python_golden_exactly() {
+    let spec = serde_json::json!({
+        "specSha256": "a".repeat(64),
+        "platform": "x86_64-linux",
+        "frozenAt": "2026-11-24T00:00:00Z",
+    });
+    let plan = serde_json::json!({
+        "planSha256": "b".repeat(64),
+        "licenseInventory": {
+            "entries": [{
+                "name": "nodejs",
+                "version": "22.20.0",
+                "license": "MIT",
+                "source": "nixpkgs",
+                "sha256": "",
+                "unfree": false,
+                "ownerOverrideId": null,
+                "attribution": "Node.js is MIT licensed.",
+            }],
+        },
+        "packages": [{
+            "name": "nodejs",
+            "version": "22.20.0",
+            "license": "MIT",
+            "source": "nixpkgs:nodejs_22",
+            "attr": "nodejs_22",
+            "sha256": "",
+            "unfree": false,
+            "attribution": "Node.js is MIT licensed.",
+        }],
+        "browsers": [],
+    });
+    let packages = vec![serde_json::json!({
+        "name": "nodejs",
+        "attr": "nodejs_22",
+        "storePath": format!("/nix/store/{}-nodejs-22.20.0", "c".repeat(32)),
+        "version": "22.20.0",
+        "versionConstraint": "22.20.0",
+        "license": "MIT",
+        "unfree": false,
+    })];
+    let manifest = vec![ClosureEntry {
+        path: format!("/nix/store/{}-nodejs-22.20.0", "c".repeat(32)),
+        nar_hash: format!("sha256-{}=", "A".repeat(43)),
+        nar_size: 1024,
+        deriver: format!("/nix/store/{}-nodejs-22.20.0.drv", "d".repeat(32)),
+        references: Vec::new(),
+    }];
+    let closure = vec![ClosureLicense {
+        path: format!("/nix/store/{}-nodejs-22.20.0", "c".repeat(32)),
+        name: "nodejs".into(),
+        version: "22.20.0".into(),
+        version_state: LicenseVersionState::Known,
+        license: "MIT".into(),
+        unfree: false,
+        source_origin: None,
+    }];
+    let document = build_sbom(
+        &spec,
+        &plan,
+        &manifest,
+        &closure,
+        &packages,
+        "2.28.3",
+        "1.11.2",
+    )
+    .unwrap();
+    assert_eq!(
+        sbom_text(&document).unwrap(),
+        fixture_text("sbom.succeeded.json")
     );
 }
 

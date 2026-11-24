@@ -17,6 +17,7 @@ pub mod disk;
 pub mod nix;
 pub mod path;
 pub mod policy;
+pub mod sbom;
 pub mod process;
 pub mod receipt;
 pub mod request;

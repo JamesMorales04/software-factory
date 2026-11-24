@@ -1,0 +1,176 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:devenv@pinned by builder receipt",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "name": "devenv",
+      "properties": [
+        {
+          "name": "factory:license-attribution",
+          "value": "Apache License 2.0. Retain notices and any NOTICE text, mark modified files and comply with the patent-termination terms. The repository LICENSE and Cargo.toml are authoritative."
+        },
+        {
+          "name": "factory:source",
+          "value": "https://github.com/cachix/devenv/blob/main/LICENSE"
+        }
+      ],
+      "scope": "required",
+      "type": "library",
+      "version": "pinned by builder receipt"
+    },
+    {
+      "bom-ref": "pkg:nix@pinned by builder receipt",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-2.1-only"
+          }
+        }
+      ],
+      "name": "nix",
+      "properties": [
+        {
+          "name": "factory:license-attribution",
+          "value": "Nix is invoked as a separate LGPL-2.1 tool; Factory does not link Nix libraries. Preserve the license, notices and source/relink offer when distributing a modified Nix binary."
+        },
+        {
+          "name": "factory:source",
+          "value": "https://github.com/NixOS/nix/blob/master/COPYING"
+        }
+      ],
+      "scope": "required",
+      "type": "library",
+      "version": "pinned by builder receipt"
+    },
+    {
+      "bom-ref": "pkg:nixpkgs@pinned by the environment plan",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "name": "nixpkgs",
+      "properties": [
+        {
+          "name": "factory:license-attribution",
+          "value": "Copyright 2003-2026 Eelco Dolstra and the Nixpkgs/NixOS contributors. Preserve the MIT copyright and permission notice. Each selected package retains its own license."
+        },
+        {
+          "name": "factory:source",
+          "value": "https://github.com/NixOS/nixpkgs/blob/master/COPYING"
+        }
+      ],
+      "scope": "required",
+      "type": "library",
+      "version": "pinned by the environment plan"
+    },
+    {
+      "bom-ref": "pkg:nodejs@22.20.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "name": "nodejs",
+      "properties": [
+        {
+          "name": "factory:license-attribution",
+          "value": "Node.js is MIT licensed."
+        },
+        {
+          "name": "factory:source",
+          "value": "nixpkgs:nodejs_22"
+        },
+        {
+          "name": "factory:version-constraint",
+          "value": "22.20.0"
+        }
+      ],
+      "scope": "required",
+      "type": "library",
+      "version": "22.20.0"
+    },
+    {
+      "bom-ref": "pkg:nodejs@22.20.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "name": "nodejs",
+      "properties": [
+        {
+          "name": "factory:license-attribution",
+          "value": "Transitive Nix closure entry with builder-observed package metadata; not a License Gate approval."
+        },
+        {
+          "name": "factory:source",
+          "value": ""
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "22.20.0"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "spec:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "factory-environment",
+      "properties": [
+        {
+          "name": "factory:spec-sha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "name": "factory:plan-sha256",
+          "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "name": "factory:nix-version",
+          "value": "2.28.3"
+        },
+        {
+          "name": "factory:devenv-version",
+          "value": "1.11.2"
+        },
+        {
+          "name": "factory:platform",
+          "value": "x86_64-linux"
+        },
+        {
+          "name": "factory:license-policy-revision",
+          "value": "nix-devenv-license-v1"
+        }
+      ],
+      "type": "application",
+      "version": "aaaaaaaaaaaa"
+    },
+    "timestamp": "2026-11-24T00:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "name": "factory-environment-builder",
+          "type": "application",
+          "version": "nix-devenv-environment-v1"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:cfad0120-e099-5b74-aa66-fcc52ff69e57",
+  "specVersion": "1.5",
+  "version": 1
+}
