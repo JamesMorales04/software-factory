@@ -60,3 +60,13 @@ Record the candidate, crate version, Cargo/RustSec evidence, selected/rejected
 alternatives and verification commands in the PR/handoff. Evaluate
 `cargo-deny` for license/source/duplicate policy before adoption; keep
 `cargo-audit` as the security baseline.
+
+## Recorded evaluations
+
+- **2026-11-24 — MCP client and SSE framing.** `ADOPTED` `rmcp 3.11.0`
+  (Apache-2.0, MSRV 1.88) for MCP transport/handshake and `sse-core 0.2.3`
+  (MIT/Apache-2.0, MSRV 1.79) for SSE framing, with the SDK-required
+  `reqwest 0.13.5` aliased as `reqwest-rmcp`. OSV and RustSec were checked on
+  2026-11-24; no advisory affects the selected versions. Evidence, rejected
+  alternatives and residual risks: [protocol crate
+  review](../implementation/protocol-crates-2026-11-24.md).

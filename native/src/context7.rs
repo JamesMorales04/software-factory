@@ -5,6 +5,10 @@
 //! query, and every response is size- and time-bounded. This is a read-only
 //! knowledge source; it cannot call tools in the Factory, write files or grant
 //! authority.
+//!
+//! MCP framing, handshake and session binding are provided by the narrow
+//! [`crate::mcp_client`] adapter over the official `rmcp` SDK. This module keeps
+//! only the Context7-specific request bounds and the text response parsing.
 
 use std::time::Duration;
 
@@ -12,12 +16,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::knowledge::KnowledgeSource;
+use crate::mcp_client::{HttpMcpClient, HttpMcpConfig, McpClientError};
 
 pub const CONTEXT7_ENDPOINT: &str = "https://mcp.context7.com/mcp";
-pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_SNIPPET_BYTES: usize = 16 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+const CLIENT_NAME: &str = "software-factory-librarian";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Context7Error {
@@ -41,15 +46,8 @@ pub struct ResolvedLibrary {
     pub versions: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
 pub struct Context7Client {
-    client: reqwest::Client,
-    endpoint: String,
-}
-
-struct Session {
-    id: Option<String>,
-    next_id: u64,
+    client: HttpMcpClient,
 }
 
 impl Context7Client {
@@ -58,168 +56,24 @@ impl Context7Client {
     }
 
     pub fn with_endpoint(endpoint: &str, allow_loopback_http: bool) -> Result<Self, Context7Error> {
-        let url = reqwest::Url::parse(endpoint)
-            .map_err(|_| Context7Error::Invalid("Context7 endpoint is not a URL".into()))?;
-        let https = url.scheme() == "https";
-        let loopback_http = allow_loopback_http
-            && url.scheme() == "http"
-            && url
-                .host_str()
-                .is_some_and(|host| matches!(host, "127.0.0.1" | "::1" | "localhost"));
-        if !https && !loopback_http {
-            return Err(Context7Error::Invalid(
-                "Context7 endpoint must be HTTPS (loopback HTTP is test-only)".into(),
-            ));
-        }
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| Context7Error::Invalid(error.to_string()))?;
-        Ok(Self {
-            client,
+        let client = HttpMcpClient::new(HttpMcpConfig {
             endpoint: endpoint.to_owned(),
+            bearer: None,
+            allow_loopback_http,
+            max_response_bytes: MAX_RESPONSE_BYTES,
+            request_timeout: REQUEST_TIMEOUT,
+            client_name: CLIENT_NAME,
         })
+        .map_err(context7_error)?;
+        Ok(Self { client })
     }
 
-    async fn post(
-        &self,
-        body: &Value,
-        session: Option<&str>,
-    ) -> Result<(Value, Option<String>), Context7Error> {
-        let mut request = self
+    async fn call_tool(&self, name: &str, arguments: Value) -> Result<String, Context7Error> {
+        let result = self
             .client
-            .post(&self.endpoint)
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
-            .json(body);
-        if let Some(session) = session {
-            request = request.header("Mcp-Session-Id", session);
-        }
-        let response = request
-            .send()
+            .call_tool(name, arguments, REQUEST_TIMEOUT, MAX_RESPONSE_BYTES)
             .await
-            .map_err(|error| Context7Error::Unavailable(error.to_string()))?;
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        let session_id = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| Context7Error::Unavailable(error.to_string()))?;
-        if bytes.len() > MAX_RESPONSE_BYTES {
-            return Err(Context7Error::Invalid(
-                "Context7 response exceeds the bounded size".into(),
-            ));
-        }
-        if !status.is_success() {
-            return Err(Context7Error::Unavailable(format!(
-                "Context7 returned HTTP {status}"
-            )));
-        }
-        if bytes.is_empty() {
-            // JSON-RPC notifications may return 202 with no body.
-            return Ok((Value::Null, session_id));
-        }
-        let value = if content_type.contains("text/event-stream") {
-            parse_sse(&bytes)?
-        } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|error| Context7Error::Unavailable(error.to_string()))?
-        };
-        Ok((value, session_id))
-    }
-
-    async fn open(&self) -> Result<Session, Context7Error> {
-        let (response, session) = self
-            .post(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": MCP_PROTOCOL_VERSION,
-                        "capabilities": {},
-                        "clientInfo": {"name": "software-factory-librarian", "version": "0.1.0"}
-                    }
-                }),
-                None,
-            )
-            .await?;
-        let result = response
-            .get("result")
-            .ok_or_else(|| Context7Error::Empty("Context7 initialize returned no result".into()))?;
-        if result
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .is_none()
-        {
-            return Err(Context7Error::Empty(
-                "Context7 initialize returned no protocol version".into(),
-            ));
-        }
-        let session = Session {
-            id: session,
-            next_id: 2,
-        };
-        let (notification, _) = self
-            .post(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/initialized",
-                    "params": {}
-                }),
-                session.id.as_deref(),
-            )
-            .await?;
-        if !notification.is_null() {
-            return Err(Context7Error::Empty(
-                "Context7 initialized notification returned an unexpected result".into(),
-            ));
-        }
-        Ok(session)
-    }
-
-    async fn call_tool(
-        &self,
-        session: &mut Session,
-        name: &str,
-        arguments: Value,
-    ) -> Result<String, Context7Error> {
-        let id = session.next_id;
-        session.next_id += 1;
-        let (response, _) = self
-            .post(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments}
-                }),
-                session.id.as_deref(),
-            )
-            .await?;
-        if let Some(error) = response.get("error") {
-            return Err(Context7Error::Unavailable(format!(
-                "Context7 tool {name} failed: {error}"
-            )));
-        }
-        let result = response.get("result").ok_or_else(|| {
-            Context7Error::Empty(format!("Context7 tool {name} returned no result"))
-        })?;
+            .map_err(context7_error)?;
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             return Err(Context7Error::Unavailable(format!(
                 "Context7 tool {name} reported an error"
@@ -261,10 +115,8 @@ impl Context7Client {
                 "Context7 library query is outside the bound".into(),
             ));
         }
-        let mut session = self.open().await?;
         let text = self
             .call_tool(
-                &mut session,
                 "resolve-library-id",
                 json!({"libraryName": library_name, "query": query}),
             )
@@ -305,10 +157,8 @@ impl Context7Client {
                 "Context7 library id or query is invalid".into(),
             ));
         }
-        let mut session = self.open().await?;
         let text = self
             .call_tool(
-                &mut session,
                 "query-docs",
                 json!({"libraryId": library_id, "query": query}),
             )
@@ -352,25 +202,18 @@ impl Context7Client {
     }
 }
 
-fn parse_sse(bytes: &[u8]) -> Result<Value, Context7Error> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut message = None;
-    for line in text.lines() {
-        let line = line.trim_start();
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
+fn context7_error(error: McpClientError) -> Context7Error {
+    match error {
+        McpClientError::Config(message) | McpClientError::InvalidArguments(message) => {
+            Context7Error::Invalid(message)
         }
-        if let Ok(value) = serde_json::from_str::<Value>(data)
-            && (value.get("id").is_some() || value.get("result").is_some())
-        {
-            message = Some(value);
+        McpClientError::ResponseTooLarge => {
+            Context7Error::Invalid("Context7 response exceeds the bounded size".into())
+        }
+        McpClientError::Transport(message) | McpClientError::Protocol(message) => {
+            Context7Error::Unavailable(message)
         }
     }
-    message.ok_or_else(|| Context7Error::Empty("Context7 SSE response had no message".into()))
 }
 
 fn bound_text(text: &str, limit: usize) -> String {
@@ -446,6 +289,14 @@ mod tests {
         session_headers: Arc<Mutex<Vec<Option<String>>>>,
     }
 
+    fn initialize_result(protocol_version: &str) -> Value {
+        json!({
+            "protocolVersion": protocol_version,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "Context7", "version": "test"}
+        })
+    }
+
     async fn handler(
         State(fake): State<Fake>,
         headers: HeaderMap,
@@ -470,7 +321,7 @@ mod tests {
         }
         let id = value.get("id").cloned().unwrap_or(Value::Null);
         let result = if method == "initialize" {
-            json!({"protocolVersion":"2025-03-26","serverInfo":{"name":"Context7","version":"test"}})
+            initialize_result("2025-03-26")
         } else {
             let name = value
                 .pointer("/params/name")
@@ -489,7 +340,7 @@ mod tests {
                 ("content-type", "text/event-stream"),
                 ("mcp-session-id", "test-session"),
             ],
-            format!("event: message\ndata: {message}\n\n"),
+            format!(": keepalive\n\nevent: message\ndata: {message}\n\n"),
         )
             .into_response()
     }
@@ -508,7 +359,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolves_ranks_and_fetches_bounded_docs() {
+    async fn resolves_ranks_and_fetches_bounded_docs_on_one_session() {
         let (endpoint, fake) = server().await;
         let client = Context7Client::with_endpoint(&endpoint, true).unwrap();
         let candidates = client.resolve_library("chrono", "dates").await.unwrap();
@@ -521,12 +372,16 @@ mod tests {
         assert_eq!(pack.library_id, "/chronotope/chrono");
         assert!(pack.sources[0].snippet.contains("Utc::now"));
         let calls = fake.calls.lock().unwrap().clone();
+        let initialize = calls
+            .iter()
+            .filter(|call| call.get("method").and_then(Value::as_str) == Some("initialize"))
+            .collect::<Vec<_>>();
+        assert_eq!(initialize.len(), 1, "one bound MCP session is reused");
         assert_eq!(
-            calls
-                .iter()
-                .filter(|call| call.get("method").and_then(Value::as_str) == Some("initialize"))
-                .count(),
-            3
+            initialize[0]
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str),
+            Some("2025-03-26")
         );
         let headers = fake.session_headers.lock().unwrap().clone();
         assert!(
@@ -535,16 +390,43 @@ mod tests {
                 .flatten()
                 .all(|header| header == "test-session")
         );
+        assert_eq!(
+            headers.iter().flatten().count(),
+            calls.len() - 1,
+            "every request after initialize carries the bound session id"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_server_that_negotiates_an_unsupported_protocol_version() {
+        async fn handler(axum::Json(body): axum::Json<Value>) -> axum::Json<Value> {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            if body.get("method").and_then(Value::as_str) == Some("notifications/initialized") {
+                return axum::Json(Value::Null);
+            }
+            axum::Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": initialize_result("1999-01-01")
+            }))
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(handler)))
+                .await
+                .unwrap();
+        });
+        let client = Context7Client::with_endpoint(&format!("http://{address}/mcp"), true).unwrap();
+        let error = client.resolve_library("chrono", "dates").await.unwrap_err();
+        assert!(
+            matches!(&error, Context7Error::Unavailable(message) if message.contains("protocol version")),
+            "unexpected error: {error}"
+        );
     }
 
     #[tokio::test]
     async fn rejects_non_https_endpoints() {
         assert!(Context7Client::with_endpoint("http://example.com/mcp", false).is_err());
-    }
-
-    #[test]
-    fn sse_parser_ignores_keepalive_and_selects_message() {
-        let value = parse_sse(b": keepalive\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n").unwrap();
-        assert_eq!(value["id"], 1);
     }
 }

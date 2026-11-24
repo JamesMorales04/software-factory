@@ -132,15 +132,26 @@ not the installed runtime and not authority.
 
 ## Transport bounds
 
+- MCP transport, JSON-RPC framing, session binding, cancellation and the
+  `initialize` handshake are provided by the official `rmcp` SDK behind the
+  narrow [`mcp_client`](../../native/src/mcp_client.rs) adapter. Core keeps the
+  catalog, role policy, argument digest, rate limit, per-call timeout, response
+  bound and durable audit; the SDK never selects a tool, grants a role or
+  advertises client capabilities. See the [protocol crate
+  review](../implementation/protocol-crates-2026-11-24.md).
 - HTTP MCP: HTTPS only, except explicit loopback HTTP for tests; no redirects;
-  one tool deadline covers initialization and the call; optional bearer from
-  env.
-- stdio MCP: explicit command/argv; no shell; stderr discarded to avoid
-  deadlock; child killed on drop; one deadline covers initialize, write and
-  read.
+  no embedded endpoint credentials; one tool deadline covers initialization and
+  the call; optional bearer from env; one bound session per client.
+- The handshake advertises exactly `2025-03-26`. A server answer must be a known
+  handshake version; anything else fails closed before a tool call.
+- stdio MCP: explicit command/argv; no shell; a cleared environment with only
+  the configured map; stderr discarded to avoid deadlock; child killed on drop
+  and on timeout/reset; one deadline covers initialize, write and read.
 - Per-tool bounds: response at most 256 KiB and timeout at most 300 s.
-  Validation rejects larger values, and the readers clamp to the same hard
-  ceiling while streaming.
+  Validation rejects larger values, and the transport rejects a JSON body or SSE
+  event over the same hard ceiling before decoding. The per-tool bound is then
+  enforced on the decoded result. The SDK's stdio line ceiling (16 MiB) remains
+  a hard transport cap, not a policy allowance.
 - Playwright MCP is a development/container capability. Do not install it into
   the Core image by default.
 - The example catalog intentionally exposes browser **inspection**

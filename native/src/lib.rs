@@ -31,6 +31,7 @@ pub mod issues;
 pub mod knowledge;
 pub mod lead;
 pub mod lead_model;
+pub mod mcp_client;
 pub mod model_gateway;
 pub mod model_output;
 pub mod model_routing;
