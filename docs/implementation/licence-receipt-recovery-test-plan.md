@@ -24,7 +24,9 @@ Compare canonical values (sorted where collections are unordered):
 - observed root, fact count and closure-manifest SHA;
 - canonical source evidence and source/output digests;
 - inventory/evidence-bundle SHA, candidate/base binding;
-- policy catalogue/profile/policy SHAs and decision content digest;
+- policy catalogue/profile/policy SHAs;
+- decision-content integrity is checked separately; it is not a fresh-proof
+  context or receipt selector;
 - delegation project/matter/use context/criterion/revision/deadline, active and
   not revoked.
 
@@ -32,9 +34,10 @@ Allowed differences: challenge nonce/operation id, observation timestamps and
 the MAC bytes. Stage is compared semantically; the `SPEC` wire default may be
 absent. All other differences fail closed.
 
-Invariant: the existing decision content, stage, provenance, content digest and
-raw review are byte/digest-unchanged before and after recovery. Lookup uses only
-the existing decision receipt digest plus exact plan/stage; no nonce/context/
+Invariant: the existing decision content, stage, provenance,
+`identity_facts_receipt_digest`, `content_sha256`/`decisionContentSha256` and raw
+review are byte/digest-unchanged before and after recovery. Lookup uses only the
+existing `identity_facts_receipt_digest` plus exact plan/stage; no nonce/context/
 field may be added to the decision.
 
 ## Positive cases (later implementation)
@@ -68,6 +71,8 @@ field may be added to the decision.
 10. Review re-entry after a decision must not create a second model call or a
     duplicate decision; the current probe expects the typed idempotency conflict
     and it must not be swallowed.
+11. Using `content_sha256`/`decisionContentSha256` as a receipt selector must not
+    resolve the receipt or be accepted as valid.
 
 ## Existing oracle/probe
 

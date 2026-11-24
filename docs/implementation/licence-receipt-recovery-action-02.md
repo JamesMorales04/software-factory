@@ -41,16 +41,19 @@ authority.
 
 ## Minimal implementation intent (not yet authorized)
 
-1. Add a typed lookup over the **existing** decision receipt digest plus exact
-   plan/stage against `environment_identity_facts_receipts`. The decision
-   content/stage/provenance/digest/raw review are byte/digest-immutable; no new
-   column, stage, provenance, nonce or context field may be added. If the lookup
-   cannot resolve the receipt with existing data, STOP and propose separately.
+1. Add a typed read-only lookup named for the **existing**
+   `identity_facts_receipt_digest` plus exact plan/stage against
+   `environment_identity_facts_receipts`. Do not add a column, stage,
+   provenance, nonce or context field. `content_sha256`/`decisionContentSha256`
+   is the canonical decision-payload hash, never a receipt selector or
+   substitute; verify its integrity separately. If the lookup cannot resolve
+   the receipt with existing data, STOP and propose separately.
 2. Resolve that original receipt for the overlay. The fresh build receipt remains
    separate execution proof and is never selected as the overlay receipt.
 3. Compare the fresh proof against the full context only to decide whether the
-   build may continue; any divergence outside nonce/operation/observed-at/MAC
-   bytes fails closed. No substitution, rebind, raw mutation, retroactive
+   build may continue. The comparison does not use `content_sha256`/
+   `decisionContentSha256` with the fresh receipt. Any divergence outside
+   nonce/operation/observed-at/MAC bytes fails closed. No substitution, rebind, raw mutation, retroactive
    preserve or decision digest change.
 4. Reuse/skip review only for a current ACTIVE/ACCEPT decision exact for the
    plan and after all current guards (receipt MAC, plan/spec/stage/root/pin/
@@ -68,7 +71,10 @@ Positive:
   the original decision receipt, **zero additional review/model/decision**, one
   Campaign, and a restart at each stage does not duplicate it.
 - Existing decision remains byte/digest-unchanged in content, stage, provenance,
-  digest and raw review; only the existing digest plus plan/stage is used.
+  `identity_facts_receipt_digest`, `content_sha256`/`decisionContentSha256` and
+  raw review; only the existing `identity_facts_receipt_digest` plus plan/stage
+  is used. Using `decisionContentSha256` as a receipt selector must not resolve
+  or be accepted.
 
 Negative:
 - revoked/expired/missing delegation or receipt;

@@ -55,10 +55,14 @@ the binding rule, and is not an authorization to change product code.
 
 ### A. Decision-bound receipt evidence plus a separate fresh build receipt (preferred)
 
-The decision keeps the exact receipt digest it reviewed as immutable licence
-evidence. Overlay verification **always** selects and verifies that original
-decision-bound receipt by its **existing** recorded digest, resolved against the
-environment identity-facts receipts with the exact plan/stage, never by "latest".
+The decision keeps the exact `identity_facts_receipt_digest` it reviewed as
+immutable licence evidence. Overlay verification **always** selects and verifies
+that original decision-bound receipt by that **existing** digest recorded in
+`StageBinding`/provenance, resolved against the environment identity-facts
+receipts with the exact plan/stage, never by "latest". `content_sha256` /
+`decisionContentSha256` is the canonical decision-payload hash, **never** a receipt
+selector or substitute; its integrity is checked separately against the decision
+and overlay.
 A successful or failed fresh build stores its own receipt as separate execution
 proof. The exact comparison below may allow the build to continue with coherent
 proofs, but it never substitutes, rebinds or changes the decision's receipt,
@@ -86,13 +90,17 @@ runtime identity, and would turn a stale decision into apparent authority.
 
 Adopt **A** as the preferred direction:
 
-1. The decision's existing content, stage, provenance, digest and raw review are
-   **byte/digest-immutable**. The original receipt is resolved by the digest
-   already recorded on the decision plus the exact plan/stage against
-   `environment_identity_facts_receipts`. No nonce, context or new field may be
-   added to the decision stage/provenance/content/digest. If the existing data
-   cannot resolve the receipt, implementation stops and a separate proposal is
-   required.
+1. The decision's existing content, stage, provenance,
+   `identity_facts_receipt_digest`, `content_sha256`/`decisionContentSha256` and
+   raw review are **byte/digest-immutable**. The original receipt is resolved by
+   the existing `identity_facts_receipt_digest` recorded in
+   `StageBinding`/provenance plus the exact plan/stage against
+   `environment_identity_facts_receipts`. `content_sha256`/`decisionContentSha256`
+   is never a receipt selector or substitute; its integrity is verified
+   separately against the decision/overlay. No nonce, context or new field may
+   be added to the decision, and the fresh proof does not carry
+   `decisionContentSha256`. If the existing data cannot resolve the receipt,
+   implementation stops and a separate proposal is required.
 2. Overlay verification resolves the decision-bound receipt first. `latest` is
    only a candidate lookup hint; it never overrides the recorded identity.
 3. Overlay verification always uses the decision-bound receipt. A fresh build
@@ -105,10 +113,12 @@ Adopt **A** as the preferred direction:
    - equal canonical identity facts (store path, deriver, NAR hash, sorted
      outputs), observed root, fact count and closure manifest SHA;
    - equal canonical source evidence and source/output hashes;
-   - equal inventory SHA, evidence-bundle SHA, candidate binding, policy
-     catalogue/profile/policy SHAs and decision content;
+   - equal inventory SHA, evidence-bundle SHA, candidate binding and policy
+     catalogue/profile/policy SHAs;
    - equal delegation scope (project, matter, use context, criterion, revision,
      deadline) and an active, unrevoked delegation.
+   The fresh-proof comparison does not use `content_sha256` or
+   `decisionContentSha256` as a context field or selector.
    Allowed differences are only challenge nonce/operation id, observation
    timestamps and the MAC bytes themselves. Stage is compared semantically
    (the wire default `SPEC` may be omitted).
