@@ -102,12 +102,12 @@ Rust-owned:
 - in-Compose readiness (`health`), dotted JSON checks (`get`/`wait`);
 - in-Compose provider-cassette shape/redaction validation (`cassette`).
 
-Rust `prepare` and `summary` are **shadow/diagnostic** only, not canonical
-owners. Python `compose_intake.py` remains the canonical stage implementation
-until an atomic cutover runs the same Core-authenticated operations and retires
-the Python stage in the same change. Rust `summary` never reports Quality Gate
-acceptance from editable `state.json`; it emits `PARTIAL` with
-`acceptance: DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`.
+Rust `prepare`, `import` and `summary` are **shadow/diagnostic** only, not
+canonical owners. Python `compose_intake.py` remains the canonical stage
+implementation until an atomic cutover runs the same Core-authenticated
+operations and retires the Python stage in the same change. Rust `summary`
+never reports Quality Gate acceptance from editable `state.json`; it emits
+`PARTIAL` with `acceptance: DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`.
 
 The runtime service mounts the repository and target read-only, runs as the
 explicit non-root dev UID/GID and has no arbitrary host mount. Shadow

@@ -27,6 +27,62 @@ struct Common {
     bearer: Option<String>,
 }
 
+struct Api {
+    base: String,
+    bearer: Option<String>,
+}
+
+impl Api {
+    fn new(common: &Common) -> Self {
+        Self {
+            base: common.url.trim_end_matches('/').to_string(),
+            bearer: common.bearer.clone(),
+        }
+    }
+
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let mut request = client()?
+            .request(method, format!("{}{}", self.base, path))
+            .header("content-type", "application/json");
+        if let Some(token) = &self.bearer {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| format!("HTTP {path} failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("HTTP {path} returned {status}: {body}"));
+        }
+        response
+            .json::<Value>()
+            .await
+            .map_err(|error| format!("HTTP {path} returned invalid JSON: {error}"))
+    }
+
+    async fn get(&self, path: &str) -> Result<Value, String> {
+        self.request(reqwest::Method::GET, path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
+        self.request(reqwest::Method::POST, path, Some(body)).await
+    }
+
+    async fn put(&self, path: &str, body: Value) -> Result<Value, String> {
+        self.request(reqwest::Method::PUT, path, Some(body)).await
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -99,6 +155,13 @@ async fn run(args: &[String]) -> Result<(), String> {
             &PathBuf::from(flag(&args[1..], "--run-dir")?),
             optional_flag(&args[1..], "--cassette").as_deref(),
         ),
+        Some("import") => {
+            import_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+            )
+            .await
+        }
         Some("summary") => summary_stage(
             &PathBuf::from(flag(&args[1..], "--state")?),
             &PathBuf::from(flag(&args[1..], "--artifacts")?),
@@ -118,6 +181,7 @@ Usage:
                            [--timeout-secs N] [--interval-ms N]
   factory-e2e-core cassette --path FILE
   factory-e2e-core prepare --run-dir DIR [--cassette FILE]
+  factory-e2e-core import  --state FILE --url URL [--bearer TOKEN]
   factory-e2e-core summary --state FILE --artifacts DIR
 
 This binary runs inside Compose. It has no Podman/Compose client and no socket."
@@ -248,6 +312,63 @@ async fn get_json(common: &Common) -> Result<Value, String> {
         .json::<Value>()
         .await
         .map_err(|error| format!("invalid JSON response: {error}"))
+}
+
+async fn import_stage(state_path: &Path, common: &Common) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common);
+    let project = api
+        .post(
+            "/projects",
+            serde_json::json!({
+                "repository": "http://git-fixture:8080/repo.git",
+                "idempotency_key": "e2e-project"
+            }),
+        )
+        .await?;
+    let project_id = project
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "project import returned no id".to_string())?
+        .to_string();
+    let config = api.get(&format!("/projects/{project_id}/config")).await?;
+    let revision = config
+        .get("revision")
+        .ok_or_else(|| "project config returned no revision".to_string())?
+        .clone();
+    let updated = api
+        .put(
+            &format!("/projects/{project_id}/config"),
+            serde_json::json!({
+                "expectedRevision": revision,
+                "allowedPaths": ["src"],
+                "capabilities": ["repository-edit", "generic-toolchain"],
+                "qualityProfile": "generic",
+                "active": true
+            }),
+        )
+        .await?;
+    let object = state
+        .as_object_mut()
+        .ok_or_else(|| "state root is not an object".to_string())?;
+    object.insert("project_id".into(), Value::String(project_id));
+    object.insert(
+        "project_config_hash".into(),
+        updated
+            .get("configHash")
+            .cloned()
+            .ok_or_else(|| "project config update returned no configHash".to_string())?,
+    );
+    object.insert(
+        "project_base_commit".into(),
+        updated
+            .get("baseCommit")
+            .cloned()
+            .ok_or_else(|| "project config update returned no baseCommit".to_string())?,
+    );
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow import PASS");
+    Ok(())
 }
 
 fn prepare_stage(run_dir: &Path, cassette: Option<&str>) -> Result<(), String> {

@@ -97,7 +97,7 @@
     },
     "stageOwnership": {
       "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "health/get/wait HTTP", "cassette shape/redaction"],
-      "shadowRustNotCanonical": ["prepare Git/model layout", "summary diagnostic projection"],
+      "shadowRustNotCanonical": ["prepare Git/model layout", "import project/config", "summary diagnostic projection"],
       "pythonCanonicalUntilAtomicCutover": ["prepare/start/enroll/import/freeze/delegate/settings/intake/assess/approve/gate/restart/summary stage bodies", "common recovery/manifest/HTTP helpers", "real-recovery/bind/provision checks", "independent unit/integration tests"],
       "cutoverRule": "No stage changes owner by documentation. Python remains canonical until Rust stage runs the same Core-authenticated operations with independent tests and the Python stage is retired atomically."
     },
