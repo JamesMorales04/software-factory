@@ -6,13 +6,36 @@
   "notes": "Active Python/Shell coordination map. Independent assertions stay in the test suite; xtask may launch/aggregate, not become the sole oracle. Forbidden: environment builder, Git/Podman ownership, Core product logic.",
   "firstAction": {
     "id": "compose-e2e-wrapper-equivalence",
-    "status": "AUTHORIZED_LIGHT_WINDOW",
+    "status": "CANONICAL_PASS",
     "test": "scripts/e2e/tests/test_coordinator_contract.py",
-    "result": "Host smoke PASS; canonical Compose evidence pending after new SHA",
+    "result": "2 tests PASS; 0.308s; source SHA 048c082f; image software-factory-dev:local",
     "scope": "Two focal checks: positive --list/--help exit 0, non-empty known output and wrapper/runner equivalence; missing runner fails closed, never skip.",
     "retirement": "BLOCKED until parity/registry, architecture-impact fixture and Compose CI toolchain cutover are authorized; no retirement until canonical gate evidence",
-    "canonicalEvidence": "PENDING",
-    "nextCommand": "PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose podman compose -p factory-unit-test-plan-light -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev sh -c 'python3 -m unittest discover -s scripts/e2e/tests -p test_coordinator_contract.py -v'"
+    "canonicalEvidence": "PASS",
+    "canonicalRun": {
+      "sourceSha": "048c082fd13d94b5c7465e7d6f3f036d4353dc02",
+      "sourceTree": "bc995f7379f1cf5180e88fd247c63c7821a251b3",
+      "testBlob": "be84ff8b47ca675d9f624b0fa9588238f32e17d4",
+      "image": "software-factory-dev:local",
+      "imageId": "43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc",
+      "project": "factory-unit-test-plan-meta-048c082f",
+      "commandPath": "/tmp/opencode/unit-test-plan/canonical-048c082f/command.txt",
+      "command": "PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose podman compose -p factory-unit-test-plan-meta-048c082f -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev sh -c 'python3 -m unittest discover -s scripts/e2e/tests -p test_coordinator_contract.py -v'",
+      "start": "2026-11-24T18:15:02Z",
+      "end": "2026-11-24T18:15:06Z",
+      "testSeconds": 0.308,
+      "exit": 0,
+      "logPath": "/tmp/opencode/unit-test-plan/canonical-048c082f/run.log",
+      "logSha256": "7a1b0b627c47b7a51dd863a65a21b04de89671c12de1db4e3c803e3ecbaec877",
+      "downExit": 0,
+      "downLogPath": "/tmp/opencode/unit-test-plan/canonical-048c082f/down.log",
+      "downLogSha256": "e57f92ca74ae1b039389da8e3cfc077718fdab40bb8533e5763a9df8257d2216",
+      "psAfter": "empty (ps-after.txt 0 bytes)",
+      "networksAfter": "empty (network-after.txt 0 bytes)",
+      "volumesAfter": "empty (volume-after.txt 0 bytes)",
+      "metadataPath": "/tmp/opencode/unit-test-plan/canonical-048c082f/run-meta.txt",
+      "note": "Run evidence is bound to source SHA 048c082f and test blob be84ff8b. A docs-only follow-up may change the commit SHA; it does not change this test blob."
+    }
   },
   "entries": [
     {
