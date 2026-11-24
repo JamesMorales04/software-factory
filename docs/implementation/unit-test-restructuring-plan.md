@@ -236,22 +236,33 @@ string; a renamed script can pass or fail for the wrong reason.
 **RETIRE-CANDIDATE** after an xtask-level smoke test exercises the actual
 dispatcher or a checked argv contract.
 
-### 6.6 Compile-time false green (highest priority)
+### 6.6 Feature-gated targets: intentional configuration, conditional misreport
 
 `native/tests/e2e_fixture_dispatch.rs:7` and
 `native/tests/e2e_dispatch_negative.rs:7` are wholly
 `#![cfg(feature = "test-support")]`; `native/tests/e2e_cap014.rs:224,273` is
-also feature-gated. A plain `cargo test` compiles **zero tests** for these
-files and reports success. The canonical CI lane passes
-`--features test-support` (`.github/workflows/native-rust.yml:48-49`), but the
-documented `cargo test --workspace --locked` in `native/README.md` and
-`docs/engineering/linting.md` does not. `scripts/ci/verify-candidate.sh:66`
-also runs only `factory-native --lib`, not these integration targets.
+also feature-gated. Compiling zero tests without the feature is **intentional
+configuration**, not a defect by itself.
 
-**Action:** `KEEP-PROTECTED`; `REPLACE` the silent zero-test success with an
-explicit compile/feature guard or a test that fails when the feature is off and
-the expected target is empty. Do not weaken the feature gate; make the absence
-visible. This is P0 because a green run can hide the highest-value guards.
+It becomes a false-green defect only when a required lane invokes those targets
+without `--features test-support` and still reports acceptance/coverage. The
+required `native-rust.yml` Tests lane does include the feature. The exact caller
+matrix is:
+
+| Lane | Command | Feature | Scope | Expected from these targets | Acceptance claim |
+|---|---|---:|---|---:|---|
+| `native-rust.yml:48-49` Tests | `cargo test --workspace --locked --features test-support` | yes | workspace | 20 (13 + 5 + 2) | required CI |
+| `xtask check` / `check-container` / `test` | `cargo test --workspace --locked --features test-support` | yes | workspace | 20 | canonical aggregate |
+| `scripts/ci/verify-candidate.sh:66` | `cargo test -p factory-native --lib` | no | lib only | 0 (targets not built) | self-test only; `PARTIAL`, not acceptance |
+| `native-rust-podman.yml:25` | `cargo test --workspace --locked -- --ignored` | no | ignored tests | 0 (different scope) | manual/ignored lane |
+| `quality-wave12-acceptance.sh:279-281` | `cargo test -p factory-native --lib/--bins` | no | lib/bins | 0 (targets not built) | historical evidence |
+| `native/README.md` / `docs/engineering/linting.md` | `cargo test --workspace --locked` | no | workspace | 0 | developer command, not a required lane |
+
+**Action:** `KEEP-PROTECTED`; `MEASURE`/`DOCUMENT` the lane matrix. Add an
+expected-count assertion only if a required lane is changed to omit the
+feature. Do not add a universal “feature-off must fail” guard merely because
+the configuration is intentional. The documentation command should include the
+feature so a developer does not mistake it for the full guarded suite.
 
 ### 6.7 Fixed ports, shared temp roots and process helpers
 
@@ -744,12 +755,14 @@ use the existing Cargo/Vitest/unittest selectors.
   because the container lacks host user-namespace/bwrap capability. The host
   Rust lane runs them. This is intentional, but the skip is not surfaced as
   `NOT_TESTED`; it is a named exclusion.
-- **Compile-time false green:** `e2e_fixture_dispatch.rs`,
-  `e2e_dispatch_negative.rs` and `e2e_cap014.rs` are feature-gated; a plain
-  `cargo test --workspace --locked` compiles zero tests from them and reports
-  success. Use `--features test-support` in every lane that claims those
-  guards. `scripts/ci/verify-candidate.sh:66` runs only `factory-native --lib`,
-  so it is not equivalent to the CI workspace lane and remains a self-test.
+- **Feature-gated targets:** `e2e_fixture_dispatch.rs`,
+  `e2e_dispatch_negative.rs` and `e2e_cap014.rs` are intentionally empty
+  without `--features test-support` (20 expected tests: 13 + 5 + 2). The
+  required CI Tests lane includes the feature. `verify-candidate.sh` and the
+  manual Podman lane omit it for different scopes and do not claim those
+  guards; they must not be described as workspace/CI equivalence. The
+  developer `cargo test --workspace --locked` documentation should add the
+  feature; this is a documentation gap, not a universal P0 gate defect.
 - Python `test_check_compose_policy.py` is executed three times with different
   generated Compose configs (`.github/workflows/native-rust.yml:81-90`), each
   run re-executing all 41 tests. Historical measured runs: 36 tests in 6.342 s
@@ -793,6 +806,12 @@ exists.
 
 ### 10.4 Measurement plan, to run only in a Root-approved window
 
+No full target-suite measurement is authorized while ownership `98` and
+adapter `7695` are active. The next light window should run only the two
+coordinator tests in the canonical Compose dev image (command in §14); that
+does not accredit the test until the container log and exit are recorded.
+The following broader measurements are deferred:
+
 1. `cargo test --workspace --locked --features test-support -- --list` and
    `cargo test --no-run` for inventory/compile cost.
 2. Per-target wall time with the shell `time` builtin or `/usr/bin/time` in the
@@ -814,8 +833,9 @@ exists.
 
 ### Wave 1 — P0 isolation and truthful status (highest risk reduction)
 
-1. Make the feature-gated Rust E2E files impossible to mistake for a green
-   run without `--features test-support` (explicit guard or zero-test failure).
+1. Verify the required Rust lane includes `--features test-support`; add an
+   expected-count guard only if a required lane is changed to omit it. Treat
+   feature-off zero tests as intentional configuration, not a universal defect.
 2. Guard or centralize process-global test environment mutation in
    `native/src/bin/core.rs`.
 3. Move optional external tests from early-return “pass” to explicit
@@ -936,13 +956,27 @@ The readable map is summarized below; exact callers/resources are in
   `scripts/environment-check-reproduce.sh` and `scripts/identity-facts-*` are
   outside this programme (forbidden builder/Podman ownership).
 
-**First action (implemented in this cut):** `scripts/compose-e2e.sh` is a
+**First action (implemented, host-only):** `scripts/compose-e2e.sh` is a
 one-line compatibility wrapper around `scripts/e2e/scenario.py`, and
 `cargo xtask e2e scenario` already forwards the same arguments. I added
 `scripts/e2e/tests/test_coordinator_contract.py` to pin wrapper/runner
 behavioral equivalence for `--list` and `--help`. It does not start Compose,
-Podman, a browser, a provider or a model. Targeted result: 2 tests / 0.811 s /
-PASS.
+Podman, a browser, a provider or a model. Host run: 2 tests / 1.603 s / PASS
+(log `/tmp/opencode/unit-test-plan/final-coordinator-test.log`, SHA-256
+`c2998111f262694f655d9d86ac87c364c465154e756cc5d607dd90b4e420efc2`).
+
+**This is HOST_ONLY and is not container/Compose evidence.** Do not accredit
+the coordinator test until it runs in the canonical Compose dev image:
+
+```sh
+PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
+podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
+  sh -c 'python3 -m unittest discover -s scripts/e2e/tests \
+    -p test_coordinator_contract.py -v'
+```
+
+That command is prepared for the next Root-approved light window; it is not
+executed in this cut.
 
 **Cutover remains phased because the wrapper is a gate input:**
 
@@ -981,6 +1015,9 @@ This is coordination consolidation, not a test migration. Retirement is
 
 - Static inventory commands: `rg`, `find`, `wc`, `git blame`/`git log`, all
   read-only.
-- No test/build/Compose/browser execution.
+- One host-only targeted Python test run (2 tests) for the coordinator
+  equivalence guard. No Rust/Office/browser/Compose/build execution.
+- Historical durations are read from existing evidence and are not attributed
+  to this head.
 - Base tree: `12f42093`.
-- Candidate doc SHA/tree to be recorded in the handoff after commit.
+- Candidate doc SHA/tree recorded in the handoff.

@@ -161,12 +161,20 @@
         {"file": "native/tests/e2e_cap014.rs", "line": 224, "test": "cfg(feature = test-support)"}
       ],
       "approxTests": 20,
-      "behavior": "Highest-value process E2E guards",
-      "action": "REPLACE",
-      "priority": "P0",
+      "behavior": "Feature-gated process E2E guards",
+      "action": "KEEP-PROTECTED",
+      "priority": "P2",
       "protected": true,
-      "substitute": "Explicit zero-test failure or compile guard when feature is off",
-      "rationale": "Plain cargo test compiles zero tests and reports success."
+      "substitute": "No test change; verify required lane feature and expected count; add a count guard only if a required lane changes",
+      "rationale": "Feature-off zero tests is intentional. The required native-rust Tests lane includes --features test-support and expects 20 tests (13+5+2). It is a defect only if a required lane omits the feature and claims coverage.",
+      "ciCallers": [
+        {"lane": "native-rust Tests", "file": ".github/workflows/native-rust.yml", "line": 48, "feature": true, "scope": "workspace", "expected": 20, "acceptance": true},
+        {"lane": "xtask check/check-container/test", "file": "xtask/src/check.rs", "line": 25, "feature": true, "scope": "workspace", "expected": 20, "acceptance": true},
+        {"lane": "verify-candidate self-test", "file": "scripts/ci/verify-candidate.sh", "line": 66, "feature": false, "scope": "lib only", "expected": 0, "acceptance": false},
+        {"lane": "native-rust-podman", "file": ".github/workflows/native-rust-podman.yml", "line": 25, "feature": false, "scope": "ignored only", "expected": 0, "acceptance": false},
+        {"lane": "quality-wave12 manual evidence", "file": "scripts/quality-wave12-acceptance.sh", "line": 279, "feature": false, "scope": "lib/bins", "expected": 0, "acceptance": false},
+        {"lane": "documented developer command", "file": "native/README.md", "line": 10, "feature": false, "scope": "workspace", "expected": 0, "acceptance": false}
+      ]
     },
     {
       "id": "rust-integration-harness-duplication",
