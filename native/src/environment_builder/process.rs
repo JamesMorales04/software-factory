@@ -277,7 +277,12 @@ fn read_capped<R: Read + AsRawFd>(
             match wait_readable(fd, &stop) {
                 Ok(true) => {}
                 Ok(false) => continue,
-                Err(_) => break,
+                Err(_) => {
+                    if stop.load(Ordering::Relaxed) {
+                        return (captured, true);
+                    }
+                    break;
+                }
             }
             if stop.load(Ordering::Relaxed) {
                 return (captured, true);
@@ -302,7 +307,12 @@ fn read_capped<R: Read + AsRawFd>(
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(_) => {
+                    if stop.load(Ordering::Relaxed) {
+                        return (captured, true);
+                    }
+                    break;
+                }
             }
         }
         return (captured, truncated);
@@ -327,7 +337,12 @@ fn read_capped<R: Read + AsRawFd>(
         match wait_readable(fd, &stop) {
             Ok(true) => {}
             Ok(false) => continue,
-            Err(_) => break,
+            Err(_) => {
+                if stop.load(Ordering::Relaxed) {
+                    stopped = true;
+                }
+                break;
+            }
         }
         if stop.load(Ordering::Relaxed) {
             stopped = true;
@@ -356,7 +371,12 @@ fn read_capped<R: Read + AsRawFd>(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(_) => {
+                if stop.load(Ordering::Relaxed) {
+                    stopped = true;
+                }
+                break;
+            }
         }
     }
     if total <= limit && !stopped {
@@ -464,14 +484,14 @@ mod tests {
 
     #[test]
     fn child_holding_the_pipe_is_bounded_and_cleaned_up() {
-        // The shell exits but the background sleep inherits stdout/stderr. A
-        // naive join would hang until the sleep exits (or forever if it never
-        // does); the bounded reader must stop, mark truncation and kill the
-        // remaining process group.
+        // The main process exits but its child inherits stdout/stderr and holds
+        // the pipe open. A naive join would hang until that child exits (or
+        // forever if it never does); the bounded reader must stop, mark
+        // truncation, kill the remaining process group and leave no live PID.
         let argv = vec![
             "/bin/sh".into(),
             "-c".into(),
-            "python3 -c 'import subprocess,sys; subprocess.Popen([\"sleep\",\"30\"]); sys.stdout.write(\"x\"); sys.stdout.flush()'".into(),
+            "python3 -c 'import subprocess,sys; p=subprocess.Popen([\"sleep\",\"30\"]); sys.stdout.write(\"x PID:%d\\n\" % p.pid); sys.stdout.flush()'".into(),
         ];
         let argv_ref = argv.clone();
         let started = Instant::now();
@@ -480,12 +500,28 @@ mod tests {
             cwd: None,
             env: None,
             timeout: Duration::from_secs(5),
-            limits: limits(16, 16, Duration::from_millis(250)),
+            limits: limits(32, 32, Duration::from_millis(250)),
         })
         .unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(captured.stdout, b"x");
+        let output = String::from_utf8_lossy(&captured.stdout);
+        assert!(output.starts_with("x PID:"), "{output:?}");
+        let pid: u32 = output
+            .split("PID:")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .expect("descendant pid");
         assert!(captured.stdout_truncated);
         assert!(!captured.timed_out);
+        let proc_path = format!("/proc/{pid}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Path::new(&proc_path).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !Path::new(&proc_path).exists(),
+            "descendant {pid} is still alive after bounded cleanup"
+        );
     }
 }
