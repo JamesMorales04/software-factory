@@ -70,10 +70,13 @@ impl Api {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| format!("HTTP {path} failed: {error}"))?;
+        let response = request.send().await.map_err(|error| {
+            if error.is_timeout() {
+                format!("HTTP {path} TIMEOUT")
+            } else {
+                format!("HTTP {path} failed: {error}")
+            }
+        })?;
         let status = response.status();
         let bytes = read_bounded_response(response, path).await?;
         if !status.is_success() {
@@ -633,12 +636,18 @@ fn path_id(value: &str) -> Result<String, String> {
     }
 }
 
-async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
+fn require_fixture_mode() -> Result<(), String> {
     let fixture = env::var("FACTORY_E2E_PROVIDER").as_deref() == Ok("fixture")
         || env::var("FACTORY_PROVIDER_KIND").as_deref() == Ok("fixture");
-    if !fixture {
-        return Err("test-support admissions require an explicitly identified fixture mode".into());
+    if fixture {
+        Ok(())
+    } else {
+        Err("stage requires an explicitly identified fixture mode".into())
     }
+}
+
+async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
+    require_fixture_mode()?;
     api.post(
         "/test-support/subscription-dispatch-admissions",
         serde_json::json!({"scope": scope}),
@@ -648,9 +657,12 @@ async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
 }
 
 async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    require_fixture_mode()?;
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
+    let _base_commit = state_string(&state, "project_base_commit")?;
+    let _config_hash = state_string(&state, "project_config_hash")?;
     let action = api
         .post(
             "/actions",
@@ -675,15 +687,20 @@ async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
     Ok(())
 }
 
+fn delegate_expiry() -> String {
+    (Utc::now() + ChronoDuration::days(1)).to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
 async fn delegate_stage(
     state_path: &Path,
     common: &Common,
     timeout: Duration,
 ) -> Result<(), String> {
+    require_fixture_mode()?;
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
-    let expires = (Utc::now() + ChronoDuration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let expires = delegate_expiry();
     api.post(
         "/delegations",
         serde_json::json!({
@@ -1965,8 +1982,17 @@ mod tests {
             Duration::from_millis(20),
         );
         let error = api.get("/x").await.unwrap_err();
-        assert!(error.contains("failed"));
+        assert!(error.contains("TIMEOUT"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn delegate_expiry_is_rfc3339_with_microseconds() {
+        let expires = delegate_expiry();
+        let parsed = chrono::DateTime::parse_from_rfc3339(&expires).unwrap();
+        assert!(parsed.with_timezone(&Utc) > Utc::now());
+        assert!(expires.ends_with('Z'));
+        assert!(expires.contains('.'));
     }
 
     #[test]

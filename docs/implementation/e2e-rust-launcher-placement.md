@@ -119,7 +119,14 @@ exact mode `0600`, never argv; unknown flags such as `--bearer` fail closed;
 project ids are validated before path interpolation; timeout values must be
 1..=3600 and import defaults to 60 s. Test-support admission calls fail unless
 the process is explicitly identified as fixture mode through
-`FACTORY_E2E_PROVIDER=fixture` or `FACTORY_PROVIDER_KIND=fixture`. Source HTTP mock tests cover success, authorization header, 401 code-only
+`FACTORY_E2E_PROVIDER=fixture` or `FACTORY_PROVIDER_KIND=fixture`. This is a
+Rust-shadow client-side guard only; the real boundary remains the Core
+`test-support` build plus bearer authorization, and the Python canonical path
+is not changed by this guard. Freeze/delegate also require fixture mode and
+freeze requires `project_id`, `project_base_commit` and
+`project_config_hash` before network. Delegate expiry is RFC3339 with
+microseconds. Timeout errors are reported as `TIMEOUT`, not generic `failed`;
+state-write mock coverage is still pending. Source HTTP mock tests cover success, authorization header, 401 code-only
 errors, oversized/chunked response rejection, token-before-network, redirect
 non-follow and timeout; they are not executed until the Cargo lane is free.
 State-write mock coverage remains pending.
