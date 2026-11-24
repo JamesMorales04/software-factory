@@ -79,7 +79,7 @@ const KEPT_CHILD_ENVIRONMENT: &[&str] = &[
     "FACTORY_ENVIRONMENT_BUILDER_REQUEST_ID",
 ];
 
-fn secret_patterns() -> &'static [Regex] {
+pub(crate) fn secret_patterns() -> &'static [Regex] {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         vec![
@@ -111,6 +111,51 @@ pub fn builder_error(code: EnvironmentBlockerCode, message: impl Into<String>) -
 
 pub fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Python `bounded_text`: stripped, non-empty, character-bounded and
+/// control-free except for newline and tab.
+pub(crate) fn bounded_text(value: &str, limit: usize) -> Result<String, String> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Err("expected a non-empty string".into());
+    }
+    if text.chars().count() > limit {
+        return Err(format!("string exceeds {limit} characters"));
+    }
+    if text
+        .chars()
+        .any(|character| character < '\u{20}' && character != '\n' && character != '\t')
+    {
+        return Err("string contains control characters".into());
+    }
+    Ok(text.to_owned())
+}
+
+/// Python `safe_relative_path`: normalized relative path with no hidden
+/// components except the three reviewed dotfiles.
+pub(crate) fn safe_relative_path(value: &str) -> Result<String, String> {
+    let text = bounded_text(value, 512)?;
+    if text.starts_with('/') {
+        return Err("path must be relative".into());
+    }
+    let mut parts = Vec::new();
+    for part in text.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err("path must not contain empty, '.' or '..' components".into());
+        }
+        if part.starts_with('.')
+            && !matches!(part, ".nvmrc" | ".python-version" | ".tool-versions")
+        {
+            return Err("hidden path components are not accepted in environment files".into());
+        }
+        parts.push(part);
+    }
+    let normalized = parts.join("/");
+    if normalized != text {
+        return Err("path is not normalized".into());
+    }
+    Ok(normalized)
 }
 
 pub fn sha256_text(value: &str) -> String {
