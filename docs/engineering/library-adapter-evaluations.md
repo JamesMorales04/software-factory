@@ -92,13 +92,15 @@ Candidate base: `12f420936224c3553745020e9d6385007b499d98`.
 ## Verification recorded for this candidate
 
 Commands ran in the canonical `software-factory-dev:local` container with the
-pinned Rust 1.90.0 toolchain, `--locked`, and the shared dev target volume:
+pinned Rust 1.90.0 toolchain, `--locked`, and an exact `git archive` export of
+the candidate commit. The rebased candidate includes the Git lane at
+`ac5a26a7`.
 
 - `cargo fmt --all -- --check`: pass.
 - `cargo check --locked -p factory-native --lib --bins`: pass.
 - `cargo clippy --locked -p factory-native --lib --bins -- -D warnings`: pass.
 - `cargo clippy --locked -p factory-native --features test-support --bin factory-verifier --tests -- -D warnings`: pass.
-- `cargo test --locked -p factory-native --lib`: **1197 passed**, 0 failed,
+- `cargo test --locked -p factory-native --lib`: **1204 passed**, 0 failed,
   4 ignored.
 - `cargo test --locked -p factory-native --bin factory-verifier`: 12 passed,
   including the process-group timeout test.
@@ -107,8 +109,9 @@ pinned Rust 1.90.0 toolchain, `--locked`, and the shared dev target volume:
 - `cargo tree ... -i rustix`: a single `rustix 1.1.6`.
 - `cargo audit --file Cargo.lock`: exit 0; one pre-existing `chrono`
   unmaintained warning; no rustix/heapless warning in this slice.
-- `cargo deny check`: `BLOCKED` because `cargo-deny` is not installed in the dev
-  image; licenses were checked manually against `deny.toml`.
+- `cargo-deny 0.18.4` (checksum-verified musl release): `bans`, `licenses` and
+  `sources` pass; advisory status is covered by `cargo audit`.
 
 These are implementer self-tests. Independent review and the Quality Gate remain
-authoritative.
+authoritative. The SHA-bound log and checksum evidence live under
+`docs/evidence/lifecycle-fs-library-adapters-2026-11-24/`.
