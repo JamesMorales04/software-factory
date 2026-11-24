@@ -100,7 +100,9 @@ invent a new capability row, unless the Core contract is Campaign-independent.
 **Core contract frozen for Office consumption:** `7421df31c00b2d881f82b3bcd4cccff6f5e4220e`
 (`CampaignStageTelemetry`, schemaVersion 1, camelCase). The route is written in
 the isolated Core branch; the exact consumer fields, nullability, bounds and
-uniqueness/range checks are mirrored in `office/src/stageTelemetryContract.ts`.
+uniqueness/range checks are mirrored in the generated
+`office/src/generated/stageTelemetry.ts` and the boundary validator
+`office/src/stageTelemetryValidation.ts`.
 Core review 70 still tracks B1 (timing under truncation) and B2 (Run
 `finishedAt` when a later stage is non-terminal); the fix must not change the
 DTO shape. See the [contract request annex](stage-telemetry-office-contract-request.md).
@@ -109,8 +111,9 @@ DTO shape. See the [contract request annex](stage-telemetry-office-contract-requ
 read-only, on the Office-access router with Campaign authorization, camelCase
 `schemaVersion: 1`, response `CampaignStageTelemetry` from Core slice `782`.
 `ledgerSequence` controls staleness. The exact frozen DTO is
-`7421df31c00b2d881f82b3bcd4cccff6f5e4220e`; the Office mirror and boundary
-parser are in `office/src/stageTelemetryContract.ts`. The panel is mounted in
+`7421df31c00b2d881f82b3bcd4cccff6f5e4220e`; the Office mirror is generated in
+`office/src/generated/stageTelemetry.ts` and the boundary parser is
+`office/src/stageTelemetryValidation.ts`. The panel is mounted in
 Execution and its usage table in Budget; a 404 renders an explicit unavailable
 state and stops polling until the route lands in the integrated baseline.
 

@@ -70,6 +70,8 @@ inexact, fix the contract first, not the generator.
 The Office already consumes the single generated-style type surface:
 `office/src/generated/stageTelemetry.ts`. The former hand-maintained
 `stageTelemetryContract.ts` was removed; only the validator remains hand-written.
+Generator normalization is `trim_end` per line plus a single trailing LF; this is
+part of the generator design and has no DTO semantic change.
 `scripts/ci/check-stage-telemetry-generated.sh` is the drift gate and exits
 `NOT_TESTED` until `native/src/stage_telemetry.rs` is present with a `TS` derive.
 
