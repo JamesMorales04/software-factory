@@ -39,11 +39,13 @@ authorized.
 ## Proposed behavior (summary)
 
 1. A licence decision remains bound to the exact identity-facts receipt it
-   reviewed. Its persisted stage/provenance records the receipt digest and, if
-   needed for deterministic lookup, the nonce/context needed to resolve it.
+   reviewed. Its content, stage, provenance, digest and raw review are
+   byte/digest-immutable; no nonce/context/field may be added to resolve it.
 2. Overlay verification **always** selects and verifies that original
-   decision-bound receipt; `latest` is only a lookup candidate and cannot
-   overrule the recorded identity.
+   decision-bound receipt by its **existing** digest plus exact plan/stage
+   against `environment_identity_facts_receipts`. `latest` is only a lookup
+   candidate and cannot overrule the recorded identity. If existing data cannot
+   resolve it, stop for a separate proposal.
 3. A fresh build receipt is separate execution proof. Exact comparison across
    facts, root, plan, spec, stage, pin, runtime, inventory, source, candidate,
    policy and delegation scope may allow the build to continue with coherent

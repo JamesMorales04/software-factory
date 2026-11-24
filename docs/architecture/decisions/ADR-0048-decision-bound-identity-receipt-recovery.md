@@ -57,7 +57,8 @@ the binding rule, and is not an authorization to change product code.
 
 The decision keeps the exact receipt digest it reviewed as immutable licence
 evidence. Overlay verification **always** selects and verifies that original
-decision-bound receipt by its recorded digest/nonce/context, never by "latest".
+decision-bound receipt by its **existing** recorded digest, resolved against the
+environment identity-facts receipts with the exact plan/stage, never by "latest".
 A successful or failed fresh build stores its own receipt as separate execution
 proof. The exact comparison below may allow the build to continue with coherent
 proofs, but it never substitutes, rebinds or changes the decision's receipt,
@@ -85,9 +86,13 @@ runtime identity, and would turn a stale decision into apparent authority.
 
 Adopt **A** as the preferred direction:
 
-1. The licence decision's persisted stage/provenance records the exact identity
-   receipt identity (digest and, if needed for deterministic lookup, the nonce)
-   plus plan/spec/stage/pin/runtime/candidate/inventory/source context.
+1. The decision's existing content, stage, provenance, digest and raw review are
+   **byte/digest-immutable**. The original receipt is resolved by the digest
+   already recorded on the decision plus the exact plan/stage against
+   `environment_identity_facts_receipts`. No nonce, context or new field may be
+   added to the decision stage/provenance/content/digest. If the existing data
+   cannot resolve the receipt, implementation stops and a separate proposal is
+   required.
 2. Overlay verification resolves the decision-bound receipt first. `latest` is
    only a candidate lookup hint; it never overrides the recorded identity.
 3. Overlay verification always uses the decision-bound receipt. A fresh build
@@ -116,9 +121,12 @@ Adopt **A** as the preferred direction:
    receipt/digest/context/provenance/raw review. If it is not coherent, the
    environment remains blocked truthfully and the operator/Lead must use the
    existing explicit recovery path.
-6. The autonomous runner must not re-enter the licence review when a current
-   accepted decision exists and the receipt is equivalent; if it does, the
-   typed idempotency conflict is reported, not retried.
+6. The autonomous runner may skip review/decision only for a current decision
+   that is ACTIVE/ACCEPT for the exact plan and after **all** existing guards
+   pass. This is not conditioned on the fresh receipt being "equivalent". The
+   fresh full-context comparison is used only to continue the build and never
+   substitutes the original. Re-entry remains a typed idempotency conflict,
+   not retried.
 
 **Option B is not selected.** It may be considered only in a separate explicit
 review, with a lossless audit of every failed realisation and every guard above.
@@ -126,8 +134,9 @@ It does not authorize treating different facts as equal.
 
 ### Scope, risk and authority
 
-- Risk class R3: this changes the licence/identity evidence contract and
-  autonomous recovery behavior.
+- Risk class R3 because this is sensitive code. It applies the existing
+  licence/identity binding rule; it does **not** change the binding contract,
+  authority or policy.
 - Action: `F1-S10-RECEIPT-RECOVERY-01` (contract proposal) and
 `F1-S10-RECEIPT-RECOVERY-02` (separate proposed implementation Action).
 - Owner standing reference: seq 562, free-commercial/no-mandatory-fee criterion,
@@ -141,15 +150,17 @@ Positive: the decision evidence is stable and auditable; a fresh nonce cannot
 silently replace reviewed evidence; recovery can proceed deterministically when
 the full identity is equal; divergence remains fail-closed.
 
-Negative: Core needs a deterministic lookup/equivalence routine and explicit
-decision provenance for the receipt nonce/digest; a genuinely changed environment
+Negative: Core needs a typed lookup over the existing decision digest and
+plan/stage against existing receipts; if that is insufficient, implementation
+stops for a separate proposal. No decision field may be added. A genuinely
+changed environment
 still requires an explicit re-review/re-decision. Every attempt remains in the
 audit; a divergent fresh proof can never be hidden by the old decision receipt.
 
 Compatibility: no internal compatibility shim; existing v3 decisions and
-receipts remain historical. No new database table is assumed; reuse existing
-decision stage/provenance and receipt tables if the required fields can be
-stored there.
+receipts remain historical. No new database table, column, stage or provenance
+field is assumed. Only existing decision data and existing receipt rows may be
+read; if the lookup is insufficient, stop.
 
 ## Verification (planned, not run here)
 

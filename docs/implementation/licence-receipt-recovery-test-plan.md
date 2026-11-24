@@ -32,6 +32,11 @@ Allowed differences: challenge nonce/operation id, observation timestamps and
 the MAC bytes. Stage is compared semantically; the `SPEC` wire default may be
 absent. All other differences fail closed.
 
+Invariant: the existing decision content, stage, provenance, content digest and
+raw review are byte/digest-unchanged before and after recovery. Lookup uses only
+the existing decision receipt digest plus exact plan/stage; no nonce/context/
+field may be added to the decision.
+
 ## Positive cases (later implementation)
 
 1. Licence-gated build -> signed receipt -> normal Lead review + v4 decision ->
@@ -79,8 +84,9 @@ absent. All other differences fail closed.
 - Positive: one model review/decision, one Campaign, no duplicate dispatch or
   reservation across the normal and restart paths.
 - Negative: every divergence above is typed, fail-closed and leaves no Campaign.
-- No new database table/module/framework unless the reviewed implementation
-  Action proves the existing tables cannot carry the decision receipt identity.
+- No new database table, column, stage or provenance field. Only existing
+  decision data and existing receipt rows may be read; if the lookup is
+  insufficient, implementation stops for a separate proposal.
 - Evidence must include exact commit/tree, test logs, receipt field diffs,
   exit codes, cleanup and the list of intentionally skipped host-boundary tests
   (bwrap/provider) as SKIPPED/NOT_TESTED, not PASS.
