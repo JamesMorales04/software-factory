@@ -17,6 +17,7 @@ pub mod dependency_broker;
 pub mod dependency_egress;
 pub mod dependency_service;
 pub mod device_session;
+pub mod environment_builder;
 pub mod evaluation;
 pub mod execution;
 pub mod execution_policy;

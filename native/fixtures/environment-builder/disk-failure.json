@@ -1,0 +1,11 @@
+{
+  "enforcement": "DU_SKC_RUNTIME_SAMPLER",
+  "exact": false,
+  "exceeded": true,
+  "observedBytes": 2097152,
+  "observedMiB": 2.0,
+  "phase": "pre-build",
+  "planDiskMiB": 1,
+  "sampleComplete": true,
+  "schemaVersion": 1
+}

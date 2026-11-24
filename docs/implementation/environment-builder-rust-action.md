@@ -1,0 +1,184 @@
+# Environment builder Rust migration — Action and first slice
+
+**Status:** first functional Rust slice authored 2026-11-24. The Python builder
+is still the authoritative container entrypoint. Nothing here is acceptance,
+independent verification, cutover or a completed migration.
+**Owner authorization:** the Product Owner directed implementation to start now;
+no additional approval is required to port existing behavior inside this scope.
+**Candidate:** the exact code SHA is delivered in the handoff prompt. Review
+must bind to that exact SHA (independent reviewer assigned by Root, not the
+author); this document cannot embed its own commit identity.
+**Security:** `TRUSTED_LOCAL`. The builder is not isolation certification.
+
+## 1. Scope and non-negotiable boundaries
+
+This action ports the existing Python environment builder to Rust **without
+reinterpreting behavior**. The source of truth for behavior is, in order:
+
+1. `deploy/environment-builder/environment_builder/*.py` and its tests;
+2. `scripts/environment-builder*.sh`/`*.py`;
+3. `docs/contracts/environment-plan.md` and the typed
+   `native/src/planning/environment.rs` values;
+4. `docs/engineering/environment-builder.md`.
+
+Rules:
+
+- Port existing validation, codes, bounds, canonical hashing and guard
+  semantics exactly. Do not redesign licence, HMAC, canonical-hash or guard
+  decisions in Rust.
+- Core remains the authority for `EnvironmentPlan`, `EnvironmentSpec`,
+  authorization, licences, budgets and acceptance. The builder never grants
+  authority.
+- Do not delete the Python implementation, change the image entrypoint or
+  change Compose until Rust behavior parity is proven and independently
+  reviewed. The Rust binary is isolated; it is not a second permanent runtime.
+- Do not touch `core.rs`, the database/environment persistence code, the
+  existing worktree 98 branch, the contract versions or the frozen spec.
+- No host-only runtime dependency, host socket, host network, privileged
+  container or real product image build in this slice.
+- A new policy boundary that cannot be resolved from the existing rules is a
+  STOP for that part only; independent work may continue.
+
+## 2. Command and protocol inventory
+
+The Python CLI is `deploy/environment-builder/environment_builder/cli.py`; the
+image entrypoint is `entrypoint.py`; the host wrapper is
+`scripts/environment-builder.sh`.
+
+| Command | Python behavior | Rust first-slice status | Notes |
+|---|---|---|---|
+| `descriptor` | Read image/digest/platform/policy env; `READY` only with image and digest | **IMPLEMENTED** | Exact wire shape preserved; unit + Python golden fixture |
+| `self-test` | Descriptor + `nix --version` + `devenv --version` | **IMPLEMENTED** | Deterministic shape; real tool probe requires the builder image (`NOT_TESTED` here) |
+| `resolve` | Lock and realize a generated environment | **NOT_PORTED** | Fails closed with `ENVIRONMENT_BUILDER_UNAVAILABLE` |
+| `build` / `fetch` | Validate, fetch/build, emit receipt/SBOM/closure | **NOT_PORTED** | Fails closed; Python remains the image entrypoint |
+| `check` | Re-realize and execute one `SpecCheck` | **NOT_PORTED** | Fails closed |
+| Wrapper `descriptor/build/fetch/check` | Rootless Podman wrapper, path/network/disk policy | **NOT_PORTED in Rust** | Shell wrapper remains unchanged |
+| Request envelope | Read JSON, schema version, workspace/run directory | **IMPLEMENTED** | `spec`/`plan` remain JSON until the validation slice |
+| Path policy | `environment-builder-path-policy.py` | **IMPLEMENTED helper** | Cache base/cache/child/workspace parity tests |
+| Disk accounting | `disk.py` `du -skc` parse/budget | **IMPLEMENTED helper** | Incomplete scan fails closed; runtime sampler deferred |
+| Disk cleanup | `environment-builder-disk-policy.py` | **IMPLEMENTED helper** | Purge success artifacts and write typed failure |
+| Receipt/attestation | `receipt.py` | **IMPLEMENTED** | Mount/cgroup/route observation and typed receipt |
+| Policy validation | `policy.py` | **NOT_PORTED** | Next slice; Core/frozen rules remain authoritative |
+| Nix execution | `nix.py` | **NOT_PORTED** | Runner slice |
+| SBOM | `sbom.py` | **NOT_PORTED** | Next slice with crate evaluation below |
+| Licence decision/policy | `license_decision.py`, `license_policy.py` | **NOT_PORTED** | Factory policy remains the only authority |
+
+## 3. Path, module and fixture matrix
+
+| Concern | Python source | Rust path | Status |
+|---|---|---|---|
+| Module root | `environment_builder/__init__.py` | `native/src/environment_builder/mod.rs` | Implemented |
+| CLI/descriptor/self-test | `cli.py` | `native/src/environment_builder/cli.rs`, `request.rs` | Implemented (descriptor/self-test only) |
+| Binary | `entrypoint.py` | `native/src/bin/environment_builder.rs` | Registered as `factory-environment-builder`; not in Compose |
+| Request parsing | `cli.py` | `environment_builder/request.rs` | Implemented |
+| Deterministic helpers | `util.py` | `environment_builder/util.rs` | Implemented |
+| Path policy | `scripts/environment-builder-path-policy.py` | `environment_builder/path.rs` | Implemented |
+| Disk policy | `disk.py`, `scripts/environment-builder-disk-policy.py` | `environment_builder/disk.rs` | Implemented accounting/cleanup; monitor deferred |
+| Receipt/attestation | `receipt.py` | `environment_builder/receipt.rs` | Implemented |
+| Process capture | `nix.py` bounded readers | `environment_builder/process.rs` | Implemented helper |
+| Policy validation | `policy.py` | — | Not ported |
+| Nix/devenv runner | `nix.py` | — | Not ported |
+| SBOM | `sbom.py` | — | Not ported |
+| Licence policy/decisions | `license_*.py` | — | Not ported |
+| Golden fixtures | — | `native/fixtures/environment-builder/` | Generated from Python by `generate.py` |
+| Parity tests | `deploy/environment-builder/tests/` | `native/tests/environment_builder_parity.rs` + module tests | Development evidence, not independent acceptance |
+
+## 4. Crate evaluation (SBOM and licence slices)
+
+The first slice adds **no new crate**. Existing workspace crates already cover
+SHA-256, canonical JSON, regex, time, UUIDs and libc.
+
+The SBOM/licence slice must evaluate, against current fixtures and contracts:
+
+| Candidate | Version observed | Intended use | Decision gate |
+|---|---|---|---|
+| `cyclonedx-bom` | `0.9.0` | Build/serialize deterministic CycloneDX 1.5 documents | Must reproduce the current `sbom.cdx.json` shape, dependency graph, hashes and sorted output; otherwise keep the existing deterministic serializer |
+| `spdx` | `0.13.6` | Parse/validate SPDX licence expressions | Must match `validate_license_expression` and the closure catalogue exactly; it may not replace the reviewed licence policy |
+| `serde-spdx` | `0.10.0` | Optional SPDX document model | Only if an SPDX document is actually required; not selected now |
+
+Not selected: `cargo-license`, `feluda` and similar tools. They inspect Cargo
+dependencies, not the Nix/devenv closure, and are build-time utilities rather
+than builder runtime dependencies.
+
+**Hard rule:** no crate may decide allow/deny, unfree, owner override, unknown
+licence, attribution or blocker precedence. Those remain Factory code and Core
+policy. The Nix closure catalogue, identity facts and source-origin evidence are
+not a universal SPDX parser input. A crate is adopted only when Python fixture
+parity and the current contract are both reproduced.
+
+## 5. First-slice implementation
+
+Implemented and unit-tested:
+
+- `descriptor` and `self-test` CLI with the exact Python wire shape.
+- Request envelope parsing (object check, `schemaVersion = 1`, absolute
+  workspace/run directory, directory creation).
+- Python-compatible compact and pretty JSON, redaction, SHA-256 predicates,
+  child-environment allowlist and UUID/RFC3339 helpers.
+- Path policy: cache base, cache, child and workspace checks after
+  realpath-style resolution; `..`, protected components and symlink escapes
+  rejected.
+- Disk: `du -skc` complete-document parsing, normalized path set, pre/post
+  budget check, typed failure record and success-artifact purge.
+- Receipt: exact spec binding, SBOM fallback, sandbox attestation from
+  `/proc/self/mountinfo`, cgroup bounds, default-route and host-socket
+  observation, named-volume and nested-VFS source checks.
+- Bounded child-process capture with head/tail stderr retention and process-group
+  termination.
+
+Deliberately not implemented in this slice:
+
+- `resolve`, `build`, `fetch`, `check`.
+- `policy.py` validation, Nix/devenv execution, SBOM generation and licence
+  decisions.
+- The background disk monitor used by the Nix runner.
+- The host wrapper in Rust and any Compose/image entrypoint change.
+
+## 6. Exact risks
+
+| Risk | Effect | Mitigation in this slice |
+|---|---|---|
+| `spec`/`plan` are still JSON, not fully validated typed values | Build/check must not run | Those commands fail closed; validation is the next slice |
+| Realpath parity for exotic non-existent symlink tails | A path could be classified differently | Existing-symlink and `..` negative tests; Compose parity remains required |
+| Disk monitor not ported | A long child could exceed the bound between pre/post checks | No runner in this slice; monitor is a cutover prerequisite |
+| `du` output parsing | Incomplete scan could be treated as success | Any malformed/missing/extra/negative row returns incomplete and fails closed |
+| Mount attestation is local observation | Not provenance | Broker inspection remains authoritative; no claim is upgraded |
+| SBOM/licence crate divergence | Contract drift or a policy bypass | Crate adoption gated on fixture parity; policy stays in Factory code |
+| Python/Rust behavior drift | Two builders disagree during migration | Golden fixtures from Python; cutover only after full parity and independent review |
+| Host compiler run is not evidence | False acceptance | The host run below is labelled development-only; Compose and reviewer evidence are still required |
+| Accidental second runtime | Compose ambiguity | The binary is only registered in Cargo; the image entrypoint and Compose are unchanged |
+
+## 7. Verification status
+
+| Check | Result | Evidence |
+|---|---|---|
+| `cargo check` (host) | **HOST_DEVELOPMENT_ONLY: passed** | `cargo check -p factory-native --bin factory-environment-builder` after the code was written; not Compose evidence |
+| Unit/parity tests (host, first run) | **43 passed, 3 failed assertions** | Failures were test-expectation mistakes (du column order, stderr limit, disk limit); fixed after the run |
+| Unit/parity tests after fixes | **NOT_TESTED** | Next run must use the existing Compose dev service, after the heavy window |
+| Compose dev build/test | **NOT_TESTED** | Heavy window occupied by suite 98 at the time of this slice |
+| Real Nix/devenv build | **NOT_TESTED** | Out of this slice; Python builder remains authoritative |
+| Independent review | **PENDING exact SHA** | Root-assigned reviewer; author PASS is not review |
+| Cutover / Python removal | **NOT_CHANGED** | Blocked on full parity + review |
+
+## 8. Handoff
+
+**Ported commands:** `descriptor`, `self-test` (Rust CLI), plus request/path/
+disk/receipt helpers.
+
+**Pending commands:** `resolve`, `build`, `fetch`, `check`; the shell wrapper;
+policy validation; Nix/devenv execution; SBOM; licence decision/policy;
+resolution; background disk monitor; wrapper cleanup parity.
+
+**Recommended next slice order:**
+
+1. `policy.py` request/spec/plan validation and exact blocker parity.
+2. `nix.py` bounded execution, environment and workspace preparation.
+3. `build`/`fetch`/`check` receipts and artifact writing.
+4. SBOM/licence crates after fixture evaluation; keep Factory policy.
+5. Wrapper port and full Compose parity.
+6. Only then propose image entrypoint cutover; delete Python only after
+   independently reviewed equivalence.
+
+**Review note:** deliver the exact candidate SHA and this document to the
+Root-assigned independent reviewer. No merge, cutover or Python removal before
+that exact SHA is reviewed.
