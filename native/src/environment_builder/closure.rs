@@ -674,7 +674,7 @@ pub fn closure_license_entries(
     let selected = metadata::selected_package_set_names(plan);
     let mut sets = selected.clone();
     for name in metadata::NESTED_PACKAGE_SET_NAMES {
-        if !sets.iter().any(|set| set == name) {
+        if !sets.iter().any(|set| set.as_str() == *name) {
             sets.push((*name).to_owned());
         }
     }
