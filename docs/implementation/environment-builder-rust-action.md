@@ -181,16 +181,46 @@ Do not run this until Root releases the reserved window. It is deliberately
 narrow: format, strict Clippy for the new library/binary/parity test, the
 `environment_builder` unit tests and the parity integration test only. It does
 not run the full workspace, Office, Nix, Compose product services or the builder
-image.
+image. It never builds the development image; the existing image is a
+precondition.
 
-```sh
+**Identity correction:** the current HEAD is a docs-only descendant of
+`b3022a73`, so a container assertion of `HEAD == b3022a73` would be false. The
+run below computes the actual HEAD, proves before running anything that every
+non-doc path is identical to the code commit `b3022a73` (empty non-doc diff and
+identical `native` tree hash), and binds the artifacts to that computed HEAD. It
+does not claim the container ran `b3022a73`, and it does not hardcode a docs SHA
+that would go stale on the next docs-only commit.
+
+```bash
 set -euo pipefail
-PROJECT=sf-builder-b3022a73
-ART=/tmp/opencode/builder-rust-b3022a73
-CANDIDATE=b3022a7338110e3274f9fa9d201e9e0a34aba74e
+CODE_SHA=b3022a7338110e3274f9fa9d201e9e0a34aba74e
+HEAD_SHA=$(git rev-parse HEAD)
+PROJECT="sf-builder-${HEAD_SHA:0:12}"
+ART="/tmp/opencode/builder-rust-${HEAD_SHA:0:12}"
+IMAGE=software-factory-dev:local
 mkdir -p "$ART"
-printf '%s\n' "$CANDIDATE" > "$ART/candidate.txt"
-sha256sum native/fixtures/environment-builder/*.json > "$ART/fixtures.sha256"
+
+# 0. Existing image only. Never build here.
+podman image exists "$IMAGE"
+podman image inspect --format '{{.Id}}' "$IMAGE" | tee "$ART/image-id.txt"
+git status --porcelain=v1 | tee "$ART/git-status.txt"
+test ! -s "$ART/git-status.txt"
+
+# 1. Bind executed HEAD to the reviewed code commit by source identity.
+printf '%s\n' "$CODE_SHA" > "$ART/code-sha.txt"
+printf '%s\n' "$HEAD_SHA" > "$ART/head-sha.txt"
+git diff --name-only "$CODE_SHA..$HEAD_SHA" | tee "$ART/delta-files.txt"
+test "$(git diff --name-only "$CODE_SHA..$HEAD_SHA")" = \
+  "docs/implementation/environment-builder-rust-action.md"
+git diff --quiet "$CODE_SHA..$HEAD_SHA" -- . \
+  ':(exclude)docs/implementation/environment-builder-rust-action.md'
+NATIVE_TREE=$(git rev-parse "$HEAD_SHA:native")
+test "$(git rev-parse "$CODE_SHA:native")" = "$NATIVE_TREE"
+printf '%s\n' "$NATIVE_TREE" | tee "$ART/native-tree.txt"
+sha256sum native/fixtures/environment-builder/*.json | tee "$ART/fixtures.sha256"
+
+# 2. Bounded, uncommitted resource override.
 cat > "$ART/compose.resources.yaml" <<'YAML'
 services:
   dev:
@@ -198,33 +228,48 @@ services:
     mem_limit: 8g
     pids_limit: 2048
 YAML
+
+# 3. Exact focused checks in the existing dev image.
+set +e
 PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
 podman compose -p "$PROJECT" \
   -f compose.yaml -f compose.dev.yaml -f "$ART/compose.resources.yaml" \
   run --rm --no-deps dev sh -c "
     set -eu
-    test \"\$(git rev-parse HEAD)\" = \"$CANDIDATE\"
+    test \"\$(git -c safe.directory=/workspaces/software-factory rev-parse HEAD)\" = \"$HEAD_SHA\"
+    test \"\$(git -c safe.directory=/workspaces/software-factory rev-parse HEAD:native)\" = \"$NATIVE_TREE\"
     cargo fmt --all -- --check
     cargo clippy --locked -p factory-native --lib --bin factory-environment-builder \
       --test environment_builder_parity -- -D warnings
     cargo test --locked -p factory-native --lib environment_builder::
     cargo test --locked -p factory-native --test environment_builder_parity
   " 2>&1 | tee "$ART/compose-focused.log"
+STATUS=${PIPESTATUS[0]}
+set -e
+printf '%s\n' "$STATUS" > "$ART/compose-focused.exit"
+exit "$STATUS"
 ```
 
 Prepared properties:
 
-- Unique Compose project: `sf-builder-b3022a73` (separate from suite 98 and
-  other worktrees).
+- Unique Compose project: `sf-builder-<first 12 of the actual HEAD>` (separate
+  from suite 98 and other worktrees).
 - Bounded resources in an uncommitted `/tmp/opencode` override: 4 CPUs, 8 GiB
   memory, 2048 PIDs. If the local `podman-compose` rejects any key, stop and ask
   Root; do not silently drop the limit.
+- Existing `software-factory-dev:local` only; no `build`, no product image.
 - Expected cold target volume because the project name is unique. This is a
   dependency compile, not a full-workspace test; report the duration.
-- Logs: `/tmp/opencode/builder-rust-b3022a73/compose-focused.log`, plus
-  `candidate.txt` and `fixtures.sha256`.
-- The container asserts `git rev-parse HEAD` equals the exact candidate before
-  running anything.
+- Artifact directory: `/tmp/opencode/builder-rust-<first 12 of the actual
+  HEAD>/` with `code-sha.txt`, `head-sha.txt`, `native-tree.txt`,
+  `delta-files.txt`, `fixtures.sha256`, `image-id.txt`, `git-status.txt`,
+  `compose-focused.log` and `compose-focused.exit`.
+- The container asserts its own `HEAD` equals the computed `HEAD_SHA` and its
+  `HEAD:native` tree hash equals the recorded value. The host pre-check proves
+  the non-doc source is identical to `b3022a73`; neither side is relabelled.
+- If the `.git` metadata is unavailable inside the container, stop. Use a
+  `git archive` tree of the exact commit plus an external SHA-256 manifest
+  instead; do not assert or invent a HEAD.
 - No host `cargo`, no `cargo xtask check-container`, no `cargo build --workspace`,
   no product Compose stack and no Nix/devenv build.
 
