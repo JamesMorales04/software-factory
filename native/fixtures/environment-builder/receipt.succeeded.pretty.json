@@ -1,0 +1,27 @@
+{
+  "blockers": [],
+  "builderImage": "localhost/software-factory-environment-builder:fixture",
+  "builderImageDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+  "builderPolicyRevision": "nix-devenv-environment-v1",
+  "createdAt": "2026-11-24T00:00:00Z",
+  "durationMs": 1,
+  "logRef": "build.log",
+  "outputSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+  "platform": "x86_64-linux",
+  "receiptId": "00000000-0000-4000-8000-000000000000",
+  "sandboxAttestation": {
+    "boundedResources": true,
+    "impure": false,
+    "noHostMount": true,
+    "noHostNetwork": true,
+    "noHostSocket": true,
+    "noSecrets": true,
+    "nonRoot": true,
+    "sandbox": true
+  },
+  "sbomSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "schemaVersion": 1,
+  "specSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "status": "SUCCEEDED",
+  "storePath": "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-devenv-shell-env"
+}

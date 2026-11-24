@@ -106,6 +106,7 @@ fn run_du(paths: &[String], timeout: Duration) -> (i32, String, bool) {
             stdout: MAX_DU_OUTPUT_BYTES,
             stderr: MAX_DU_STDERR_BYTES,
             stderr_retain_tail: false,
+            ..CaptureLimits::default()
         },
     });
     match captured {

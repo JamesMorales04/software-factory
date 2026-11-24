@@ -1,0 +1,1 @@
+{"digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888", "image": "localhost/software-factory-environment-builder:fixture", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}

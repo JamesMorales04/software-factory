@@ -16,6 +16,9 @@ use factory_native::environment_builder::receipt::{
 use factory_native::environment_builder::request::{
     descriptor_from, parse_request, self_test_value,
 };
+use factory_native::environment_builder::util::{
+    canonical_json, json_spaced, pretty_json, sha256_json,
+};
 use factory_native::planning::environment::{
     EnvironmentBlocker, EnvironmentBuilderStatus, SandboxAttestation,
 };
@@ -51,14 +54,22 @@ fn descriptor_ready_matches_the_python_golden() {
         "FACTORY_ENVIRONMENT_BUILDER_DIGEST" => Some(digest.clone()),
         _ => None,
     });
-    assert_eq!(serde_json::to_value(descriptor).unwrap(), expected);
+    assert_eq!(serde_json::to_value(&descriptor).unwrap(), expected);
+    assert_eq!(
+        format!("{}\n", json_spaced(&descriptor).unwrap()),
+        fixture_text("descriptor.ready.spaced.json")
+    );
 }
 
 #[test]
 fn descriptor_unavailable_matches_the_python_golden() {
     let expected = fixture("descriptor.unavailable.json");
     let descriptor = descriptor_from(|_| None);
-    assert_eq!(serde_json::to_value(descriptor).unwrap(), expected);
+    assert_eq!(serde_json::to_value(&descriptor).unwrap(), expected);
+    assert_eq!(
+        format!("{}\n", json_spaced(&descriptor).unwrap()),
+        fixture_text("descriptor.unavailable.spaced.json")
+    );
 }
 
 #[test]
@@ -93,6 +104,10 @@ fn succeeded_receipt_matches_the_python_golden_shape() {
     actual["receiptId"] = expected["receiptId"].clone();
     actual["createdAt"] = expected["createdAt"].clone();
     assert_eq!(actual, expected);
+    assert_eq!(
+        pretty_json(&actual).unwrap(),
+        fixture_text("receipt.succeeded.pretty.json")
+    );
 }
 
 #[test]
@@ -129,6 +144,10 @@ fn failed_receipt_matches_the_python_golden_shape() {
     actual["receiptId"] = expected["receiptId"].clone();
     actual["createdAt"] = expected["createdAt"].clone();
     assert_eq!(actual, expected);
+    assert_eq!(
+        pretty_json(&actual).unwrap(),
+        fixture_text("receipt.failed.pretty.json")
+    );
 }
 
 #[test]
@@ -149,6 +168,24 @@ fn self_test_value_matches_the_python_golden() {
     let devenv_version = string(&expected, "devenvVersion");
     let actual = self_test_value(descriptor, &nix_version, &devenv_version);
     assert_eq!(actual, expected);
+    assert_eq!(
+        format!("{}\n", json_spaced(&actual).unwrap()),
+        fixture_text("self-test.spaced.json")
+    );
+}
+
+#[test]
+fn canonical_json_and_hash_match_python_exactly() {
+    let sample = fixture("canonical.sample.json");
+    let expected_text = fixture_text("canonical.sample.json");
+    assert_eq!(
+        canonical_json(&sample).unwrap(),
+        expected_text.trim_end_matches('\n')
+    );
+    assert_eq!(
+        sha256_json(&sample).unwrap(),
+        fixture_text("canonical.sample.sha256").trim()
+    );
 }
 
 #[test]

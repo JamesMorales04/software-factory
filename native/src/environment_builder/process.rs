@@ -5,26 +5,42 @@
 //! drained concurrently, stdout keeps a head (a truncated data document can
 //! never be mistaken for a complete one), and stderr keeps a head and tail so a
 //! late authoritative error line survives a noisy warning stream.
+//!
+//! A child may exit while a descendant still holds the inherited pipe. A plain
+//! `JoinHandle::join` would then block forever, so readers poll the descriptor,
+//! observe a shared stop flag and are joined through a bounded receiver. If the
+//! grace expires, the remaining process group is killed and the capture is
+//! marked truncated instead of leaking a reader thread or a live descendant.
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
+use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Marker between the retained stderr head and tail. Kept byte-identical to
 /// the Python builder so diagnostics do not change shape across the port.
-pub const STDERR_TRUNCATION_MARKER: &[u8] = b"\n...[stderr truncated; head and tail retained]...\n";
+pub const STDERR_TRUNCATION_MARKER: &[u8] =
+    b"\n...[stderr truncated; head and tail retained]...\n";
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const READER_POLL_MILLIS: i32 = 100;
 const TERMINATE_GRACE: Duration = Duration::from_secs(10);
+const DEFAULT_READER_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureLimits {
     pub stdout: usize,
     pub stderr: usize,
     pub stderr_retain_tail: bool,
+    /// Maximum time to wait for the readers after the main child exits. A
+    /// descendant that still holds the pipe is killed after this grace.
+    pub reader_grace: Duration,
 }
 
 impl Default for CaptureLimits {
@@ -33,6 +49,7 @@ impl Default for CaptureLimits {
             stdout: 64 * 1024,
             stderr: 64 * 1024,
             stderr_retain_tail: true,
+            reader_grace: DEFAULT_READER_GRACE,
         }
     }
 }
@@ -72,7 +89,9 @@ impl std::fmt::Display for ProcessError {
 
 impl std::error::Error for ProcessError {}
 
-/// Run one process while bounding both captured streams.
+type ReaderOutput = (Vec<u8>, bool);
+
+/// Run one process while bounding both captured streams and reader shutdown.
 pub fn run_captured(spec: &CommandSpec<'_>) -> Result<Captured, ProcessError> {
     let Some(program) = spec.argv.first() else {
         return Err(ProcessError::Spawn(io::Error::new(
@@ -110,27 +129,75 @@ pub fn run_captured(spec: &CommandSpec<'_>) -> Result<Captured, ProcessError> {
         .ok_or_else(|| ProcessError::Spawn(io::Error::other("stderr pipe unavailable")))?;
 
     let limits = spec.limits;
-    let stdout_handle = std::thread::spawn(move || read_capped(stdout, limits.stdout, false));
-    let stderr_handle = std::thread::spawn(move || {
-        read_capped(stderr, limits.stderr, limits.stderr_retain_tail)
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sender, receiver) = mpsc::channel::<(u8, ReaderOutput)>();
+
+    let stdout_stop = Arc::clone(&stop);
+    let stdout_sender = sender.clone();
+    let stdout_handle = std::thread::spawn(move || {
+        let result = read_capped(
+            stdout,
+            limits.stdout,
+            false,
+            stdout_stop,
+        );
+        let _ = stdout_sender.send((0, result));
     });
+    let stderr_stop = Arc::clone(&stop);
+    let stderr_sender = sender.clone();
+    let stderr_handle = std::thread::spawn(move || {
+        let result = read_capped(
+            stderr,
+            limits.stderr,
+            limits.stderr_retain_tail,
+            stderr_stop,
+        );
+        let _ = stderr_sender.send((1, result));
+    });
+    drop(sender);
 
     let status = wait_with_deadline(&mut child, spec.timeout);
     let timed_out = matches!(status, Ok(None));
     let status = match status {
         Ok(Some(status)) => Some(status),
-        Ok(None) => {
-            terminate(&mut child);
-            child.wait().ok()
-        }
-        Err(_) => {
+        Ok(None) | Err(_) => {
             terminate(&mut child);
             child.wait().ok()
         }
     };
 
-    let (stdout, stdout_truncated) = join_reader(stdout_handle);
-    let (stderr, stderr_truncated) = join_reader(stderr_handle);
+    let mut outputs: [Option<ReaderOutput>; 2] = [None, None];
+    let deadline = Instant::now() + limits.reader_grace;
+    while outputs.iter().any(|output| output.is_none()) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok((index, result)) => outputs[index as usize] = Some(result),
+            Err(_) => break,
+        }
+    }
+    if outputs.iter().any(|output| output.is_none()) {
+        // A descendant still holds an inherited pipe. Stop the readers and
+        // kill the remaining process group so neither a thread nor a live
+        // child is leaked.
+        stop.store(true, Ordering::SeqCst);
+        signal_group(&child, libc::SIGKILL);
+    }
+    let _ = stdout_handle.join();
+    let _ = stderr_handle.join();
+    // A reader that was released by the stop flag sends its partial capture
+    // just before exiting. Drain it after join so diagnostics retained before
+    // the grace expiry are not discarded.
+    while let Ok((index, result)) = receiver.try_recv() {
+        if outputs[index as usize].is_none() {
+            outputs[index as usize] = Some(result);
+        }
+    }
+
+    let (stdout, stdout_truncated) = outputs[0].take().unwrap_or((Vec::new(), true));
+    let (stderr, stderr_truncated) = outputs[1].take().unwrap_or((Vec::new(), true));
     let returncode = status.and_then(|status| status.code()).unwrap_or(-1);
     Ok(Captured {
         returncode,
@@ -140,10 +207,6 @@ pub fn run_captured(spec: &CommandSpec<'_>) -> Result<Captured, ProcessError> {
         stderr_truncated,
         timed_out,
     })
-}
-
-fn join_reader(handle: std::thread::JoinHandle<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
-    handle.join().unwrap_or_else(|_| (Vec::new(), true))
 }
 
 fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
@@ -182,14 +245,48 @@ fn terminate(child: &mut Child) {
     signal_group(child, libc::SIGKILL);
 }
 
-fn read_capped<R: Read>(mut reader: R, limit: usize, retain_tail: bool) -> (Vec<u8>, bool) {
+fn wait_readable(fd: RawFd, stop: &AtomicBool) -> io::Result<bool> {
+    if stop.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    let mut descriptor = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let result = unsafe { libc::poll(&mut descriptor, 1, READER_POLL_MILLIS) };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(error);
+    }
+    Ok(result > 0)
+}
+
+fn read_capped<R: Read + AsRawFd>(
+    mut reader: R,
+    limit: usize,
+    retain_tail: bool,
+    stop: Arc<AtomicBool>,
+) -> ReaderOutput {
+    let fd = reader.as_raw_fd();
     let mut buffer = vec![0u8; STREAM_CHUNK_BYTES];
     if !retain_tail {
         let mut captured = Vec::new();
         let mut truncated = false;
         loop {
+            if stop.load(Ordering::Relaxed) {
+                return (captured, true);
+            }
+            match wait_readable(fd, &stop) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => break,
+            }
             match reader.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
                 Ok(read) => {
                     let remaining = limit.saturating_sub(captured.len());
                     if remaining > 0 {
@@ -202,6 +299,8 @@ fn read_capped<R: Read>(mut reader: R, limit: usize, retain_tail: bool) -> (Vec<
                         truncated = true;
                     }
                 }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
             }
         }
         return (captured, truncated);
@@ -217,9 +316,19 @@ fn read_capped<R: Read>(mut reader: R, limit: usize, retain_tail: bool) -> (Vec<
     let mut head = Vec::new();
     let mut tail = VecDeque::new();
     let mut total = 0usize;
+    let mut stopped = false;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            stopped = true;
+            break;
+        }
+        match wait_readable(fd, &stop) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => break,
+        }
         match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(read) => {
                 total += read;
                 if head.len() < limit {
@@ -235,16 +344,19 @@ fn read_capped<R: Read>(mut reader: R, limit: usize, retain_tail: bool) -> (Vec<
                     }
                 }
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
         }
     }
-    if total <= limit {
+    if total <= limit && !stopped {
         return (head, false);
     }
     if tail_budget == 0 {
         head.truncate(head_budget);
         return (head, true);
     }
-    let mut retained = head[..head_budget].to_vec();
+    let take = head.len().min(head_budget);
+    let mut retained = head[..take].to_vec();
     retained.extend_from_slice(STDERR_TRUNCATION_MARKER);
     retained.extend(tail);
     (retained, true)
@@ -261,6 +373,15 @@ mod tests {
             env: None,
             timeout: Duration::from_secs(5),
             limits: CaptureLimits::default(),
+        }
+    }
+
+    fn limits(stdout: usize, stderr: usize, reader_grace: Duration) -> CaptureLimits {
+        CaptureLimits {
+            stdout,
+            stderr,
+            stderr_retain_tail: true,
+            reader_grace,
         }
     }
 
@@ -287,11 +408,7 @@ mod tests {
             cwd: None,
             env: None,
             timeout: Duration::from_secs(5),
-            limits: CaptureLimits {
-                stdout: 16,
-                stderr: 16,
-                stderr_retain_tail: false,
-            },
+            limits: limits(16, 16, Duration::from_secs(1)),
         })
         .unwrap();
         assert_eq!(captured.stdout, b"aaaaaaaaaaaaaaaa");
@@ -327,14 +444,37 @@ mod tests {
             cwd: None,
             env: None,
             timeout: Duration::from_secs(5),
-            limits: CaptureLimits {
-                stdout: 16,
-                stderr: 128,
-                stderr_retain_tail: true,
-            },
+            limits: limits(16, 128, Duration::from_secs(1)),
         })
         .unwrap();
         assert!(captured.stderr_truncated);
         assert!(captured.stderr.ends_with(b"TAIL"));
+    }
+
+    #[test]
+    fn child_holding_the_pipe_is_bounded_and_cleaned_up() {
+        // The shell exits but the background sleep inherits stdout/stderr. A
+        // naive join would hang until the sleep exits (or forever if it never
+        // does); the bounded reader must stop, mark truncation and kill the
+        // remaining process group.
+        let argv = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "sleep 30 & printf x; exit 0".into(),
+        ];
+        let argv_ref = argv.clone();
+        let started = Instant::now();
+        let captured = run_captured(&CommandSpec {
+            argv: &argv_ref,
+            cwd: None,
+            env: None,
+            timeout: Duration::from_secs(5),
+            limits: limits(16, 16, Duration::from_millis(250)),
+        })
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(captured.stdout, b"x");
+        assert!(captured.stdout_truncated);
+        assert!(!captured.timed_out);
     }
 }

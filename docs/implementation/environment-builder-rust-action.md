@@ -157,6 +157,7 @@ Deliberately not implemented in this slice:
 | Unit/parity tests after fixes | **NOT_TESTED** | Next run must use the existing Compose dev service, after the heavy window |
 | Compose dev build/test | **NOT_TESTED** | Heavy window occupied by suite 98 at the time of this slice |
 | Real Nix/devenv build | **NOT_TESTED** | Out of this slice; Python builder remains authoritative |
+| RO89 review findings | **CODE_FIXED, NOT_TESTED** | Recursive sorted JSON with exact-byte descriptor/receipt/hash tests; bounded reader shutdown with a child-holds-pipe test; Core constants used as the single source |
 | Independent review | **PENDING exact SHA** | Root-assigned reviewer; author PASS is not review |
 | Cutover / Python removal | **NOT_CHANGED** | Blocked on full parity + review |
 
@@ -173,7 +174,8 @@ expectations; production behavior was not changed to satisfy them.
 
 No assertion was removed, inverted or made permissive. The three fixes are in
 the code commit delivered for review; the Compose rerun below is still required
-before claiming they pass.
+before claiming they pass. RO89 independently confirmed they do not weaken the
+oracle.
 
 ## 9. Prepared Compose dev focused check (NOT EXECUTED)
 
@@ -184,17 +186,16 @@ not run the full workspace, Office, Nix, Compose product services or the builder
 image. It never builds the development image; the existing image is a
 precondition.
 
-**Identity correction:** the current HEAD is a docs-only descendant of
-`b3022a73`, so a container assertion of `HEAD == b3022a73` would be false. The
-run below computes the actual HEAD, proves before running anything that every
-non-doc path is identical to the code commit `b3022a73` (empty non-doc diff and
-identical `native` tree hash), and binds the artifacts to that computed HEAD. It
-does not claim the container ran `b3022a73`, and it does not hardcode a docs SHA
-that would go stale on the next docs-only commit.
+**Identity binding:** the run executes the current HEAD and records its SHA
+before and inside the container. It does not hardcode a SHA, so a later
+docs-only commit cannot make the assertion stale, and it never relabels one
+commit as another. The RO89-reviewed first slice `b3022a73` must be an ancestor;
+the new HEAD contains the review fixes and is the candidate the reviewer must
+bind to.
 
 ```bash
 set -euo pipefail
-CODE_SHA=b3022a7338110e3274f9fa9d201e9e0a34aba74e
+BASE_SHA=b3022a7338110e3274f9fa9d201e9e0a34aba74e
 HEAD_SHA=$(git rev-parse HEAD)
 PROJECT="sf-builder-${HEAD_SHA:0:12}"
 ART="/tmp/opencode/builder-rust-${HEAD_SHA:0:12}"
@@ -207,16 +208,13 @@ podman image inspect --format '{{.Id}}' "$IMAGE" | tee "$ART/image-id.txt"
 git status --porcelain=v1 | tee "$ART/git-status.txt"
 test ! -s "$ART/git-status.txt"
 
-# 1. Bind executed HEAD to the reviewed code commit by source identity.
-printf '%s\n' "$CODE_SHA" > "$ART/code-sha.txt"
+# 1. Record the exact candidate and its ancestry. No source relabelling.
+git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
+printf '%s\n' "$BASE_SHA" > "$ART/base-sha.txt"
 printf '%s\n' "$HEAD_SHA" > "$ART/head-sha.txt"
-git diff --name-only "$CODE_SHA..$HEAD_SHA" | tee "$ART/delta-files.txt"
-test "$(git diff --name-only "$CODE_SHA..$HEAD_SHA")" = \
-  "docs/implementation/environment-builder-rust-action.md"
-git diff --quiet "$CODE_SHA..$HEAD_SHA" -- . \
-  ':(exclude)docs/implementation/environment-builder-rust-action.md'
+git log -1 --format='%H %s' "$HEAD_SHA" | tee "$ART/head-subject.txt"
+git diff --stat "$BASE_SHA..$HEAD_SHA" | tee "$ART/diff-stat.txt"
 NATIVE_TREE=$(git rev-parse "$HEAD_SHA:native")
-test "$(git rev-parse "$CODE_SHA:native")" = "$NATIVE_TREE"
 printf '%s\n' "$NATIVE_TREE" | tee "$ART/native-tree.txt"
 sha256sum native/fixtures/environment-builder/*.json | tee "$ART/fixtures.sha256"
 
@@ -261,12 +259,12 @@ Prepared properties:
 - Expected cold target volume because the project name is unique. This is a
   dependency compile, not a full-workspace test; report the duration.
 - Artifact directory: `/tmp/opencode/builder-rust-<first 12 of the actual
-  HEAD>/` with `code-sha.txt`, `head-sha.txt`, `native-tree.txt`,
-  `delta-files.txt`, `fixtures.sha256`, `image-id.txt`, `git-status.txt`,
-  `compose-focused.log` and `compose-focused.exit`.
+  HEAD>/` with `base-sha.txt`, `head-sha.txt`, `head-subject.txt`,
+  `native-tree.txt`, `diff-stat.txt`, `fixtures.sha256`, `image-id.txt`,
+  `git-status.txt`, `compose-focused.log` and `compose-focused.exit`.
 - The container asserts its own `HEAD` equals the computed `HEAD_SHA` and its
-  `HEAD:native` tree hash equals the recorded value. The host pre-check proves
-  the non-doc source is identical to `b3022a73`; neither side is relabelled.
+  `HEAD:native` tree hash equals the recorded value. The recorded `HEAD_SHA` is
+  the candidate to review; it is not relabelled as `b3022a73`.
 - If the `.git` metadata is unavailable inside the container, stop. Use a
   `git archive` tree of the exact commit plus an external SHA-256 manifest
   instead; do not assert or invent a HEAD.

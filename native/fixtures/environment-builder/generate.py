@@ -10,6 +10,7 @@ the Rust port must match. Run from the repository root:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -35,6 +36,15 @@ def write(name: str, value: object) -> None:
     (OUT / name).write_text(text, encoding="utf-8")
 
 
+def write_exact(name: str, text: str) -> None:
+    (OUT / name).write_text(text, encoding="utf-8")
+
+
+def spaced(value: object) -> str:
+    """The Python CLI's `print(json.dumps(value, sort_keys=True))` bytes."""
+    return json.dumps(value, sort_keys=True) + "\n"
+
+
 def descriptor(image: str, digest: str) -> dict:
     return {
         "image": image,
@@ -46,8 +56,12 @@ def descriptor(image: str, digest: str) -> dict:
 
 
 def main() -> int:
-    write("descriptor.ready.json", descriptor(IMAGE, DIGEST))
-    write("descriptor.unavailable.json", descriptor("", ""))
+    ready = descriptor(IMAGE, DIGEST)
+    unavailable = descriptor("", "")
+    write("descriptor.ready.json", ready)
+    write("descriptor.unavailable.json", unavailable)
+    write_exact("descriptor.ready.spaced.json", spaced(ready))
+    write_exact("descriptor.unavailable.spaced.json", spaced(unavailable))
 
     spec = {
         "specSha256": SHA,
@@ -105,19 +119,40 @@ def main() -> int:
         receipt.now_rfc3339 = original_now
     write("receipt.succeeded.json", succeeded)
     write("receipt.failed.json", failed)
+    write_exact(
+        "receipt.succeeded.pretty.json",
+        json.dumps(succeeded, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
+    write_exact(
+        "receipt.failed.pretty.json",
+        json.dumps(failed, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
 
     budget = DiskBudget(1, [])
     write("disk-failure.json", budget.failure_record("pre-build", 2 * 1024 * 1024, True))
 
-    write(
-        "self-test.json",
-        {
-            "schemaVersion": SCHEMA_VERSION,
-            "builderPolicyRevision": BUILDER_POLICY_REVISION,
-            "descriptor": descriptor(IMAGE, DIGEST),
-            "nixVersion": "2.28.3",
-            "devenvVersion": "1.11.2",
-        },
+    self_test = {
+        "schemaVersion": SCHEMA_VERSION,
+        "builderPolicyRevision": BUILDER_POLICY_REVISION,
+        "descriptor": ready,
+        "nixVersion": "2.28.3",
+        "devenvVersion": "1.11.2",
+    }
+    write("self-test.json", self_test)
+    write_exact("self-test.spaced.json", spaced(self_test))
+
+    sample = {
+        "z": {"b": 2, "a": 1},
+        "a": [{"d": 4, "c": 5}, 3],
+        "m": "é",
+    }
+    canonical = json.dumps(
+        sample, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+    write_exact("canonical.sample.json", canonical + "\n")
+    write_exact(
+        "canonical.sample.sha256",
+        hashlib.sha256(canonical.encode("utf-8")).hexdigest() + "\n",
     )
 
     write(

@@ -258,6 +258,7 @@ fn tool_version(
             stdout: MAX_TOOL_OUTPUT_BYTES,
             stderr: MAX_TOOL_OUTPUT_BYTES,
             stderr_retain_tail: true,
+            ..CaptureLimits::default()
         },
     })
     .map_err(|error| {

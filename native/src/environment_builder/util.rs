@@ -12,14 +12,18 @@ use std::sync::OnceLock;
 use chrono::{SecondsFormat, Utc};
 use regex::Regex;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError};
 
-pub const SCHEMA_VERSION: u32 = 1;
-pub const BUILDER_POLICY_REVISION: &str = "nix-devenv-environment-v1";
-pub const LICENSE_POLICY_REVISION: &str = "nix-devenv-license-v1";
-pub const DEFAULT_PLATFORM: &str = "x86_64-linux";
+// Single source of truth: these are Core's typed environment constants, not
+// builder-local copies. The builder must not drift from the frozen contract.
+pub use crate::planning::environment::{
+    DEFAULT_PLATFORM, ENVIRONMENT_POLICY_REVISION as BUILDER_POLICY_REVISION,
+    ENVIRONMENT_SCHEMA_VERSION as SCHEMA_VERSION, LICENSE_POLICY_REVISION,
+};
+
 pub const REDACTED: &str = "[REDACTED]";
 
 /// Environment variables that may cross into a Nix/devenv child process.
@@ -113,13 +117,38 @@ pub fn sha256_text(value: &str) -> String {
     sha256_bytes(value.as_bytes())
 }
 
+/// Recursively sort every object key.
+///
+/// A plain `serde_json::to_string(&struct)` emits fields in declaration order,
+/// not the `sort_keys=True` order the Python builder uses for content hashes
+/// and wire output. Converting to `Value` and sorting every object explicitly
+/// makes the ordering independent of struct layout and of the `serde_json`
+/// `preserve_order` feature. Arrays keep their order, matching Python.
+fn sorted_value<T: Serialize>(value: &T) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(value).map(sort_json)
+}
+
+fn sort_json(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map
+                .into_iter()
+                .map(|(key, value)| (key, sort_json(value)))
+                .collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            Value::Object(entries.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sort_json).collect()),
+        other => other,
+    }
+}
+
 /// Compact, deterministic JSON used for content hashes.
 ///
-/// `serde_json` uses a sorted map by default (the builder does not enable
-/// `preserve_order`) and emits UTF-8 without ASCII escaping, matching Python's
+/// Matches Python's
 /// `json.dumps(..., ensure_ascii=False, separators=(",", ":"), sort_keys=True)`.
 pub fn canonical_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    serde_json::to_string(value)
+    serde_json::to_string(&sorted_value(value)?)
 }
 
 pub fn sha256_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
@@ -128,7 +157,7 @@ pub fn sha256_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error>
 
 /// Python-compatible `json.dumps(value, indent=2, sort_keys=True) + "\n"`.
 pub fn pretty_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    let mut text = serde_json::to_string_pretty(value)?;
+    let mut text = serde_json::to_string_pretty(&sorted_value(value)?)?;
     text.push('\n');
     Ok(text)
 }
@@ -137,8 +166,9 @@ pub fn pretty_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error>
 ///
 /// Python's default separators are `", "` and `": "`. `serde_json`'s compact
 /// formatter omits those spaces, so a tiny formatter restores the exact wire
-/// shape while keeping sorted keys from the map implementation.
+/// shape while the sorted `Value` guarantees key order.
 pub fn json_spaced<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+    let value = sorted_value(value)?;
     let mut output = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut output, SpacedFormatter);
     value.serialize(&mut serializer)?;
@@ -295,6 +325,36 @@ mod tests {
         assert_eq!(
             pretty_json(&value).unwrap(),
             "{\n  \"a\": 1,\n  \"b\": 2\n}\n"
+        );
+    }
+
+    #[derive(Serialize)]
+    struct Unordered {
+        z: u8,
+        a: u8,
+    }
+
+    #[test]
+    fn struct_fields_are_sorted_before_serialization() {
+        assert_eq!(
+            json_spaced(&Unordered { z: 2, a: 1 }).unwrap(),
+            r#"{"a": 1, "z": 2}"#
+        );
+        assert_eq!(
+            canonical_json(&Unordered { z: 2, a: 1 }).unwrap(),
+            r#"{"a":1,"z":2}"#
+        );
+    }
+
+    #[test]
+    fn nested_canonical_json_sorts_every_object() {
+        let value = serde_json::json!({
+            "z": {"b": 2, "a": 1},
+            "a": [{"d": 4, "c": 5}, 3],
+        });
+        assert_eq!(
+            canonical_json(&value).unwrap(),
+            r#"{"a":[{"c":5,"d":4},3],"z":{"a":1,"b":2}}"#
         );
     }
 
