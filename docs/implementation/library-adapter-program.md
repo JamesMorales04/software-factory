@@ -100,7 +100,8 @@ runtime caller, plus parity and negative tests against a hardened Git CLI.
 |---|---|---|
 | `7f7f87b7755a3317a01770b72d1550c7022dd9b8` | Git matrix + read-only adapter + parity tests | Review submitted; compile/lock/parity checks pending. Superseded by the fix below for check purposes. |
 | `82fa6013e3bc86db9241aee6ed460463540dab23` | CIDR `ipnet` integration + boundary tests | Review submitted; focused checks pending. |
-| `a058ae03738e27326e73f8dc1952ef48944f1814` | Git adapter compile/lifetime corrections | Current Git/CIDR candidate for the focused Compose window; no check result yet. |
+| `a058ae03738e27326e73f8dc1952ef48944f1814` | Git adapter compile/lifetime corrections | Superseded by the CIDR parity-test commit below for the focused window. |
+| `9c0aead347c3e43a302af58c8c5b219a2917043a` | CIDR reference-mask parity test | Current Git/CIDR candidate for the focused Compose window; no check result yet. |
 
 `Cargo.lock` is intentionally untouched until that window. The first focused
 run must add only the `gix`/`ipnet` closure, then the diff is compared before a
