@@ -68,7 +68,21 @@
       "authority": "Compose control network HTTP only; no Podman/Compose client and no socket"
     },
     "placementDoc": "docs/implementation/e2e-rust-launcher-placement.md",
-    "tests": "Pending final container test log/hash in handoff",
+    "tests": {
+      "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 4 passed; fmt/clippy PASS",
+      "hostBootstrapLog": "/tmp/opencode/unit-test-plan/rust-e2e/cargo-test-2.log",
+      "hostBootstrapLogSha256": "5fc2635c22d9bc1c4abf0eb5f7a63eea39cc989c65225167ae26a42c464c42ec",
+      "hostBootstrapChecksLogSha256": "d18338dcb6248e8e3b9ab7298562a4f2d94e767ded82703b47b55c6573df03e0",
+      "inComposeCoordinator": "cargo test -p factory-native --bin factory-e2e-core: 3 passed; fmt/clippy PASS",
+      "inComposeCoordinatorLog": "/tmp/opencode/unit-test-plan/rust-e2e/core-final.log",
+      "inComposeCoordinatorLogSha256": "e1df030c116e13a2f74a81987477a4aebcb26f6433abafc187372d4bcd0a5504",
+      "cliLog": "/tmp/opencode/unit-test-plan/rust-e2e/cli.log",
+      "cliLogSha256": "54d9507e77f7bcc44d162742a7a70addf99a34a525bbc2f086e73c0e156fa6ca",
+      "sourceCommit": "6d34ea8d0643b8f59d158787711dca4f1f74dcff",
+      "sourceTree": "fe97cb633c5725a96946fdb0ea8f06e6d87d19b4",
+      "hostBootstrapBlob": "81f3538aae7269013b1ee57dadba414618242639",
+      "inComposeCoordinatorBlob": "0150db3fab81efd6bb1ef6848ad86871dd604b4b"
+    },
     "pythonOracles": "Independent Python stage/oracle tests remain authoritative"
   },
   "entries": [

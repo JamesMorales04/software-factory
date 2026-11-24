@@ -1035,8 +1035,13 @@ Implemented two separated artifacts:
 Placement assessment: [e2e-rust-launcher-placement.md](e2e-rust-launcher-placement.md).
 Host execution is optional development convenience and remains
 `PENDING_REVIEW70`; the Python stage assertions remain independent oracles.
-Container Rust tests/checks are recorded in the handoff. No product dependency
-on `xtask` was introduced.
+Container evidence at source `6d34ea8e`:
+
+- host bootstrap `factory-e2e`: 4 Rust tests PASS, fmt/clippy PASS;
+- in-Compose `factory-e2e-core`: 3 Rust tests PASS, fmt/clippy PASS;
+- CLI `list`/`help` PASS.
+
+No product dependency on `xtask` was introduced.
 
 ## 15. Open questions for Root and Reviewer70
 
@@ -1061,9 +1066,12 @@ on `xtask` was introduced.
   `/tmp/opencode/unit-test-plan/cutover-1a6cc94e/`.
 - Historical `048c082f` canonical run (pre-cutover wrapper equivalence) is
   retained only as provenance; it is not evidence for the retirement.
-- No Rust/Office/browser/full-suite/build execution.
-- Historical durations are read from existing evidence and are not attributed
-  to this head.
+- Rust launcher slice at source `6d34ea8e`: host bootstrap 4 tests PASS and
+  in-Compose coordinator 3 tests PASS; both fmt/clippy PASS; CLI list/help
+  PASS. Logs under `/tmp/opencode/unit-test-plan/rust-e2e/`.
+- Host bootstrap execution is **not** claimed; it remains pending Reviewer70.
+- No Office/browser/full-suite execution. Historical durations are read from
+  existing evidence and are not attributed to this head.
 - Base tree: `12f42093`.
 - Candidate doc SHA/tree recorded in the handoff; a docs-only follow-up does
   not change the tested blob.

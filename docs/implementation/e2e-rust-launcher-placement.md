@@ -92,6 +92,18 @@ directory visible for reconciliation; no blind deletion occurs.
 - No installed-product dependency on `xtask` or `factory-e2e`.
 - No weakening of Python oracles, quality policy or protected negatives.
 
+## Container test evidence
+
+At source `6d34ea8e`:
+
+- `cargo test -p xtask --bin factory-e2e --locked`: 4 passed; fmt/clippy PASS.
+- `cargo test -p factory-native --bin factory-e2e-core --locked`: 3 passed;
+  fmt/clippy PASS.
+- `factory-e2e list` / `--help`: PASS.
+
+Logs are under `/tmp/opencode/unit-test-plan/rust-e2e/`. No host bootstrap was
+executed. Host execution remains pending Reviewer70.
+
 ## Open H requirement
 
 Executing a new host launcher requires Reviewer70 placement approval and
