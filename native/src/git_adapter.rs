@@ -154,7 +154,7 @@ impl GitReader {
 
     /// Resolve HEAD and return its exact commit, tree and ordered parents.
     pub fn head(&self) -> Result<GitHeadRead, GitReadError> {
-        let head = self.repository.head().map_err(|error| {
+        let mut head = self.repository.head().map_err(|error| {
             if error.is_not_found() {
                 GitReadError::UnbornHead
             } else {
@@ -234,8 +234,10 @@ mod tests {
     #[test]
     fn object_ids_are_normalized_and_shape_checked() {
         let id = GitObjectId::parse(&"A".repeat(40)).unwrap();
-        assert_eq!(id.as_str(), "a".repeat(40));
-        for invalid in ["", "abc", &"a".repeat(39), &"g".repeat(40), "HEAD"] {
+        assert_eq!(id.as_str(), "a".repeat(40).as_str());
+        let short = "a".repeat(39);
+        let non_hex = "g".repeat(40);
+        for invalid in ["", "abc", short.as_str(), non_hex.as_str(), "HEAD"] {
             assert_eq!(
                 GitObjectId::parse(invalid),
                 Err(GitReadError::InvalidObjectId(invalid.to_owned()))

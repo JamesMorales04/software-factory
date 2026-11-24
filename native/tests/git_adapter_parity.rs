@@ -128,21 +128,15 @@ fn oracle_git_optional(path: &Path, args: &[&str]) -> Option<String> {
 fn assert_head_matches_oracle(repo: &TempRepo) -> GitHeadRead {
     let reader = GitReader::open(repo.path()).expect("open repository");
     let head = reader.head().expect("read HEAD");
-    assert_eq!(
-        head.commit.commit.as_str(),
-        oracle_git(repo.path(), &["rev-parse", "HEAD"])
-    );
-    assert_eq!(
-        head.commit.tree.as_str(),
-        oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"])
-    );
-    let expected_parents: Vec<&str> = oracle_git(
+    let head_commit = oracle_git(repo.path(), &["rev-parse", "HEAD"]);
+    let head_tree = oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(head.commit.commit.as_str(), head_commit.as_str());
+    assert_eq!(head.commit.tree.as_str(), head_tree.as_str());
+    let head_line = oracle_git(
         repo.path(),
         &["rev-list", "--parents", "-n", "1", "HEAD"],
-    )
-    .split_whitespace()
-    .skip(1)
-    .collect();
+    );
+    let expected_parents: Vec<&str> = head_line.split_whitespace().skip(1).collect();
     let actual_parents: Vec<&str> = head.commit.parents.iter().map(GitObjectId::as_str).collect();
     assert_eq!(actual_parents, expected_parents);
     assert_eq!(
@@ -195,14 +189,10 @@ fn merge_parent_order_matches_hardened_cli() {
     );
     let head = assert_head_matches_oracle(&repo);
     assert_eq!(head.commit.parents.len(), 2);
-    assert_eq!(
-        head.commit.parents[0].as_str(),
-        oracle_git(repo.path(), &["rev-parse", "HEAD^1"])
-    );
-    assert_eq!(
-        head.commit.parents[1].as_str(),
-        oracle_git(repo.path(), &["rev-parse", "HEAD^2"])
-    );
+    let first_parent = oracle_git(repo.path(), &["rev-parse", "HEAD^1"]);
+    let second_parent = oracle_git(repo.path(), &["rev-parse", "HEAD^2"]);
+    assert_eq!(head.commit.parents[0].as_str(), first_parent.as_str());
+    assert_eq!(head.commit.parents[1].as_str(), second_parent.as_str());
 }
 
 #[test]
@@ -271,17 +261,15 @@ fn replacement_refs_do_not_change_reads() {
     let second_tree = oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
     assert_ne!(first_tree, second_tree);
 
-    setup_git(repo.path(), &["replace", &first, &second]);
+    setup_git(repo.path(), &["replace", first.as_str(), second.as_str()]);
     setup_git(repo.path(), &["config", "core.useReplaceRefs", "true"]);
 
     let reader = GitReader::open(repo.path()).expect("open repository");
     let first_id = GitObjectId::parse(&first).expect("first commit id");
     let commit = reader.commit(&first_id).expect("read replaced commit");
-    assert_eq!(commit.tree.as_str(), first_tree);
+    assert_eq!(commit.tree.as_str(), first_tree.as_str());
     let first_tree_expression = format!("{first}^{{tree}}");
-    assert_eq!(
-        commit.tree.as_str(),
-        oracle_git(repo.path(), &["rev-parse", first_tree_expression.as_str()])
-    );
-    assert_ne!(commit.tree.as_str(), second_tree);
+    let oracle_tree = oracle_git(repo.path(), &["rev-parse", first_tree_expression.as_str()]);
+    assert_eq!(commit.tree.as_str(), oracle_tree.as_str());
+    assert_ne!(commit.tree.as_str(), second_tree.as_str());
 }
