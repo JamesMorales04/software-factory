@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
+use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
@@ -198,6 +199,26 @@ async fn run(args: &[String]) -> Result<(), String> {
             )
             .await
         }
+        Some("freeze") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            freeze_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("delegate") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            delegate_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
         Some("settings") => {
             reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
             let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
@@ -281,6 +302,8 @@ Usage:
   factory-e2e-core cassette --path FILE
   factory-e2e-core prepare --run-dir DIR [--cassette FILE]
   factory-e2e-core import  --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core freeze   --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core delegate --state FILE --url URL [--timeout-secs N]
   factory-e2e-core settings --state FILE --url URL [--timeout-secs N]
   factory-e2e-core intake   --state FILE --url URL [--timeout-secs N]
   factory-e2e-core assess   --state FILE --url URL [--timeout-secs N]
@@ -617,6 +640,80 @@ async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
     )
     .await
     .map(|_| ())
+}
+
+async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let project_id = path_id(&state_string(&state, "project_id")?)?;
+    let action = api
+        .post(
+            "/actions",
+            serde_json::json!({
+                "project_id": project_id,
+                "objective": "compose deterministic candidate",
+                "provider": "opencode",
+                "model": "deepseek-v4.1-flash",
+                "idempotency_key": "e2e-action",
+                "allowed_paths": ["src"],
+                "checks": [
+                    {"id":"functional","kind":"functional","description":"candidate content present","command":["grep","-q","provider candidate","src/provider.txt"],"expectExit":0,"timeoutSecs":30},
+                    {"id":"negative","kind":"negative","description":"absent content rejected","command":["grep","-q","absent","src/provider.txt"],"expectExit":1,"timeoutSecs":30}
+                ]
+            }),
+        )
+        .await?;
+    let action_id = path_id(&state_string(&action, "id")?)?;
+    state_set(&mut state, "action_id", Value::String(action_id))?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow freeze DONE");
+    Ok(())
+}
+
+async fn delegate_stage(
+    state_path: &Path,
+    common: &Common,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let project_id = path_id(&state_string(&state, "project_id")?)?;
+    let expires = (Utc::now() + ChronoDuration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    api.post(
+        "/delegations",
+        serde_json::json!({
+            "delegation": {
+                "id": "e2e-grant",
+                "principalId": "owner",
+                "auditId": "e2e",
+                "projectId": project_id,
+                "revision": 1,
+                "contentHash": "",
+                "objectiveClasses": ["feature"],
+                "allowedPaths": ["src"],
+                "capabilities": ["repository-edit", "generic-toolchain"],
+                "riskClasses": ["R0", "R1"],
+                "autonomousStart": false,
+                "autonomousRiskClasses": [],
+                "route": {"provider": "opencode", "model": "deepseek-v4.1-flash", "mode": "build"},
+                "maxAttempts": 2,
+                "maxTimeoutSecs": 300,
+                "maxRepairCycles": 0,
+                "maxWallClockSecs": 1800,
+                "maxParallel": 1,
+                "maxSessions": 16,
+                "maxRequests": 4,
+                "maxCumulativeSessions": 32,
+                "maxCumulativeAttempts": 32,
+                "expiresAt": expires
+            },
+            "idempotency_key": "e2e-delegation"
+        }),
+    )
+    .await?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow delegate DONE");
+    Ok(())
 }
 
 async fn settings_stage(
@@ -1711,6 +1808,68 @@ mod tests {
             }
         });
         (format!("http://{address}"), handle)
+    }
+
+    fn mock_server_capture(
+        response: Vec<u8>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<String>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let observed = captured.clone();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                *observed.lock().unwrap() = String::from_utf8_lossy(&request[..read]).into_owned();
+                let _ = stream.write_all(&response);
+            }
+        });
+        (format!("http://{address}"), captured, handle)
+    }
+
+    #[tokio::test]
+    async fn mock_http_success_and_authorization_header() {
+        let body = br#"{"ok":true}"#;
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        let (url, captured, server) = mock_server_capture(response);
+        let api = Api::new(
+            &Common {
+                url,
+                bearer: Some("top-secret".into()),
+            },
+            Duration::from_secs(2),
+        );
+        assert_eq!(api.get("/x").await.unwrap()["ok"].as_bool(), Some(true));
+        let request = captured.lock().unwrap().to_lowercase();
+        assert!(request.contains("authorization: bearer top-secret"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mock_http_chunked_response_is_bounded() {
+        let chunk = "x".repeat(MAX_RESPONSE_BYTES + 1);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            chunk.len(),
+            chunk
+        )
+        .into_bytes();
+        let (url, server) = mock_server(response);
+        let api = Api::new(&Common { url, bearer: None }, Duration::from_secs(2));
+        let error = api.get("/x").await.unwrap_err();
+        assert!(error.contains("exceeds"));
+        server.join().unwrap();
     }
 
     #[tokio::test]
