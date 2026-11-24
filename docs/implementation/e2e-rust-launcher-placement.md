@@ -1,0 +1,99 @@
+# E2E Rust launcher placement assessment
+
+**Status:** proposed first slice; not accepted until Reviewer70 placement review
+and container tests pass. **Level:** B — existing host process/control boundary.
+**Artifacts:**
+- `factory-e2e` host bootstrap, built from `xtask/src/bin/factory-e2e.rs` in the
+  development container; optional development/UAT convenience, never a product
+  dependency.
+- `factory-e2e-core` in-Compose coordinator, built from
+  `native/src/bin/e2e_coordinator.rs`; runs on the Compose control network and
+  owns HTTP/readiness/JSON assertions only.
+
+## Decision
+
+The host bootstrap is limited to the **existing** host Podman/Compose process
+boundary. It owns only three mutating lifecycle commands — `up`, `down`,
+`restart-core` — with exact argv, unique project, port and owned run directory.
+`status` is read-only diagnostics. It does not embed Podman, mount the Podman
+socket into a container, create a privileged coordinator service or add a
+second engine.
+
+All HTTP, parse, wait/assert, recovery-check and stage coordination that does not
+need the Compose CLI runs in Rust **inside Compose** as `factory-e2e-core`. It
+has no Podman/Compose client and no socket. Builds, tests, checks and untrusted
+execution remain inside the existing Compose topology.
+
+## Responsibility split
+
+| Responsibility | Owner |
+|---|---|
+| Host Compose lifecycle `up`/`down`/`restart-core` and owned resources | `factory-e2e` trusted bootstrap |
+| HTTP readiness, JSON paths, bounded waits/assertions, recovery checks | `factory-e2e-core` inside Compose |
+| Stage assertions and independent oracles | Existing Python tests/stage code |
+| Product runtime and installed lifecycle | Compose / `factory` CLI, never xtask |
+| Untrusted execution | Compose/Worker/broker topology, unchanged |
+
+## Trust and authority
+
+- The binary runs with the invoking developer/CI user's Podman authority. It
+  does not elevate or widen that authority.
+- It never exposes a Podman socket to a container and never runs a privileged
+  coordinator container.
+- It refuses the shared `software-factory` project, reserved ports 8893/18893
+  and unowned run directories.
+- It does not grant Core authority, budgets, quality acceptance or provider
+  credentials. It is not a product dependency.
+- Python stage assertions remain independent; the launcher does not replace
+  them with its own oracle.
+
+## Lifecycle and cleanup
+
+The host bootstrap exposes exactly three mutating predefined commands; there is
+no general RPC surface:
+
+1. `up` — writes `run.json` with project, port and creation time, then starts
+   Compose and waits for readiness.
+2. `down` — stops the owned project with `down -v` and removes the run
+   directory only when its ownership marker matches.
+3. `restart-core` — restarts only the existing `core` service and waits for
+   readiness; no arbitrary service or container selection.
+
+`run` is an optional development convenience that composes `up`, an oracle
+command and `down`; it is not used for product acceptance. `status` is read-only
+and project-scoped. A panic/kill between `up` and `down` leaves an owned run
+directory visible for reconciliation; no blind deletion occurs.
+
+## Resources and bounds
+
+- One disposable Compose project per run.
+- One loopback Core port, readiness bounded to 120 seconds.
+- No host network mode, host socket, privileged mode or extra engine.
+- No provider/model call in the launcher; fixture mode only for deterministic
+  runs.
+
+## Cutover and rollback
+
+1. Build `factory-e2e` in the dev container.
+2. Run container tests for argument validation, ownership and `doctor`.
+3. Reviewer70 approves this placement and the host-bootstrap scope.
+4. Run a disposable `up`/`status`/`down` smoke on the host with an existing
+   image and a unique project; no full suite.
+5. Update the trusted CI/developer entrypoint only after 1–4 pass.
+6. Roll back by keeping the existing Python launcher until the Rust artifact
+   passes; no production path changes in this slice.
+
+## Explicit non-goals
+
+- No privileged coordinator service.
+- No Podman socket in the dev container.
+- No new container engine.
+- No host Rust/Cargo requirement.
+- No installed-product dependency on `xtask` or `factory-e2e`.
+- No weakening of Python oracles, quality policy or protected negatives.
+
+## Open H requirement
+
+Executing a new host launcher requires Reviewer70 placement approval and
+container tests. This document is the assessment, not the approval. No host
+execution is claimed before that review.

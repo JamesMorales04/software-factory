@@ -48,6 +48,29 @@
     "canonicalEvidence": "PASS",
     "runRef": "firstAction.canonicalRun"
   },
+  "rustLauncher": {
+    "id": "factory-e2e-level-b",
+    "status": "CONTAINER_TESTED",
+    "hostExecution": "PENDING_REVIEW70",
+    "hostBootstrap": {
+      "artifact": "xtask/src/bin/factory-e2e.rs",
+      "builtIn": "development container",
+      "commands": ["up", "down", "restart-core", "status"],
+      "authority": "invoking user's existing host Podman/Compose; no elevation",
+      "resources": "owned unique project, port and run directory; down -v scoped to project",
+      "noSocket": true,
+      "productDependency": false
+    },
+    "inComposeCoordinator": {
+      "artifact": "native/src/bin/e2e_coordinator.rs",
+      "binary": "factory-e2e-core",
+      "commands": ["health", "get", "wait"],
+      "authority": "Compose control network HTTP only; no Podman/Compose client and no socket"
+    },
+    "placementDoc": "docs/implementation/e2e-rust-launcher-placement.md",
+    "tests": "Pending final container test log/hash in handoff",
+    "pythonOracles": "Independent Python stage/oracle tests remain authoritative"
+  },
   "entries": [
     {
       "id": "compose-e2e-wrapper",

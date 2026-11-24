@@ -930,6 +930,8 @@ The readable map is summarized below; exact callers/resources are in
 |---|---|---|
 | `scripts/e2e/*.py` (`scenario`, `common`, `compose_intake`, `real_recovery`, `cassette`) | Active E2E coordination/test harness; already reachable via `cargo xtask e2e scenario` | Keep Python for stage logic/fixtures; keep assertions independent; do not port wholesale to Rust |
 | `scripts/e2e/tests/*.py` | Independent test assertions | Keep; consolidate helpers, never move assertions into xtask only |
+| `xtask/src/bin/factory-e2e.rs` | Host trusted bootstrap artifact, built in dev container | LEVEL B; only `up`/`down`/`restart-core`/read-only `status`; no socket, no product dependency; host run after Reviewer70 |
+| `native/src/bin/e2e_coordinator.rs` | In-Compose Rust HTTP/readiness/JSON coordinator | Runs inside Compose; no Podman/Compose client or socket; Python oracles stay independent |
 | `scripts/fixtures/*` | Model/cassette fixtures | Keep; contract-test them |
 | `scripts/compose-e2e.sh` | **RETIRED** compatibility wrapper | Removed; canonical developer command is `cargo xtask e2e scenario`; host CI calls `python3 scripts/e2e/scenario.py` directly |
 | `scripts/quality-wave12-acceptance.sh` | Cross-tool manual acceptance/evidence harness | Candidate for an xtask evidence command or archive; do not port before measurement and owner decision |
@@ -1014,6 +1016,27 @@ evidence for this cutover.
 
 This is coordination consolidation, not a test migration; no protected
 assertion or quality-policy rule was weakened.
+
+### 14.2 Rust launcher first slice (LEVEL B)
+
+Implemented two separated artifacts:
+
+- **Host bootstrap:** `xtask/src/bin/factory-e2e.rs` (binary `factory-e2e`),
+  built in the development container. It owns exactly the existing host
+  Podman/Compose lifecycle: `up`, `down`, `restart-core` and read-only
+  `status`, with unique project/port/run-root ownership and scoped cleanup.
+  No Podman socket is mounted into a container, no privileged coordinator or
+  second engine is added, and it is not a product dependency.
+- **In-Compose coordinator:** `native/src/bin/e2e_coordinator.rs` (binary
+  `factory-e2e-core`), running on the Compose control network. It owns
+  readiness, dotted JSON-path lookup, typed expected-value checks and bounded
+  waits. It has no Podman/Compose client and no socket.
+
+Placement assessment: [e2e-rust-launcher-placement.md](e2e-rust-launcher-placement.md).
+Host execution is optional development convenience and remains
+`PENDING_REVIEW70`; the Python stage assertions remain independent oracles.
+Container Rust tests/checks are recorded in the handoff. No product dependency
+on `xtask` was introduced.
 
 ## 15. Open questions for Root and Reviewer70
 

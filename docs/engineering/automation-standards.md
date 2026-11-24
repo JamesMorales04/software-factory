@@ -25,6 +25,26 @@ convenience only and must not become a product requirement. See
 
 Xtask coordinates; tests verify; Podman executes; Factory governs. Xtask is not a second Core, policy engine, scheduler, sandbox authority, test framework or product runtime dependency.
 
+### Trusted host bootstrap
+
+A small trusted launcher may be compiled in the development container and
+executed on the host to operate the host's existing Podman/Compose process as a
+development or UAT convenience. The host does not need Rust, Cargo or a second
+toolchain: it runs the compiled artifact, as the compiled `factory-cli` already
+does. This exception is limited to the existing process/control boundary and
+must:
+
+- use the invoking user's existing Podman authority, without elevation;
+- keep unique project/port/run-root scoping, ownership and cleanup;
+- never expose a Podman socket to a container, run a privileged coordinator or
+  add a second engine;
+- keep builds, tests, checks and untrusted execution inside Compose;
+- remain outside the installed product's dependency graph.
+
+It is not a general authorization for broad host execution. A new host launcher
+requires a service-placement assessment, container tests and Reviewer70
+approval before it is executed.
+
 ## 2. Decision rules
 
 **A — Prefer built-in tools.** If `cargo test`, `cargo fmt`, `cargo clippy`, `cargo audit`, pytest, Playwright or Podman already do the job, invoke them rather than reimplementing them.

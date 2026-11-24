@@ -1,0 +1,459 @@
+//! Trusted host-side E2E bootstrap artifact.
+//!
+//! This binary is built in the development container and may be executed on the
+//! host as a development/UAT convenience. It owns only the existing host
+//! Podman/Compose process boundary: project/port/run-root scoping, ownership,
+//! startup, status and cleanup. It does not embed Podman, expose a socket or
+//! replace the independent Python scenario assertions.
+
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const STAGES: &[(&str, &str)] = &[
+    (
+        "prepare",
+        "create disposable Git fixture, model context and run layout",
+    ),
+    (
+        "start",
+        "start the canonical Compose stack and wait for readiness",
+    ),
+    ("enroll", "perform first-run owner enrollment"),
+    ("import", "import the disposable Git repository"),
+    (
+        "freeze",
+        "freeze an Action with functional and negative checks",
+    ),
+    ("delegate", "create the bounded owner delegation"),
+    (
+        "settings",
+        "configure the deterministic gateway and profile",
+    ),
+    ("intake", "create the unified intake request"),
+    ("assess", "run the bounded Lead assessment"),
+    ("approve", "approve the exact frozen plan"),
+    (
+        "gate",
+        "wait for candidate, receipts and deterministic gate",
+    ),
+    ("restart", "restart Core and verify persistence"),
+    ("summary", "write the candidate-bound summary"),
+];
+
+const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.e2e.yaml"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Options {
+    project: String,
+    port: u16,
+    run_dir: PathBuf,
+    build: bool,
+    keep: bool,
+    oracle: Vec<String>,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match dispatch(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("factory-e2e: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => {
+            print_help();
+            Ok(())
+        }
+        Some("list") => {
+            print_stages();
+            Ok(())
+        }
+        Some("doctor") => doctor(),
+        Some("up") => {
+            let options = parse_options(&args[1..])?;
+            up(&options)
+        }
+        Some("down") => {
+            let options = parse_options(&args[1..])?;
+            down(&options)
+        }
+        Some("status") => {
+            let options = parse_options(&args[1..])?;
+            status(&options)
+        }
+        Some("restart-core") => {
+            let options = parse_options(&args[1..])?;
+            restart_core(&options)
+        }
+        Some("run") => {
+            let options = parse_options(&args[1..])?;
+            run_oracle(&options)
+        }
+        Some(other) => Err(format!("unknown command {other:?}")),
+    }
+}
+
+fn print_help() {
+    println!(
+        "factory-e2e — trusted host bootstrap for the existing Podman/Compose stack
+
+Usage:
+  factory-e2e list
+  factory-e2e doctor
+  factory-e2e up   --project NAME --port PORT --run-dir DIR [--build] [--keep]
+  factory-e2e down --project NAME --port PORT --run-dir DIR
+  factory-e2e restart-core --project NAME --port PORT --run-dir DIR
+  factory-e2e status --project NAME --port PORT --run-dir DIR
+  factory-e2e run  --project NAME --port PORT --run-dir DIR [--build] [--keep] -- CMD...
+
+This is development/UAT tooling, not the installed product. It never exposes a
+Podman socket to a container, never uses a privileged coordinator service and
+never becomes a product dependency. Python stage assertions remain independent."
+    );
+}
+
+fn print_stages() {
+    for (name, description) in STAGES {
+        println!("{name:<12} {description}");
+    }
+}
+
+fn doctor() -> Result<(), String> {
+    for file in COMPOSE_FILES {
+        if !Path::new(file).is_file() {
+            return Err(format!("missing Compose file: {file}"));
+        }
+    }
+    let podman = Command::new("podman")
+        .arg("--version")
+        .output()
+        .map_err(|error| format!("podman is not available: {error}"))?;
+    if !podman.status.success() {
+        return Err("podman --version failed".into());
+    }
+    let info = Command::new("podman")
+        .args(["info", "--format", "{{.Host.Security.Rootless}}"])
+        .output()
+        .map_err(|error| format!("podman info failed: {error}"))?;
+    if !info.status.success() || String::from_utf8_lossy(&info.stdout).trim() != "true" {
+        return Err("rootless Podman is required".into());
+    }
+    println!("doctor: PASS (rootless podman, Compose files present)");
+    Ok(())
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut project = None;
+    let mut port = None;
+    let mut run_dir = None;
+    let mut build = false;
+    let mut keep = false;
+    let mut oracle = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--project" => {
+                index += 1;
+                project = Some(
+                    args.get(index)
+                        .ok_or_else(|| "--project requires a value".to_string())?
+                        .clone(),
+                );
+            }
+            "--port" => {
+                index += 1;
+                let raw = args
+                    .get(index)
+                    .ok_or_else(|| "--port requires a value".to_string())?;
+                port = Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("invalid port: {raw:?}"))?,
+                );
+            }
+            "--run-dir" => {
+                index += 1;
+                run_dir = Some(PathBuf::from(
+                    args.get(index)
+                        .ok_or_else(|| "--run-dir requires a value".to_string())?,
+                ));
+            }
+            "--build" => build = true,
+            "--keep" => keep = true,
+            "--" => {
+                oracle = args[index + 1..].to_vec();
+                break;
+            }
+            other => return Err(format!("unknown option: {other:?}")),
+        }
+        index += 1;
+    }
+    let project = validate_project(
+        project
+            .ok_or_else(|| "missing --project".to_string())?
+            .as_str(),
+    )?;
+    let port = validate_port(port.ok_or_else(|| "missing --port".to_string())?)?;
+    let run_dir = run_dir.ok_or_else(|| "missing --run-dir".to_string())?;
+    Ok(Options {
+        project,
+        port,
+        run_dir,
+        build,
+        keep,
+        oracle,
+    })
+}
+
+fn validate_project(value: &str) -> Result<String, String> {
+    let project = value.trim();
+    if project.is_empty()
+        || project == "software-factory"
+        || !project.contains("e2e")
+        || !project.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+    {
+        return Err(
+            "project must be dedicated, contain 'e2e' and not be 'software-factory'".into(),
+        );
+    }
+    Ok(project.to_string())
+}
+
+fn validate_port(port: u16) -> Result<u16, String> {
+    if port == 0 || port == 8893 || port == 18893 {
+        return Err("port must be non-zero and must not be 8893/18893".into());
+    }
+    Ok(port)
+}
+
+fn ensure_run_dir(options: &Options) -> Result<(), String> {
+    if options.run_dir.exists() {
+        let marker = options.run_dir.join("run.json");
+        if !marker.is_file() {
+            return Err(format!(
+                "refusing existing unowned run directory: {}",
+                options.run_dir.display()
+            ));
+        }
+        let content = fs::read_to_string(&marker)
+            .map_err(|error| format!("cannot read ownership marker: {error}"))?;
+        if !content.contains(&format!("project={}", options.project))
+            || !content.contains(&format!("port={}", options.port))
+        {
+            return Err("run directory belongs to another project or port".into());
+        }
+        return Ok(());
+    }
+    fs::create_dir_all(options.run_dir.join("logs"))
+        .map_err(|error| format!("cannot create run directory: {error}"))?;
+    let mut marker = fs::File::create(options.run_dir.join("run.json"))
+        .map_err(|error| format!("cannot create ownership marker: {error}"))?;
+    writeln!(marker, "project={}", options.project)
+        .and_then(|()| writeln!(marker, "port={}", options.port))
+        .and_then(|()| writeln!(marker, "created={}", timestamp()))
+        .map_err(|error| format!("cannot write ownership marker: {error}"))
+}
+
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+fn compose(options: &Options, arguments: &[&str]) -> Command {
+    let mut command = Command::new("podman");
+    command.arg("compose").arg("-p").arg(&options.project);
+    for file in COMPOSE_FILES {
+        command.arg("-f").arg(file);
+    }
+    command.args(arguments);
+    command
+        .current_dir(env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+        .env("COMPOSE_PROJECT_NAME", &options.project)
+        .env("FACTORY_PORT", options.port.to_string())
+        .env("FACTORY_E2E_ROOT", &options.run_dir)
+        .env("FACTORY_E2E_PROVIDER", "fixture")
+        .env("FACTORY_PROVIDER_KIND", "fixture")
+        .env("FACTORY_E2E_GITHUB", "fake")
+        .env("FACTORY_E2E_BROWSER", "none");
+    command
+}
+
+fn up(options: &Options) -> Result<(), String> {
+    ensure_run_dir(options)?;
+    let mode = if options.build {
+        "--build"
+    } else {
+        "--no-build"
+    };
+    let status = compose(options, &["up", "-d", mode])
+        .status()
+        .map_err(|error| format!("cannot start Compose: {error}"))?;
+    if !status.success() {
+        return Err("Compose up failed".into());
+    }
+    wait_ready(options.port)?;
+    println!(
+        "factory-e2e: stack ready project={} port={}",
+        options.project, options.port
+    );
+    Ok(())
+}
+
+fn down(options: &Options) -> Result<(), String> {
+    let status = compose(options, &["down", "-v", "--remove-orphans"])
+        .status()
+        .map_err(|error| format!("cannot stop Compose: {error}"))?;
+    if status.success() && options.run_dir.join("run.json").is_file() {
+        let _ = fs::remove_dir_all(&options.run_dir);
+    }
+    if status.success() {
+        println!("factory-e2e: stack stopped project={}", options.project);
+        Ok(())
+    } else {
+        Err("Compose down failed".into())
+    }
+}
+
+fn restart_core(options: &Options) -> Result<(), String> {
+    let status = compose(options, &["restart", "core"])
+        .status()
+        .map_err(|error| format!("cannot restart Core: {error}"))?;
+    if !status.success() {
+        return Err("Compose restart core failed".into());
+    }
+    wait_ready(options.port)?;
+    println!("factory-e2e: core restarted project={}", options.project);
+    Ok(())
+}
+
+fn status(options: &Options) -> Result<(), String> {
+    let output = Command::new("podman")
+        .args([
+            "ps",
+            "-a",
+            "--filter",
+            &format!("label=com.docker.compose.project={}", options.project),
+            "--format",
+            "{{.Names}} {{.Status}}",
+        ])
+        .output()
+        .map_err(|error| format!("cannot inspect containers: {error}"))?;
+    if !output.status.success() {
+        return Err("podman ps failed".into());
+    }
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    Ok(())
+}
+
+fn wait_ready(port: u16) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Err(format!("Core port {port} did not become ready"))
+}
+
+fn run_oracle(options: &Options) -> Result<(), String> {
+    if options.oracle.is_empty() {
+        return Err("run requires '-- CMD...'".into());
+    }
+    up(options)?;
+    let result = Command::new(&options.oracle[0])
+        .args(&options.oracle[1..])
+        .env(
+            "FACTORY_CORE_URL",
+            format!("http://127.0.0.1:{}", options.port),
+        )
+        .env("FACTORY_E2E_ROOT", &options.run_dir)
+        .env("FACTORY_PORT", options.port.to_string())
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status();
+    let cleanup = if options.keep { Ok(()) } else { down(options) };
+    match (result, cleanup) {
+        (Ok(status), Ok(())) if status.success() => Ok(()),
+        (Ok(_), Ok(())) => Err("oracle command failed".into()),
+        (_, Err(error)) => Err(error),
+        (Err(error), _) => Err(format!("cannot run oracle: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_args() -> Vec<String> {
+        vec![
+            "--project".into(),
+            "factory-e2e-test".into(),
+            "--port".into(),
+            "19091".into(),
+            "--run-dir".into(),
+            "/tmp/factory-e2e-test-run".into(),
+        ]
+    }
+
+    #[test]
+    fn rejects_shared_and_foreign_projects() {
+        assert!(validate_project("software-factory").is_err());
+        assert!(validate_project("other").is_err());
+        assert!(validate_project("bad project").is_err());
+        assert_eq!(
+            validate_project("factory-e2e-test").unwrap(),
+            "factory-e2e-test"
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_ports() {
+        assert!(validate_port(0).is_err());
+        assert!(validate_port(8893).is_err());
+        assert!(validate_port(18893).is_err());
+        assert_eq!(validate_port(19091).unwrap(), 19091);
+    }
+
+    #[test]
+    fn parses_oracle_after_double_dash() {
+        let mut args = base_args();
+        args.extend(["--".into(), "python3".into(), "-V".into()]);
+        let options = parse_options(&args).unwrap();
+        assert_eq!(options.oracle, vec!["python3", "-V"]);
+        assert!(!options.build);
+    }
+
+    #[test]
+    fn ownership_marker_is_project_and_port_scoped() {
+        let run_dir = env::temp_dir().join(format!(
+            "factory-e2e-ownership-{}-{}",
+            std::process::id(),
+            timestamp()
+        ));
+        let options = parse_options(&base_args()).unwrap();
+        let mut options = Options {
+            run_dir: run_dir.clone(),
+            ..options
+        };
+        ensure_run_dir(&options).unwrap();
+        ensure_run_dir(&options).unwrap();
+        options.project = "factory-e2e-other".into();
+        assert!(ensure_run_dir(&options).is_err());
+        let _ = fs::remove_dir_all(run_dir);
+    }
+}
