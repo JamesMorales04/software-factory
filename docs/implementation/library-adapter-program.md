@@ -29,7 +29,7 @@ rootless Compose development image, current `factory-native` runtime.
 
 | Capability | Adapter home | First integration point (later slice) | Status |
 |---|---|---|---|
-| Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs`, `native/src/candidate_diff.rs`, `native/src/project_files.rs` | `FIRST_SLICE_WRITTEN` (focused checks pending) |
+| Git read model | `native/src/git_adapter.rs` (temporary `git-adapter` feature, default off) | `native/src/repository.rs`, `native/src/candidate_diff.rs`, `native/src/project_files.rs` | `FIRST_SLICE_WRITTEN` (focused checks pending) |
 | Podman engine client | `native/src/podman_adapter.rs` (next slice) | Narrow runtime broker only; discovery must fail closed when the private engine exposes no approved endpoint | `SPIKE_NEXT` |
 | GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
 | MCP transport/gateway | `native/src/tool_gateway.rs`, `native/src/context7.rs` | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `BACKLOG_P1` |
@@ -58,12 +58,24 @@ license-policy evidence is produced by `cargo audit`/`cargo deny` in the
 Compose development image for the exact candidate; absence of a recorded run is
 `NOT_TESTED`, not a pass.
 
-A throwaway resolution of the exact `gix` 0.90.0 feature set (outside the
-workspace, no build) selected 126 packages with **no declared `rust-version`
-above 1.90**. It selected `faster-hex` 0.10.1 and `syn` 3.0.10; it did not
-select the Rust-1.95 `faster-hex` 2.x line. `ipnet` 2.12.2 has no non-optional
-dependencies. This is metadata-only evidence for the lock window, not a
-successful build, advisory result or license approval.
+A throwaway resolution of the exact `gix` 0.90.0 feature set selected 126
+packages with **no declared `rust-version` above 1.90**. The workspace resolver
+is v2, so the focused lock window had to pin the transitive packages that
+newly require Rust 1.95:
+
+- `gix-parallel` 0.50.1 (not 0.50.2)
+- `gix-packetline` 0.24.1 (not 0.24.2)
+- `faster-hex` 0.10.1 only (the 2.x line was removed)
+- `parking_lot` 0.12.5 / `parking_lot_core` 0.9.12 / `lock_api` 0.4.14
+- `syn` 3.0.10 is required by `gix-macros` 0.2.2
+
+`ipnet` 2.12.2 has no non-optional dependencies. The lock diff contains the gix
+closure plus the required `syn` bump; unrelated locked versions are preserved.
+Advisory, license and build evidence still requires the focused Compose run.
+
+`canonicalize` followed by `open` is not a TOCTOU-free capability boundary. A
+path can be replaced between those calls; the adapter is `TRUSTED_LOCAL` and
+grants no isolation.
 
 ## First slice Action
 
@@ -84,14 +96,23 @@ runtime caller, plus parity and negative tests against a hardened Git CLI.
 2. `commit(id)` returns the same typed projection for an exact object id.
 3. Reads are isolated from global/system Git configuration and environment
    overrides; repository-local configuration is strict and replacement objects
-   are disabled explicitly.
-4. Untrusted repositories, unborn HEADs, malformed ids, missing objects and
-   non-commit objects fail with typed errors.
-5. Results match a hardened CLI oracle (`GIT_CONFIG_NOSYSTEM=1`,
-   `GIT_CONFIG_GLOBAL` pointed at a null device, `GIT_NO_REPLACE_OBJECTS=1`)
-   for linear history, merge parent order, detached HEAD, replacement refs and
-   tree identity.
-6. No production module calls the adapter yet; no authority, gate, schema,
+   are disabled explicitly. The oracle uses a clean command-local environment
+   and `-c core.useReplaceRefs=false`, because Git 2.39 does not let
+   `GIT_NO_REPLACE_OBJECTS` override a repository-local true value.
+4. Untrusted repositories, unborn HEADs, malformed ids, hash-length
+   mismatches, missing objects, non-commit objects, over-limit parents,
+   overlarge commit objects and overlong HEAD reference names fail with typed
+   errors.
+5. Results match the hardened oracle for linear history, merge parent order,
+   detached HEAD, replacement refs, tree identity, bare repositories and linked
+   worktrees.
+6. The external-owner trust rejection is implemented through
+   `bail_if_untrusted` but is `NOT_TESTED` because the development container
+   cannot create a repository owned by a different UID.
+7. The adapter is behind the temporary `git-adapter` feature (default off);
+   only focused test/clippy commands enable it, so default product builds do not
+   compile the `gix` closure. Remove the feature at cutover.
+8. No production module calls the adapter yet; no authority, gate, schema,
    runtime or Office behavior changes.
 
 ## Candidate ledger

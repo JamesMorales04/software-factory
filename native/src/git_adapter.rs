@@ -13,8 +13,14 @@
 //! - a repository not owned by the current user is refused;
 //! - replacement objects are disabled explicitly.
 //!
-//! The adapter is not wired into runtime code yet. A cutover requires parity
-//! tests, independent review and the remaining worktree/lineage slices.
+//! The adapter is not wired into runtime code yet. It is behind the temporary
+//! `git-adapter` feature so the `gix` closure stays out of default product
+//! builds. A cutover requires parity tests, independent review and the
+//! remaining worktree/lineage slices.
+//!
+//! `canonicalize` followed by `open` is not a TOCTOU-free capability boundary:
+//! a path can be replaced between those calls. This adapter is TRUSTED_LOCAL
+//! and grants no isolation, authorization or acceptance.
 
 use std::{
     fmt,
@@ -27,6 +33,14 @@ use gix::bstr::ByteSlice;
 pub const MAX_OBJECT_ID_HEX_LEN: usize = 64;
 /// Minimum supported hexadecimal object id length (SHA-1).
 pub const MIN_OBJECT_ID_HEX_LEN: usize = 40;
+/// Maximum number of parents accepted from one commit.
+pub const MAX_PARENTS: usize = 64;
+/// Maximum decoded commit object size accepted by the adapter.
+pub const MAX_COMMIT_OBJECT_BYTES: usize = 1024 * 1024;
+/// Maximum encoded length of a symbolic HEAD reference name.
+pub const MAX_REFERENCE_BYTES: usize = 1024;
+/// Object-data allocation ceiling passed to `gix`.
+pub const MAX_OBJECT_ALLOC_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GitReadError {
@@ -38,10 +52,18 @@ pub enum GitReadError {
     UnbornHead,
     #[error("Git object id is invalid: {0}")]
     InvalidObjectId(String),
+    #[error("Git object id length {actual} does not match repository hash length {expected}")]
+    HashLengthMismatch { expected: usize, actual: usize },
     #[error("Git object {0} was not found")]
     ObjectNotFound(String),
     #[error("Git object {id} is not a commit")]
     NotACommit { id: String },
+    #[error("commit {id} has more than {max} parents")]
+    TooManyParents { id: String, max: usize },
+    #[error("commit {id} exceeds the {max}-byte object bound")]
+    CommitTooLarge { id: String, max: usize },
+    #[error("HEAD reference name exceeds the {max}-byte bound")]
+    ReferenceTooLong { max: usize },
     #[error("Git read failed: {0}")]
     Read(String),
 }
@@ -63,8 +85,6 @@ impl GitObjectId {
         {
             return Err(GitReadError::InvalidObjectId(value.to_owned()));
         }
-        gix::ObjectId::from_hex(normalized.as_bytes())
-            .map_err(|_| GitReadError::InvalidObjectId(value.to_owned()))?;
         Ok(Self(normalized))
     }
 
@@ -131,10 +151,14 @@ impl GitReader {
                 "path must be a directory".into(),
             ));
         }
+        let alloc_limit = format!("gitoxide.objects.allocLimit={MAX_OBJECT_ALLOC_BYTES}");
         let options = gix::open::Options::isolated()
             .bail_if_untrusted(true)
             .strict_config(true)
-            .cli_overrides(["core.useReplaceRefs=false"]);
+            .cli_overrides([
+                "core.useReplaceRefs=false".to_owned(),
+                alloc_limit,
+            ]);
         let repository = gix::open_opts(path.clone(), options).map_err(|error| {
             if error.is_permission_denied() {
                 GitReadError::Open(
@@ -165,14 +189,21 @@ impl GitReader {
             return Err(GitReadError::UnbornHead);
         }
         let reference = match head.referent_name() {
-            Some(name) => Some(
-                name.as_bstr()
-                    .to_str()
-                    .map_err(|_| {
-                        GitReadError::Read("HEAD reference name is not valid UTF-8".into())
-                    })?
-                    .to_owned(),
-            ),
+            Some(name) => {
+                let name = name.as_bstr();
+                if name.len() > MAX_REFERENCE_BYTES {
+                    return Err(GitReadError::ReferenceTooLong {
+                        max: MAX_REFERENCE_BYTES,
+                    });
+                }
+                Some(
+                    name.to_str()
+                        .map_err(|_| {
+                            GitReadError::Read("HEAD reference name is not valid UTF-8".into())
+                        })?
+                        .to_owned(),
+                )
+            }
             None => None,
         };
         let commit = head
@@ -187,6 +218,11 @@ impl GitReader {
     /// Read one exact commit object. The id must be a full object id; short
     /// prefixes and revision expressions are intentionally unsupported.
     pub fn commit(&self, id: &GitObjectId) -> Result<GitCommitRead, GitReadError> {
+        let expected = self.repository.object_hash().len_in_hex();
+        let actual = id.as_str().len();
+        if actual != expected {
+            return Err(GitReadError::HashLengthMismatch { expected, actual });
+        }
         let object_id = id.to_gix()?;
         let object = self
             .repository
@@ -204,14 +240,26 @@ impl GitReader {
 
 fn read_commit(commit: gix::Commit<'_>) -> Result<GitCommitRead, GitReadError> {
     let id = GitObjectId(commit.id().detach().to_hex().to_string());
+    if commit.data.len() > MAX_COMMIT_OBJECT_BYTES {
+        return Err(GitReadError::CommitTooLarge {
+            id: id.to_string(),
+            max: MAX_COMMIT_OBJECT_BYTES,
+        });
+    }
     let tree = commit
         .tree_id()
         .map_err(|error| GitReadError::Read(format!("commit {id} tree: {error}")))?;
     let tree = GitObjectId(tree.detach().to_hex().to_string());
-    let parents = commit
-        .parent_ids()
-        .map(|parent| GitObjectId(parent.detach().to_hex().to_string()))
-        .collect();
+    let mut parents = Vec::new();
+    for parent in commit.parent_ids() {
+        if parents.len() == MAX_PARENTS {
+            return Err(GitReadError::TooManyParents {
+                id: id.to_string(),
+                max: MAX_PARENTS,
+            });
+        }
+        parents.push(GitObjectId(parent.detach().to_hex().to_string()));
+    }
     Ok(GitCommitRead {
         commit: id,
         tree,
@@ -246,8 +294,8 @@ mod tests {
     }
 
     #[test]
-    fn sha256_shaped_ids_are_rejected_without_sha256_support() {
-        assert!(GitObjectId::parse(&"a".repeat(64)).is_err());
+    fn sha256_shaped_ids_are_shape_valid_and_checked_at_lookup() {
+        assert!(GitObjectId::parse(&"a".repeat(64)).is_ok());
     }
 
     #[test]

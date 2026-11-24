@@ -22,6 +22,7 @@ pub mod execution;
 pub mod execution_policy;
 pub mod execution_profile;
 pub mod funding_status;
+#[cfg(feature = "git-adapter")]
 pub mod git_adapter;
 pub mod github;
 pub mod github_sync;

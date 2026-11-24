@@ -7,12 +7,15 @@
 
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use factory_native::git_adapter::{GitHeadRead, GitObjectId, GitReadError, GitReader};
+use factory_native::git_adapter::{
+    GitHeadRead, GitObjectId, GitReadError, GitReader, MAX_COMMIT_OBJECT_BYTES, MAX_PARENTS,
+};
 
 #[cfg(windows)]
 const NULL_DEVICE: &str = "NUL";
@@ -80,25 +83,58 @@ impl TempRepo {
     }
 }
 
-fn run_git(path: &Path, args: &[&str], ignore_replacements: bool) -> std::process::Output {
+fn git_command(path: &Path, args: &[&str], ignore_replacements: bool) -> Command {
     let mut command = Command::new("git");
     command
-        .arg("-C")
-        .arg(path)
-        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_SYSTEM", NULL_DEVICE)
         .env("GIT_CONFIG_GLOBAL", NULL_DEVICE);
     if ignore_replacements {
+        // Git 2.39 does not let GIT_NO_REPLACE_OBJECTS override a
+        // repository-local core.useReplaceRefs=true, so the oracle also
+        // passes an explicit command-line override.
+        command.args(["-c", "core.useReplaceRefs=false"]);
         command.env("GIT_NO_REPLACE_OBJECTS", "1");
     }
-    command.output().expect("run git")
+    command.arg("-C").arg(path).args(args);
+    command
+}
+
+fn run_git(path: &Path, args: &[&str], ignore_replacements: bool) -> std::process::Output {
+    git_command(path, args, ignore_replacements)
+        .output()
+        .expect("run git")
 }
 
 fn setup_git(path: &Path, args: &[&str]) -> String {
     let output = run_git(path, args, false);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn setup_git_input(path: &Path, args: &[&str], input: &[u8]) -> String {
+    let mut child = git_command(path, args, false)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git");
+    child
+        .stdin
+        .take()
+        .expect("git stdin")
+        .write_all(input)
+        .expect("write git stdin");
+    let output = child.wait_with_output().expect("wait for git");
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -152,6 +188,22 @@ fn assert_head_matches_oracle(repo: &TempRepo) -> GitHeadRead {
     head
 }
 
+fn write_synthetic_commit(repo: &TempRepo, parents: &[String], message: &str) -> String {
+    let tree = oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+    let mut body = format!("tree {tree}\n");
+    for parent in parents {
+        body.push_str(&format!("parent {parent}\n"));
+    }
+    body.push_str("author Factory Test <test@example.invalid> 1700000000 +0000\n");
+    body.push_str("committer Factory Test <test@example.invalid> 1700000000 +0000\n\n");
+    body.push_str(message);
+    setup_git_input(
+        repo.path(),
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        body.as_bytes(),
+    )
+}
+
 #[test]
 fn linear_head_and_commit_match_hardened_cli() {
     let repo = TempRepo::new();
@@ -193,6 +245,52 @@ fn merge_parent_order_matches_hardened_cli() {
     let second_parent = oracle_git(repo.path(), &["rev-parse", "HEAD^2"]);
     assert_eq!(head.commit.parents[0].as_str(), first_parent.as_str());
     assert_eq!(head.commit.parents[1].as_str(), second_parent.as_str());
+}
+
+#[test]
+fn bare_repository_head_matches_hardened_cli() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    let bare = TempDir::new("bare");
+    setup_git(
+        repo.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            repo.path().to_str().expect("repo path"),
+            bare.path().to_str().expect("bare path"),
+        ],
+    );
+    let reader = GitReader::open(bare.path()).expect("open bare repository");
+    let head = reader.head().expect("read bare HEAD");
+    let expected = oracle_git(bare.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(head.commit.commit.as_str(), expected.as_str());
+    assert_eq!(head.reference.as_deref(), Some("refs/heads/main"));
+}
+
+#[test]
+fn linked_worktree_head_matches_hardened_cli() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    let root = TempDir::new("linked-worktree");
+    let worktree = root.path().join("wt");
+    setup_git(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            worktree.to_str().expect("worktree path"),
+        ],
+    );
+    let reader = GitReader::open(&worktree).expect("open linked worktree");
+    let head = reader.head().expect("read linked HEAD");
+    let expected = oracle_git(&worktree, &["rev-parse", "HEAD"]);
+    assert_eq!(head.commit.commit.as_str(), expected.as_str());
+    assert_eq!(head.reference.as_deref(), Some("refs/heads/linked"));
 }
 
 #[test]
@@ -240,12 +338,57 @@ fn invalid_ids_missing_objects_and_non_commits_are_rejected() {
         Err(GitReadError::ObjectNotFound(missing.to_string()))
     );
 
+    let wrong_hash = GitObjectId::parse(&"a".repeat(64)).expect("SHA-256 shape");
+    assert_eq!(
+        reader.commit(&wrong_hash),
+        Err(GitReadError::HashLengthMismatch {
+            expected: 40,
+            actual: 64,
+        })
+    );
+
     let tree = GitObjectId::parse(&oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]))
         .expect("tree id");
     assert_eq!(
         reader.commit(&tree),
         Err(GitReadError::NotACommit {
             id: tree.to_string()
+        })
+    );
+}
+
+#[test]
+fn excessive_parents_are_rejected() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    let parent = oracle_git(repo.path(), &["rev-parse", "HEAD"]);
+    let parents = vec![parent; MAX_PARENTS + 1];
+    let synthetic = write_synthetic_commit(&repo, &parents, "too many parents\n");
+    let id = GitObjectId::parse(&synthetic).expect("synthetic commit id");
+    let reader = GitReader::open(repo.path()).expect("open repository");
+    assert_eq!(
+        reader.commit(&id),
+        Err(GitReadError::TooManyParents {
+            id: id.to_string(),
+            max: MAX_PARENTS,
+        })
+    );
+}
+
+#[test]
+fn oversized_commit_objects_are_rejected() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    let parent = oracle_git(repo.path(), &["rev-parse", "HEAD"]);
+    let message = "x".repeat(MAX_COMMIT_OBJECT_BYTES + 1);
+    let synthetic = write_synthetic_commit(&repo, &[parent], &message);
+    let id = GitObjectId::parse(&synthetic).expect("synthetic commit id");
+    let reader = GitReader::open(repo.path()).expect("open repository");
+    assert_eq!(
+        reader.commit(&id),
+        Err(GitReadError::CommitTooLarge {
+            id: id.to_string(),
+            max: MAX_COMMIT_OBJECT_BYTES,
         })
     );
 }
