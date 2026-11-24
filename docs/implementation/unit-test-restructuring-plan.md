@@ -1042,11 +1042,18 @@ Container evidence at source `6d34ea8e`:
 - CLI `list`/`help` PASS.
 
 Additional Rust coordination checkpoint (not compiled this round because a
-Cargo job was active in another worktree):
+Cargo job was active in another worktree; reviewer findings fixed in source):
 
 - `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
-- `factory-e2e-core cassette --path FILE` for provider-cassette shape and
-  secret-redaction validation.
+- `factory-e2e-core cassette --path FILE` for provider-cassette shape,
+  Python-compatible canonical hashing, secret redaction and byte bounds;
+- `e2e-core` one-shot Compose profile on `factory-control`, read-only,
+  `cap_drop: ALL`, no-new-privileges, no socket, running the built artifact;
+  `podman compose config --profile e2e-core` PASS;
+- host bootstrap has no arbitrary `run`/oracle command, validates ownership
+  before `down -v`, and sets the required Git/model directories for `up`;
+- in-Compose HTTP uses an allowlisted host, redirects disabled, bounded wait
+  with transient retry.
 
 No Python bridge is used. Python stage bodies and independent oracles remain
 authoritative until cutover evidence. No product dependency on `xtask` was

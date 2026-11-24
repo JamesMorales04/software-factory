@@ -24,6 +24,23 @@ services:
     networks:
       - factory-egress
     restart: "no"
+  e2e-core:
+    image: ${FACTORY_E2E_CORE_IMAGE:-software-factory-dev:local}
+    profiles: ["e2e-core"]
+    working_dir: /workspaces/software-factory
+    entrypoint: ["/target/debug/factory-e2e-core"]
+    command: ["--help"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - .:/workspaces/software-factory
+      - factory-dev-target:/target
+    networks:
+      - factory-control
+    restart: "no"
   model-fixture:
     image: docker.io/library/python:3.12-alpine
     command: ["python3", "/app/compose-model-fixture.py"]

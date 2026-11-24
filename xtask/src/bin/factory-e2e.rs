@@ -11,7 +11,7 @@ use std::fs;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -54,8 +54,6 @@ struct Options {
     port: u16,
     run_dir: PathBuf,
     build: bool,
-    keep: bool,
-    oracle: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -97,10 +95,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let options = parse_options(&args[1..])?;
             restart_core(&options)
         }
-        Some("run") => {
-            let options = parse_options(&args[1..])?;
-            run_oracle(&options)
-        }
         Some(other) => Err(format!("unknown command {other:?}")),
     }
 }
@@ -113,11 +107,10 @@ Usage:
   factory-e2e list
   factory-e2e plan [--from STAGE] [--to STAGE]
   factory-e2e doctor
-  factory-e2e up   --project NAME --port PORT --run-dir DIR [--build] [--keep]
+  factory-e2e up   --project NAME --port PORT --run-dir DIR [--build]
   factory-e2e down --project NAME --port PORT --run-dir DIR
   factory-e2e restart-core --project NAME --port PORT --run-dir DIR
   factory-e2e status --project NAME --port PORT --run-dir DIR
-  factory-e2e run  --project NAME --port PORT --run-dir DIR [--build] [--keep] -- CMD...
 
 This is development/UAT tooling, not the installed product. It never exposes a
 Podman socket to a container, never uses a privileged coordinator service and
@@ -131,9 +124,22 @@ fn print_stages() {
     }
 }
 
+fn optional_flag(args: &[String], name: &str) -> Option<String> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].clone())
+}
+
 fn plan(args: &[String]) -> Result<(), String> {
     let from = optional_flag(args, "--from").unwrap_or_else(|| STAGES[0].0.into());
     let to = optional_flag(args, "--to").unwrap_or_else(|| STAGES[STAGES.len() - 1].0.into());
+    for name in selected_stages(&from, &to)? {
+        println!("{name}");
+    }
+    Ok(())
+}
+
+fn selected_stages(from: &str, to: &str) -> Result<Vec<&'static str>, String> {
     let from_index = STAGES
         .iter()
         .position(|(name, _)| *name == from)
@@ -145,10 +151,10 @@ fn plan(args: &[String]) -> Result<(), String> {
     if from_index > to_index {
         return Err(format!("stage range is reversed: {from} -> {to}"));
     }
-    for (name, _) in &STAGES[from_index..=to_index] {
-        println!("{name}");
-    }
-    Ok(())
+    Ok(STAGES[from_index..=to_index]
+        .iter()
+        .map(|(name, _)| *name)
+        .collect())
 }
 
 fn doctor() -> Result<(), String> {
@@ -180,8 +186,6 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut port = None;
     let mut run_dir = None;
     let mut build = false;
-    let mut keep = false;
-    let mut oracle = Vec::new();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -211,11 +215,6 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 ));
             }
             "--build" => build = true,
-            "--keep" => keep = true,
-            "--" => {
-                oracle = args[index + 1..].to_vec();
-                break;
-            }
             other => return Err(format!("unknown option: {other:?}")),
         }
         index += 1;
@@ -232,8 +231,6 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         port,
         run_dir,
         build,
-        keep,
-        oracle,
     })
 }
 
@@ -260,26 +257,36 @@ fn validate_port(port: u16) -> Result<u16, String> {
     Ok(port)
 }
 
+fn validate_owned_run(options: &Options) -> Result<(), String> {
+    let marker = options.run_dir.join("run.json");
+    if !marker.is_file() {
+        return Err(format!(
+            "refusing unowned run directory: {}",
+            options.run_dir.display()
+        ));
+    }
+    let content = fs::read_to_string(&marker)
+        .map_err(|error| format!("cannot read ownership marker: {error}"))?;
+    if !content.contains(&format!("project={}", options.project))
+        || !content.contains(&format!("port={}", options.port))
+    {
+        return Err("run directory belongs to another project or port".into());
+    }
+    Ok(())
+}
+
 fn ensure_run_dir(options: &Options) -> Result<(), String> {
     if options.run_dir.exists() {
-        let marker = options.run_dir.join("run.json");
-        if !marker.is_file() {
-            return Err(format!(
-                "refusing existing unowned run directory: {}",
-                options.run_dir.display()
-            ));
-        }
-        let content = fs::read_to_string(&marker)
-            .map_err(|error| format!("cannot read ownership marker: {error}"))?;
-        if !content.contains(&format!("project={}", options.project))
-            || !content.contains(&format!("port={}", options.port))
-        {
-            return Err("run directory belongs to another project or port".into());
-        }
-        return Ok(());
+        return validate_owned_run(options);
     }
-    fs::create_dir_all(options.run_dir.join("logs"))
-        .map_err(|error| format!("cannot create run directory: {error}"))?;
+    for directory in [
+        options.run_dir.join("logs"),
+        options.run_dir.join("git/server"),
+        options.run_dir.join("model"),
+    ] {
+        fs::create_dir_all(directory)
+            .map_err(|error| format!("cannot create run directory: {error}"))?;
+    }
     let mut marker = fs::File::create(options.run_dir.join("run.json"))
         .map_err(|error| format!("cannot create ownership marker: {error}"))?;
     writeln!(marker, "project={}", options.project)
@@ -306,6 +313,8 @@ fn compose(options: &Options, arguments: &[&str]) -> Command {
         .env("COMPOSE_PROJECT_NAME", &options.project)
         .env("FACTORY_PORT", options.port.to_string())
         .env("FACTORY_E2E_ROOT", &options.run_dir)
+        .env("FACTORY_E2E_GIT_DIR", options.run_dir.join("git/server"))
+        .env("FACTORY_E2E_MODEL_DIR", options.run_dir.join("model"))
         .env("FACTORY_E2E_PROVIDER", "fixture")
         .env("FACTORY_PROVIDER_KIND", "fixture")
         .env("FACTORY_E2E_GITHUB", "fake")
@@ -335,18 +344,73 @@ fn up(options: &Options) -> Result<(), String> {
 }
 
 fn down(options: &Options) -> Result<(), String> {
+    validate_owned_run(options)?;
     let status = compose(options, &["down", "-v", "--remove-orphans"])
         .status()
         .map_err(|error| format!("cannot stop Compose: {error}"))?;
-    if status.success() && options.run_dir.join("run.json").is_file() {
-        let _ = fs::remove_dir_all(&options.run_dir);
+    if !status.success() {
+        return Err("Compose down failed".into());
     }
-    if status.success() {
-        println!("factory-e2e: stack stopped project={}", options.project);
-        Ok(())
-    } else {
-        Err("Compose down failed".into())
+    verify_project_empty(options)?;
+    let _ = fs::remove_dir_all(&options.run_dir);
+    println!("factory-e2e: stack stopped project={}", options.project);
+    Ok(())
+}
+
+fn verify_project_empty(options: &Options) -> Result<(), String> {
+    let filter = format!("label=com.docker.compose.project={}", options.project);
+    let checks = [
+        (
+            "containers",
+            vec![
+                "ps".to_string(),
+                "-a".to_string(),
+                "--filter".to_string(),
+                filter.clone(),
+                "--format".to_string(),
+                "{{.Names}}".to_string(),
+            ],
+        ),
+        (
+            "volumes",
+            vec![
+                "volume".to_string(),
+                "ls".to_string(),
+                "--filter".to_string(),
+                filter.clone(),
+                "--format".to_string(),
+                "{{.Name}}".to_string(),
+            ],
+        ),
+        (
+            "networks",
+            vec![
+                "network".to_string(),
+                "ls".to_string(),
+                "--filter".to_string(),
+                filter,
+                "--format".to_string(),
+                "{{.Name}}".to_string(),
+            ],
+        ),
+    ];
+    for (label, arguments) in checks {
+        let output = Command::new("podman")
+            .args(arguments)
+            .output()
+            .map_err(|error| format!("cannot inspect {label}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("podman {label} inspection failed"));
+        }
+        let remaining = String::from_utf8_lossy(&output.stdout);
+        if !remaining.trim().is_empty() {
+            return Err(format!(
+                "project still has {label} after down: {}",
+                remaining.trim()
+            ));
+        }
     }
+    Ok(())
 }
 
 fn restart_core(options: &Options) -> Result<(), String> {
@@ -391,32 +455,6 @@ fn wait_ready(port: u16) -> Result<(), String> {
     Err(format!("Core port {port} did not become ready"))
 }
 
-fn run_oracle(options: &Options) -> Result<(), String> {
-    if options.oracle.is_empty() {
-        return Err("run requires '-- CMD...'".into());
-    }
-    up(options)?;
-    let result = Command::new(&options.oracle[0])
-        .args(&options.oracle[1..])
-        .env(
-            "FACTORY_CORE_URL",
-            format!("http://127.0.0.1:{}", options.port),
-        )
-        .env("FACTORY_E2E_ROOT", &options.run_dir)
-        .env("FACTORY_PORT", options.port.to_string())
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status();
-    let cleanup = if options.keep { Ok(()) } else { down(options) };
-    match (result, cleanup) {
-        (Ok(status), Ok(())) if status.success() => Ok(()),
-        (Ok(_), Ok(())) => Err("oracle command failed".into()),
-        (_, Err(error)) => Err(error),
-        (Err(error), _) => Err(format!("cannot run oracle: {error}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,12 +490,16 @@ mod tests {
     }
 
     #[test]
-    fn parses_oracle_after_double_dash() {
-        let mut args = base_args();
-        args.extend(["--".into(), "python3".into(), "-V".into()]);
-        let options = parse_options(&args).unwrap();
-        assert_eq!(options.oracle, vec!["python3", "-V"]);
-        assert!(!options.build);
+    fn selects_an_inclusive_stage_range() {
+        assert_eq!(
+            selected_stages("start", "gate").unwrap(),
+            vec![
+                "start", "enroll", "import", "freeze", "delegate", "settings", "intake", "assess",
+                "approve", "gate"
+            ]
+        );
+        assert!(selected_stages("gate", "start").is_err());
+        assert!(selected_stages("missing", "summary").is_err());
     }
 
     #[test]

@@ -15,6 +15,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const CASSETTE_SCHEMA: &str = "factory-provider-cassette-v1";
+const MAX_CASSETTE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TURN_BYTES: usize = 1024 * 1024;
 const SECRET_KEYS: &str = r"^(authorization|proxy-authorization|cookie|set-cookie|password|secret|credential|api[_-]?key|x[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|client[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|private[_-]?key[a-z0-9_-]*|signing[_-]?key|encryption[_-]?key|webhook[_-]?secret|session[_-]?key|master[_-]?key|x[_-]?(auth|access|api|github|gitlab|token|key|secret)[a-z0-9_-]*)$";
 const SECRET_VALUES: &str = r"(-----BEGIN [A-Z ]*PRIVATE KEY-----|bearer\s+[a-z0-9._~+/=-]{12,}|sk-[a-z0-9]{12,}|gh[pousr]_[a-z0-9]{12,}|github_pat_[a-z0-9_]{20,}|glpat-[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]{10,}|AKIA[0-9A-Z]{16})";
 
@@ -68,16 +70,25 @@ async fn run(args: &[String]) -> Result<(), String> {
             let expected = flag(&args[1..], "--expect")?;
             let limit = deadline(&args[1..], 120)?;
             let interval = Duration::from_millis(parse_u64_flag(&args[1..], "--interval-ms", 250)?);
+            let mut last_error = None;
             loop {
-                let value = get_json(&common).await?;
-                if let Some(observed) = json_path(&value, &path)
-                    && matches_expected(observed, &expected)
-                {
-                    println!("e2e-core: PASS {path}={expected}");
-                    return Ok(());
+                match get_json(&common).await {
+                    Ok(value) => {
+                        if let Some(observed) = json_path(&value, &path)
+                            && matches_expected(observed, &expected)
+                        {
+                            println!("e2e-core: PASS {path}={expected}");
+                            return Ok(());
+                        }
+                        last_error = Some(format!("{path} has not reached {expected:?}"));
+                    }
+                    Err(error) => last_error = Some(error),
                 }
                 if Instant::now() >= limit {
-                    return Err(format!("timed out waiting for {path}={expected}"));
+                    return Err(format!(
+                        "timed out waiting for {path}={expected}: {}",
+                        last_error.unwrap_or_else(|| "no observation".into())
+                    ));
                 }
                 tokio::time::sleep(interval).await;
             }
@@ -104,8 +115,29 @@ This binary runs inside Compose. It has no Podman/Compose client and no socket."
 
 fn parse_common(args: &[String]) -> Result<Common, String> {
     let url = flag(args, "--url")?;
-    if !url.starts_with("http://") {
-        return Err("only loopback/Compose HTTP URLs are supported".into());
+    let parsed = reqwest::Url::parse(&url).map_err(|error| format!("invalid URL: {error}"))?;
+    if parsed.scheme() != "http" || parsed.username() != "" || parsed.password().is_some() {
+        return Err(
+            "only plain HTTP Compose/loopback URLs without credentials are supported".into(),
+        );
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL must include a host".to_string())?;
+    if !matches!(
+        host,
+        "core-control"
+            | "core"
+            | "supervisor"
+            | "worker"
+            | "model-fixture"
+            | "localhost"
+            | "127.0.0.1"
+            | "::1"
+    ) {
+        return Err(format!(
+            "URL host {host:?} is not an allowed Compose/loopback host"
+        ));
     }
     Ok(Common {
         url,
@@ -164,6 +196,7 @@ fn matches_expected(observed: &Value, expected: &str) -> bool {
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| format!("cannot build HTTP client: {error}"))
 }
@@ -207,6 +240,13 @@ async fn get_json(common: &Common) -> Result<Value, String> {
 }
 
 fn validate_cassette_file(path: &str) -> Result<(), String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("cannot stat cassette: {error}"))?;
+    if metadata.len() > MAX_CASSETTE_BYTES {
+        return Err(format!(
+            "cassette exceeds {MAX_CASSETTE_BYTES} bytes: {}",
+            metadata.len()
+        ));
+    }
     let raw = fs::read_to_string(path).map_err(|error| format!("cannot read cassette: {error}"))?;
     let payload = serde_json::from_str::<Value>(&raw)
         .map_err(|error| format!("cassette is not valid JSON: {error}"))?;
@@ -251,6 +291,11 @@ fn validate_cassette(payload: &Value) -> Result<usize, String> {
         let turn = turn
             .as_object()
             .ok_or_else(|| format!("turn {position} must be an object"))?;
+        if serde_json::to_vec(Value::Object(turn.clone()))
+            .map_or(true, |encoded| encoded.len() > MAX_TURN_BYTES)
+        {
+            return Err(format!("turn {position} exceeds {MAX_TURN_BYTES} bytes"));
+        }
         if turn.get("index").and_then(Value::as_u64) != Some(position as u64 + 1) {
             return Err(format!(
                 "turn {position} has an invalid or non-sequential index"
@@ -297,11 +342,81 @@ fn validate_cassette(payload: &Value) -> Result<usize, String> {
 }
 
 fn canonical_request_sha256(request: &Value) -> Result<String, String> {
-    let payload =
-        serde_json::to_vec(request).map_err(|error| format!("cannot encode request: {error}"))?;
+    let mut encoded = String::new();
+    write_python_json(request, &mut encoded)?;
     let mut digest = Sha256::new();
-    digest.update(payload);
+    digest.update(encoded.as_bytes());
     Ok(format!("{:x}", digest.finalize()))
+}
+
+fn write_python_json(value: &Value, output: &mut String) -> Result<(), String> {
+    match value {
+        Value::Null => output.push_str("null"),
+        Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
+        Value::Number(value) => output.push_str(&value.to_string()),
+        Value::String(value) => write_python_string(value, output),
+        Value::Array(items) => {
+            output.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_python_json(item, output)?;
+            }
+            output.push(']');
+        }
+        Value::Object(map) => {
+            output.push('{');
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort();
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_python_string(key, output);
+                output.push(':');
+                let value = map
+                    .get(key)
+                    .ok_or_else(|| format!("cannot read JSON key {key:?}"))?;
+                write_python_json(value, output)?;
+            }
+            output.push('}');
+        }
+    }
+    Ok(())
+}
+
+fn write_python_string(value: &str, output: &mut String) {
+    output.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\u{08}' => output.push_str("\\b"),
+            '\u{0c}' => output.push_str("\\f"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            character if character < ' ' => {
+                output.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character if character.is_ascii() && character != '\u{7f}' => {
+                output.push(character);
+            }
+            character => {
+                let code = character as u32;
+                if code <= 0xffff {
+                    output.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    let adjusted = code - 0x10000;
+                    let high = 0xd800 + (adjusted >> 10);
+                    let low = 0xdc00 + (adjusted & 0x3ff);
+                    output.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                }
+            }
+        }
+    }
+    output.push('"');
 }
 
 fn secret_patterns() -> Result<(Regex, Regex), String> {
@@ -401,5 +516,45 @@ mod tests {
         let mut secret = valid.clone();
         secret["turns"][0]["response"]["authorization"] = serde_json::json!("secret");
         assert!(validate_cassette(&secret).is_err());
+        let mut wrong_digest = valid.clone();
+        wrong_digest["turns"][0]["requestSha256"] = serde_json::json!("0".repeat(64));
+        assert!(validate_cassette(&wrong_digest).is_err());
+        let mut bad_tool = valid.clone();
+        bad_tool["turns"][0]["toolCalls"] = serde_json::json!([{"id": "missing-name"}]);
+        assert!(validate_cassette(&bad_tool).is_err());
+        let mut bad_schema = valid.clone();
+        bad_schema["schema"] = serde_json::json!("wrong");
+        assert!(validate_cassette(&bad_schema).is_err());
+        let mut bad_index = valid.clone();
+        bad_index["turns"][0]["index"] = serde_json::json!(2);
+        assert!(validate_cassette(&bad_index).is_err());
+        let mut missing_response = valid.clone();
+        missing_response["turns"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("response");
+        assert!(validate_cassette(&missing_response).is_err());
+    }
+
+    #[test]
+    fn canonical_hash_matches_python_for_non_ascii_and_escapes() {
+        let request = serde_json::json!({
+            "prompt": "café",
+            "nested": {"é": "café"},
+            "emoji": "😀",
+            "newline": "a\nb"
+        });
+        assert_eq!(
+            canonical_request_sha256(&request).unwrap(),
+            "939176089dd609646de3db703c7bb0b3ef0a50a4bfd75ea73238dbf5e088ad43"
+        );
+    }
+
+    #[test]
+    fn endpoint_allowlist_and_no_redirects() {
+        let args = vec!["--url".into(), "http://evil.example/".into()];
+        assert!(parse_common(&args).is_err());
+        let args = vec!["--url".into(), "http://core-control:8765/".into()];
+        assert!(parse_common(&args).is_ok());
     }
 }

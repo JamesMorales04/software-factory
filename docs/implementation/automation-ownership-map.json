@@ -71,13 +71,26 @@
     "stagePlanning": {
       "artifact": "xtask/src/bin/factory-e2e.rs",
       "command": "plan --from STAGE --to STAGE",
-      "status": "CHECKPOINT_NOT_COMPILED_THIS_ROUND"
+      "status": "CHECKPOINT_FIXED_NOT_COMPILED_THIS_ROUND"
     },
     "cassetteValidation": {
       "artifact": "native/src/bin/e2e_coordinator.rs",
       "command": "cassette --path FILE",
-      "status": "CHECKPOINT_NOT_COMPILED_THIS_ROUND",
+      "status": "CHECKPOINT_FIXED_NOT_COMPILED_THIS_ROUND",
       "pythonAuthority": "scripts/e2e/cassette.py remains the independent oracle until cutover evidence"
+    },
+    "oneShotService": {
+      "composeFile": "compose.e2e.yaml",
+      "service": "e2e-core",
+      "profile": "e2e-core",
+      "network": "factory-control",
+      "entrypoint": "/target/debug/factory-e2e-core",
+      "readOnly": true,
+      "capDrop": "ALL",
+      "noNewPrivileges": true,
+      "socket": "none",
+      "composeConfig": "PASS (podman compose config with --profile e2e-core; networks=[factory-control], read_only=true, cap_drop=[ALL], no-new-privileges)",
+      "command": "podman compose -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml run --rm --no-deps e2e-core health --url http://core-control:8765"
     },
     "stageOwnership": {
       "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "health/get/wait HTTP", "cassette shape/redaction"],

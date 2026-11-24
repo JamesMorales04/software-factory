@@ -59,10 +59,10 @@ no general RPC surface:
 3. `restart-core` — restarts only the existing `core` service and waits for
    readiness; no arbitrary service or container selection.
 
-`run` is an optional development convenience that composes `up`, an oracle
-command and `down`; it is not used for product acceptance. `status` is read-only
-and project-scoped. A panic/kill between `up` and `down` leaves an owned run
-directory visible for reconciliation; no blind deletion occurs.
+There is no arbitrary host command/oracle runner. `status` is read-only and
+project-scoped. A panic/kill between `up` and `down` leaves an owned run
+directory visible for reconciliation; no blind deletion occurs. `down` refuses
+to act unless the ownership marker matches project and port before `down -v`.
 
 ## Resources and bounds
 
@@ -114,6 +114,25 @@ Still Python-owned independent oracles:
 
 No Python bridge is used by the Rust bootstrap or coordinator. Python stage
 tests remain independent and are not replaced by string wrappers.
+
+## One-shot in-Compose invocation
+
+`compose.e2e.yaml` defines the `e2e-core` profile service on
+`factory-control`. It runs the artifact `/target/debug/factory-e2e-core` from
+the existing dev image/target volume; it is one-shot, `read_only`, `cap_drop:
+ALL`, `no-new-privileges`, no socket and no persistent service. Example:
+
+```sh
+podman compose -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml \
+  run --rm --no-deps e2e-core health --url http://core-control:8765
+```
+
+The image ID/digest and artifact SHA-256 must be recorded with the invocation.
+The dev image/artifact is built in the development container; no host
+toolchain is required. `podman compose config --profile e2e-core` validates the
+service on `factory-control`, `read_only: true`, `cap_drop: ALL`,
+`no-new-privileges` and no socket. The actual one-shot `run` is still pending a
+Cargo/free-lane build of the artifact.
 
 ## Container test evidence
 
