@@ -75,9 +75,9 @@ Candidate base: `12f420936224c3553745020e9d6385007b499d98`.
 - **HMAC tags:** `attempt_grant` keeps the existing hex wire format and digest
   but verifies with `ring::hmac::verify` instead of re-encoding a tag and
   comparing strings. No new algorithm or digest change.
-- **Remaining:** `native/src/bin/core.rs` still owns a private copy because that
-  file is under a concurrent integration edit; it must move to the shared helper
-  at cutover.
+- **Core binary:** `native/src/bin/core.rs` now imports the shared helper; the
+  private copy is removed. This is a pure call-site migration with no
+  authorization-policy change.
 
 ## Rejected alternatives
 
