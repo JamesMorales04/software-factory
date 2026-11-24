@@ -21,9 +21,12 @@ need the no-alloc string helpers enable `heapless-09`.
 ## Exact changes
 
 - `Cargo.toml` / `Cargo.toml.orig`: remove the unconditional
-  `target.'cfg(not(feature = "alloc"))'.dependencies.heapless = "0.8"` entry;
-  add optional `heapless = "0.9.4"` and `heapless-09 = ["dep:heapless"]`;
-  forward `defmt` through `heapless?/defmt`.
+  `target.'cfg(not(feature = "alloc"))'.dependencies.heapless = "0.8"` entry
+  and the target-specific `defmt-03 = ["dep:defmt", "heapless/defmt-03"]`
+  entry; add optional `heapless = "0.9.4"` and
+  `heapless-09 = ["dep:heapless"]`; forward `defmt` through
+  `heapless?/defmt`. The handwritten `Cargo.toml.orig` is edited to match the
+  generated manifest.
 - `src/encode.rs`: gate the heapless import and no-alloc `hex_string` helpers on
   `all(not(feature = "alloc"), feature = "heapless-09")`. The alloc versions are
   unchanged.
@@ -53,6 +56,13 @@ No encoding, decoding, SIMD, error or public alloc-path behavior is changed.
 @@
 -[target.'cfg(not(feature = "alloc"))'.dependencies.heapless]
 -version = "0.8"
+```
+
+`Cargo.toml.orig` also removes:
+
+```diff
+-[target.'cfg(not(feature = "alloc"))'.features]
+-defmt-03 = ["dep:defmt", "heapless/defmt-03"]
 ```
 
 ```diff
@@ -98,7 +108,10 @@ cargo deny check --locked licenses bans sources
 ```
 
 The focused Git/CIDR lane compiles `faster-hex` with `std`/`alloc`; it does not
-compile the gated no-alloc path.
+compile the gated no-alloc path. Reviewer89 additionally compiled the vendor
+tree with `--no-default-features`, `alloc` only, `heapless-09` only and
+`alloc + heapless-09`; all succeeded. That matrix is reviewer evidence, not a
+substitute for the focused Compose lane.
 
 ## Removal condition
 

@@ -60,8 +60,8 @@ Compose development image for the exact candidate; absence of a recorded run is
 the authorized ephemeral workflow downloads the official 0.18.4 musl release
 (`sha256 f476ee4e3213f13ef40a47b0f3ccc4d14a0011d7dd5abfeb9846d5c1d62a9a42`)
 into the container, verifies the published checksum and runs
-`cargo-deny check --locked licenses bans sources`. It is not a host install and
-does not change the Factory image.
+`cargo-deny --locked --features git-adapter check licenses bans sources`. It is
+not a host install and does not change the Factory image.
 
 A throwaway resolution of the exact `gix` 0.90.0 feature set selected 126
 packages with **no declared `rust-version` above 1.90**. The workspace resolver
