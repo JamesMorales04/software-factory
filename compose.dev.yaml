@@ -52,5 +52,47 @@ services:
     command: ["sleep", "infinity"]
     stop_grace_period: 10s
 
+  # Canonical SQLx offline-metadata gate. The service uses the same pinned
+  # development image and disposable SQLite migration database as the
+  # repository script; it never mounts a real Factory database and never
+  # installs SQLx tooling on the host.
+  #
+  # Check:
+  #   podman compose --profile sqlx -f compose.yaml -f compose.dev.yaml \
+  #     run --rm --no-deps sqlx-metadata
+  #
+  # Regenerate committed metadata after an intentional query/schema change:
+  #   podman compose --profile sqlx -f compose.yaml -f compose.dev.yaml \
+  #     run --rm --no-deps sqlx-metadata bash scripts/ci/sqlx-offline.sh prepare
+  sqlx-metadata:
+    build:
+      context: .
+      dockerfile: .devcontainer/Containerfile
+      args:
+        NODE_VERSION: "22.23.2"
+        RUST_VERSION: "1.90.0"
+        SQLX_CLI_VERSION: "0.8.6"
+        PLAYWRIGHT_VERSION: "1.64.1"
+        USER_UID: ${DEV_UID:-1000}
+        USER_GID: ${DEV_GID:-1000}
+    image: software-factory-dev:local
+    profiles: ["sqlx"]
+    userns_mode: keep-id
+    init: true
+    working_dir: /workspaces/software-factory
+    volumes:
+      - .:/workspaces/software-factory
+      - factory-dev-target:/target
+    environment:
+      CARGO_HOME: /home/factory/.cargo
+      CARGO_TARGET_DIR: /target
+      HOME: /home/factory
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - factory-egress
+    command: ["bash", "scripts/ci/sqlx-offline.sh", "check"]
+    stop_grace_period: 10s
+
 volumes:
   factory-dev-target:

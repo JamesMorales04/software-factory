@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT epoch FROM access_security_epoch WHERE id=1",
+  "describe": {
+    "columns": [
+      {
+        "name": "epoch",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3b7a4bb35c54e025926249c65f6c05881ab7571edce1e3c4c7439afbaf91b8c4"
+}

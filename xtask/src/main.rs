@@ -21,6 +21,8 @@ fn main() -> ExitCode {
         ("check-container", None) => check::check_container(),
         ("test", None) => check::test(),
         ("migrate", None) => check::migrate(),
+        ("sqlx-check", None) => check::sqlx_offline("check"),
+        ("sqlx-prepare", None) => check::sqlx_offline("prepare"),
         ("security", None) => check::security(),
         ("office", None) => check::office(),
         ("stage-telemetry", Some("codegen")) => stage_telemetry::codegen(),
@@ -72,6 +74,8 @@ Commands:
   check-container         containerized gates; skips host-userns bwrap boundary tests
   test                    cargo test --workspace --locked
   migrate                 verify migrations against a disposable SQLite database
+  sqlx-check              verify committed SQLx offline metadata against a migrated schema
+  sqlx-prepare            regenerate committed SQLx offline metadata
   security                sandbox isolation tests and repository hygiene audit
   office                  Office typecheck, lint and production build
   stage-telemetry codegen Rust ts-rs export + generated TS drift gate

@@ -54,6 +54,14 @@ Recorded evaluations: [library adapter evaluations](library-adapter-evaluations.
 - Do not add a second library for a capability already covered by Tokio, Axum,
   SQLx, reqwest, Serde, tracing or the existing selected tooling without a
   concrete benefit.
+- Do not replace the Factory version/scope matchers with `semver` or a glob
+  library. The environment planner's package rule is an exact version or a
+  numeric dotted prefix matched only at a dot boundary; its Nix inputs must be
+  exact 40/64-character revisions. `semver` would accept `^`, `~`, wildcard and
+  range syntaxes that the contract explicitly rejects, and glob matching would
+  accept wildcard prefixes. Replacing those deterministic matchers would widen
+  accepted inputs rather than refactor them. The first-party matchers remain
+  covered by positive and negative tests.
 - Remove superseded custom code only after equivalence and negative tests pass.
 
 ## Review evidence

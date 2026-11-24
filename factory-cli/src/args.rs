@@ -1,5 +1,14 @@
 use std::fmt;
 
+use clap::{
+    Arg, ArgAction, Command as ClapCommand,
+    error::{ContextKind, ContextValue, Error as ClapError, ErrorKind},
+};
+
+const KNOWN_COMMANDS: &[&str] = &[
+    "doctor", "start", "stop", "logs", "status", "install", "restart", "update", "dev",
+];
+
 const HELP: &str = "\
 Software Factory CLI
 
@@ -112,63 +121,153 @@ where
     let Some(first) = args.first() else {
         return Ok(Command::Help);
     };
-    let options = &args[1..];
-    match first.as_str() {
-        "-h" | "--help" | "help" => {
-            require_no_options(options)?;
-            Ok(Command::Help)
-        }
-        "doctor" => {
-            require_no_options(options)?;
-            Ok(Command::Doctor)
-        }
-        "start" => {
-            require_no_options(options)?;
-            Ok(Command::Start)
-        }
-        "stop" => parse_stop(options),
-        "logs" => {
-            require_no_options(options)?;
-            Ok(Command::Logs)
-        }
-        "status" => {
-            require_no_options(options)?;
-            Ok(Command::Status)
-        }
-        other => match Lifecycle::parse(other) {
-            Some(command) => {
-                require_no_options(options)?;
-                Ok(Command::NotImplemented(command))
-            }
-            None => Err(ParseError::new(format!(
-                "unknown command '{other}'; run 'factory --help'"
-            ))),
-        },
+    // Preserve the pre-clap contract: the first token is a command, and an
+    // option-looking first token is an unknown command rather than a global
+    // flag. Help forms reject trailing arguments instead of silently ignoring
+    // them.
+    if first.starts_with('-') && !matches!(first.as_str(), "-h" | "--help") {
+        return Err(unknown_command(first));
     }
-}
-
-fn parse_stop(options: &[String]) -> Result<Command, ParseError> {
-    let mut purge = false;
-    for option in options {
-        match option.as_str() {
-            "--purge" if !purge => purge = true,
-            "--purge" => return Err(ParseError::new("duplicate option '--purge'")),
-            other => {
-                return Err(ParseError::new(format!(
-                    "unexpected argument '{other}' for 'factory stop'; usage: factory stop [--purge]"
-                )));
+    if matches!(first.as_str(), "-h" | "--help" | "help") {
+        if let Some(extra) = args.get(1) {
+            return Err(unexpected_argument(extra, false));
+        }
+        return Ok(Command::Help);
+    }
+    if !KNOWN_COMMANDS.contains(&first.as_str()) {
+        return Err(unknown_command(first));
+    }
+    if first == "stop"
+        && let Some(argument) = args[1..]
+            .iter()
+            .find(|argument| argument.starts_with("--purge="))
+    {
+        return Err(unexpected_argument(argument.as_str(), true));
+    }
+    // Reject a duplicate --purge before clap so the error remains the exact
+    // caller-facing message rather than a clap occurrence diagnostic. Stop at
+    // the first non-purge argument so an earlier unexpected argument still
+    // wins, matching the previous parser's order.
+    if first == "stop" {
+        let mut seen = false;
+        for argument in &args[1..] {
+            if argument == "--purge" {
+                if seen {
+                    return Err(ParseError::new("duplicate option '--purge'"));
+                }
+                seen = true;
+            } else {
+                break;
             }
         }
     }
-    Ok(Command::Stop { purge })
+    if let Some(argument) = args[1..].iter().find(|argument| argument.as_str() == "--") {
+        return Err(unexpected_argument(argument.as_str(), first == "stop"));
+    }
+    let matches = command_spec()
+        .try_get_matches_from(std::iter::once("factory".to_owned()).chain(args.iter().cloned()))
+        .map_err(|error| map_clap_error(error, &args))?;
+    let Some((name, subcommand)) = matches.subcommand() else {
+        return Err(unknown_command(first));
+    };
+    match name {
+        "doctor" => Ok(Command::Doctor),
+        "start" => Ok(Command::Start),
+        "stop" => Ok(Command::Stop {
+            purge: subcommand.get_count("purge") > 0,
+        }),
+        "logs" => Ok(Command::Logs),
+        "status" => Ok(Command::Status),
+        other => Lifecycle::parse(other)
+            .map(Command::NotImplemented)
+            .ok_or_else(|| unknown_command(other)),
+    }
 }
 
-fn require_no_options(options: &[String]) -> Result<(), ParseError> {
-    match options.first() {
-        Some(option) => Err(ParseError::new(format!(
-            "unexpected argument '{option}'; run 'factory --help'"
-        ))),
-        None => Ok(()),
+fn bare_command(name: &'static str) -> ClapCommand {
+    ClapCommand::new(name)
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+}
+
+fn command_spec() -> ClapCommand {
+    bare_command("factory")
+        .arg_required_else_help(false)
+        .subcommand(bare_command("doctor"))
+        .subcommand(bare_command("start"))
+        .subcommand(
+            bare_command("stop").arg(Arg::new("purge").long("purge").action(ArgAction::Count)),
+        )
+        .subcommand(bare_command("logs"))
+        .subcommand(bare_command("status"))
+        .subcommand(bare_command("install"))
+        .subcommand(bare_command("restart"))
+        .subcommand(bare_command("update"))
+        .subcommand(bare_command("dev"))
+}
+
+fn map_clap_error(error: ClapError, args: &[String]) -> ParseError {
+    let stop = args.first().map(String::as_str) == Some("stop");
+    match error.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let name = error
+                .get(ContextKind::InvalidSubcommand)
+                .and_then(context_string)
+                .or_else(|| args.first().map(String::as_str))
+                .unwrap_or_default();
+            unknown_command(name)
+        }
+        ErrorKind::UnknownArgument
+        | ErrorKind::TooManyValues
+        | ErrorKind::ArgumentConflict
+        | ErrorKind::InvalidValue
+        | ErrorKind::NoEquals
+        | ErrorKind::WrongNumberOfValues
+        | ErrorKind::TooFewValues => {
+            let fallback = error.get(ContextKind::InvalidArg).and_then(context_string);
+            if stop {
+                let unexpected = args
+                    .iter()
+                    .skip(1)
+                    .find(|argument| argument.as_str() != "--purge")
+                    .map(String::as_str)
+                    .or(fallback)
+                    .unwrap_or_default();
+                unexpected_argument(unexpected, true)
+            } else {
+                let unexpected = args
+                    .get(1)
+                    .map(String::as_str)
+                    .or(fallback)
+                    .unwrap_or_default();
+                unexpected_argument(unexpected, false)
+            }
+        }
+        _ => ParseError::new(error.to_string()),
+    }
+}
+
+fn context_string(value: &ContextValue) -> Option<&str> {
+    match value {
+        ContextValue::String(value) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn unknown_command(name: &str) -> ParseError {
+    ParseError::new(format!("unknown command '{name}'; run 'factory --help'"))
+}
+
+fn unexpected_argument(argument: &str, stop: bool) -> ParseError {
+    if stop {
+        ParseError::new(format!(
+            "unexpected argument '{argument}' for 'factory stop'; usage: factory stop [--purge]"
+        ))
+    } else {
+        ParseError::new(format!(
+            "unexpected argument '{argument}'; run 'factory --help'"
+        ))
     }
 }
 
@@ -225,5 +324,57 @@ mod tests {
         assert!(parse(["stop", "--purge", "--purge"]).is_err());
         assert!(parse(["stop", "--force"]).is_err());
         assert!(parse(["logs", "extra"]).is_err());
+        assert!(parse(["doctor", "--"]).is_err());
+        assert!(parse(["stop", "--"]).is_err());
+    }
+
+    #[test]
+    fn preserves_caller_facing_usage_messages() {
+        assert_eq!(
+            parse(["launch"]).expect_err("unknown command").to_string(),
+            "unknown command 'launch'; run 'factory --help'"
+        );
+        assert_eq!(
+            parse(["--version"])
+                .expect_err("option first is unknown")
+                .to_string(),
+            "unknown command '--version'; run 'factory --help'"
+        );
+        assert_eq!(
+            parse(["doctor", "extra"])
+                .expect_err("extra argument")
+                .to_string(),
+            "unexpected argument 'extra'; run 'factory --help'"
+        );
+        assert_eq!(
+            parse(["stop", "--purge", "--purge"])
+                .expect_err("duplicate purge")
+                .to_string(),
+            "duplicate option '--purge'"
+        );
+        assert_eq!(
+            parse(["stop", "--force"])
+                .expect_err("stop option")
+                .to_string(),
+            "unexpected argument '--force' for 'factory stop'; usage: factory stop [--purge]"
+        );
+        assert_eq!(
+            parse(["start", "--help"])
+                .expect_err("subcommand help is not a global help form")
+                .to_string(),
+            "unexpected argument '--help'; run 'factory --help'"
+        );
+        assert_eq!(
+            parse(["stop", "--help"])
+                .expect_err("stop help is not a global help form")
+                .to_string(),
+            "unexpected argument '--help' for 'factory stop'; usage: factory stop [--purge]"
+        );
+        assert_eq!(
+            parse(["stop", "--purge=true"])
+                .expect_err("purge does not take a value")
+                .to_string(),
+            "unexpected argument '--purge=true' for 'factory stop'; usage: factory stop [--purge]"
+        );
     }
 }

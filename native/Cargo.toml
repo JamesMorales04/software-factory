@@ -24,7 +24,7 @@ process-wrap = { version = "10.0.2", default-features = false, features = ["kill
 reqwest = { version = "0.12.23", features = ["json", "stream", "rustls-tls"], default-features = false }
 regex = "1.11.1"
 ring = "0.17.14"
-sqlx = { package = "sqlx-core", version = "0.8.6", default-features = false, features = ["_rt-tokio", "migrate"] }
+sqlx = { package = "factory-sqlx", path = "../vendor/sqlx-facade", version = "0.1.0" }
 sqlx-sqlite = { version = "0.8.6", default-features = false, features = ["bundled", "migrate"] }
 sqlx-macros = { version = "0.8.6", default-features = false, features = ["macros", "migrate", "sqlite", "_rt-tokio"] }
 sha2 = "0.10.9"
@@ -38,6 +38,7 @@ serde_json = "1.0.145"
 thiserror = "2.0.16"
 tokio = { version = "1.47.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = { version = "=1.2.2", default-features = false, features = ["parse", "serde", "std"] }
 tower-http = { version = "0.6.11", features = ["fs"] }
 ts-rs = { version = "=12.0.1" }
 tracing = "0.1.41"

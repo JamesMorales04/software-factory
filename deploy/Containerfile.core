@@ -41,6 +41,7 @@ WORKDIR /build
 # The workspace manifest references every member. Copy only what is needed to
 # build factory-core; migrations are embedded at compile time by sqlx::migrate!.
 COPY Cargo.toml Cargo.lock ./
+COPY vendor vendor
 COPY factory-cli/Cargo.toml factory-cli/Cargo.toml
 COPY factory-cli/src factory-cli/src
 COPY native/Cargo.toml native/Cargo.toml
@@ -53,6 +54,8 @@ COPY deploy/environment-builder/environment_builder/versioned_source_evidence.js
 COPY xtask/Cargo.toml xtask/Cargo.toml
 COPY xtask/src xtask/src
 COPY migrations migrations
+COPY .sqlx .sqlx
+ENV SQLX_OFFLINE=true
 
 RUN cargo build --locked --release -p factory-native \
       --bin factory-core \

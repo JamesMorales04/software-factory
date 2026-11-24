@@ -2,6 +2,8 @@
 
 **Candidate context:** native Rust branch, Rust 1.90.0, SQLx SQLite, rootless Podman, hardened Git CLI. Versions checked with `cargo info` on 2026-10-23. This is an evaluation record, not an operational certificate.
 
+**Addendum 2026-11-24:** the `toml`, `clap` and version-constraint rows below were checked against the crates.io API on 2026-11-24 (license, declared MSRV and RustSec advisory-directory presence).
+
 | Area | Candidates | Decision | Rationale |
 |---|---|---|---|
 | JSON Schema | `schemars` 1.2.3, `jsonschema` 0.60.1 | **ADOPTED / IMPLEMENTED** | Rust-derived assessment schema, strict schema validation, provider keyword allowlist; 3 tests pass. |
@@ -14,10 +16,15 @@
 | SSE | existing bounded parser vs external crate | **RETAIN_CUSTOM** | Custom parser has byte-boundary, reconnect, malformed and size-limit tests. No replacement demonstrated better correctness. |
 | Log redaction | `regex` 1.11.1 | **ADOPTED / IMPLEMENTED** | Already present transitively; direct use keeps the redaction rules declarative and testable. It masks registered role credentials plus bearer/keyed forms in Core/Supervisor log output. Redaction is best effort and does not authorize logging prompts, source bodies or secrets. |
 | Dependency policy | `cargo-deny` 0.20.2 | **EVALUATE_BEFORE_ADOPTION** | Useful for license/source/duplicate policy; keep `cargo-audit` baseline and avoid overlapping unpinned tools. |
+| TOML parsing | `toml` 1.2.2 (MSRV 1.85, MIT OR Apache-2.0), `toml_edit`, `serde-saphyr` | **ADOPTED (isolated helper)** | Replaces bespoke line scanning for `rust-toolchain.toml`, `mise.toml` and the strict Cargo source-replacement subset. The strict subset keeps its own fail-closed envelope (no arrays, inline tables, multiline strings, non-string values or unsupported escapes) while the crate performs TOML parsing/unescaping. Cargo.lock `[[package]]` and vendored-manifest parsing in `dependency_broker.rs` remains a separate closed parser on the dependency-acquisition boundary; it accepts arrays of tables and is not the configuration path changed here. RustSec: no crate advisory for `toml`; `cargo audit` remains authoritative. Lock closure: `toml_parser` 1.1.6, `serde_spanned` 1.1.3 and `toml_writer` 1.2.0 are MIT/Apache-2.0, MSRV 1.85; `toml_writer` remains an inactive optional dependency. |
+| CLI parsing | `clap` 4.6.9 (MSRV 1.85, MIT OR Apache-2.0) | **ADOPTED (factory-cli)** | Replaces the hand-written `factory-cli` argument parser with a real command/argument tree while preserving help text, exit code 2 for usage errors and caller-facing messages. No color/derive features; the installed product runtime and topology are unchanged. RustSec: no crate advisory for `clap`. Lock closure: `clap_builder` 4.6.7 and `clap_lex` 1.1.2, both MIT OR Apache-2.0, MSRV 1.85; no derive/color/suggestion features are enabled. |
+| Nix/SemVer version constraints | `semver`, `globset` | **REJECTED_WITH_REASON** | Factory version rules are not SemVer ranges: a package version is an exact value or a numeric dotted prefix matched only at a dot boundary, and Nix inputs must be exact commit ids. `semver` would accept `^`, `~`, wildcards and range syntaxes that the contract rejects; glob matching would accept wildcard prefixes. Replacing the deterministic matchers would widen accepted inputs, so they remain first-party and are covered by negative tests. |
+| Office codegen | React/TypeScript toolchain (owned by the Office track) | **OUT_OF_SCOPE** | Not touched by this dependency slice; Office codegen and its parity evidence remain owned by the Office track. |
 | OCI specs | `oci-spec` | **DEFER** | Normal Podman operations express current needs; revisit only for direct OCI spec manipulation. |
 
 ## Follow-up gates
 
+- Lock closure for this increment adds `clap`, `clap_builder`, `clap_lex`, `toml`, `toml_parser`, `toml_writer`, `serde_spanned` and the first-party `factory-sqlx`; it updates `toml_parser` 1.1.5 -> 1.1.6. The only other lock adjustment is Windows-only `windows-sys` edge unification for `errno`, `mio` and `rustix` to the already-present 0.61.2; no package version changed for those crates and the Linux build inputs are unaffected.
 - Podman client spike must prove explicit rootless endpoint selection, no rootful/Docker fallback, resource/mount/network controls, cancellation and orphan reconciliation before replacing the CLI.
 - Git library migration must preserve exact commit/tree/parent identity, worktree cleanup, symlink/gitlink rejection and hardened config semantics.
 - Structured output must be exercised against the actual installed Codex/OpenCode schema capabilities before a live turn; no paid session is authorized here.

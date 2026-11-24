@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_pairing_challenges SET status='CANCELLED',decided_at_ms=?1 WHERE status IN ('AVAILABLE','PENDING','APPROVED')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9785192159e471de6f539b5ca9549b50cac3cc620168b6a91c4e817d4634d7ac"
+}

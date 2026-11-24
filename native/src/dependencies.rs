@@ -452,57 +452,8 @@ fn parse_cargo_source_replacement(
     config: &str,
     expected_vendor: &str,
 ) -> Result<String, DependencyError> {
-    use std::collections::BTreeMap;
-
-    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    let mut current: Option<String> = None;
-    for raw in config.lines() {
-        let line = strip_toml_comment(raw).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            if !line.ends_with(']') || line.starts_with("[[") {
-                return Err(DependencyError::Workspace(
-                    "Cargo config has an unsupported table header".into(),
-                ));
-            }
-            let name = line[1..line.len() - 1].trim();
-            if name.is_empty() || sections.contains_key(name) {
-                return Err(DependencyError::Workspace(
-                    "Cargo config has an empty or duplicate table".into(),
-                ));
-            }
-            sections.insert(name.to_string(), BTreeMap::new());
-            current = Some(name.to_string());
-            continue;
-        }
-        let Some(section) = current.as_ref() else {
-            return Err(DependencyError::Workspace(
-                "Cargo config has a key outside a table".into(),
-            ));
-        };
-        let (key, value) = line.split_once('=').ok_or_else(|| {
-            DependencyError::Workspace("Cargo config has an invalid key/value line".into())
-        })?;
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(DependencyError::Workspace(
-                "Cargo config has an empty key".into(),
-            ));
-        }
-        let value = parse_toml_string(value.trim())?;
-        if sections
-            .get_mut(section)
-            .expect("section exists")
-            .insert(key.to_string(), value)
-            .is_some()
-        {
-            return Err(DependencyError::Workspace(
-                "Cargo config has a duplicate key".into(),
-            ));
-        }
-    }
+    let sections = crate::toml_config::parse_strict_string_tables(config)
+        .map_err(|error| DependencyError::Workspace(error.message().to_string()))?;
     let crates_io = sections.get("source.crates-io").ok_or_else(|| {
         DependencyError::Workspace("Cargo config does not define [source.crates-io]".into())
     })?;
@@ -523,81 +474,6 @@ fn parse_cargo_source_replacement(
         ));
     }
     Ok(replacement.clone())
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (index, character) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' && quote == Some('"') {
-            escaped = true;
-            continue;
-        }
-        match quote {
-            Some(active) if character == active => quote = None,
-            Some(_) => {}
-            None if character == '"' || character == '\'' => quote = Some(character),
-            None if character == '#' => return &line[..index],
-            None => {}
-        }
-    }
-    line
-}
-
-fn parse_toml_string(value: &str) -> Result<String, DependencyError> {
-    let mut characters = value.chars();
-    let quote = characters
-        .next()
-        .ok_or_else(|| DependencyError::Workspace("Cargo config has an empty value".into()))?;
-    if quote != '"' && quote != '\'' {
-        return Err(DependencyError::Workspace(
-            "Cargo config values must be quoted strings".into(),
-        ));
-    }
-    if !value.ends_with(quote) || value.len() < 2 {
-        return Err(DependencyError::Workspace(
-            "Cargo config has an unterminated string".into(),
-        ));
-    }
-    let inner = &value[1..value.len() - 1];
-    if inner.contains(quote) || inner.chars().any(|character| character.is_control()) {
-        return Err(DependencyError::Workspace(
-            "Cargo config string is not a simple quoted value".into(),
-        ));
-    }
-    if quote == '\'' {
-        return Ok(inner.to_string());
-    }
-    let mut parsed = String::with_capacity(inner.len());
-    let mut escaped = false;
-    for character in inner.chars() {
-        if escaped {
-            match character {
-                '"' => parsed.push('"'),
-                '\\' => parsed.push('\\'),
-                _ => {
-                    return Err(DependencyError::Workspace(
-                        "Cargo config uses an unsupported escape".into(),
-                    ));
-                }
-            }
-            escaped = false;
-        } else if character == '\\' {
-            escaped = true;
-        } else {
-            parsed.push(character);
-        }
-    }
-    if escaped {
-        return Err(DependencyError::Workspace(
-            "Cargo config ends with an incomplete escape".into(),
-        ));
-    }
-    Ok(parsed)
 }
 
 /// Read-only view of a candidate workspace anchored at an already-opened

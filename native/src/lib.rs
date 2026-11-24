@@ -72,6 +72,7 @@ pub mod sse;
 pub mod stage_telemetry;
 pub mod subscription_admission;
 pub mod telemetry;
+mod toml_config;
 pub mod tool_gateway;
 pub mod trace;
 pub mod workflow;

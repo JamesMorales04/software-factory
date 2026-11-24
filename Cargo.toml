@@ -1,5 +1,5 @@
 [workspace]
-members = ["factory-cli", "native", "xtask"]
+members = ["factory-cli", "native", "vendor/sqlx-facade", "xtask"]
 resolver = "2"
 
 [patch.crates-io]

@@ -92,10 +92,22 @@ pub(crate) fn check_container() -> Result<(), String> {
     ])?;
     cargo_stream(&["build", "--workspace", "--locked", "--bins"])?;
     cargo_stream(&["doc", "--workspace", "--no-deps", "--locked"])?;
+    sqlx_offline("check")?;
     let mut audit = cargo();
     audit.args(["audit", "--file", "Cargo.lock"]);
     run(audit).map_err(|error| {
         format!("{error}\nInstall the pinned cargo-audit tool in the development container.")
+    })
+}
+
+/// Compile-time/offline SQLx metadata. `check` re-describes every compiled
+/// query against a disposable migrated database and fails on drift; `prepare`
+/// regenerates the committed workspace `.sqlx` directory for review.
+pub(crate) fn sqlx_offline(mode: &str) -> Result<(), String> {
+    let mut command = Command::new("bash");
+    command.args(["scripts/ci/sqlx-offline.sh", mode]);
+    run(command).map_err(|error| {
+        format!("{error}\nRun this inside the pinned development container (SQLx CLI 0.8.6).")
     })
 }
 

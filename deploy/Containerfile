@@ -26,6 +26,8 @@ COPY deploy/evidence deploy/evidence
 COPY xtask/Cargo.toml xtask/Cargo.toml
 COPY xtask/src xtask/src
 COPY migrations migrations
+COPY .sqlx .sqlx
+ENV SQLX_OFFLINE=true
 RUN cargo build --locked --release -p factory-native \
       --bin factory-core \
       --bin factory-compose-init \

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agentic_operations SET priority=?1,updated_at=?2 WHERE request_id=?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8e32722c112c755c817d0f692c42ec91105752dca1929968c77e94fa9b1bd9fb"
+}
