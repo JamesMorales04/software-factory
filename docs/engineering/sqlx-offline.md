@@ -44,7 +44,9 @@ It:
 
 1. creates a disposable SQLite database under `$TMPDIR`;
 2. runs the versioned `migrations/` against it;
-3. runs `cargo sqlx prepare --workspace` (or `--check`) with `--all-targets`;
+3. runs `cargo sqlx prepare --workspace` (or `--check`) with `--all-targets`
+   and the repository's `factory-native/test-support` feature, so the
+   feature-gated test targets compile under the same seam as the test gate;
 4. removes the disposable database on exit.
 
 `cargo xtask sqlx-check` and `cargo xtask sqlx-prepare` are aliases for the

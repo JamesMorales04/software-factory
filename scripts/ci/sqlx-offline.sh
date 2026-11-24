@@ -42,9 +42,11 @@ sqlx migrate run --source migrations
 
 # The SQLx CLI regenerates metadata under the workspace root `.sqlx` in
 # `prepare` mode. In `check` mode it regenerates into the target directory and
-# compares that output with the committed `.sqlx` directory.
+# compares that output with the committed `.sqlx` directory. `--all-targets`
+# must compile the repository's feature-gated test targets with the same
+# `test-support` seam used by the test gate.
 if [ "$MODE" = "prepare" ]; then
-  cargo sqlx prepare --workspace -- --all-targets
+  cargo sqlx prepare --workspace -- --workspace --all-targets --features factory-native/test-support
 else
-  cargo sqlx prepare --workspace --check -- --all-targets
+  cargo sqlx prepare --workspace --check -- --workspace --all-targets --features factory-native/test-support
 fi
