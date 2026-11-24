@@ -4,6 +4,7 @@
   "method": "STATIC_ONLY",
   "generatedAt": "2026-11-24",
   "notes": "Clustered inventory. Retire candidates are hypotheses, never deletion authorization. Protected entries must keep their assertions and independence.",
+  "retireGate": "See unit-test-restructuring-plan.md §12. Every RETIRE-CANDIDATE needs a named canonical substitute, mutation/fault evidence, repeated runs, Reviewer70 review, and no gate/coverage/assertion reduction.",
   "counts": {
     "rustFirstPartyFilesWithTests": 157,
     "rustInlineAnnotations": 1578,
@@ -220,6 +221,26 @@
       "rationale": "Repeated setup obscures failure locality; no test removal."
     },
     {
+      "id": "rust-provider-chaos-protected",
+      "area": "rust-provider",
+      "layer": "integration",
+      "paths": ["native/tests/provider_chaos.rs"],
+      "examples": [
+        {"file": "native/tests/provider_chaos.rs", "line": 366, "test": "reconnect_exhaustion_after_checks_pass_yields_no_candidate"},
+        {"file": "native/tests/provider_chaos.rs", "line": 396, "test": "missing_terminal_event_returns_no_candidate"},
+        {"file": "native/tests/provider_chaos.rs", "line": 425, "test": "provider_error_terminal_is_not_a_completed_candidate"},
+        {"file": "native/tests/provider_chaos.rs", "line": 789, "test": "settle_then_release_of_the_same_reservation_is_rejected"},
+        {"file": "native/tests/provider_chaos.rs", "line": 850, "test": "failed_cleanup_receipt_never_claims_an_orphan_is_cleaned"}
+      ],
+      "approxTests": 5,
+      "behavior": "Unknown outcome, terminal handling, exactly-once HTTP conflict, cleanup honesty",
+      "action": "KEEP-PROTECTED",
+      "priority": "P0",
+      "protected": true,
+      "substitute": "None; only layer moves with review",
+      "rationale": "These are the protected provider negatives and must not be retired."
+    },
+    {
       "id": "rust-provider-chaos-overlap",
       "area": "rust-provider",
       "layer": "integration/unit",
@@ -232,15 +253,18 @@
         {"file": "native/tests/provider_chaos.rs", "line": 447, "test": "malformed_structured_json_is_repaired_then_accepted"},
         {"file": "native/src/provider_reliability.rs", "line": 339, "test": "structured_repair"},
         {"file": "native/tests/provider_chaos.rs", "line": 324, "test": "duplicate_event_ids_do_not_repeat_effects"},
-        {"file": "native/src/provider_reliability.rs", "line": 304, "test": "cursor_deduplicates_nonconsecutive_event_ids_within_a_bounded_window"}
+        {"file": "native/src/provider_reliability.rs", "line": 304, "test": "cursor_deduplicates_nonconsecutive_event_ids_within_a_bounded_window"},
+        {"file": "native/tests/provider_chaos.rs", "line": 498, "test": "failed_turn_releases_or_settles_a_reservation_exactly_once"},
+        {"file": "native/tests/provider_chaos.rs", "line": 513, "test": "provider_session_reconnect_and_cleanup_are_exactly_once"}
       ],
       "approxTests": 4,
-      "behavior": "Structured repair, cursor dedupe, reservation/session terminal",
+      "behavior": "Structured repair, cursor dedupe, reservation/session terminal copies",
       "action": "RETIRE-CANDIDATE",
       "priority": "P2",
-      "protected": true,
-      "substitute": "Keep provider_reliability pure tests plus one HTTP/Core-boundary case",
-      "rationale": "Named duplicates exist; removal only after mutation/evidence review."
+      "protected": false,
+      "substitute": "provider_reliability.rs:304/339/318 and provider_session.rs:415/598, plus the protected HTTP cases above",
+      "removalGate": "Plan §12: named substitute in a canonical lane, mutation/fault evidence, 3 consecutive runs, Reviewer70, no gate/coverage reduction. Never removes rust-provider-chaos-protected.",
+      "rationale": "Specific copies duplicate unit-level transitions; protected negatives remain in the separate KEEP entry."
     },
     {
       "id": "rust-xtask-argv-tests",
@@ -257,6 +281,7 @@
       "priority": "P2",
       "protected": false,
       "substitute": "An actual dispatcher smoke test or checked argv contract",
+      "removalGate": "Plan §12: substitute in a canonical lane, fault/mutation evidence, 3 consecutive runs, Reviewer70, no gate/coverage reduction.",
       "rationale": "String assertions can pass for the wrong reason; low value."
     },
     {
@@ -418,6 +443,7 @@
       "priority": "P1",
       "protected": false,
       "substitute": "test_start_path_contracts.py:102 behavioural test",
+      "removalGate": "Plan §12: confirm the substitute executes in the canonical Python lane, record discovery count, then remove in a reviewed change.",
       "rationale": "Defined after unittest.main and is not a TestCase method; discover never collects it."
     },
     {
@@ -436,18 +462,19 @@
       "priority": "P2",
       "protected": false,
       "substitute": "Governance parity checker and its tests",
+      "removalGate": "Plan §12: prove the governance lane runs in required CI, then remove only the duplicate shape test; retain any unique key-presence assertion.",
       "rationale": "Duplicate oracle; YAML test skips without PyYAML."
     },
     {
       "id": "python-implementation-mirrors",
       "area": "python-builder",
       "layer": "unit",
-      "paths": ["deploy/environment-builder/tests/test_builder.py", "scripts/e2e/tests/test_start_path_contracts.py", "scripts/e2e/tests/test_check_pr_architecture_impact.py"],
+      "paths": ["deploy/environment-builder/tests/test_builder.py", "scripts/e2e/tests/test_start_path_contracts.py", ".github/scripts/test_check_pr_architecture_impact.py"],
       "examples": [
         {"file": "deploy/environment-builder/tests/test_builder.py", "line": 864, "test": "test_command_check_rejects_shell_builtins_and_accepts_real_binary"},
         {"file": "deploy/environment-builder/tests/test_builder.py", "line": 879, "test": "test_package_metadata_uses_the_plan_pin_not_a_workspace_flake"},
         {"file": "scripts/e2e/tests/test_start_path_contracts.py", "line": 154, "test": "compose.yaml entrypoint text"},
-        {"file": "scripts/e2e/tests/test_check_pr_architecture_impact.py", "line": 223, "test": "test_workflow_runs_for_every_pr_and_body_edits"}
+        {"file": ".github/scripts/test_check_pr_architecture_impact.py", "line": 223, "test": "test_workflow_runs_for_every_pr_and_body_edits"}
       ],
       "approxTests": 4,
       "behavior": "Generated text and workflow source text",
@@ -730,6 +757,7 @@
       "priority": "P2",
       "protected": false,
       "substitute": "Home.test.tsx + Home.styles.test.ts + rust-journey real Core + axe",
+      "removalGate": "Plan §12 plus atomic parity/registry update; preserve the element-level overflow report until a real-browser substitute exists.",
       "rationale": "No runner; duplicated graphs; parity/registry must change atomically."
     },
     {
@@ -786,6 +814,7 @@
       "priority": "P2",
       "protected": false,
       "substitute": "Python autonomous-intake scenario + one-prompt autonomy negatives",
+      "removalGate": "Plan §12 plus owner confirmation that the Python scenario is the canonical autonomous-intake oracle; archive, do not silently delete.",
       "rationale": "No caller; actual scenario is Python; do not delete without owner confirmation."
     },
     {
