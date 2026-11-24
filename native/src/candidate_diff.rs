@@ -755,7 +755,6 @@ fn map_repository_error(error: RepositoryError) -> CandidateDiffError {
     match error {
         RepositoryError::IdentityMismatch => CandidateDiffError::Stale,
         RepositoryError::Invalid(message) => CandidateDiffError::Invalid(message),
-        RepositoryError::Git { command, stderr } => CandidateDiffError::Git { command, stderr },
     }
 }
 

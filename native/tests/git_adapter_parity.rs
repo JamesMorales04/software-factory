@@ -326,6 +326,42 @@ fn roots_and_ref_resolution_match_hardened_cli() {
 }
 
 #[test]
+fn shallow_repository_roots_match_hardened_cli() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    repo.commit("file.txt", "two\n", "two");
+    repo.commit("file.txt", "three\n", "three");
+    let shallow = TempDir::new("shallow");
+    let source = format!("file://{}", repo.path().display());
+    setup_git(
+        repo.path(),
+        &[
+            "clone",
+            "-q",
+            "--depth=1",
+            &source,
+            shallow.path().to_str().expect("shallow path"),
+        ],
+    );
+    let reader = GitReader::open(shallow.path()).expect("open shallow repository");
+    let roots: Vec<String> = reader
+        .root_commits()
+        .expect("shallow root commits")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let expected: Vec<String> = oracle_git(
+        shallow.path(),
+        &["rev-list", "--max-parents=0", "HEAD"],
+    )
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(roots, expected);
+    assert_eq!(roots.len(), 1);
+}
+
+#[test]
 fn detached_head_has_no_reference() {
     let repo = TempRepo::new();
     repo.commit("file.txt", "one\n", "one");

@@ -19,8 +19,6 @@ use crate::git_adapter::{GitObjectId, GitReadError, GitReader};
 pub enum RepositoryError {
     #[error("repository path is invalid: {0}")]
     Invalid(String),
-    #[error("git {command}: {stderr}")]
-    Git { command: String, stderr: String },
     #[error("repository identity differs from the frozen project binding")]
     IdentityMismatch,
 }
@@ -34,6 +32,10 @@ pub struct RepositoryIdentity {
     pub is_bare: bool,
 }
 
+/// Inspect the exact repository root or worktree at `path`.
+///
+/// This does not discover a repository from a subdirectory; callers bind the
+/// canonical registered project root first.
 pub fn inspect(path: &Path, base_refs: &[String]) -> Result<RepositoryIdentity, RepositoryError> {
     if path.as_os_str().is_empty() {
         return Err(RepositoryError::Invalid("path is required".into()));
@@ -262,6 +264,63 @@ mod tests {
         revalidate_bound(&repo.0, &inspected.identity, &inspected.base_tips["main"]).unwrap();
         assert!(revalidate_bound(&repo.0, &"a".repeat(64), &inspected.base_tips["main"]).is_err());
         let _ = fs::remove_file(alias);
+    }
+
+    #[test]
+    fn shallow_clone_identity_uses_boundary_root() {
+        let origin = TempRepo::new();
+        fs::write(origin.0.join("file.txt"), "one\n").unwrap();
+        git(&origin.0, &["add", "file.txt"]);
+        git(
+            &origin.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "one",
+            ],
+        );
+        fs::write(origin.0.join("file.txt"), "two\n").unwrap();
+        git(&origin.0, &["add", "file.txt"]);
+        git(
+            &origin.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "two",
+            ],
+        );
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let clone = std::env::temp_dir().join(format!(
+            "factory-repository-shallow-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&clone).unwrap();
+        let source = format!("file://{}", origin.0.display());
+        git(
+            &origin.0,
+            &[
+                "clone",
+                "-q",
+                "--depth=1",
+                &source,
+                clone.to_str().unwrap(),
+            ],
+        );
+        let inspected = inspect(&clone, &["main".into()]).unwrap();
+        let expected = git(&clone, &["rev-list", "--max-parents=0", "HEAD"]);
+        assert_eq!(inspected.roots, vec![expected]);
+        let _ = fs::remove_dir_all(clone);
     }
 
     #[test]

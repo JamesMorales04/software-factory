@@ -29,7 +29,7 @@ rootless Compose development image, current `factory-native` runtime.
 
 | Capability | Adapter home | First integration point (later slice) | Status |
 |---|---|---|---|
-| Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs` migrated; `candidate_diff.rs`/`project_files.rs` still CLI | `CUTOVER_WRITTEN` (focused checks pending) |
+| Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs` migrated; `candidate_diff.rs`/`project_files.rs`/`db/projects.rs` still CLI | `CUTOVER_WRITTEN` (shallow fix checks pending) |
 | Podman engine client | `native/src/podman_adapter.rs` (next slice) | Narrow runtime broker only; discovery must fail closed when the private engine exposes no approved endpoint | `SPIKE_NEXT` |
 | GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
 | MCP transport/gateway | external owner `7c0b7428` (`tool_gateway.rs`, `context7.rs`) | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `EXTERNAL_OWNER` |
@@ -157,7 +157,8 @@ verified.
 | Slice | Required evidence before cutover |
 |---|---|
 | Podman discovery/client | Compose private-engine compatibility, fail-closed endpoint validation, no host/rootful/Docker/TCP fallback, negative discovery tests, cancellation and orphan behavior. |
-| Git candidate diff/project files | Exact tree/blob parity, symlink/gitlink rejection and hardened-config parity before replacing the remaining CLI reads. |
+| Git candidate diff/project files | Exact tree/blob parity, symlink/gitlink rejection and hardened-config parity before replacing the remaining CLI reads. `native/src/db/projects.rs` still shells out for `rev-parse --show-toplevel`, `symbolic-ref` and `remote get-url`. |
+| Git shallow/trust edges | Shallow-boundary commits are treated as roots to match `git rev-list --max-parents=0 HEAD`. `inspect` expects the repository root/worktree, not a subdirectory. Base refs support refs and full object ids, not abbreviated ids or revision expressions. Foreign-owner rejection remains `NOT_TESTED`. |
 | GitHub | Do not reject the `octocrab` token client before testing an isolated instance with explicit redirect refusal, configurable response bounds, token non-disclosure and rate-limit classification; then prove issue/delivery parity. |
 | CIDR | Exact prefix/host-bit validation and peer-subnet containment parity. |
 | MCP (`rmcp`) | External owner `7c0b7428`: transport/client parity, role-scoped catalog, timeouts, rate limits, response bounds and Core-owned audit. |

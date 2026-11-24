@@ -22,6 +22,7 @@
 //! and grants no isolation, authorization or acceptance.
 
 use std::{
+    collections::BTreeSet,
     fmt,
     path::{Path, PathBuf},
 };
@@ -181,8 +182,11 @@ impl GitReader {
     ///
     /// Partial reference names are resolved by Git's normal ref lookup
     /// (`main`, `heads/main`, `refs/heads/main`, a tag name, and so on).
-    /// Revision expressions such as `HEAD^` or `main..other` are not parsed
-    /// here; callers validate base-ref shape before calling.
+    /// Revision expressions such as `HEAD^` or `main..other` and abbreviated
+    /// object ids are not parsed here; callers validate base-ref shape before
+    /// calling. A full object id is accepted as a fallback after ref lookup and
+    /// is peeled/validated through [`Self::commit`], including its parent/object
+    /// bounds.
     pub fn resolve_ref_commit(&self, reference: &str) -> Result<GitObjectId, GitReadError> {
         match self.repository.find_reference(reference) {
             Ok(mut resolved) => {
@@ -204,7 +208,8 @@ impl GitReader {
     }
 
     /// Return the sorted root commits reachable from HEAD, matching
-    /// `git rev-list --max-parents=0 HEAD`.
+    /// `git rev-list --max-parents=0 HEAD`. Shallow-boundary commits are roots
+    /// because their recorded parents are not available in a shallow clone.
     pub fn root_commits(&self) -> Result<Vec<GitObjectId>, GitReadError> {
         let head = self.repository.head_id().map_err(|error| {
             if error.is_not_found() {
@@ -213,6 +218,13 @@ impl GitReader {
                 GitReadError::Read(format!("HEAD: {error}"))
             }
         })?;
+        let shallow_roots: BTreeSet<gix::ObjectId> = self
+            .repository
+            .shallow_commits()
+            .map_err(|error| GitReadError::Read(format!("shallow commits: {error}")))?
+            .as_ref()
+            .map(|commits| commits.iter().copied().collect())
+            .unwrap_or_default();
         let walk = self
             .repository
             .rev_walk([head.detach()])
@@ -221,7 +233,7 @@ impl GitReader {
         let mut roots = Vec::new();
         for info in walk {
             let info = info.map_err(|error| GitReadError::Read(format!("root walk: {error}")))?;
-            if info.parent_ids.is_empty() {
+            if info.parent_ids.is_empty() || shallow_roots.contains(&info.id) {
                 roots.push(GitObjectId(info.id.to_hex().to_string()));
             }
         }
