@@ -100,16 +100,22 @@ Rust-owned:
 - project/port/run-root ownership and scoped cleanup;
 - inclusive stage planning (`factory-e2e plan --from ... --to ...`);
 - in-Compose readiness (`health`), dotted JSON checks (`get`/`wait`);
-- in-Compose provider-cassette shape/redaction validation (`cassette`);
-- Rust stage bodies for `prepare` (Git/model/run layout, state) and `summary`
-  (state validation and artifacts summary).
+- in-Compose provider-cassette shape/redaction validation (`cassette`).
+
+Rust `prepare` and `summary` are **shadow/diagnostic** only, not canonical
+owners. Python `compose_intake.py` remains the canonical stage implementation
+until an atomic cutover runs the same Core-authenticated operations and retires
+the Python stage in the same change. Rust `summary` never reports Quality Gate
+acceptance from editable `state.json`; it emits `PARTIAL` with
+`acceptance: DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`.
 
 The runtime service mounts the repository and target read-only, runs as the
-explicit non-root dev UID/GID and has no arbitrary host mount. `prepare` and
-`summary` use the separate scoped named volume `factory-e2e-run:/run:rw` under
-the `e2e-core-stage` profile. `summary` only reports `PASS` when the gate is
-`ACCEPTED`, receipt/candidate bindings are exact, paid inference is explicitly
-false and restart/clean state is proven; otherwise it reports `PARTIAL`.
+explicit non-root dev UID/GID and has no arbitrary host mount. Shadow
+`prepare`/`summary` use the same scoped `FACTORY_E2E_RUN_DIR` mount as the
+Git/model fixtures (`/run/git/server`, `/run/model`), so a container-prepared
+layout feeds the fixtures rather than a separate named volume. The stage
+service mounts only that run root read-write; the repository and target remain
+read-only.
 
 Still Python-owned independent oracles:
 
@@ -131,15 +137,18 @@ the existing dev image/target volume; it is one-shot, `read_only`, `cap_drop:
 ALL`, `no-new-privileges`, no socket and no persistent service. Example:
 
 ```sh
+FACTORY_E2E_RUN_DIR=/var/tmp/factory-e2e/<run-id> \
 podman compose --profile e2e-core -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml \
   run --rm --no-deps e2e-core health --url http://core-control:8765
 ```
 
 Stage bodies that write `prepare`/`summary` use the separate `e2e-core-stage`
-profile and the scoped named volume `factory-e2e-run:/run:rw`; the repository
-and target mounts remain read-only. There is no arbitrary host bind mount:
+profile and the scoped `FACTORY_E2E_RUN_DIR:/run:rw` mount shared with the Git
+and model fixtures; the repository and target mounts remain read-only. There is
+no arbitrary host mount:
 
 ```sh
+FACTORY_E2E_RUN_DIR=/var/tmp/factory-e2e/<run-id> \
 podman compose --profile e2e-core-stage \
   -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml \
   run --rm --no-deps e2e-core-stage

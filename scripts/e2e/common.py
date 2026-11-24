@@ -278,6 +278,7 @@ class Config:
             {
                 "COMPOSE_PROJECT_NAME": self.project,
                 "FACTORY_PORT": str(self.port),
+                "FACTORY_E2E_RUN_DIR": str(self.run_dir),
                 "FACTORY_E2E_GIT_DIR": str(self.git_dir / "server"),
                 "FACTORY_E2E_MODEL_DIR": str(self.model_dir),
                 "FACTORY_PROVIDER_KIND": "fixture",

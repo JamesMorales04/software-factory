@@ -1045,10 +1045,9 @@ Additional Rust coordination checkpoint (not compiled this round because a
 Cargo job was active in another worktree; reviewer findings fixed in source):
 
 - `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
-- `factory-e2e-core prepare --run-dir DIR [--cassette FILE]` for the Rust
-  Git/model/run-layout stage;
-- `factory-e2e-core summary --state FILE --artifacts DIR` for the Rust
-  candidate-bound summary stage;
+- shadow Rust `prepare --run-dir DIR [--cassette FILE]` (not canonical);
+- shadow Rust `summary --state FILE --artifacts DIR` (diagnostic only, never
+  Quality Gate acceptance);
 - `factory-e2e-core cassette --path FILE` for provider-cassette shape,
   Python-compatible canonical hashing, secret redaction and byte bounds;
 - `e2e-core` one-shot Compose profile on `factory-control`, read-only,
@@ -1069,11 +1068,12 @@ ownership check before `down -v`, Git/model directory provisioning, post-down
 empty verification, Python-compatible cassette hashing, bounded retry, host
 allowlist/redirect-off, cassette byte bounds and negative tests.
 
-The later checkpoint `ba3dedff` adds Rust `prepare`/`summary` stage bodies and
-addresses addendum R1–R7: exact typed ownership lines with prefix tests,
-read-only repo/target mounts plus non-root user and a scoped run volume, strict
-summary gating (`ACCEPTED`, receipt/candidate binding, explicit paid-inference
-evidence), `--profile e2e-core` docs, Python float exponent hashing, and no
+The later checkpoint `ba3dedff` adds shadow Rust `prepare`/`summary` stage
+bodies and addresses addendum R1–R7: exact typed ownership lines with prefix
+tests, read-only repo/target mounts plus non-root user and a shared scoped run
+root, Python-canonical stage ownership until atomic cutover, summary as
+`PARTIAL`/`DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`, missing `dirty` as non-clean,
+`--profile e2e-core` docs, Python float exponent hashing, and no
 compile/service/cleanup claim.
 
 These checkpoints are **not compiled or container-tested this round** because

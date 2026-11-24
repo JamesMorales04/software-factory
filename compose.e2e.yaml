@@ -20,7 +20,7 @@ services:
     image: docker.io/library/python:3.12-alpine
     command: ["python3", "-m", "http.server", "8080", "--directory", "/srv"]
     volumes:
-      - ${FACTORY_E2E_GIT_DIR:?FACTORY_E2E_GIT_DIR is required}:/srv:ro
+      - ${FACTORY_E2E_RUN_DIR:?FACTORY_E2E_RUN_DIR is required}/git/server:/srv:ro
     networks:
       - factory-egress
     restart: "no"
@@ -57,7 +57,7 @@ services:
     volumes:
       - .:/workspaces/software-factory:ro
       - factory-dev-target:/target:ro
-      - factory-e2e-run:/run:rw
+      - ${FACTORY_E2E_RUN_DIR:?FACTORY_E2E_RUN_DIR is required}:/run:rw
     networks:
       - factory-control
     restart: "no"
@@ -73,7 +73,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
     volumes:
-      - ${FACTORY_E2E_MODEL_DIR:?FACTORY_E2E_MODEL_DIR is required}:/context:ro
+      - ${FACTORY_E2E_RUN_DIR:?FACTORY_E2E_RUN_DIR is required}/model:/context:ro
       - ./scripts/fixtures/compose-model-fixture.py:/app/compose-model-fixture.py:ro
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -94,6 +94,3 @@ services:
       timeout: 3s
       retries: 20
     restart: "no"
-
-volumes:
-  factory-e2e-run:

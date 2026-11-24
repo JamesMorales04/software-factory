@@ -344,7 +344,7 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
             return Err(format!("resume state is incomplete; missing {key}"));
         }
     }
-    let clean = state.get("dirty") != Some(&Value::Bool(true));
+    let clean = state.get("dirty") == Some(&Value::Bool(false));
     let candidate = state
         .get("candidate_commit")
         .and_then(Value::as_str)
@@ -369,18 +369,16 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
                 == Some(candidate)
     });
     let paid_ok = state.get("paid_inference") == Some(&Value::Bool(false));
-    let status = if accepted
-        && receipts_bound
-        && paid_ok
-        && clean
-        && state.get("restart_persistence") == Some(&Value::Bool(true))
-    {
-        "PASS"
-    } else {
-        "PARTIAL"
-    };
+    // This Rust summary is a shadow/diagnostic projection. It never grants
+    // Quality Gate acceptance from editable local state; Python remains the
+    // canonical summary authority until an atomic cutover verifies Core receipts.
+    let status = "PARTIAL";
     let summary = serde_json::json!({
         "status": status,
+        "acceptance": "DIAGNOSTIC_ONLY_NOT_QUALITY_GATE",
+        "observedGateAccepted": accepted,
+        "receiptsBoundInState": receipts_bound,
+        "paidInferenceObserved": paid_ok,
         "diagnosticOnly": !clean,
         "project_id": state.get("project_id"),
         "action_id": state.get("action_id"),
@@ -394,7 +392,7 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
         "intake_verifier_receipt_id": state.get("verifier_receipt_id"),
         "intake_reviewer_receipt_id": state.get("reviewer_receipt_id"),
         "gate": state.get("gate_outcome"),
-        "model_mechanism": "DETERMINISTIC_FIXTURE",
+        "model_mechanism": state.get("model_mechanism").cloned().unwrap_or_else(|| Value::String("NOT_RECORDED".into())),
         "restart_persistence": state.get("restart_persistence").cloned().unwrap_or(Value::Bool(false)),
         "browser": state.get("browser_office").cloned().unwrap_or_else(|| Value::String("NOT_RUN".into())),
         "paid_inference": state.get("paid_inference").cloned().unwrap_or_else(|| Value::String("NOT_RECORDED".into()))
@@ -406,7 +404,7 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
         object.insert("summary".into(), summary);
     }
     write_json(state_path, &state)?;
-    println!("e2e-core: PASS summary status={status}");
+    println!("e2e-core: summary status={status} diagnostic-only");
     Ok(())
 }
 
@@ -494,6 +492,7 @@ fn validate_cassette(payload: &Value) -> Result<usize, String> {
             secrets.join("; ")
         ));
     }
+    reject_ambiguous_numbers(payload)?;
     for (position, turn) in turns.iter().enumerate() {
         let turn = turn
             .as_object()
@@ -655,6 +654,34 @@ fn write_python_string(value: &str, output: &mut String) {
     output.push('"');
 }
 
+fn reject_ambiguous_numbers(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Number(number) => {
+            if let Some(float) = number.as_f64()
+                && float.is_finite()
+                && float.fract() == 0.0
+                && float.abs() >= 1e16
+            {
+                return Err(
+                    "cassette has an ambiguous large numeric literal; encode it as a string".into(),
+                );
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                reject_ambiguous_numbers(item)?;
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                reject_ambiguous_numbers(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn secret_patterns() -> Result<(Regex, Regex), String> {
     let keys = Regex::new(&format!("(?i){SECRET_KEYS}"))
         .map_err(|error| format!("secret-key regex: {error}"))?;
@@ -796,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_requires_identity_and_writes_pass_only_with_restart_and_clean_state() {
+    fn summary_is_diagnostic_only_and_handles_missing_dirty() {
         let root = env::temp_dir().join(format!("factory-e2e-summary-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
@@ -812,15 +839,20 @@ mod tests {
         write_json(&state_path, &state).unwrap();
         summary_stage(&state_path, &root.join("artifacts")).unwrap();
         let summary = read_json(&root.join("artifacts/summary.json")).unwrap();
-        assert_eq!(summary["status"].as_str(), Some("PASS"));
+        assert_eq!(summary["status"].as_str(), Some("PARTIAL"));
+        assert_eq!(
+            summary["acceptance"].as_str(),
+            Some("DIAGNOSTIC_ONLY_NOT_QUALITY_GATE")
+        );
         assert_eq!(summary["paid_inference"].as_bool(), Some(false));
 
-        let mut repair = state;
-        repair["gate_outcome"] = serde_json::json!("REPAIR_REQUIRED");
-        write_json(&state_path, &repair).unwrap();
-        summary_stage(&state_path, &root.join("artifacts-repair")).unwrap();
-        let summary = read_json(&root.join("artifacts-repair/summary.json")).unwrap();
+        let mut missing_dirty = state;
+        missing_dirty.as_object_mut().unwrap().remove("dirty");
+        write_json(&state_path, &missing_dirty).unwrap();
+        summary_stage(&state_path, &root.join("artifacts-missing-dirty")).unwrap();
+        let summary = read_json(&root.join("artifacts-missing-dirty/summary.json")).unwrap();
         assert_eq!(summary["status"].as_str(), Some("PARTIAL"));
+        assert_eq!(summary["diagnosticOnly"].as_bool(), Some(true));
         let _ = fs::remove_dir_all(root);
     }
 

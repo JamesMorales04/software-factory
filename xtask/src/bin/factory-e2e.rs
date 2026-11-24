@@ -349,6 +349,7 @@ fn compose(options: &Options, arguments: &[&str]) -> Command {
         .env("COMPOSE_PROJECT_NAME", &options.project)
         .env("FACTORY_PORT", options.port.to_string())
         .env("FACTORY_E2E_ROOT", &options.run_dir)
+        .env("FACTORY_E2E_RUN_DIR", &options.run_dir)
         .env("FACTORY_E2E_GIT_DIR", options.run_dir.join("git/server"))
         .env("FACTORY_E2E_MODEL_DIR", options.run_dir.join("model"))
         .env("FACTORY_E2E_PROVIDER", "fixture")

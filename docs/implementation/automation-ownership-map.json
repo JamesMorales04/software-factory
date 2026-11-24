@@ -54,7 +54,7 @@
     "repairCommit": "0d0b6e1f1ff4d59d14e8ddbc1a3e359da6d3d752",
     "hostExecution": "PENDING_REVIEW70",
     "reviewFindingsAddressed": ["AUT-F1 optional_flag defined", "AUT-F2 one-shot e2e-core service", "AUT-F3 host run removed", "AUT-F4 ownership before down", "AUT-F5 git/model dirs set", "AUT-F6 post-down empty verification", "AUT-F7 Python-compatible cassette hashing", "AUT-F8 bounded wait retry", "AUT-F9 host allowlist and redirects off", "AUT-F10 cassette byte bounds", "AUT-F11 negative tests added"],
-    "reviewAddendumAddressed": ["R1 exact ownership lines typed and prefix tests", "R2 repo/target read-only, nonroot user, scoped run volume", "R3 summary requires ACCEPTED/receipt-candidate binding/paid evidence", "R4 docs --profile e2e-core", "R5 Python float exponent hashing", "R6 no compile/service/cleanup claim", "R7 no new privilege/socket"],
+    "reviewAddendumAddressed": ["R1 exact ownership lines typed and prefix tests", "R2 repo/target read-only, nonroot user, scoped run root shared with fixtures", "R3 Python canonical; Rust summary diagnostic PARTIAL only, never Quality Gate", "R4 docs --profile e2e-core", "R5 Python float exponent hashing", "R6 no compile/service/cleanup claim", "R7 no new privilege/socket"],
     "hostBootstrap": {
       "artifact": "xtask/src/bin/factory-e2e.rs",
       "builtIn": "development container",
@@ -93,11 +93,13 @@
       "noNewPrivileges": true,
       "socket": "none",
       "composeConfig": "PASS (podman compose config with --profile e2e-core; networks=[factory-control], read_only=true, cap_drop=[ALL], no-new-privileges)",
-      "command": "podman compose -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml run --rm --no-deps e2e-core health --url http://core-control:8765"
+      "command": "FACTORY_E2E_RUN_DIR=/var/tmp/factory-e2e/<run-id> podman compose --profile e2e-core -f compose.yaml -f compose.e2e.yaml -f compose.dev.yaml run --rm --no-deps e2e-core health --url http://core-control:8765"
     },
     "stageOwnership": {
-      "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "prepare Git/model layout", "summary projection", "health/get/wait HTTP", "cassette shape/redaction"],
-      "python": ["start/enroll/import/freeze/delegate/settings/intake/assess/approve/gate/restart stage bodies", "common recovery/manifest/HTTP helpers used by oracles", "real-recovery/bind/provision checks", "independent unit/integration tests"]
+      "rust": ["host lifecycle", "project/port/run ownership/cleanup", "stage planning", "health/get/wait HTTP", "cassette shape/redaction"],
+      "shadowRustNotCanonical": ["prepare Git/model layout", "summary diagnostic projection"],
+      "pythonCanonicalUntilAtomicCutover": ["prepare/start/enroll/import/freeze/delegate/settings/intake/assess/approve/gate/restart/summary stage bodies", "common recovery/manifest/HTTP helpers", "real-recovery/bind/provision checks", "independent unit/integration tests"],
+      "cutoverRule": "No stage changes owner by documentation. Python remains canonical until Rust stage runs the same Core-authenticated operations with independent tests and the Python stage is retired atomically."
     },
     "tests": {
       "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 4 passed; fmt/clippy PASS",
