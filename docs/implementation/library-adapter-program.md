@@ -56,7 +56,12 @@ rootless Compose development image, current `factory-native` runtime.
 License/MSRV entries are primary metadata from crates.io/docs.rs. Advisory and
 license-policy evidence is produced by `cargo audit`/`cargo deny` in the
 Compose development image for the exact candidate; absence of a recorded run is
-`NOT_TESTED`, not a pass.
+`NOT_TESTED`, not a pass. The development image does not contain `cargo-deny`;
+the authorized ephemeral workflow downloads the official 0.18.4 musl release
+(`sha256 f476ee4e3213f13ef40a47b0f3ccc4d14a0011d7dd5abfeb9846d5c1d62a9a42`)
+into the container, verifies the published checksum and runs
+`cargo-deny check --locked licenses bans sources`. It is not a host install and
+does not change the Factory image.
 
 A throwaway resolution of the exact `gix` 0.90.0 feature set selected 126
 packages with **no declared `rust-version` above 1.90**. The workspace resolver
@@ -72,6 +77,24 @@ newly require Rust 1.95:
 `ipnet` 2.12.2 has no non-optional dependencies. The lock diff contains the gix
 closure plus the required `syn` bump; unrelated locked versions are preserved.
 Advisory, license and build evidence still requires the focused Compose run.
+
+### Advisory closure: `heapless` 0.8.0
+
+The first audit found nine `heapless` 0.8.0 unsound advisories
+(RUSTSEC-2026-0574 through RUSTSEC-2026-0582) pulled by `faster-hex` 0.10.1's
+no-alloc target dependency. The alloc path does not use heapless, but the crate
+is still compiled and audited. The selected fix is a minimal verifiable vendor
+patch of `faster-hex` 0.10.1 that backports the 2.0.0 feature split:
+
+- `heapless` 0.9.4 is optional under `heapless-09`;
+- no-alloc string helpers are gated on `all(not(feature = "alloc"), feature = "heapless-09")`;
+- the default `std`/`alloc` build does not compile heapless;
+- alloc-path encoding/decoding behavior is unchanged.
+
+`vendor/faster-hex/PATCH.md` records the published crate checksum, exact diff,
+MIT license, verification commands and removal condition. The workspace
+`[patch.crates-io]` selects the vendor copy. The patch must be removed when a
+published `faster-hex` with the same feature split supports Rust 1.90.
 
 `canonicalize` followed by `open` is not a TOCTOU-free capability boundary. A
 path can be replaced between those calls; the adapter is `TRUSTED_LOCAL` and

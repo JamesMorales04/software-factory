@@ -6,3 +6,9 @@ resolver = "2"
 # RUSTSEC-2026-0459: sqlx-sqlite 0.8.6 manifest patched to allow
 # libsqlite3-sys 0.39.1 until a sqlx release raises its upper bound.
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
+# RUSTSEC-2026-0574..0582: faster-hex 0.10.1 is patched to make its
+# no-alloc heapless dependency optional under `heapless-09`, backporting the
+# faster-hex 2.0.0 feature design. The default std/alloc build does not compile
+# heapless. Remove this patch when a published faster-hex release supports
+# Rust 1.90 with the same feature split.
+faster-hex = { path = "vendor/faster-hex" }
