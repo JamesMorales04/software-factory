@@ -6,9 +6,11 @@ and Office consumption are **assigned**, not verified. This is not acceptance.
 (`factory/stage-telemetry-20261124`).
 **Transport:** **B** — `GET /campaigns/{id}/telemetry`, read-only bounded
 snapshot, authenticated by the existing Campaign/Office authorizations in both
-`office_api_router` and `api_router`. The `core.rs` route and handler are a
-separate minimal integration patch to apply only after the Core98 worktree is
-frozen. This branch does not edit `native/src/bin/core.rs`.
+`office_api_router` and `api_router`. The minimal `core.rs` route and handler
+are committed as an **isolated patch on this branch** (base `12f42093`) and are
+**not** applied to the frozen Core98 worktree (`9eaf25b3`). Integration rebases
+this isolated hunk after independent review; it adds no authority, write or
+state.
 **Shape:** camelCase, `schemaVersion: 1`.
 **Decision mechanism:** `DETERMINISTIC`. Every value is derived from existing
 durable rows or the durable event ledger. No model call, migration, write,
@@ -266,9 +268,10 @@ route.
 - The UI must not call a guessed path or field; the route is
   `GET /campaigns/{id}/telemetry` and the DTO is this section.
 
-## 7. Integration dependency (exact, not applied)
+## 7. Integration dependency (isolated patch committed here)
 
-After Core98 freezes, apply a minimal patch in `native/src/bin/core.rs`:
+The following hunk is already committed in this branch, isolated from Core98.
+Integration rebases it onto the frozen `9eaf25b3` and runs the exact checks:
 
 ```rust
 // both office_api_router and api_router
@@ -303,7 +306,8 @@ helper. Do not add authority, writes or a second store.
 | `cargo fmt --all` | **VERIFIED** in the dev container |
 | `cargo check -p factory-native --lib` | **VERIFIED** before the final precision edits; re-check assigned |
 | Strict Clippy | **NOT_TESTED** after final edits; prior run found and the code fixed 4 lints; assign to the 7695 focused window |
-| `GET /campaigns/{id}/telemetry` route/handler | **ASSIGNED** (Core98-frozen integration) |
+| `GET /campaigns/{id}/telemetry` route/handler | **IMPLEMENTED** in this isolated branch; integration with frozen `9eaf25b3` is **ASSIGNED** |
+| Route compile/HTTP auth test | **NOT_TESTED** (Core98 CPU window; exact check assigned) |
 | Office Execution/Budget consumer | **ASSIGNED** (b74) |
 | Independent review, exact SHA | **ASSIGNED** (70) |
 | OTEL/tracing/cancellation runtime changes | **UNSUPPORTED / separate Action** |

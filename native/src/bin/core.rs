@@ -1345,6 +1345,7 @@ fn office_api_router(app: Arc<App>) -> Router {
         )
         .route("/campaigns", get(campaigns).post(create_campaign))
         .route("/campaigns/{id}", get(campaign_detail))
+        .route("/campaigns/{id}/telemetry", get(campaign_telemetry))
         .route(
             "/campaigns/{id}/candidates/{candidate_id}/diff",
             get(candidate_diff),
@@ -1696,6 +1697,7 @@ fn api_router(app: Arc<App>) -> Router {
         )
         .route("/campaigns", get(campaigns).post(create_campaign))
         .route("/campaigns/{id}", get(campaign_detail))
+        .route("/campaigns/{id}/telemetry", get(campaign_telemetry))
         .route(
             "/campaigns/{id}/candidates/{candidate_id}/diff",
             get(candidate_diff),
@@ -8418,6 +8420,22 @@ async fn campaign_detail(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match campaign_detail_projection(&app, &id).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+/// Read-only, bounded stage telemetry for one Campaign. This is a projection of
+/// durable rows; it never writes, calls a model or grants authority.
+async fn campaign_telemetry(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.campaign_stage_telemetry(&id).await {
         Ok(value) => Json(value).into_response(),
         Err(error) => api_error(error),
     }
