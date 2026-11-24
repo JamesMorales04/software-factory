@@ -376,7 +376,7 @@ starts paid inference:
 
 ```sh
 FACTORY_E2E_KEEP=1 PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
-  bash scripts/compose-e2e.sh
+  cargo xtask e2e scenario
 ```
 
 `FACTORY_E2E_KEEP=1` leaves the dedicated `software-factory-e2e` stack running.

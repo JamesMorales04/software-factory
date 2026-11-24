@@ -506,7 +506,7 @@ def main() -> int:
                     "impact: changed\n"
                     "services: core,worker\n"
                     "commands: podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev cargo xtask check\n"
-                    "real_podman: bash scripts/compose-e2e.sh\n"
+                    "real_podman: podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev cargo xtask check\n"
                     "negative_tests: compose-policy,provider egress\n"
                     "not_tested: Windows,SELinux\n"
                     "rationale: Explain the container evidence and trust boundary.\n"

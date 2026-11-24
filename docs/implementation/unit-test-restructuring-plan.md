@@ -922,7 +922,7 @@ The readable map is summarized below; exact callers/resources are in
 | `scripts/e2e/*.py` (`scenario`, `common`, `compose_intake`, `real_recovery`, `cassette`) | Active E2E coordination/test harness; already reachable via `cargo xtask e2e scenario` | Keep Python for stage logic/fixtures; keep assertions independent; do not port wholesale to Rust |
 | `scripts/e2e/tests/*.py` | Independent test assertions | Keep; consolidate helpers, never move assertions into xtask only |
 | `scripts/fixtures/*` | Model/cassette fixtures | Keep; contract-test them |
-| `scripts/compose-e2e.sh` | Thin compatibility wrapper around `scripts/e2e/scenario.py` | Consolidate callers on `cargo xtask e2e scenario`; retire wrapper only after docs/callers and coverage are verified |
+| `scripts/compose-e2e.sh` | **RETIRED** compatibility wrapper | Removed; canonical developer command is `cargo xtask e2e scenario`; host CI calls `python3 scripts/e2e/scenario.py` directly |
 | `scripts/quality-wave12-acceptance.sh` | Cross-tool manual acceptance/evidence harness | Candidate for an xtask evidence command or archive; do not port before measurement and owner decision |
 | `scripts/compose-oneprompt-uat.sh`, `compose-browser-uat.sh`, `developer-preview-uat.sh` | Manual Compose/browser UAT coordination | Candidate for existing/new xtask E2E command after a Root window; keep product/browser assertions in their own harness |
 | `scripts/ci/*.sh` | CI entrypoints/canonical lanes | Keep; CI owns invocation |
@@ -961,56 +961,46 @@ The readable map is summarized below; exact callers/resources are in
   `scripts/environment-check-reproduce.sh` and `scripts/identity-facts-*` are
   outside this programme (forbidden builder/Podman ownership).
 
-**First action (implemented):** `scripts/compose-e2e.sh` is a one-line
-compatibility wrapper around `scripts/e2e/scenario.py`, and
-`cargo xtask e2e scenario` already forwards the same arguments. I added
-`scripts/e2e/tests/test_coordinator_contract.py` with two focal checks:
+**First action (cutover implemented):** the Shell compatibility wrapper
+`scripts/compose-e2e.sh` is **retired**. The authoritative coordinator is
+`scripts/e2e/scenario.py`; developers use `cargo xtask e2e scenario`, and the
+host-only Compose CI lane calls the Python runner directly. There is no second
+scenario implementation.
 
-1. positive `--list`/`--help`: exit 0, non-empty output, known stages/usage,
-   wrapper and runner equivalent;
-2. missing authoritative runner: fail closed with `AssertionError`, never
-   `SkipTest`.
+`scripts/e2e/tests/test_coordinator_contract.py` now has two cutover checks:
 
-Canonical light run: **PASS** at source `048c082f`, tree `bc995f73`, test blob
-`be84ff8b`, image `software-factory-dev:local`
-(`43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`).
-Project `factory-unit-test-plan-meta-048c082f`; exit `0`; 2 tests in `0.308 s`;
-down exit `0`; current project containers/networks/volumes empty. Log:
-`/tmp/opencode/unit-test-plan/canonical-048c082f/run.log`, SHA-256
-`7a1b0b627c47b7a51dd863a65a21b04de89671c12de1db4e3c803e3ecbaec877`.
-Full command/metadata: `/tmp/opencode/unit-test-plan/canonical-048c082f/run-meta.txt`.
-A docs-only follow-up may change the commit SHA, but it does not change the
-test blob. No Cargo build, image build, host network or full suite was part of
-the run.
+1. positive canonical runner `--list`/`--help`: exit 0, non-empty output,
+   known stages/usage;
+2. retired wrapper is absent and a missing authoritative runner raises
+   `AssertionError`, never `SkipTest`.
 
-**Cutover remains phased because the wrapper is a gate input:**
+The earlier canonical run at `048c082f` (blob `be84ff8b`) covered the
+pre-cutover wrapper/runner equivalence test. It remains historical provenance
+for that earlier blob; it is **not** evidence for this cutover. The cutover
+canonical run is recorded in the handoff after the new SHA.
+
+**Cutover applied:**
 
 1. `office-parity.json:305` (CAP-011) and `capabilities.yaml:2211` (CAP-045)
-   are existence-validated by `check-office-parity.py:142-144` and
-   `architecture_check.rs:427-441`.
-2. `.github/scripts/check-pr-architecture-impact.py:509` contains the literal
-   wrapper command, asserted by
-   `.github/scripts/test_check_pr_architecture_impact.py:70,114`.
-3. `.github/workflows/compose-e2e.yml:19-28` installs only Podman; repointing
-   it to `cargo xtask` would add a Rust toolchain to that lane.
+   now reference `scripts/e2e/scenario.py`, which exists and contains browser
+   provenance.
+2. `.github/scripts/check-pr-architecture-impact.py` and its test now use a
+   containerized `podman compose ... cargo xtask check` example instead of the
+   removed wrapper.
+3. `.github/workflows/compose-e2e.yml` calls `python3 scripts/e2e/scenario.py`
+   directly; that host lane installs no Rust toolchain.
+4. Current docs and `AGENTS.md` name `cargo xtask e2e scenario` as canonical.
+5. Python stage assertions and independent tests are unchanged.
+6. The coordinator contract test now enforces wrapper absence and runner
+   fail-closed behavior.
 
-Therefore:
-
-1. keep the wrapper and the Python runner authoritative;
-2. keep the new equivalence test in the canonical Python lane;
-3. update documentation to name `cargo xtask e2e scenario` as canonical;
-4. retire the wrapper only in an owner-approved change that atomically updates
-   the two parity/registry paths, the architecture-impact fixture and its test,
-   and the Compose CI workflow;
-5. never move the independent scenario assertions into xtask.
-
-This is coordination consolidation, not a test migration. Retirement is
-`BLOCKED` until the gate/toolchain cutover above is authorized.
+This is coordination consolidation, not a test migration; no protected
+assertion or quality-policy rule was weakened.
 
 ## 15. Open questions for Root and Reviewer70
 
-- Is any external caller relying on `scripts/compose-e2e.sh` as a stable
-  interface? If yes, the wrapper is a published contract and stays.
+- Are any out-of-repo callers still invoking the retired
+  `scripts/compose-e2e.sh`? In-repo callers now use the canonical runner.
 - Which manual browser harnesses are still required for evidence? Which are
   dead/unwired?
 - What measurement window is authorized for the Rust/Office/Python suites?
