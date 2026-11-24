@@ -1059,6 +1059,14 @@ No Python bridge is used. Python stage bodies and independent oracles remain
 authoritative until cutover evidence. No product dependency on `xtask` was
 introduced.
 
+Repair checkpoint `0d0b6e1f` addresses reviewer AUT-F1…F11 in source: missing
+`optional_flag`, one-shot Compose service, removal of arbitrary host `run`,
+ownership check before `down -v`, Git/model directory provisioning, post-down
+empty verification, Python-compatible cassette hashing, bounded retry, host
+allowlist/redirect-off, cassette byte bounds and negative tests. It is **not
+compiled or container-tested this round** because the shared Cargo lane is
+active; do not treat it as PASS.
+
 ## 15. Open questions for Root and Reviewer70
 
 - Are any out-of-repo callers still invoking the retired

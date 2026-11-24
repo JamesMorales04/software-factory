@@ -146,11 +146,13 @@ At source `6d34ea8e`:
 Logs are under `/tmp/opencode/unit-test-plan/rust-e2e/`. No host bootstrap was
 executed. Host execution remains pending Reviewer70.
 
-The subsequent `plan` and `cassette` Rust additions are a **checkpoint**, not
-compiled evidence: another Cargo job was active in a different worktree, so this
-round did not launch a competing build. Files:
-`xtask/src/bin/factory-e2e.rs` and `native/src/bin/e2e_coordinator.rs`. Compile
-and container tests are the first action when the shared Cargo lane is free.
+The subsequent `plan` and `cassette` Rust additions and reviewer fixes are a
+**checkpoint**, not compiled evidence: another Cargo job was active in a
+different worktree, so this round did not launch a competing build. Files:
+`xtask/src/bin/factory-e2e.rs` and `native/src/bin/e2e_coordinator.rs`.
+Compile and container tests are the first action when the shared Cargo lane is
+free. `podman compose config --profile e2e-core` passed without starting a
+container.
 
 ## Open H requirement
 
