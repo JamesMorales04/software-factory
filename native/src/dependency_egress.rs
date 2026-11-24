@@ -381,10 +381,7 @@ fn parse_connect_request(request: &[u8]) -> Option<(String, String)> {
     }
     let method = parsed.method?;
     let authority = parsed.path?;
-    if !method.eq_ignore_ascii_case("CONNECT")
-        || authority.is_empty()
-        || authority.len() > MAX_CONNECT_AUTHORITY_BYTES
-    {
+    if authority.is_empty() || authority.len() > MAX_CONNECT_AUTHORITY_BYTES {
         return None;
     }
     Some((method.to_ascii_uppercase(), authority.to_owned()))
