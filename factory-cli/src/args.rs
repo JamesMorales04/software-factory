@@ -137,13 +137,12 @@ where
     if !KNOWN_COMMANDS.contains(&first.as_str()) {
         return Err(unknown_command(first));
     }
-    if first == "stop" {
-        if let Some(argument) = args[1..]
+    if first == "stop"
+        && let Some(argument) = args[1..]
             .iter()
             .find(|argument| argument.starts_with("--purge="))
-        {
-            return Err(unexpected_argument(argument.as_str(), true));
-        }
+    {
+        return Err(unexpected_argument(argument.as_str(), true));
     }
     // Reject a duplicate --purge before clap so the error remains the exact
     // caller-facing message rather than a clap occurrence diagnostic. Stop at
