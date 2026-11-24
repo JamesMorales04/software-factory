@@ -724,6 +724,7 @@ mod tests {
             "a".repeat(MAX_CONNECT_REQUEST_BYTES)
         );
         socket.write_all(oversized.as_bytes()).await.unwrap();
+        let mut buffer = [0u8; 256];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
         assert!(read == 0 || String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1"));
         proxy.abort();
