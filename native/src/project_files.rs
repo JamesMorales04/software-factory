@@ -692,7 +692,6 @@ fn map_repository_error(error: RepositoryError) -> ProjectFilesError {
     match error {
         RepositoryError::IdentityMismatch => ProjectFilesError::Stale,
         RepositoryError::Invalid(message) => ProjectFilesError::Invalid(message),
-        RepositoryError::Git { command, stderr } => ProjectFilesError::Git { command, stderr },
     }
 }
 

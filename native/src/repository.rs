@@ -9,17 +9,16 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use sha2::{Digest, Sha256};
+
+use crate::git_adapter::{GitObjectId, GitReadError, GitReader};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepositoryError {
     #[error("repository path is invalid: {0}")]
     Invalid(String),
-    #[error("git {command}: {stderr}")]
-    Git { command: String, stderr: String },
     #[error("repository identity differs from the frozen project binding")]
     IdentityMismatch,
 }
@@ -33,6 +32,10 @@ pub struct RepositoryIdentity {
     pub is_bare: bool,
 }
 
+/// Inspect the exact repository root or worktree at `path`.
+///
+/// This does not discover a repository from a subdirectory; callers bind the
+/// canonical registered project root first.
 pub fn inspect(path: &Path, base_refs: &[String]) -> Result<RepositoryIdentity, RepositoryError> {
     if path.as_os_str().is_empty() {
         return Err(RepositoryError::Invalid("path is required".into()));
@@ -42,17 +45,18 @@ pub fn inspect(path: &Path, base_refs: &[String]) -> Result<RepositoryIdentity, 
     if !canonical.is_dir() {
         return Err(RepositoryError::Invalid("path must be a directory".into()));
     }
-    run_git(&canonical, &["rev-parse", "--git-dir"])
-        .map_err(|_| RepositoryError::Invalid("path is not a local Git repository".into()))?;
-    let bare = run_git(&canonical, &["rev-parse", "--is-bare-repository"])?;
-    let is_bare = String::from_utf8_lossy(&bare.stdout).trim() == "true";
-    let roots = run_git(&canonical, &["rev-list", "--max-parents=0", "HEAD"]).map_err(|_| {
-        RepositoryError::Invalid("repository must have a committed HEAD before registration".into())
-    })?;
-    let mut roots: Vec<String> = String::from_utf8_lossy(&roots.stdout)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let reader = GitReader::open(&canonical).map_err(open_error)?;
+    inspect_reader(&reader, canonical, base_refs)
+}
+
+fn inspect_reader(
+    reader: &GitReader,
+    canonical: PathBuf,
+    base_refs: &[String],
+) -> Result<RepositoryIdentity, RepositoryError> {
+    let is_bare = reader.is_bare();
+    let roots = reader.root_commits().map_err(root_error)?;
+    let mut roots: Vec<String> = roots.iter().map(ToString::to_string).collect();
     if roots.is_empty() {
         return Err(RepositoryError::Invalid(
             "repository has no root commit".into(),
@@ -75,22 +79,12 @@ pub fn inspect(path: &Path, base_refs: &[String]) -> Result<RepositoryIdentity, 
     let mut base_tips = BTreeMap::new();
     for reference in base_refs {
         validate_ref(reference)?;
-        let commit = run_git(
-            &canonical,
-            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-        )
-        .map_err(|_| {
+        let commit = reader.resolve_ref_commit(reference).map_err(|error| {
             RepositoryError::Invalid(format!(
-                "authorized base ref {reference:?} does not resolve to a commit"
+                "authorized base ref {reference:?} does not resolve to a commit: {error}"
             ))
         })?;
-        let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
-        if !is_object_id(&commit) {
-            return Err(RepositoryError::Invalid(format!(
-                "authorized base ref {reference:?} returned a malformed commit"
-            )));
-        }
-        base_tips.insert(reference.clone(), commit);
+        base_tips.insert(reference.clone(), commit.to_string());
     }
     Ok(RepositoryIdentity {
         path: canonical,
@@ -99,6 +93,24 @@ pub fn inspect(path: &Path, base_refs: &[String]) -> Result<RepositoryIdentity, 
         base_tips,
         is_bare,
     })
+}
+
+fn open_error(error: GitReadError) -> RepositoryError {
+    match error {
+        GitReadError::InvalidPath(_) | GitReadError::Open(_) => {
+            RepositoryError::Invalid("path is not a local Git repository".into())
+        }
+        other => RepositoryError::Invalid(format!("repository cannot be read: {other}")),
+    }
+}
+
+fn root_error(error: GitReadError) -> RepositoryError {
+    match error {
+        GitReadError::UnbornHead => RepositoryError::Invalid(
+            "repository must have a committed HEAD before registration".into(),
+        ),
+        other => RepositoryError::Invalid(format!("repository root commits: {other}")),
+    }
 }
 
 pub fn validate_base(
@@ -122,20 +134,15 @@ pub fn revalidate_bound(
     expected_identity: &str,
     base_revision: &str,
 ) -> Result<(), RepositoryError> {
-    if !is_object_id(base_revision) {
-        return Err(RepositoryError::Invalid(
-            "frozen base revision is not a full Git object ID".into(),
-        ));
-    }
-    let repository = inspect(path, &[])?;
+    let base = GitObjectId::parse(base_revision).map_err(|_| {
+        RepositoryError::Invalid("frozen base revision is not a full Git object ID".into())
+    })?;
+    let reader = GitReader::open(path).map_err(open_error)?;
+    let repository = inspect_reader(&reader, reader.path().to_path_buf(), &[])?;
     if !repository.identity.eq_ignore_ascii_case(expected_identity) {
         return Err(RepositoryError::IdentityMismatch);
     }
-    run_git(
-        &repository.path,
-        &["cat-file", "-e", &format!("{base_revision}^{{commit}}")],
-    )
-    .map_err(|_| {
+    reader.commit(&base).map_err(|_| {
         RepositoryError::Invalid(
             "frozen base revision is no longer present in the repository".into(),
         )
@@ -167,41 +174,13 @@ fn validate_ref(reference: &str) -> Result<(), RepositoryError> {
     }
 }
 
-fn is_object_id(value: &str) -> bool {
-    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn run_git(path: &Path, args: &[&str]) -> Result<std::process::Output, RepositoryError> {
-    let command = format!("git {}", args.join(" "));
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .map_err(|error| RepositoryError::Git {
-            command: command.clone(),
-            stderr: error.to_string(),
-        })?;
-    if !output.status.success() {
-        return Err(RepositoryError::Git {
-            command,
-            stderr: bounded(&String::from_utf8_lossy(&output.stderr)),
-        });
-    }
-    Ok(output)
-}
-
-fn bounded(value: &str) -> String {
-    value.trim().chars().take(240).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     struct TempRepo(PathBuf);
 
@@ -285,6 +264,57 @@ mod tests {
         revalidate_bound(&repo.0, &inspected.identity, &inspected.base_tips["main"]).unwrap();
         assert!(revalidate_bound(&repo.0, &"a".repeat(64), &inspected.base_tips["main"]).is_err());
         let _ = fs::remove_file(alias);
+    }
+
+    #[test]
+    fn shallow_clone_identity_uses_boundary_root() {
+        let origin = TempRepo::new();
+        fs::write(origin.0.join("file.txt"), "two\n").unwrap();
+        git(&origin.0, &["add", "file.txt"]);
+        git(
+            &origin.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "two",
+            ],
+        );
+        fs::write(origin.0.join("file.txt"), "three\n").unwrap();
+        git(&origin.0, &["add", "file.txt"]);
+        git(
+            &origin.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "three",
+            ],
+        );
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let clone = std::env::temp_dir().join(format!(
+            "factory-repository-shallow-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&clone).unwrap();
+        let source = format!("file://{}", origin.0.display());
+        git(
+            &origin.0,
+            &["clone", "-q", "--depth=1", &source, clone.to_str().unwrap()],
+        );
+        let inspected = inspect(&clone, &["main".into()]).unwrap();
+        let expected = git(&clone, &["rev-list", "--max-parents=0", "HEAD"]);
+        assert_eq!(inspected.roots, vec![expected]);
+        let _ = fs::remove_dir_all(clone);
     }
 
     #[test]

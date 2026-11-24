@@ -82,10 +82,8 @@ pub fn verify(
     }
     let payload = serde_json::to_vec(expected).map_err(|_| "Attempt grant claims are invalid")?;
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    let expected_tag = ring::hmac::sign(&key, &payload);
-    let expected_hex = hex(expected_tag.as_ref());
     let actual = signature(grant)?;
-    if !constant_time_eq(actual.as_bytes(), expected_hex.as_bytes()) {
+    if !verify_hex_signature(&key, &payload, &actual) {
         return Err("Attempt grant signature is invalid".into());
     }
     Ok(())
@@ -121,8 +119,14 @@ pub fn verify_workspace_capability(
     if expires_at_ms <= now_ms {
         return Err("Workspace capability has expired".into());
     }
-    let expected = workspace_capability(key, workspace_id, attempt_id, generation, expires_at_ms)?;
-    if !constant_time_eq(capability.as_bytes(), expected.as_bytes()) {
+    if key.len() < MIN_KEY_BYTES {
+        return Err("Workspace capability key must be at least 32 bytes".into());
+    }
+    let payload = format!(
+        "factory-workspace-capability-v1\0{workspace_id}\0{attempt_id}\0{generation}\0{expires_at_ms}"
+    );
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+    if !verify_hex_signature(&key, payload.as_bytes(), capability) {
         return Err("Workspace capability is invalid".into());
     }
     Ok(())
@@ -204,9 +208,7 @@ pub fn verify_operation(
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
     let mut input = b"factory-operation-grant-v1\0".to_vec();
     input.extend_from_slice(&payload);
-    let expected_tag = ring::hmac::sign(&key, &input);
-    let expected_hex = hex(expected_tag.as_ref());
-    if !constant_time_eq(envelope.signature.as_bytes(), expected_hex.as_bytes()) {
+    if !verify_hex_signature(&key, &input, &envelope.signature) {
         return Err("Operation grant signature is invalid".into());
     }
     Ok(())
@@ -241,14 +243,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
+/// Verify a wire-format HMAC-SHA256 tag encoded as lowercase hex.
+///
+/// The envelope digest and hex encoding are unchanged; only the comparison is
+/// delegated to `ring`'s constant-time verifier. A malformed hex value is a
+/// verification failure, never a panic or a different accepted encoding.
+fn verify_hex_signature(key: &ring::hmac::Key, message: &[u8], signature_hex: &str) -> bool {
+    // Preserve the existing wire requirement: exactly 64 lowercase hex digits.
+    if signature_hex.len() != 64
+        || !signature_hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
         return false;
     }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
-        == 0
+    let Ok(signature) = decode_hex(signature_hex) else {
+        return false;
+    };
+    ring::hmac::verify(key, message, &signature).is_ok()
 }
 
 #[cfg(test)]
@@ -281,6 +293,109 @@ mod tests {
         assert!(verify(key, &grant, &changed, 1_000).is_err());
         assert!(verify(b"short", &grant, &claims(), 1_000).is_err());
         assert!(verify(key, "not-hex", &claims(), 1_000).is_err());
+    }
+
+    #[test]
+    fn grant_wire_format_and_hmac_tag_are_unchanged() {
+        let key = b"attempt-grant-key-0123456789abcdef";
+        let grant = sign(key, &claims()).unwrap();
+        assert_eq!(
+            grant,
+            "7b22636c61696d73223a7b22616374696f6e5f737065635f736861323536223a2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c22617474656d70745f6964223a22617474656d70742d61222c22626173655f636f6d6d6974223a2230313233343536373839616263646566303132333435363738396162636465663031323334353637222c22657870697265735f61745f6d73223a323030302c2267656e65726174696f6e223a332c227265706f7369746f7279223a222f70726f6a656374732f616c706861222c22776f726b65725f6964223a22776f726b65722d61227d2c227369676e6174757265223a2230333566373165643437323563653865376137313734373961343134316638303561343361343734353734323066316133316466666562636337646636373561227d"
+        );
+        assert!(verify(key, &grant, &claims(), 1_000).is_ok());
+    }
+
+    #[test]
+    fn grant_rejects_tampered_and_wrong_length_signatures() {
+        let key = b"attempt-grant-key-0123456789abcdef";
+        let grant = sign(key, &claims()).unwrap();
+        let bytes = decode_hex(&grant).unwrap();
+        let mut envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let canonical = envelope["signature"].as_str().unwrap().to_ascii_uppercase();
+        envelope["signature"] = serde_json::Value::String(canonical);
+        let uppercase = hex(&serde_json::to_vec(&envelope).unwrap());
+        assert!(verify(key, &uppercase, &claims(), 1_000).is_err());
+        envelope["signature"] = serde_json::Value::String("0".repeat(64));
+        let tampered = hex(&serde_json::to_vec(&envelope).unwrap());
+        assert!(verify(key, &tampered, &claims(), 1_000).is_err());
+        envelope["signature"] = serde_json::Value::String("00".repeat(31));
+        let short = hex(&serde_json::to_vec(&envelope).unwrap());
+        assert!(verify(key, &short, &claims(), 1_000).is_err());
+        envelope["signature"] = serde_json::Value::String("zz".repeat(32));
+        let non_hex = hex(&serde_json::to_vec(&envelope).unwrap());
+        assert!(verify(key, &non_hex, &claims(), 1_000).is_err());
+    }
+
+    #[test]
+    fn workspace_capability_rejects_tampering_expiry_and_short_keys() {
+        let key = b"attempt-grant-key-0123456789abcdef";
+        let capability = workspace_capability(key, "workspace-a", "attempt-a", 3, 2_000).unwrap();
+        assert!(
+            verify_workspace_capability(
+                key,
+                &capability,
+                "workspace-a",
+                "attempt-a",
+                3,
+                2_000,
+                1_000
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_workspace_capability(
+                key,
+                &capability,
+                "workspace-a",
+                "attempt-a",
+                3,
+                2_000,
+                2_000
+            )
+            .is_err()
+        );
+        let mut tampered = capability.clone();
+        let first = tampered.remove(0);
+        tampered.insert(0, if first == '0' { '1' } else { '0' });
+        assert!(
+            verify_workspace_capability(
+                key,
+                &tampered,
+                "workspace-a",
+                "attempt-a",
+                3,
+                2_000,
+                1_000
+            )
+            .is_err()
+        );
+        let mut tampered = capability.clone();
+        tampered.push('0');
+        assert!(
+            verify_workspace_capability(
+                key,
+                &tampered,
+                "workspace-a",
+                "attempt-a",
+                3,
+                2_000,
+                1_000
+            )
+            .is_err()
+        );
+        assert!(
+            verify_workspace_capability(
+                b"short",
+                &capability,
+                "workspace-a",
+                "attempt-a",
+                3,
+                2_000,
+                1_000
+            )
+            .is_err()
+        );
     }
 
     #[test]

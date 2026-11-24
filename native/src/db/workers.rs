@@ -1,4 +1,5 @@
 use super::*;
+use crate::secure_compare::constant_time_eq;
 
 use chrono::Utc;
 use uuid::Uuid;

@@ -11,6 +11,7 @@
 //! prove kernel or same-UID separation.
 
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -23,21 +24,73 @@ use std::{
 use crate::{
     provider_egress::{EgressBroker, EgressConfig},
     runtime_broker::{ResourceOwner, RuntimeBrokerClient},
+    secure_compare::constant_time_eq,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UnixStream},
     process::{Child, ChildStdin, ChildStdout, Command},
-    task::JoinHandle,
     time,
 };
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
 const MONITOR_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_STDERR_BYTES: usize = 64 * 1024;
+/// Bound for joining Factory-owned background tasks during stop. The external
+/// process/container cleanup is confirmed separately and is never inferred from
+/// task cancellation.
+const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Factory-owned background tasks for one provider sandbox.
+///
+/// Cancellation asks the tasks to stop; it is not evidence that the provider
+/// process or container exited. Callers still perform the explicit process or
+/// runtime-broker cleanup and absence check.
+#[derive(Clone)]
+struct SandboxTasks {
+    cancel: CancellationToken,
+    tracker: TaskTracker,
+}
+
+impl SandboxTasks {
+    fn new() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            tracker: TaskTracker::new(),
+        }
+    }
+
+    fn spawn<F, T>(&self, future: F)
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.tracker.spawn(future);
+    }
+
+    fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    fn close_now(&self) {
+        self.cancel.cancel();
+        self.tracker.close();
+    }
+
+    /// Close the tracker and wait for every owned task to finish. Returns
+    /// `false` when a task did not stop within the bound. This never claims
+    /// that an external provider process or container stopped.
+    async fn shutdown(&self) -> bool {
+        self.tracker.close();
+        time::timeout(TASK_JOIN_TIMEOUT, self.tracker.wait())
+            .await
+            .is_ok()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxTransport {
@@ -144,7 +197,7 @@ pub struct ContainerProviderSandbox {
     session_dir: PathBuf,
     base_url: String,
     password: String,
-    bridge: Option<JoinHandle<()>>,
+    tasks: SandboxTasks,
     egress: Option<EgressBroker>,
 }
 
@@ -254,10 +307,17 @@ impl ContainerProviderSandbox {
         let socket_for_bridge = socket.clone();
         let max_connections = config.max_connections.max(1);
         let bridge_timeout = config.bridge_timeout;
-        let bridge = tokio::spawn(async move {
+        let tasks = SandboxTasks::new();
+        let bridge_cancel = tasks.cancel.clone();
+        let connections = tasks.clone();
+        tasks.spawn(async move {
             let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
+                let accepted = tokio::select! {
+                    _ = bridge_cancel.cancelled() => return,
+                    accepted = listener.accept() => accepted,
+                };
+                let Ok((stream, _)) = accepted else {
                     return;
                 };
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
@@ -265,8 +325,12 @@ impl ContainerProviderSandbox {
                 };
                 let expected = expected.clone();
                 let socket = socket_for_bridge.clone();
-                tokio::spawn(async move {
-                    let _ = bridge_connection(stream, &socket, &expected, bridge_timeout).await;
+                let cancel = bridge_cancel.clone();
+                connections.spawn(async move {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {}
+                        _ = bridge_connection(stream, &socket, &expected, bridge_timeout) => {}
+                    }
                     drop(permit);
                 });
             }
@@ -278,7 +342,7 @@ impl ContainerProviderSandbox {
             session_dir: config.session_dir,
             base_url: format!("http://{address}"),
             password,
-            bridge: Some(bridge),
+            tasks,
             egress,
         })
     }
@@ -292,9 +356,8 @@ impl ContainerProviderSandbox {
     }
 
     pub async fn stop(mut self) -> Result<(), SandboxError> {
-        if let Some(bridge) = self.bridge.take() {
-            bridge.abort();
-        }
+        self.tasks.cancel();
+        let tasks_stopped = self.tasks.shutdown().await;
         if let Some(egress) = self.egress.take() {
             egress.stop();
         }
@@ -306,7 +369,10 @@ impl ContainerProviderSandbox {
         let socket_removed = std::fs::remove_file(&self.socket).is_err() || !self.socket.exists();
         let _ = self.session_dir;
         match cleanup {
-            Ok(()) if absent && socket_removed => Ok(()),
+            Ok(()) if absent && socket_removed && tasks_stopped => Ok(()),
+            Ok(()) if !tasks_stopped => Err(SandboxError::NotReady(
+                "provider bridge tasks did not stop".into(),
+            )),
             Ok(()) => Err(SandboxError::NotReady(
                 "provider container cleanup was not confirmed".into(),
             )),
@@ -319,9 +385,7 @@ impl ContainerProviderSandbox {
 
 impl Drop for ContainerProviderSandbox {
     fn drop(&mut self) {
-        if let Some(bridge) = self.bridge.take() {
-            bridge.abort();
-        }
+        self.tasks.close_now();
         if let Some(egress) = self.egress.take() {
             egress.stop();
         }
@@ -333,14 +397,11 @@ pub struct ProviderSandbox {
     session_dir: PathBuf,
     base_url: String,
     password: String,
-    bridge: Option<JoinHandle<()>>,
-    monitor: JoinHandle<()>,
+    tasks: SandboxTasks,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     stdio: bool,
-    stop_monitor: Arc<AtomicBool>,
     limit_exceeded: Arc<AtomicBool>,
-    stderr: Option<JoinHandle<Vec<u8>>>,
     egress: Option<EgressBroker>,
 }
 
@@ -530,9 +591,9 @@ impl ProviderSandbox {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         write_sandbox_identity(&config.session_dir, pid, &socket)?;
-        let stderr = child.stderr.take().map(|stderr| {
-            tokio::spawn(async move {
-                let mut stderr = stderr;
+        let tasks = SandboxTasks::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            tasks.spawn(async move {
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 4096];
                 loop {
@@ -547,15 +608,13 @@ impl ProviderSandbox {
                     }
                 }
                 buffer
-            })
-        });
+            });
+        }
         let deadline = time::Instant::now() + config.ready_timeout;
         if stdio {
             time::sleep(Duration::from_millis(150)).await;
             if let Some(status) = child.try_wait()? {
-                if let Some(stderr) = stderr {
-                    stderr.abort();
-                }
+                tasks.close_now();
                 return Err(SandboxError::NotReady(format!(
                     "provider process exited before readiness: {status}"
                 )));
@@ -563,9 +622,7 @@ impl ProviderSandbox {
         } else {
             loop {
                 if let Some(status) = child.try_wait()? {
-                    if let Some(stderr) = stderr {
-                        stderr.abort();
-                    }
+                    tasks.close_now();
                     return Err(SandboxError::NotReady(format!(
                         "provider process exited before readiness: {status}"
                     )));
@@ -575,9 +632,7 @@ impl ProviderSandbox {
                 }
                 if time::Instant::now() >= deadline {
                     let _ = child.kill().await;
-                    if let Some(stderr) = stderr {
-                        stderr.abort();
-                    }
+                    tasks.close_now();
                     return Err(SandboxError::NotReady(
                         "provider socket did not appear".into(),
                     ));
@@ -585,8 +640,8 @@ impl ProviderSandbox {
                 time::sleep(Duration::from_millis(50)).await;
             }
         }
-        let (bridge, base_url) = if stdio {
-            (None, String::new())
+        let base_url = if stdio {
+            String::new()
         } else {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let address = listener.local_addr()?;
@@ -594,33 +649,39 @@ impl ProviderSandbox {
             let socket_for_bridge = socket.clone();
             let max_connections = config.max_connections.max(1);
             let bridge_timeout = config.bridge_timeout;
-            (
-                Some(tokio::spawn(async move {
-                    let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
-                    loop {
-                        let Ok((stream, _)) = listener.accept().await else {
-                            return;
-                        };
-                        let Ok(permit) = permits.clone().try_acquire_owned() else {
-                            let _ = stream;
-                            continue;
-                        };
-                        let expected = expected.clone();
-                        let socket = socket_for_bridge.clone();
-                        tokio::spawn(async move {
-                            let _ =
-                                bridge_connection(stream, &socket, &expected, bridge_timeout).await;
-                            drop(permit);
-                        });
-                    }
-                })),
-                format!("http://{address}"),
-            )
+            let bridge_cancel = tasks.cancel.clone();
+            let connections = tasks.clone();
+            tasks.spawn(async move {
+                let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
+                loop {
+                    let accepted = tokio::select! {
+                        _ = bridge_cancel.cancelled() => return,
+                        accepted = listener.accept() => accepted,
+                    };
+                    let Ok((stream, _)) = accepted else {
+                        return;
+                    };
+                    let Ok(permit) = permits.clone().try_acquire_owned() else {
+                        let _ = stream;
+                        continue;
+                    };
+                    let expected = expected.clone();
+                    let socket = socket_for_bridge.clone();
+                    let cancel = bridge_cancel.clone();
+                    connections.spawn(async move {
+                        tokio::select! {
+                            _ = cancel.cancelled() => {}
+                            _ = bridge_connection(stream, &socket, &expected, bridge_timeout) => {}
+                        }
+                        drop(permit);
+                    });
+                }
+            });
+            format!("http://{address}")
         };
-        let stop_monitor = Arc::new(AtomicBool::new(false));
         let limit_exceeded = Arc::new(AtomicBool::new(false));
-        let monitor = tokio::spawn({
-            let stop = stop_monitor.clone();
+        tasks.spawn({
+            let cancel = tasks.cancel.clone();
             let exceeded = limit_exceeded.clone();
             let directory = config.session_dir.clone();
             let max_bytes = config.max_session_bytes;
@@ -628,8 +689,11 @@ impl ProviderSandbox {
             let max_lifetime = config.max_lifetime;
             async move {
                 let started = time::Instant::now();
-                while !stop.load(Ordering::SeqCst) {
-                    time::sleep(MONITOR_INTERVAL).await;
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = time::sleep(MONITOR_INTERVAL) => {}
+                    }
                     let exceeded_now = (!max_lifetime.is_zero()
                         && started.elapsed() > max_lifetime)
                         || directory_usage(&directory, max_files)
@@ -651,14 +715,11 @@ impl ProviderSandbox {
             session_dir: config.session_dir,
             base_url,
             password,
-            bridge,
-            monitor,
+            tasks,
             stdin,
             stdout,
             stdio,
-            stop_monitor,
             limit_exceeded,
-            stderr,
             egress,
         })
     }
@@ -697,18 +758,17 @@ impl ProviderSandbox {
     }
 
     pub async fn stop(mut self) -> Result<(), SandboxError> {
-        self.stop_monitor.store(true, Ordering::SeqCst);
-        self.monitor.abort();
-        if let Some(bridge) = self.bridge.take() {
-            bridge.abort();
-        }
+        self.tasks.cancel();
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
-        if let Some(stderr) = self.stderr.take() {
-            let _ = stderr.await;
-        }
+        let tasks_stopped = self.tasks.shutdown().await;
         if let Some(egress) = self.egress.take() {
             egress.stop();
+        }
+        if !tasks_stopped {
+            return Err(SandboxError::NotReady(
+                "provider sandbox tasks did not stop".into(),
+            ));
         }
         if self.limit_exceeded() {
             return Err(SandboxError::LimitExceeded);
@@ -870,11 +930,8 @@ fn read_trimmed(path: &Path) -> Result<String, SandboxError> {
 
 impl Drop for ProviderSandbox {
     fn drop(&mut self) {
-        self.stop_monitor.store(true, Ordering::SeqCst);
-        self.monitor.abort();
-        if let Some(bridge) = self.bridge.take() {
-            bridge.abort();
-        }
+        self.tasks.close_now();
+        let _ = self.child.start_kill();
         if let Some(egress) = self.egress.take() {
             egress.stop();
         }
@@ -1092,16 +1149,6 @@ fn base64(input: &[u8]) -> String {
     output
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
-        == 0
-}
-
 fn prlimit_binary() -> PathBuf {
     std::env::var_os("FACTORY_PRLIMIT_BINARY")
         .map(PathBuf::from)
@@ -1198,6 +1245,55 @@ mod tests {
         assert_eq!(base64(b"foob"), "Zm9vYg==");
         assert_eq!(base64(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[tokio::test]
+    async fn task_cancellation_is_not_external_process_cleanup() {
+        let mut command = Command::new("sleep");
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id().unwrap();
+        let tasks = SandboxTasks::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            tasks.spawn(async move {
+                let mut buffer = Vec::new();
+                let _ = stderr.read_to_end(&mut buffer).await;
+                buffer
+            });
+        }
+        tasks.spawn({
+            let cancel = tasks.cancel.clone();
+            async move {
+                cancel.cancelled().await;
+            }
+        });
+        let sandbox = ProviderSandbox {
+            child,
+            session_dir: std::env::temp_dir(),
+            base_url: String::new(),
+            password: String::new(),
+            tasks,
+            stdin: None,
+            stdout: None,
+            stdio: false,
+            limit_exceeded: Arc::new(AtomicBool::new(false)),
+            egress: None,
+        };
+
+        sandbox.tasks.cancel();
+        time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            process_is_alive(pid).unwrap(),
+            "task cancellation must not be treated as process cleanup"
+        );
+
+        sandbox.stop().await.unwrap();
+        assert!(!process_is_alive(pid).unwrap());
     }
 
     #[tokio::test]

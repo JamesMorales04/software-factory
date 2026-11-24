@@ -34,6 +34,7 @@ use axum::{
     routing::{get, post},
 };
 use factory_native::dependency_egress::{self, EgressAllowlist, PeerSubnet};
+use factory_native::secure_compare::constant_time_eq;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2530,17 +2531,6 @@ async fn list_resources(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
         Ok(resources) => Json(resources).into_response(),
         Err(error) => operation_error(error),
     }
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in left.iter().zip(right) {
-        diff |= left ^ right;
-    }
-    diff == 0
 }
 
 fn valid_workspace_id(value: &str) -> bool {

@@ -28,6 +28,7 @@ use factory_native::{
         NewIntegratedCandidate, NewProjectConfig, Project, QualityReceiptInput, QualityRole,
         WorkerAssignment, WorkerReport,
     },
+    secure_compare::constant_time_eq,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23888,16 +23889,6 @@ fn quality_identity(app: &App, headers: &HeaderMap) -> Option<AuthenticatedQuali
 
 fn quality_role(app: &App, headers: &HeaderMap) -> Option<QualityRole> {
     quality_identity(app, headers).map(|identity| identity.role)
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
 }
 
 #[derive(Deserialize)]

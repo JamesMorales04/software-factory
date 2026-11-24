@@ -34,6 +34,8 @@ Use exact versions in `Cargo.toml`/`Cargo.lock`; never wildcards. A spike is
 required when the library's behavior determines a security or lifecycle
 invariant. Keep the decision proportionate to risk.
 
+Recorded evaluations: [library adapter evaluations](library-adapter-evaluations.md).
+
 ## Decision statuses
 
 `EVALUATED`, `ADOPTED`, `REJECTED_WITH_REASON`, `IMPLEMENTED`, `VERIFIED`,

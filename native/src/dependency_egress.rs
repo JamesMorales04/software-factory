@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use ipnet::Ipv4Net;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -26,6 +27,8 @@ use tokio::{
 };
 
 pub const MAX_CONNECT_REQUEST_BYTES: usize = 8 * 1024;
+pub const MAX_CONNECT_HEADERS: usize = 32;
+pub const MAX_CONNECT_AUTHORITY_BYTES: usize = 512;
 pub const MAX_PROXY_CONNECTIONS: usize = 16;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -47,8 +50,7 @@ pub enum EgressProxyError {
 /// dependency subnet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerSubnet {
-    network: Ipv4Addr,
-    prefix: u8,
+    subnet: Ipv4Net,
 }
 
 impl PeerSubnet {
@@ -62,28 +64,27 @@ impl PeerSubnet {
         let prefix: u8 = prefix.trim().parse().map_err(|_| {
             EgressProxyError::InvalidSubnet(format!("{value:?} has an invalid prefix"))
         })?;
-        if prefix == 0 || prefix > 32 {
+        if prefix == 0 {
             return Err(EgressProxyError::InvalidSubnet(format!(
                 "{value:?} prefix must be between 1 and 32"
             )));
         }
-        let mask = u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0);
-        if u32::from(network) & !mask != 0 {
+        let subnet = Ipv4Net::new(network, prefix).map_err(|_| {
+            EgressProxyError::InvalidSubnet(format!("{value:?} prefix must be between 1 and 32"))
+        })?;
+        if subnet.addr() != subnet.network() {
             return Err(EgressProxyError::InvalidSubnet(format!(
                 "{value:?} has host bits set"
             )));
         }
-        Ok(Self { network, prefix })
+        Ok(Self { subnet })
     }
 
     pub fn contains(self, address: IpAddr) -> bool {
-        let IpAddr::V4(address) = address else {
-            return false;
-        };
-        let mask = u32::MAX
-            .checked_shl(u32::from(32 - self.prefix))
-            .unwrap_or(0);
-        u32::from(address) & mask == u32::from(self.network) & mask
+        match address {
+            IpAddr::V4(address) => self.subnet.contains(&address),
+            IpAddr::V6(_) => false,
+        }
     }
 }
 
@@ -370,16 +371,23 @@ async fn read_request(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
 }
 
 fn parse_connect_request(request: &[u8]) -> Option<(String, String)> {
-    let text = std::str::from_utf8(request).ok()?;
-    let line = text.lines().next()?.trim_end_matches('\r');
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
-    let authority = parts.next()?.to_owned();
-    let version = parts.next()?;
-    if parts.next().is_some() || !version.starts_with("HTTP/1.") {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_CONNECT_HEADERS];
+    let mut parsed = httparse::Request::new(&mut headers);
+    let httparse::Status::Complete(consumed) = parsed.parse(request).ok()? else {
+        return None;
+    };
+    if consumed != request.len() || parsed.version? != 1 {
         return None;
     }
-    Some((method, authority))
+    let method = parsed.method?;
+    let authority = parsed.path?;
+    if authority.is_empty() {
+        return None;
+    }
+    if method.eq_ignore_ascii_case("CONNECT") && authority.len() > MAX_CONNECT_AUTHORITY_BYTES {
+        return None;
+    }
+    Some((method.to_ascii_uppercase(), authority.to_owned()))
 }
 
 #[cfg(test)]
@@ -462,6 +470,101 @@ mod tests {
                 "invalid subnet {invalid} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn peer_subnet_handles_boundary_prefixes_and_ipv4_mapped_ipv6() {
+        let pair = PeerSubnet::parse("10.90.0.0/31").unwrap();
+        assert!(pair.contains("10.90.0.0".parse().unwrap()));
+        assert!(pair.contains("10.90.0.1".parse().unwrap()));
+        assert!(!pair.contains("10.90.0.2".parse().unwrap()));
+
+        let single = PeerSubnet::parse("10.90.0.7/32").unwrap();
+        assert!(single.contains("10.90.0.7".parse().unwrap()));
+        assert!(!single.contains("10.90.0.6".parse().unwrap()));
+        assert!(!single.contains("::ffff:10.90.0.7".parse().unwrap()));
+
+        let half = PeerSubnet::parse("0.0.0.0/1").unwrap();
+        assert!(half.contains("0.0.0.0".parse().unwrap()));
+        assert!(half.contains("127.255.255.255".parse().unwrap()));
+        assert!(!half.contains("128.0.0.0".parse().unwrap()));
+
+        assert!(PeerSubnet::parse("10.90.0.1/31").is_err());
+        assert!(PeerSubnet::parse("10.90.0.1/32").is_ok());
+    }
+
+    #[test]
+    fn peer_subnet_matches_reference_mask_semantics() {
+        let addresses = [
+            "0.0.0.0",
+            "10.90.0.0",
+            "10.90.0.1",
+            "127.255.255.255",
+            "128.0.0.0",
+            "192.168.1.0",
+            "192.168.1.255",
+            "255.255.255.255",
+        ];
+        for prefix in 1..=32u8 {
+            let mask = u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0);
+            let network = 0xc0a8_0100u32 & mask;
+            let value = format!("{}/{}", Ipv4Addr::from(network), prefix);
+            let subnet = PeerSubnet::parse(&value).unwrap();
+            for address in addresses {
+                let address: Ipv4Addr = address.parse().unwrap();
+                let expected = u32::from(address) & mask == network & mask;
+                assert_eq!(
+                    subnet.contains(IpAddr::V4(address)),
+                    expected,
+                    "{value} contains {address}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn connect_request_parser_is_bounded_and_strict() {
+        assert_eq!(
+            parse_connect_request(
+                b"CONNECT index.crates.io:443 HTTP/1.1\r\nHost: index.crates.io\r\n\r\n"
+            ),
+            Some(("CONNECT".into(), "index.crates.io:443".into()))
+        );
+        assert_eq!(
+            parse_connect_request(b"connect index.crates.io:443 HTTP/1.1\r\n\r\n"),
+            Some(("CONNECT".into(), "index.crates.io:443".into()))
+        );
+
+        for invalid in [
+            b"CONNECT index.crates.io:443 HTTP/2.0\r\n\r\n".as_slice(),
+            b"CONNECT index.crates.io:443 HTTP/1.1\r\nBad Header\r\n\r\n".as_slice(),
+            b"CONNECT index.crates.io:443 HTTP/1.1\r\n\r\nextra".as_slice(),
+            b"CONNECT HTTP/1.1\r\n\r\n".as_slice(),
+        ] {
+            assert!(parse_connect_request(invalid).is_none(), "{invalid:?}");
+        }
+
+        let long_authority = format!(
+            "CONNECT {} HTTP/1.1\r\n\r\n",
+            "a".repeat(MAX_CONNECT_AUTHORITY_BYTES + 1)
+        );
+        assert!(parse_connect_request(long_authority.as_bytes()).is_none());
+
+        let long_get = format!(
+            "GET /{} HTTP/1.1\r\n\r\n",
+            "a".repeat(MAX_CONNECT_AUTHORITY_BYTES + 1)
+        );
+        assert_eq!(
+            parse_connect_request(long_get.as_bytes()).map(|(method, _)| method),
+            Some("GET".into())
+        );
+
+        let mut many_headers = String::from("CONNECT index.crates.io:443 HTTP/1.1\r\n");
+        for index in 0..=MAX_CONNECT_HEADERS {
+            many_headers.push_str(&format!("X-{index}: value\r\n"));
+        }
+        many_headers.push_str("\r\n");
+        assert!(parse_connect_request(many_headers.as_bytes()).is_none());
     }
 
     #[tokio::test]
@@ -561,18 +664,9 @@ mod tests {
         proxy.abort();
     }
 
-    #[tokio::test]
-    async fn malformed_and_oversized_requests_are_rejected() {
-        let allowlist = EgressAllowlist::new(["index.crates.io:443".into()]).unwrap();
-        let proxy = spawn("127.0.0.1:0".parse().unwrap(), allowlist)
-            .await
-            .unwrap();
-
-        let mut socket = TcpStream::connect(proxy.address()).await.unwrap();
-        socket
-            .write_all(b"GET / HTTP/1.1\r\nHost: index.crates.io\r\n\r\n")
-            .await
-            .unwrap();
+    async fn request_status(proxy: SocketAddr, request: &[u8]) -> String {
+        let mut socket = TcpStream::connect(proxy).await.unwrap();
+        socket.write_all(request).await.unwrap();
         let mut response = Vec::new();
         let mut buffer = [0u8; 256];
         loop {
@@ -585,7 +679,44 @@ mod tests {
                 break;
             }
         }
-        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 405"));
+        String::from_utf8_lossy(&response)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn malformed_and_oversized_requests_are_rejected() {
+        let allowlist = EgressAllowlist::new(["index.crates.io:443".into()]).unwrap();
+        let proxy = spawn("127.0.0.1:0".parse().unwrap(), allowlist)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            request_status(
+                proxy.address(),
+                b"GET / HTTP/1.1\r\nHost: index.crates.io\r\n\r\n"
+            )
+            .await,
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+        let long_get = format!(
+            "GET /{} HTTP/1.1\r\nHost: index.crates.io\r\n\r\n",
+            "a".repeat(MAX_CONNECT_AUTHORITY_BYTES + 1)
+        );
+        assert_eq!(
+            request_status(proxy.address(), long_get.as_bytes()).await,
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+        assert_eq!(
+            request_status(
+                proxy.address(),
+                b"CONNECT index.crates.io:443 HTTP/1.1\r\nBad Header\r\n\r\n"
+            )
+            .await,
+            "HTTP/1.1 400 Bad Request"
+        );
 
         let mut socket = TcpStream::connect(proxy.address()).await.unwrap();
         let oversized = format!(
@@ -593,6 +724,7 @@ mod tests {
             "a".repeat(MAX_CONNECT_REQUEST_BYTES)
         );
         socket.write_all(oversized.as_bytes()).await.unwrap();
+        let mut buffer = [0u8; 256];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
         assert!(read == 0 || String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1"));
         proxy.abort();

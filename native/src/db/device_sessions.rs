@@ -1,4 +1,5 @@
 use super::{Database, Error};
+use crate::secure_compare::constant_time_eq;
 use serde::{Deserialize, Serialize};
 use sqlx::row::Row;
 
@@ -383,12 +384,4 @@ pub(super) fn validate_session_input(
         return Err(Error::Invalid("device session"));
     }
     Ok(())
-}
-
-pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    let mut difference = left.len() ^ right.len();
-    for index in 0..left.len().max(right.len()) {
-        difference |= usize::from(*left.get(index).unwrap_or(&0) ^ *right.get(index).unwrap_or(&0));
-    }
-    difference == 0
 }
