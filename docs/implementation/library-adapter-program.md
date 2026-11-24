@@ -94,6 +94,19 @@ runtime caller, plus parity and negative tests against a hardened Git CLI.
 6. No production module calls the adapter yet; no authority, gate, schema,
    runtime or Office behavior changes.
 
+## Candidate ledger
+
+| SHA | Scope | State |
+|---|---|---|
+| `7f7f87b7755a3317a01770b72d1550c7022dd9b8` | Git matrix + read-only adapter + parity tests | Review submitted; compile/lock/parity checks pending. Superseded by the fix below for check purposes. |
+| `82fa6013e3bc86db9241aee6ed460463540dab23` | CIDR `ipnet` integration + boundary tests | Review submitted; focused checks pending. |
+| `a058ae03738e27326e73f8dc1952ef48944f1814` | Git adapter compile/lifetime corrections | Current Git/CIDR candidate for the focused Compose window; no check result yet. |
+
+`Cargo.lock` is intentionally untouched until that window. The first focused
+run must add only the `gix`/`ipnet` closure, then the diff is compared before a
+locked re-run. No candidate in this ledger is accepted or independently
+verified.
+
 ## Remaining slices
 
 | Slice | Required evidence before cutover |
