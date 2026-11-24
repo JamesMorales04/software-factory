@@ -1,0 +1,580 @@
+cargo_deny_binary=/tmp/opencode/cargo-deny-0.18.4/cargo-deny-0.18.4-x86_64-unknown-linux-musl/cargo-deny
+release_url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.4/cargo-deny-0.18.4-x86_64-unknown-linux-musl.tar.gz
+expected_sha256=f476ee4e3213f13ef40a47b0f3ccc4d14a0011d7dd5abfeb9846d5c1d62a9a42
+actual_sha256=f476ee4e3213f13ef40a47b0f3ccc4d14a0011d7dd5abfeb9846d5c1d62a9a42
+cargo-deny 0.18.4
+metadata_start_utc=2026-11-24T20:24:22Z
+metadata_exit=0
+metadata_sha256=2d2ab44c2cd82ddf532b2df72b4c31a0c579a865afaf54fc5eb1db3e5e7f178d
+deny_start_utc=2026-11-24T20:24:23Z
+warning[duplicate]: found 2 duplicate entries for crate 'base64'
+   ┌─ /tmp/opencode/evidence-7efe4a48/src/Cargo.lock:14:1
+   │  
+14 │ ╭ base64 0.22.1 registry+https://github.com/rust-lang/crates.io-index
+15 │ │ base64 0.23.1 registry+https://github.com/rust-lang/crates.io-index
+   │ ╰───────────────────────────────────────────────────────────────────┘ lock entries
+   │  
+   ├ base64 v0.22.1
+     ├── factory-native v0.1.0
+     ├── reqwest v0.12.28
+     │   └── factory-native v0.1.0 (*)
+     └── sqlx-core v0.8.6
+         ├── factory-native v0.1.0 (*)
+         ├── sqlx-macros v0.8.6
+         │   └── factory-native v0.1.0 (*)
+         ├── sqlx-macros-core v0.8.6
+         │   └── sqlx-macros v0.8.6 (*)
+         └── sqlx-sqlite v0.8.6
+             ├── factory-native v0.1.0 (*)
+             └── sqlx-macros-core v0.8.6 (*)
+   ├ base64 v0.23.1
+     └── hyper-util v0.1.21
+         ├── axum v0.8.9
+         │   └── factory-native v0.1.0
+         ├── hyper-rustls v0.27.10
+         │   └── reqwest v0.12.28
+         │       └── factory-native v0.1.0 (*)
+         └── reqwest v0.12.28 (*)
+
+warning[duplicate]: found 2 duplicate entries for crate 'foldhash'
+   ┌─ /tmp/opencode/evidence-7efe4a48/src/Cargo.lock:69:1
+   │  
+69 │ ╭ foldhash 0.1.5 registry+https://github.com/rust-lang/crates.io-index
+70 │ │ foldhash 0.2.0 registry+https://github.com/rust-lang/crates.io-index
+   │ ╰────────────────────────────────────────────────────────────────────┘ lock entries
+   │  
+   ├ foldhash v0.1.5
+     └── hashbrown v0.15.5
+         ├── hashlink v0.10.0
+         │   └── sqlx-core v0.8.6
+         │       ├── factory-native v0.1.0
+         │       ├── sqlx-macros v0.8.6
+         │       │   └── factory-native v0.1.0 (*)
+         │       ├── sqlx-macros-core v0.8.6
+         │       │   └── sqlx-macros v0.8.6 (*)
+         │       └── sqlx-sqlite v0.8.6
+         │           ├── factory-native v0.1.0 (*)
+         │           └── sqlx-macros-core v0.8.6 (*)
+         └── sqlx-core v0.8.6 (*)
+   ├ foldhash v0.2.0
+     ├── hashbrown v0.16.1
+     │   └── clru v0.6.3
+     │       └── gix-pack v0.77.0
+     │           ├── gix v0.90.0
+     │           │   └── factory-native v0.1.0
+     │           └── gix-odb v0.87.0
+     │               └── gix v0.90.0 (*)
+     └── hashbrown v0.17.1
+         ├── gix-hashtable v0.18.1
+         │   ├── gix v0.90.0 (*)
+         │   ├── gix-object v0.66.1
+         │   │   ├── gix v0.90.0 (*)
+         │   │   ├── gix-diff v0.70.0
+         │   │   │   └── gix v0.90.0 (*)
+         │   │   ├── gix-odb v0.87.0 (*)
+         │   │   ├── gix-pack v0.77.0 (*)
+         │   │   ├── gix-ref v0.69.1
+         │   │   │   ├── gix v0.90.0 (*)
+         │   │   │   ├── gix-config v0.62.2
+         │   │   │   │   └── gix v0.90.0 (*)
+         │   │   │   ├── gix-discover v0.57.1
+         │   │   │   │   └── gix v0.90.0 (*)
+         │   │   │   └── gix-protocol v0.68.0
+         │   │   │       └── gix v0.90.0 (*)
+         │   │   ├── gix-revision v0.52.0
+         │   │   │   └── gix v0.90.0 (*)
+         │   │   ├── gix-revwalk v0.38.0
+         │   │   │   ├── gix v0.90.0 (*)
+         │   │   │   ├── gix-revision v0.52.0 (*)
+         │   │   │   └── gix-traverse v0.64.0
+         │   │   │       └── gix v0.90.0 (*)
+         │   │   └── gix-traverse v0.64.0 (*)
+         │   ├── gix-odb v0.87.0 (*)
+         │   ├── gix-pack v0.77.0 (*)
+         │   ├── gix-revwalk v0.38.0 (*)
+         │   └── gix-traverse v0.64.0 (*)
+         ├── indexmap v2.14.2
+         │   ├── process-wrap v10.0.2
+         │   │   └── factory-native v0.1.0 (*)
+         │   ├── sqlx-core v0.8.6
+         │   │   ├── factory-native v0.1.0 (*)
+         │   │   ├── sqlx-macros v0.8.6
+         │   │   │   └── factory-native v0.1.0 (*)
+         │   │   ├── sqlx-macros-core v0.8.6
+         │   │   │   └── sqlx-macros v0.8.6 (*)
+         │   │   └── sqlx-sqlite v0.8.6
+         │   │       ├── factory-native v0.1.0 (*)
+         │   │       └── sqlx-macros-core v0.8.6 (*)
+         │   └── zip v9.4.2
+         │       └── factory-native v0.1.0 (*)
+         └── referencing v0.60.1
+             └── jsonschema v0.60.1
+                 └── factory-native v0.1.0 (*)
+
+warning[duplicate]: found 3 duplicate entries for crate 'getrandom'
+   ┌─ /tmp/opencode/evidence-7efe4a48/src/Cargo.lock:85:1
+   │  
+85 │ ╭ getrandom 0.2.17 registry+https://github.com/rust-lang/crates.io-index
+86 │ │ getrandom 0.3.4 registry+https://github.com/rust-lang/crates.io-index
+87 │ │ getrandom 0.4.3 registry+https://github.com/rust-lang/crates.io-index
+   │ ╰─────────────────────────────────────────────────────────────────────┘ lock entries
+   │  
+   ├ getrandom v0.2.17
+     └── ring v0.17.14
+         ├── factory-native v0.1.0
+         ├── rustls v0.23.46
+         │   ├── hyper-rustls v0.27.10
+         │   │   └── reqwest v0.12.28
+         │   │       └── factory-native v0.1.0 (*)
+         │   ├── reqwest v0.12.28 (*)
+         │   └── tokio-rustls v0.26.6
+         │       ├── hyper-rustls v0.27.10 (*)
+         │       └── reqwest v0.12.28 (*)
+         └── rustls-webpki v0.103.16
+             └── rustls v0.23.46 (*)
+   ├ getrandom v0.3.4
+     └── ahash v0.8.12
+         ├── jsonschema v0.60.1
+         │   └── factory-native v0.1.0
+         ├── jsonschema-value v0.60.1
+         │   └── jsonschema v0.60.1 (*)
+         └── referencing v0.60.1
+             └── jsonschema v0.60.1 (*)
+   ├ getrandom v0.4.3
+     ├── gix-utils v0.5.3
+     │   ├── gix v0.90.0
+     │   │   └── factory-native v0.1.0
+     │   ├── gix-config v0.62.2
+     │   │   └── gix v0.90.0 (*)
+     │   ├── gix-config-value v0.21.2
+     │   │   └── gix-config v0.62.2 (*)
+     │   ├── gix-fs v0.24.1
+     │   │   ├── gix v0.90.0 (*)
+     │   │   ├── gix-discover v0.57.1
+     │   │   │   └── gix v0.90.0 (*)
+     │   │   ├── gix-glob v0.29.1
+     │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   └── gix-config v0.62.2 (*)
+     │   │   ├── gix-lock v26.0.1
+     │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   ├── gix-ref v0.69.1
+     │   │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   │   ├── gix-config v0.62.2 (*)
+     │   │   │   │   ├── gix-discover v0.57.1 (*)
+     │   │   │   │   └── gix-protocol v0.68.0
+     │   │   │   │       └── gix v0.90.0 (*)
+     │   │   │   └── gix-shallow v0.15.1
+     │   │   │       ├── gix v0.90.0 (*)
+     │   │   │       └── gix-protocol v0.68.0 (*)
+     │   │   ├── gix-odb v0.87.0
+     │   │   │   └── gix v0.90.0 (*)
+     │   │   ├── gix-ref v0.69.1 (*)
+     │   │   └── gix-tempfile v26.0.1
+     │   │       ├── gix v0.90.0 (*)
+     │   │       ├── gix-lock v26.0.1 (*)
+     │   │       └── gix-ref v0.69.1 (*)
+     │   ├── gix-glob v0.29.1 (*)
+     │   ├── gix-hash v0.28.1
+     │   │   ├── gix v0.90.0 (*)
+     │   │   ├── gix-commitgraph v0.42.0
+     │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   ├── gix-revision v0.52.0
+     │   │   │   │   └── gix v0.90.0 (*)
+     │   │   │   ├── gix-revwalk v0.38.0
+     │   │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   │   ├── gix-revision v0.52.0 (*)
+     │   │   │   │   └── gix-traverse v0.64.0
+     │   │   │   │       └── gix v0.90.0 (*)
+     │   │   │   └── gix-traverse v0.64.0 (*)
+     │   │   ├── gix-diff v0.70.0
+     │   │   │   └── gix v0.90.0 (*)
+     │   │   ├── gix-hashtable v0.18.1
+     │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   ├── gix-object v0.66.1
+     │   │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   │   ├── gix-diff v0.70.0 (*)
+     │   │   │   │   ├── gix-odb v0.87.0 (*)
+     │   │   │   │   ├── gix-pack v0.77.0
+     │   │   │   │   │   ├── gix v0.90.0 (*)
+     │   │   │   │   │   └── gix-odb v0.87.0 (*)
+     │   │   │   │   ├── gix-ref v0.69.1 (*)
+     │   │   │   │   ├── gix-revision v0.52.0 (*)
+     │   │   │   │   ├── gix-revwalk v0.38.0 (*)
+     │   │   │   │   └── gix-traverse v0.64.0 (*)
+     │   │   │   ├── gix-odb v0.87.0 (*)
+     │   │   │   ├── gix-pack v0.77.0 (*)
+     │   │   │   ├── gix-revwalk v0.38.0 (*)
+     │   │   │   └── gix-traverse v0.64.0 (*)
+     │   │   ├── gix-object v0.66.1 (*)
+     │   │   ├── gix-odb v0.87.0 (*)
+     │   │   ├── gix-pack v0.77.0 (*)
+     │   │   ├── gix-protocol v0.68.0 (*)
+     │   │   ├── gix-ref v0.69.1 (*)
+     │   │   ├── gix-refspec v0.47.1
+     │   │   │   └── gix v0.90.0 (*)
+     │   │   ├── gix-revision v0.52.0 (*)
+     │   │   ├── gix-revwalk v0.38.0 (*)
+     │   │   ├── gix-shallow v0.15.1 (*)
+     │   │   └── gix-traverse v0.64.0 (*)
+     │   ├── gix-lock v26.0.1 (*)
+     │   ├── gix-object v0.66.1 (*)
+     │   ├── gix-odb v0.87.0 (*)
+     │   ├── gix-pack v0.77.0 (*)
+     │   ├── gix-protocol v0.68.0 (*)
+     │   ├── gix-quote v0.10.2
+     │   │   ├── gix v0.90.0 (*)
+     │   │   ├── gix-command v0.12.2
+     │   │   │   └── gix-transport v0.62.0
+     │   │   │       └── gix-protocol v0.68.0 (*)
+     │   │   ├── gix-odb v0.87.0 (*)
+     │   │   └── gix-transport v0.62.0 (*)
+     │   ├── gix-ref v0.69.1 (*)
+     │   ├── gix-transport v0.62.0 (*)
+     │   └── gix-url v0.40.1
+     │       ├── gix v0.90.0 (*)
+     │       └── gix-transport v0.62.0 (*)
+     ├── rand v0.10.3
+     │   └── proptest v1.12.0
+     │       └── (dev) factory-cli v0.1.0
+     ├── tempfile v3.27.0
+     │   ├── gix-odb v0.87.0 (*)
+     │   ├── gix-tempfile v26.0.1 (*)
+     │   ├── insta v1.49.0
+     │   │   └── (dev) factory-cli v0.1.0 (*)
+     │   ├── proptest v1.12.0 (*)
+     │   └── rusty-fork v0.3.1
+     │       └── proptest v1.12.0 (*)
+     ├── uuid v1.29.0
+     │   └── factory-native v0.1.0 (*)
+     └── zip v9.4.2
+         └── factory-native v0.1.0 (*)
+
+warning[duplicate]: found 3 duplicate entries for crate 'hashbrown'
+    ┌─ /tmp/opencode/evidence-7efe4a48/src/Cargo.lock:128:1
+    │  
+128 │ ╭ hashbrown 0.15.5 registry+https://github.com/rust-lang/crates.io-index
+129 │ │ hashbrown 0.16.1 registry+https://github.com/rust-lang/crates.io-index
+130 │ │ hashbrown 0.17.1 registry+https://github.com/rust-lang/crates.io-index
+    │ ╰──────────────────────────────────────────────────────────────────────┘ lock entries
+    │  
+    ├ hashbrown v0.15.5
+      ├── hashlink v0.10.0
+      │   └── sqlx-core v0.8.6
+      │       ├── factory-native v0.1.0
+      │       ├── sqlx-macros v0.8.6
+      │       │   └── factory-native v0.1.0 (*)
+      │       ├── sqlx-macros-core v0.8.6
+      │       │   └── sqlx-macros v0.8.6 (*)
+      │       └── sqlx-sqlite v0.8.6
+      │           ├── factory-native v0.1.0 (*)
+      │           └── sqlx-macros-core v0.8.6 (*)
+      └── sqlx-core v0.8.6 (*)
+    ├ hashbrown v0.16.1
+      └── clru v0.6.3
+          └── gix-pack v0.77.0
+              ├── gix v0.90.0
+              │   └── factory-native v0.1.0
+              └── gix-odb v0.87.0
+                  └── gix v0.90.0 (*)
+    ├ hashbrown v0.17.1
+      ├── gix-hashtable v0.18.1
+      │   ├── gix v0.90.0
+      │   │   └── factory-native v0.1.0
+      │   ├── gix-object v0.66.1
+      │   │   ├── gix v0.90.0 (*)
+      │   │   ├── gix-diff v0.70.0
+      │   │   │   └── gix v0.90.0 (*)
+      │   │   ├── gix-odb v0.87.0
+      │   │   │   └── gix v0.90.0 (*)
+      │   │   ├── gix-pack v0.77.0
+      │   │   │   ├── gix v0.90.0 (*)
+      │   │   │   └── gix-odb v0.87.0 (*)
+      │   │   ├── gix-ref v0.69.1
+      │   │   │   ├── gix v0.90.0 (*)
+      │   │   │   ├── gix-config v0.62.2
+      │   │   │   │   └── gix v0.90.0 (*)
+      │   │   │   ├── gix-discover v0.57.1
+      │   │   │   │   └── gix v0.90.0 (*)
+      │   │   │   └── gix-protocol v0.68.0
+      │   │   │       └── gix v0.90.0 (*)
+      │   │   ├── gix-revision v0.52.0
+      │   │   │   └── gix v0.90.0 (*)
+      │   │   ├── gix-revwalk v0.38.0
+      │   │   │   ├── gix v0.90.0 (*)
+      │   │   │   ├── gix-revision v0.52.0 (*)
+      │   │   │   └── gix-traverse v0.64.0
+      │   │   │       └── gix v0.90.0 (*)
+      │   │   └── gix-traverse v0.64.0 (*)
+      │   ├── gix-odb v0.87.0 (*)
+      │   ├── gix-pack v0.77.0 (*)
+      │   ├── gix-revwalk v0.38.0 (*)
+      │   └── gix-traverse v0.64.0 (*)
+      ├── indexmap v2.14.2
+      │   ├── process-wrap v10.0.2
+      │   │   └── factory-native v0.1.0 (*)
+      │   ├── sqlx-core v0.8.6
+      │   │   ├── factory-native v0.1.0 (*)
+      │   │   ├── sqlx-macros v0.8.6
+      │   │   │   └── factory-native v0.1.0 (*)
+      │   │   ├── sqlx-macros-core v0.8.6
+      │   │   │   └── sqlx-macros v0.8.6 (*)
+      │   │   └── sqlx-sqlite v0.8.6
+      │   │       ├── factory-native v0.1.0 (*)
+      │   │       └── sqlx-macros-core v0.8.6 (*)
+      │   └── zip v9.4.2
+      │       └── factory-native v0.1.0 (*)
+      └── referencing v0.60.1
+          └── jsonschema v0.60.1
+              └── factory-native v0.1.0 (*)
+
+warning[duplicate]: found 2 duplicate entries for crate 'io-lifetimes'
+    ┌─ /tmp/opencode/evidence-7efe4a48/src/Cargo.lock:156:1
+    │  
+156 │ ╭ io-lifetimes 2.0.4 registry+https://github.com/rust-lang/crates.io-index
+157 │ │ io-lifetimes 3.0.1 registry+https://github.com/rust-lang/crates.io-index
+    │ ╰────────────────────────────────────────────────────────────────────────┘ lock entries
+    │  
+    ├ io-lifetimes v2.0.4
+      └── fs-set-times v0.20.3
+          └── cap-primitives v4.0.3
+              └── cap-std v4.0.3
+                  └── factory-native v0.1.0
+    ├ io-lifetimes v3.0.1
+      ├── cap-primitives v4.0.3
+      │   └── cap-std v4.0.3
+      │       └── factory-native v0.1.0
+      ├── cap-std v4.0.3 (*)
+      └── io-extras v0.19.0
+          ├── cap-primitives v4.0.3 (*)
+          └── cap-std v4.0.3 (*)
+
+warning[duplicate]: found 2 duplicate entries for crate 'syn'
+    ┌─ /tmp/opencode/evidence-7efe4a48/src/Cargo.lock:259:1
+    │  
+259 │ ╭ syn 2.0.119 registry+https://github.com/rust-lang/crates.io-index
+260 │ │ syn 3.0.10 registry+https://github.com/rust-lang/crates.io-index
+    │ ╰────────────────────────────────────────────────────────────────┘ lock entries
+    │  
+    ├ syn v2.0.119
+      ├── sqlx-macros v0.8.6
+      │   └── factory-native v0.1.0
+      ├── sqlx-macros-core v0.8.6
+      │   └── sqlx-macros v0.8.6 (*)
+      ├── strum_macros v0.28.0
+      │   └── strum v0.28.0
+      │       └── jsonschema v0.60.1
+      │           └── factory-native v0.1.0 (*)
+      ├── tracing-attributes v0.1.31
+      │   └── tracing v0.1.44
+      │       ├── axum v0.8.9
+      │       │   └── factory-native v0.1.0 (*)
+      │       ├── axum-core v0.5.6
+      │       │   └── axum v0.8.9 (*)
+      │       ├── factory-native v0.1.0 (*)
+      │       ├── hyper-util v0.1.21
+      │       │   ├── axum v0.8.9 (*)
+      │       │   ├── hyper-rustls v0.27.10
+      │       │   │   └── reqwest v0.12.28
+      │       │   │       └── factory-native v0.1.0 (*)
+      │       │   └── reqwest v0.12.28 (*)
+      │       ├── sqlx-core v0.8.6
+      │       │   ├── factory-native v0.1.0 (*)
+      │       │   ├── sqlx-macros v0.8.6 (*)
+      │       │   ├── sqlx-macros-core v0.8.6 (*)
+      │       │   └── sqlx-sqlite v0.8.6
+      │       │       ├── factory-native v0.1.0 (*)
+      │       │       └── sqlx-macros-core v0.8.6 (*)
+      │       ├── sqlx-sqlite v0.8.6 (*)
+      │       ├── tower v0.5.3
+      │       │   ├── axum v0.8.9 (*)
+      │       │   ├── (dev) factory-native v0.1.0 (*)
+      │       │   ├── reqwest v0.12.28 (*)
+      │       │   └── tower-http v0.6.11
+      │       │       ├── factory-native v0.1.0 (*)
+      │       │       └── reqwest v0.12.28 (*)
+      │       └── tracing-subscriber v0.3.23
+      │           └── factory-native v0.1.0 (*)
+      └── zeroize_derive v1.5.0
+          └── zeroize v1.9.1
+              ├── rustls v0.23.46
+              │   ├── hyper-rustls v0.27.10 (*)
+              │   ├── reqwest v0.12.28 (*)
+              │   └── tokio-rustls v0.26.6
+              │       ├── hyper-rustls v0.27.10 (*)
+              │       └── reqwest v0.12.28 (*)
+              ├── rustls-pki-types v1.15.1
+              │   ├── reqwest v0.12.28 (*)
+              │   ├── rustls v0.23.46 (*)
+              │   ├── rustls-webpki v0.103.16
+              │   │   └── rustls v0.23.46 (*)
+              │   └── webpki-roots v1.0.11
+              │       ├── hyper-rustls v0.27.10 (*)
+              │       └── reqwest v0.12.28 (*)
+              └── zip v9.4.2
+                  └── factory-native v0.1.0 (*)
+    ├ syn v3.0.10
+      ├── displaydoc v0.2.7
+      │   ├── icu_collections v2.4.0
+      │   │   ├── icu_normalizer v2.4.0
+      │   │   │   └── idna_adapter v1.2.2
+      │   │   │       └── idna v1.1.0
+      │   │   │           └── url v2.5.9
+      │   │   │               ├── reqwest v0.12.28
+      │   │   │               │   └── factory-native v0.1.0
+      │   │   │               ├── sqlx-core v0.8.6
+      │   │   │               │   ├── factory-native v0.1.0 (*)
+      │   │   │               │   ├── sqlx-macros v0.8.6
+      │   │   │               │   │   └── factory-native v0.1.0 (*)
+      │   │   │               │   ├── sqlx-macros-core v0.8.6
+      │   │   │               │   │   └── sqlx-macros v0.8.6 (*)
+      │   │   │               │   └── sqlx-sqlite v0.8.6
+      │   │   │               │       ├── factory-native v0.1.0 (*)
+      │   │   │               │       └── sqlx-macros-core v0.8.6 (*)
+      │   │   │               ├── sqlx-macros-core v0.8.6 (*)
+      │   │   │               ├── sqlx-sqlite v0.8.6 (*)
+      │   │   │               └── tower-http v0.6.11
+      │   │   │                   ├── factory-native v0.1.0 (*)
+      │   │   │                   └── reqwest v0.12.28 (*)
+      │   │   └── icu_properties v2.4.0
+      │   │       └── idna_adapter v1.2.2 (*)
+      │   ├── icu_locale_core v2.4.0
+      │   │   ├── icu_properties v2.4.0 (*)
+      │   │   └── icu_provider v2.4.0
+      │   │       ├── icu_normalizer v2.4.0 (*)
+      │   │       └── icu_properties v2.4.0 (*)
+      │   ├── icu_properties v2.4.0 (*)
+      │   ├── icu_provider v2.4.0 (*)
+      │   ├── tinystr v0.8.5
+      │   │   └── icu_locale_core v2.4.0 (*)
+      │   └── zerotrie v0.2.5
+      │       ├── icu_properties v2.4.0 (*)
+      │       └── icu_provider v2.4.0 (*)
+      ├── futures-macro v0.3.34
+      │   └── futures-util v0.3.34
+      │       ├── axum v0.8.9
+      │       │   └── factory-native v0.1.0 (*)
+      │       ├── factory-native v0.1.0 (*)
+      │       ├── futures v0.3.34
+      │       │   └── process-wrap v10.0.2
+      │       │       └── factory-native v0.1.0 (*)
+      │       ├── futures-executor v0.3.34
+      │       │   ├── futures v0.3.34 (*)
+      │       │   └── sqlx-sqlite v0.8.6 (*)
+      │       ├── hyper-util v0.1.21
+      │       │   ├── axum v0.8.9 (*)
+      │       │   ├── hyper-rustls v0.27.10
+      │       │   │   └── reqwest v0.12.28 (*)
+      │       │   └── reqwest v0.12.28 (*)
+      │       ├── reqwest v0.12.28 (*)
+      │       ├── sqlx-core v0.8.6 (*)
+      │       ├── sqlx-sqlite v0.8.6 (*)
+      │       ├── tokio-util v0.7.20
+      │       │   ├── factory-native v0.1.0 (*)
+      │       │   ├── reqwest v0.12.28 (*)
+      │       │   └── tower-http v0.6.11 (*)
+      │       ├── tower v0.5.3
+      │       │   ├── axum v0.8.9 (*)
+      │       │   ├── (dev) factory-native v0.1.0 (*)
+      │       │   ├── reqwest v0.12.28 (*)
+      │       │   └── tower-http v0.6.11 (*)
+      │       └── tower-http v0.6.11 (*)
+      ├── gix-macros v0.2.2
+      │   └── gix-protocol v0.68.0
+      │       └── gix v0.90.0
+      │           └── factory-native v0.1.0 (*)
+      ├── ref-cast-impl v1.0.27
+      │   └── ref-cast v1.0.27
+      │       ├── fluent-uri v0.4.1
+      │       │   └── referencing v0.60.1
+      │       │       └── jsonschema v0.60.1
+      │       │           └── factory-native v0.1.0 (*)
+      │       └── schemars v1.2.3
+      │           └── factory-native v0.1.0 (*)
+      ├── schemars_derive v1.2.3
+      │   └── schemars v1.2.3 (*)
+      ├── serde_derive v1.0.229
+      │   └── serde v1.0.229
+      │       ├── ahash v0.8.12
+      │       │   ├── jsonschema v0.60.1 (*)
+      │       │   ├── jsonschema-value v0.60.1
+      │       │   │   └── jsonschema v0.60.1 (*)
+      │       │   └── referencing v0.60.1 (*)
+      │       ├── chrono v0.4.45
+      │       │   └── factory-native v0.1.0 (*)
+      │       ├── either v1.19.0
+      │       │   ├── sqlx-core v0.8.6 (*)
+      │       │   └── sqlx-macros-core v0.8.6 (*)
+      │       ├── email_address v0.2.9
+      │       │   └── jsonschema v0.60.1 (*)
+      │       ├── factory-native v0.1.0 (*)
+      │       ├── fluent-uri v0.4.1 (*)
+      │       ├── jsonschema v0.60.1 (*)
+      │       ├── reqwest v0.12.28 (*)
+      │       ├── schemars v1.2.3 (*)
+      │       ├── serde_urlencoded v0.7.1
+      │       │   ├── axum v0.8.9 (*)
+      │       │   ├── reqwest v0.12.28 (*)
+      │       │   └── sqlx-sqlite v0.8.6 (*)
+      │       ├── sqlx-core v0.8.6 (*)
+      │       ├── sqlx-macros-core v0.8.6 (*)
+      │       └── sqlx-sqlite v0.8.6 (*)
+      ├── serde_derive_internals v0.30.0
+      │   └── schemars_derive v1.2.3 (*)
+      ├── synstructure v0.14.0
+      │   ├── yoke-derive v0.8.4
+      │   │   └── yoke v0.8.4
+      │   │       ├── icu_collections v2.4.0 (*)
+      │   │       ├── icu_provider v2.4.0 (*)
+      │   │       ├── zerotrie v0.2.5 (*)
+      │   │       └── zerovec v0.11.9
+      │   │           ├── icu_collections v2.4.0 (*)
+      │   │           ├── icu_locale_core v2.4.0 (*)
+      │   │           ├── icu_normalizer v2.4.0 (*)
+      │   │           ├── icu_properties v2.4.0 (*)
+      │   │           ├── icu_provider v2.4.0 (*)
+      │   │           ├── potential_utf v0.1.6
+      │   │           │   └── icu_collections v2.4.0 (*)
+      │   │           └── tinystr v0.8.5 (*)
+      │   └── zerofrom-derive v0.1.8
+      │       └── zerofrom v0.1.8
+      │           ├── icu_collections v2.4.0 (*)
+      │           ├── icu_provider v2.4.0 (*)
+      │           ├── yoke v0.8.4 (*)
+      │           ├── zerotrie v0.2.5 (*)
+      │           └── zerovec v0.11.9 (*)
+      ├── thiserror-impl v2.0.21
+      │   └── thiserror v2.0.21
+      │       ├── factory-native v0.1.0 (*)
+      │       ├── sqlx-core v0.8.6 (*)
+      │       └── sqlx-sqlite v0.8.6 (*)
+      ├── tokio-macros v2.7.2
+      │   └── tokio v1.54.1
+      │       ├── axum v0.8.9 (*)
+      │       ├── factory-native v0.1.0 (*)
+      │       ├── hyper v1.12.0
+      │       │   ├── axum v0.8.9 (*)
+      │       │   ├── hyper-rustls v0.27.10 (*)
+      │       │   ├── hyper-util v0.1.21 (*)
+      │       │   └── reqwest v0.12.28 (*)
+      │       ├── hyper-rustls v0.27.10 (*)
+      │       ├── hyper-util v0.1.21 (*)
+      │       ├── process-wrap v10.0.2 (*)
+      │       ├── reqwest v0.12.28 (*)
+      │       ├── sqlx-core v0.8.6 (*)
+      │       ├── sqlx-macros-core v0.8.6 (*)
+      │       ├── tokio-rustls v0.26.6
+      │       │   ├── hyper-rustls v0.27.10 (*)
+      │       │   └── reqwest v0.12.28 (*)
+      │       ├── tokio-stream v0.1.19
+      │       │   └── sqlx-core v0.8.6 (*)
+      │       ├── tokio-util v0.7.20 (*)
+      │       ├── tower v0.5.3 (*)
+      │       └── tower-http v0.6.11 (*)
+      ├── yoke-derive v0.8.4 (*)
+      ├── zerofrom-derive v0.1.8 (*)
+      └── zerovec-derive v0.11.7
+          └── zerovec v0.11.9 (*)
+
+bans ok, licenses ok, sources ok
+deny_exit=0
+deny_end_utc=2026-11-24T20:24:24Z
