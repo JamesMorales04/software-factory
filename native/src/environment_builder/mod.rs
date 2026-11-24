@@ -15,6 +15,7 @@
 pub mod cli;
 pub mod commands;
 pub mod disk;
+pub mod metadata;
 pub mod nix;
 pub mod path;
 pub mod policy;
