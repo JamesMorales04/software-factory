@@ -16,7 +16,7 @@ use super::disk::{self, DiskBudget};
 use super::nix::{self, BuildLog};
 use super::policy::{self, BuilderCheck};
 use super::request::{self, BuilderRequest};
-use super::util::{builder_error, json_spaced, now_rfc3339, write_json};
+use super::util::{builder_error, now_rfc3339, write_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOutcome {
@@ -24,20 +24,53 @@ pub enum CheckOutcome {
     Failed,
 }
 
-fn option(args: &[String], name: &str) -> Option<String> {
-    let mut value = None;
-    let mut index = 0;
-    while index < args.len() {
-        if args[index] == name {
-            value = args.get(index + 1).cloned();
-        }
-        index += 1;
-    }
-    value
+struct CheckArgs {
+    request: String,
+    workspace: Option<String>,
+    output: Option<String>,
+    check_id: Option<String>,
 }
 
-fn non_empty(value: Option<String>) -> Option<String> {
-    value.filter(|value| !value.is_empty())
+fn parse_check_args(args: &[String]) -> Result<CheckArgs, EnvironmentError> {
+    let mut request = None;
+    let mut workspace = None;
+    let mut output = None;
+    let mut check_id = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args.get(index + 1).cloned().ok_or_else(|| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                format!("{flag} requires a value"),
+            )
+        })?;
+        match flag {
+            "--request" => request = Some(value),
+            "--workspace" => workspace = Some(value),
+            "--output" => output = Some(value),
+            "--check-id" => check_id = Some(value),
+            other => {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                    format!("unknown argument: {other}"),
+                ));
+            }
+        }
+        index += 2;
+    }
+    let request = request.filter(|value| !value.is_empty()).ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "a request JSON file is required",
+        )
+    })?;
+    Ok(CheckArgs {
+        request,
+        workspace: workspace.filter(|value| !value.is_empty()),
+        output: output.filter(|value| !value.is_empty()),
+        check_id: check_id.filter(|value| !value.is_empty()),
+    })
 }
 
 fn get_str(value: &Value, key: &str) -> String {
@@ -227,21 +260,14 @@ fn write_check_failure(
 /// Run one frozen `SpecCheck` inside the exact restored environment.
 pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
     let started = Instant::now();
-    let request_path = non_empty(option(args, "--request")).ok_or_else(|| {
-        builder_error(
-            EnvironmentBlockerCode::EnvironmentSpecInvalid,
-            "a request JSON file is required",
-        )
-    })?;
-    let check_id = non_empty(option(args, "--check-id"));
-    let request = request::load_request(&request_path)?;
-    let workspace_arg = non_empty(option(args, "--workspace"));
+    let parsed = parse_check_args(args)?;
+    let request = request::load_request(&parsed.request)?;
     let source_workspace = request::workspace(
         &request,
-        workspace_arg.as_deref().map(Path::new),
+        parsed.workspace.as_deref().map(Path::new),
     )?;
-    let output_arg = non_empty(option(args, "--output"));
-    let run_dir = request::run_dir(&request, output_arg.as_deref().map(Path::new))?;
+    let run_dir = request::run_dir(&request, parsed.output.as_deref().map(Path::new))?;
+    let check_id = parsed.check_id;
     let mut disk_budget: Option<DiskBudget> = None;
     let result = (|| {
         let validated = validate_request(&request, &source_workspace)?;
@@ -332,10 +358,11 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
         )?;
         budget.check()?;
         let passed = output.returncode == builder_check.expect_exit;
+        let check_id_value = builder_check.check_id.clone();
         let result = json!({
             "schemaVersion": super::util::SCHEMA_VERSION,
             "status": if passed { "PASSED" } else { "FAILED" },
-            "checkId": builder_check.check_id,
+            "checkId": check_id_value,
             "description": builder_check.description,
             "specSha256": get_str(&validated.spec, "specSha256"),
             "outputSha256": receipt.get("outputSha256").cloned().unwrap_or(Value::Null),
@@ -355,19 +382,16 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
                 format!("cannot write the check result: {error}"),
             )
         })?;
-        println!(
-            "{}",
-            json_spaced(&json!({
-                "status": if passed { "PASSED" } else { "FAILED" },
-                "checkId": result["checkId"].clone(),
-            }))
-            .map_err(|error| {
-                builder_error(
-                    EnvironmentBlockerCode::EnvironmentBuildFailed,
-                    format!("cannot serialize the check output: {error}"),
-                )
-            })?
-        );
+        // Python prints the status object in insertion order (status, checkId),
+        // not with sort_keys; preserve those bytes for broker parity.
+        let status = if passed { "PASSED" } else { "FAILED" };
+        let id_json = serde_json::to_string(&check_id_value).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot serialize the check output: {error}"),
+            )
+        })?;
+        println!("{{\"status\": \"{status}\", \"checkId\": {id_json}}}");
         Ok(if passed {
             CheckOutcome::Passed
         } else {
@@ -403,16 +427,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn option_parses_the_last_wins_value() {
-        let args = vec![
+    fn check_args_are_last_wins_and_unknown_flags_fail() {
+        let parsed = parse_check_args(&[
             "--request".to_owned(),
             "a.json".to_owned(),
             "--workspace".to_owned(),
             "/tmp".to_owned(),
-        ];
-        assert_eq!(option(&args, "--request").as_deref(), Some("a.json"));
-        assert_eq!(option(&args, "--workspace").as_deref(), Some("/tmp"));
-        assert_eq!(option(&args, "--missing"), None);
+            "--request".to_owned(),
+            "b.json".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.request, "b.json");
+        assert_eq!(parsed.workspace.as_deref(), Some("/tmp"));
+        assert!(parse_check_args(&["--unknown".to_owned(), "x".to_owned()]).is_err());
+        assert!(parse_check_args(&["--request".to_owned()]).is_err());
     }
 
     #[test]

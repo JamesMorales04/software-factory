@@ -57,8 +57,8 @@ pub struct BuilderRequest {
     pub run_dir: Option<String>,
     #[serde(default)]
     pub output_dir: Option<String>,
-    #[serde(default)]
-    pub fetch_network: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    pub fetch_network: Option<Option<String>>,
     #[serde(default)]
     pub fetch_proxy: Option<String>,
     #[serde(default)]
@@ -71,11 +71,31 @@ fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
+/// Distinguish an absent `fetchNetwork` from an explicit JSON `null`.
+///
+/// Python's `request.get("fetchNetwork", "none")` returns `None` for an explicit
+/// null and then fails the string check. A plain `Option<String>` would collapse
+/// both cases and silently treat null as `none`.
+fn deserialize_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null => Ok(Some(None)),
+        Value::String(text) => Ok(Some(Some(text))),
+        _ => Err(serde::de::Error::custom(
+            "fetchNetwork must be a string or null",
+        )),
+    }
+}
+
 impl BuilderRequest {
     pub fn license_decisions(&self) -> Vec<Value> {
         match &self.license_decisions {
             Some(Value::Array(values)) => values.clone(),
-            Some(value @ Value::Object(_)) => vec![value.clone()],
             _ => Vec::new(),
         }
     }
@@ -355,6 +375,24 @@ mod tests {
     fn absent_schema_version_defaults_to_one() {
         let request = parse_request(r#"{"plan": {}}"#).unwrap();
         assert_eq!(request.schema_version, 1);
+    }
+
+    #[test]
+    fn fetch_network_distinguishes_absent_from_null() {
+        let absent = parse_request("{}").unwrap();
+        assert_eq!(absent.fetch_network, None);
+        let null = parse_request(r#"{"fetchNetwork": null}"#).unwrap();
+        assert_eq!(null.fetch_network, Some(None));
+        let value = parse_request(r#"{"fetchNetwork": "none"}"#).unwrap();
+        assert_eq!(value.fetch_network, Some(Some("none".into())));
+    }
+
+    #[test]
+    fn license_decisions_accept_only_arrays() {
+        let array = parse_request(r#"{"licenseDecisions": [{"id": 1}]}"#).unwrap();
+        assert_eq!(array.license_decisions().len(), 1);
+        let object = parse_request(r#"{"licenseDecisions": {"id": 1}}"#).unwrap();
+        assert!(object.license_decisions().is_empty());
     }
 
     #[test]

@@ -144,7 +144,32 @@ not adopted for the frozen SBOM. The specific gaps are:
 `planning::license_policy` is the existing reviewed evaluator; a second SPDX
 parser could disagree with its legacy policy precedence. The deterministic
 serializer is retained with this concrete incompatibility evidence, not merely
-because "the shape changes".
+because "the shape changes". A byte-diff trial adapter is still required before
+this rejection is durable: it must set `UrnUuid` from the exact UUIDv5, prove
+`Licenses`/`NOASSERTION` and `NormalizedString` preserve bytes, reproduce the
+`Metadata/Tools` shape and re-serialize through the sorted writer. That trial is
+`NOT_TESTED`.
+
+### Inherited SBOM `bom-ref` duplicate (contract decision required)
+
+The Python builder and the Rust parity port emit the selected package and its
+transitive closure entry with the same `bom-ref`:
+
+```text
+components[?].bom-ref == "pkg:nodejs@22.20.0"   # required and excluded
+```
+
+CycloneDX 1.5 requires `bom-ref` to be unique. This is an inherited defect, not
+something parity makes valid. Reproduction:
+`native/tests/environment_builder_parity.rs::sbom_golden_exposes_the_inherited_duplicate_bom_ref`
+and `sbom::duplicate_bom_refs` over `sbom.succeeded.json`.
+
+Proposed contract change (not applied; needs review/approval): keep the selected
+component `pkg:<name>@<version>` and give the transitive closure component a
+stable, scope-qualified ref such as `pkg:<name>@<version>#excluded`. Update
+Python `sbom.py`, Rust `sbom.rs`, `sbom.succeeded.json`, the SBOM digest and any
+receipt binding atomically. Do not silently change the fixture or call the
+duplicate acceptable before that decision.
 
 ## 5. First-slice implementation
 

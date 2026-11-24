@@ -250,7 +250,17 @@ pub fn validate_fetch_policy(
     plan: &Value,
     phase: &str,
 ) -> Result<(), EnvironmentError> {
-    let network = request.fetch_network.as_deref().unwrap_or("none");
+    let network = match &request.fetch_network {
+        None => "none".to_owned(),
+        Some(None) => {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentNetworkDenied,
+                "fetch network None is not approved",
+            ));
+        }
+        Some(Some(value)) => value.clone(),
+    };
+    let network = network.as_str();
     if !approved_fetch_network(network) {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentNetworkDenied,
