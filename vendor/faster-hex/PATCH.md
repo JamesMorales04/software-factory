@@ -104,7 +104,7 @@ No encoding, decoding, SIMD, error or public alloc-path behavior is changed.
 ```sh
 cargo test --locked --features git-adapter -p factory-native --test git_adapter_parity
 cargo audit --file Cargo.lock
-cargo deny check --locked licenses bans sources
+cargo deny --locked --features git-adapter check licenses bans sources
 ```
 
 The focused Git/CIDR lane compiles `faster-hex` with `std`/`alloc`; it does not
