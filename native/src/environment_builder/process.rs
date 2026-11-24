@@ -24,8 +24,7 @@ use std::time::{Duration, Instant};
 
 /// Marker between the retained stderr head and tail. Kept byte-identical to
 /// the Python builder so diagnostics do not change shape across the port.
-pub const STDERR_TRUNCATION_MARKER: &[u8] =
-    b"\n...[stderr truncated; head and tail retained]...\n";
+pub const STDERR_TRUNCATION_MARKER: &[u8] = b"\n...[stderr truncated; head and tail retained]...\n";
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -135,12 +134,7 @@ pub fn run_captured(spec: &CommandSpec<'_>) -> Result<Captured, ProcessError> {
     let stdout_stop = Arc::clone(&stop);
     let stdout_sender = sender.clone();
     let stdout_handle = std::thread::spawn(move || {
-        let result = read_capped(
-            stdout,
-            limits.stdout,
-            false,
-            stdout_stop,
-        );
+        let result = read_capped(stdout, limits.stdout, false, stdout_stop);
         let _ = stdout_sender.send((0, result));
     });
     let stderr_stop = Arc::clone(&stop);

@@ -307,11 +307,7 @@ pub fn self_test() -> Result<Value, EnvironmentError> {
     Ok(self_test_value(descriptor, &nix_version, &devenv_version))
 }
 
-pub fn self_test_value(
-    descriptor: Descriptor,
-    nix_version: &str,
-    devenv_version: &str,
-) -> Value {
+pub fn self_test_value(descriptor: Descriptor, nix_version: &str, devenv_version: &str) -> Value {
     serde_json::json!({
         "schemaVersion": SCHEMA_VERSION,
         "builderPolicyRevision": BUILDER_POLICY_REVISION,

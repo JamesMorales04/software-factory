@@ -10,9 +10,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use factory_native::environment_builder::disk::DiskBudget;
-use factory_native::environment_builder::receipt::{
-    ReceiptBinding, ReceiptInput, build_receipt,
-};
+use factory_native::environment_builder::receipt::{ReceiptBinding, ReceiptInput, build_receipt};
 use factory_native::environment_builder::request::{
     descriptor_from, parse_request, self_test_value,
 };
