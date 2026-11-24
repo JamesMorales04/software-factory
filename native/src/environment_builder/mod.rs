@@ -14,6 +14,7 @@
 
 pub mod cli;
 pub mod disk;
+pub mod nix;
 pub mod path;
 pub mod policy;
 pub mod process;
