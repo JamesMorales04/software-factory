@@ -145,8 +145,9 @@ freeze requires `project_id`, `project_base_commit` and
 microseconds. Timeout errors are reported as `TIMEOUT`, not generic `failed`;
 state-write mock coverage is still pending. Source HTTP mock tests cover success, authorization header, 401 code-only
 errors, oversized/chunked response rejection, token-before-network, redirect
-non-follow, timeout and import state-write; they are not executed until the
-Cargo lane is free.
+non-follow, timeout, discriminating import state-write and PUT-failure
+immutability; they are **source only, not executed**. Failure-path mock coverage
+is written but remains unverified until the Cargo lane is free.
 
 The runtime service mounts the repository and target read-only, runs as the
 explicit non-root dev UID/GID and has no arbitrary host mount. The host

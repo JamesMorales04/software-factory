@@ -2067,44 +2067,132 @@ mod tests {
         server.join().unwrap();
     }
 
-    fn mock_server_repeating(
-        response: Vec<u8>,
-        count: usize,
-    ) -> (String, std::thread::JoinHandle<()>) {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            for _ in 0..count {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut request = [0u8; 8192];
-                    let _ = stream.read(&mut request);
-                    let _ = stream.write_all(&response);
-                }
-            }
-        });
-        (format!("http://{address}"), handle)
+    #[derive(Debug, Clone)]
+    struct CapturedRequest {
+        method: String,
+        path: String,
+        headers: String,
+        body: String,
     }
 
-    #[tokio::test]
-    async fn mock_http_import_writes_state_only_after_success() {
-        let body = br#"{"id":"550e8400-e29b-41d4-a716-446655440000","revision":1,"configHash":"hash","baseCommit":"base"}"#;
-        let mut response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        response.extend_from_slice(body);
-        let (url, server) = mock_server_repeating(response, 3);
-        let root = env::temp_dir().join(format!("factory-e2e-import-{}", std::process::id()));
+    fn read_http_request(stream: &mut std::net::TcpStream) -> Option<CapturedRequest> {
+        use std::io::Read;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        let mut bytes = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+            if bytes.len() > 2 * 1024 * 1024 {
+                return None;
+            }
+            if let Some(header_end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                let header_text = String::from_utf8_lossy(&bytes[..header_end]).to_string();
+                let content_length = header_text
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= header_end + 4 + content_length {
+                    break;
+                }
+            }
+        }
+        let header_end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
+        let headers = String::from_utf8_lossy(&bytes[..header_end]).to_string();
+        let body = String::from_utf8_lossy(&bytes[header_end + 4..]).to_string();
+        let mut first = headers.lines().next()?.split_whitespace();
+        Some(CapturedRequest {
+            method: first.next()?.to_string(),
+            path: first.next()?.to_string(),
+            headers: headers.to_ascii_lowercase(),
+            body,
+        })
+    }
+
+    fn route_server<F>(
+        count: usize,
+        route: F,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<Vec<CapturedRequest>>,
+        std::thread::JoinHandle<()>,
+    )
+    where
+        F: Fn(&CapturedRequest) -> (u16, &'static str) + Send + 'static,
+    {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut captures = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while captures.len() < count && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        if let Some(request) = read_http_request(&mut stream) {
+                            let (status, body) = route(&request);
+                            let reason = match status {
+                                200 => "OK",
+                                401 => "Unauthorized",
+                                500 => "Internal Server Error",
+                                _ => "Error",
+                            };
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            captures.push(request);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = sender.send(captures);
+        });
+        (format!("http://{address}"), receiver, handle)
+    }
+
+    fn import_state_path(label: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+        let root =
+            env::temp_dir().join(format!("factory-e2e-import-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let state_path = root.join("state.json");
-        write_json(
-            &state_path,
-            &serde_json::json!({"schema": "factory-e2e-state-v1"}),
-        )
-        .unwrap();
+        let initial = br#"{"schema":"factory-e2e-state-v1"}"#.to_vec();
+        fs::write(&state_path, &initial).unwrap();
+        (root, state_path, initial)
+    }
+
+    #[tokio::test]
+    async fn mock_http_import_uses_discriminating_responses_and_writes_put_state() {
+        let (root, state_path, _) = import_state_path("positive");
+        let (url, captured, server) = route_server(3, |request| {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/projects") => (200, r#"{"id":"550e8400-e29b-41d4-a716-446655440000"}"#),
+                ("GET", path) if path.ends_with("/config") => (
+                    200,
+                    r#"{"revision":7,"configHash":"old-hash","baseCommit":"old-base"}"#,
+                ),
+                ("PUT", path) if path.ends_with("/config") => {
+                    (200, r#"{"configHash":"new-hash","baseCommit":"new-base"}"#)
+                }
+                _ => (500, r#"{"code":"UNEXPECTED_REQUEST"}"#),
+            }
+        });
         let common = Common {
             url,
             bearer: Some("test-token".into()),
@@ -2112,10 +2200,66 @@ mod tests {
         import_stage(&state_path, &common, Duration::from_secs(2))
             .await
             .unwrap();
-        let state = read_json(&state_path).unwrap();
-        assert_eq!(state["project_config_hash"].as_str(), Some("hash"));
-        assert_eq!(state["project_base_commit"].as_str(), Some("base"));
+        let requests = captured
+            .recv_timeout(Duration::from_secs(6))
+            .expect("mock server captures");
         server.join().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.method.as_str())
+                .collect::<Vec<_>>(),
+            vec!["POST", "GET", "PUT"]
+        );
+        assert_eq!(requests[0].path, "/projects");
+        assert!(requests[1].path.ends_with("/config"));
+        assert!(requests[2].path.ends_with("/config"));
+        assert!(requests[0].body.contains("git-fixture:8080/repo.git"));
+        assert!(requests[0].body.contains("e2e-project"));
+        assert!(requests[2].body.contains("\"expectedRevision\":7"));
+        assert!(requests[2].body.contains("\"allowedPaths\":[\"src\"]"));
+        for request in &requests {
+            assert!(request.headers.contains("authorization: bearer test-token"));
+        }
+        let state = read_json(&state_path).unwrap();
+        assert_eq!(
+            state["project_id"].as_str(),
+            Some("550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert_eq!(state["project_config_hash"].as_str(), Some("new-hash"));
+        assert_eq!(state["project_base_commit"].as_str(), Some("new-base"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn mock_http_import_put_failure_leaves_state_bytes_unchanged() {
+        let (root, state_path, initial) = import_state_path("negative");
+        let (url, captured, server) = route_server(3, |request| {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/projects") => (200, r#"{"id":"550e8400-e29b-41d4-a716-446655440000"}"#),
+                ("GET", path) if path.ends_with("/config") => (
+                    200,
+                    r#"{"revision":7,"configHash":"old-hash","baseCommit":"old-base"}"#,
+                ),
+                ("PUT", path) if path.ends_with("/config") => (500, r#"{"code":"PUT_FAILED"}"#),
+                _ => (500, r#"{"code":"UNEXPECTED_REQUEST"}"#),
+            }
+        });
+        let common = Common {
+            url,
+            bearer: Some("test-token".into()),
+        };
+        let error = import_stage(&state_path, &common, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(error.contains("code=PUT_FAILED"));
+        let requests = captured
+            .recv_timeout(Duration::from_secs(6))
+            .expect("mock server captures");
+        server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.last().unwrap().method, "PUT");
+        assert_eq!(fs::read(&state_path).unwrap(), initial);
         let _ = fs::remove_dir_all(root);
     }
 
