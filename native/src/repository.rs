@@ -269,20 +269,6 @@ mod tests {
     #[test]
     fn shallow_clone_identity_uses_boundary_root() {
         let origin = TempRepo::new();
-        fs::write(origin.0.join("file.txt"), "one\n").unwrap();
-        git(&origin.0, &["add", "file.txt"]);
-        git(
-            &origin.0,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.test",
-                "commit",
-                "-qm",
-                "one",
-            ],
-        );
         fs::write(origin.0.join("file.txt"), "two\n").unwrap();
         git(&origin.0, &["add", "file.txt"]);
         git(
@@ -295,6 +281,20 @@ mod tests {
                 "commit",
                 "-qm",
                 "two",
+            ],
+        );
+        fs::write(origin.0.join("file.txt"), "three\n").unwrap();
+        git(&origin.0, &["add", "file.txt"]);
+        git(
+            &origin.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "three",
             ],
         );
         let nonce = SystemTime::now()
