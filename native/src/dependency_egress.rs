@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use ipnet::Ipv4Net;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -47,8 +48,7 @@ pub enum EgressProxyError {
 /// dependency subnet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerSubnet {
-    network: Ipv4Addr,
-    prefix: u8,
+    subnet: Ipv4Net,
 }
 
 impl PeerSubnet {
@@ -62,28 +62,29 @@ impl PeerSubnet {
         let prefix: u8 = prefix.trim().parse().map_err(|_| {
             EgressProxyError::InvalidSubnet(format!("{value:?} has an invalid prefix"))
         })?;
-        if prefix == 0 || prefix > 32 {
+        if prefix == 0 {
             return Err(EgressProxyError::InvalidSubnet(format!(
                 "{value:?} prefix must be between 1 and 32"
             )));
         }
-        let mask = u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0);
-        if u32::from(network) & !mask != 0 {
+        let subnet = Ipv4Net::new(network, prefix).map_err(|_| {
+            EgressProxyError::InvalidSubnet(format!(
+                "{value:?} prefix must be between 1 and 32"
+            ))
+        })?;
+        if subnet.addr() != subnet.network() {
             return Err(EgressProxyError::InvalidSubnet(format!(
                 "{value:?} has host bits set"
             )));
         }
-        Ok(Self { network, prefix })
+        Ok(Self { subnet })
     }
 
     pub fn contains(self, address: IpAddr) -> bool {
-        let IpAddr::V4(address) = address else {
-            return false;
-        };
-        let mask = u32::MAX
-            .checked_shl(u32::from(32 - self.prefix))
-            .unwrap_or(0);
-        u32::from(address) & mask == u32::from(self.network) & mask
+        match address {
+            IpAddr::V4(address) => self.subnet.contains(&address),
+            IpAddr::V6(_) => false,
+        }
     }
 }
 
@@ -462,6 +463,27 @@ mod tests {
                 "invalid subnet {invalid} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn peer_subnet_handles_boundary_prefixes_and_ipv4_mapped_ipv6() {
+        let pair = PeerSubnet::parse("10.90.0.0/31").unwrap();
+        assert!(pair.contains("10.90.0.0".parse().unwrap()));
+        assert!(pair.contains("10.90.0.1".parse().unwrap()));
+        assert!(!pair.contains("10.90.0.2".parse().unwrap()));
+
+        let single = PeerSubnet::parse("10.90.0.7/32").unwrap();
+        assert!(single.contains("10.90.0.7".parse().unwrap()));
+        assert!(!single.contains("10.90.0.6".parse().unwrap()));
+        assert!(!single.contains("::ffff:10.90.0.7".parse().unwrap()));
+
+        let half = PeerSubnet::parse("0.0.0.0/1").unwrap();
+        assert!(half.contains("0.0.0.0".parse().unwrap()));
+        assert!(half.contains("127.255.255.255".parse().unwrap()));
+        assert!(!half.contains("128.0.0.0".parse().unwrap()));
+
+        assert!(PeerSubnet::parse("10.90.0.1/31").is_err());
+        assert!(PeerSubnet::parse("10.90.0.1/32").is_ok());
     }
 
     #[tokio::test]

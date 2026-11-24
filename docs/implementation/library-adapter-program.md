@@ -33,7 +33,7 @@ rootless Compose development image, current `factory-native` runtime.
 | Podman engine client | `native/src/podman_adapter.rs` (next slice) | Narrow runtime broker only; discovery must fail closed when the private engine exposes no approved endpoint | `SPIKE_NEXT` |
 | GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
 | MCP transport/gateway | `native/src/tool_gateway.rs`, `native/src/context7.rs` | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `BACKLOG_P1` |
-| CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `EVALUATED` |
+| CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `ADAPTER_WRITTEN` (focused checks pending) |
 | HTTP parsing | `native/src/` bounded protocol module via `httparse`/Hyper | Provider and broker HTTP edges only where a maintained parser replaces a hand-written parser | `EVALUATED` |
 | Filesystem capability | `native/src/` capability module via `cap-std`/`rustix` | Workspace/archive path handling where an anchored directory reduces races; no isolation claim | `EVALUATED` |
 
@@ -57,6 +57,13 @@ License/MSRV entries are primary metadata from crates.io/docs.rs. Advisory and
 license-policy evidence is produced by `cargo audit`/`cargo deny` in the
 Compose development image for the exact candidate; absence of a recorded run is
 `NOT_TESTED`, not a pass.
+
+A throwaway resolution of the exact `gix` 0.90.0 feature set (outside the
+workspace, no build) selected 126 packages with **no declared `rust-version`
+above 1.90**. It selected `faster-hex` 0.10.1 and `syn` 3.0.10; it did not
+select the Rust-1.95 `faster-hex` 2.x line. `ipnet` 2.12.2 has no non-optional
+dependencies. This is metadata-only evidence for the lock window, not a
+successful build, advisory result or license approval.
 
 ## First slice Action
 
