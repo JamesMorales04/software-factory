@@ -634,6 +634,11 @@ fn path_id(value: &str) -> Result<String, String> {
 }
 
 async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
+    let fixture = env::var("FACTORY_E2E_PROVIDER").as_deref() == Ok("fixture")
+        || env::var("FACTORY_PROVIDER_KIND").as_deref() == Ok("fixture");
+    if !fixture {
+        return Err("test-support admissions require an explicitly identified fixture mode".into());
+    }
     api.post(
         "/test-support/subscription-dispatch-admissions",
         serde_json::json!({"scope": scope}),

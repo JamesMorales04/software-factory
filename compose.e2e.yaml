@@ -36,6 +36,9 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      FACTORY_E2E_PROVIDER: fixture
+      FACTORY_PROVIDER_KIND: fixture
     volumes:
       - .:/workspaces/software-factory:ro
       - factory-dev-target:/target:ro
@@ -54,6 +57,9 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      FACTORY_E2E_PROVIDER: fixture
+      FACTORY_PROVIDER_KIND: fixture
     volumes:
       - .:/workspaces/software-factory:ro
       - factory-dev-target:/target:ro

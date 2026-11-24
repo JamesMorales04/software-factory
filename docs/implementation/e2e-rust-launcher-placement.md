@@ -117,7 +117,9 @@ only status and an uppercase bounded code, never raw bodies; mutating calls
 require a non-empty operator token from `FACTORY_OPERATOR_TOKEN` or a file with
 exact mode `0600`, never argv; unknown flags such as `--bearer` fail closed;
 project ids are validated before path interpolation; timeout values must be
-1..=3600 and import defaults to 60 s. Source HTTP mock tests cover success, authorization header, 401 code-only
+1..=3600 and import defaults to 60 s. Test-support admission calls fail unless
+the process is explicitly identified as fixture mode through
+`FACTORY_E2E_PROVIDER=fixture` or `FACTORY_PROVIDER_KIND=fixture`. Source HTTP mock tests cover success, authorization header, 401 code-only
 errors, oversized/chunked response rejection, token-before-network, redirect
 non-follow and timeout; they are not executed until the Cargo lane is free.
 State-write mock coverage remains pending.
