@@ -160,7 +160,75 @@ Deliberately not implemented in this slice:
 | Independent review | **PENDING exact SHA** | Root-assigned reviewer; author PASS is not review |
 | Cutover / Python removal | **NOT_CHANGED** | Blocked on full parity + review |
 
-## 8. Handoff
+## 8. Test-expectation corrections (no oracle weakening)
+
+The first host test run had three failures. All three were incorrect test
+expectations; production behavior was not changed to satisfy them.
+
+| Test | Original expectation | Correction | Why this does not weaken the oracle |
+|---|---|---|---|
+| `disk::parse_du_requires_total_and_every_expected_path` | Fed `PATH<TAB>SIZE` rows | Feed `SIZE<TAB>PATH`, the real `du -skc` shape | The parser still requires a total, every expected path, no extra path, no negative count and no malformed row. Only the fixture data was wrong. |
+| `disk::failure_record_matches_the_python_shape` | 2048 bytes against a 1 MiB bound expected `exceeded=true` | Use 2 MiB against the same 1 MiB bound | The assertion still requires `exceeded=true`; the corrected input actually exceeds the bound. The predicate was not relaxed. |
+| `process::stderr_tail_is_kept_with_the_marker` | 8 bytes against a 32-byte limit expected truncation | Use >128 bytes against a 128-byte limit | The assertion still requires `stderr_truncated` and a retained `TAIL`; the corrected input actually crosses the limit. |
+
+No assertion was removed, inverted or made permissive. The three fixes are in
+the code commit delivered for review; the Compose rerun below is still required
+before claiming they pass.
+
+## 9. Prepared Compose dev focused check (NOT EXECUTED)
+
+Do not run this until Root releases the reserved window. It is deliberately
+narrow: format, strict Clippy for the new library/binary/parity test, the
+`environment_builder` unit tests and the parity integration test only. It does
+not run the full workspace, Office, Nix, Compose product services or the builder
+image.
+
+```sh
+set -euo pipefail
+PROJECT=sf-builder-b3022a73
+ART=/tmp/opencode/builder-rust-b3022a73
+CANDIDATE=b3022a7338110e3274f9fa9d201e9e0a34aba74e
+mkdir -p "$ART"
+printf '%s\n' "$CANDIDATE" > "$ART/candidate.txt"
+sha256sum native/fixtures/environment-builder/*.json > "$ART/fixtures.sha256"
+cat > "$ART/compose.resources.yaml" <<'YAML'
+services:
+  dev:
+    cpus: 4
+    mem_limit: 8g
+    pids_limit: 2048
+YAML
+PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
+podman compose -p "$PROJECT" \
+  -f compose.yaml -f compose.dev.yaml -f "$ART/compose.resources.yaml" \
+  run --rm --no-deps dev sh -c "
+    set -eu
+    test \"\$(git rev-parse HEAD)\" = \"$CANDIDATE\"
+    cargo fmt --all -- --check
+    cargo clippy --locked -p factory-native --lib --bin factory-environment-builder \
+      --test environment_builder_parity -- -D warnings
+    cargo test --locked -p factory-native --lib environment_builder::
+    cargo test --locked -p factory-native --test environment_builder_parity
+  " 2>&1 | tee "$ART/compose-focused.log"
+```
+
+Prepared properties:
+
+- Unique Compose project: `sf-builder-b3022a73` (separate from suite 98 and
+  other worktrees).
+- Bounded resources in an uncommitted `/tmp/opencode` override: 4 CPUs, 8 GiB
+  memory, 2048 PIDs. If the local `podman-compose` rejects any key, stop and ask
+  Root; do not silently drop the limit.
+- Expected cold target volume because the project name is unique. This is a
+  dependency compile, not a full-workspace test; report the duration.
+- Logs: `/tmp/opencode/builder-rust-b3022a73/compose-focused.log`, plus
+  `candidate.txt` and `fixtures.sha256`.
+- The container asserts `git rev-parse HEAD` equals the exact candidate before
+  running anything.
+- No host `cargo`, no `cargo xtask check-container`, no `cargo build --workspace`,
+  no product Compose stack and no Nix/devenv build.
+
+## 10. Handoff
 
 **Ported commands:** `descriptor`, `self-test` (Rust CLI), plus request/path/
 disk/receipt helpers.
