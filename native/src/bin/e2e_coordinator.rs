@@ -78,6 +78,9 @@ impl Api {
         if !status.is_success() {
             return Err(api_error_message(status.as_u16(), path, &bytes));
         }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
         serde_json::from_slice::<Value>(&bytes)
             .map_err(|error| format!("HTTP {path} returned invalid JSON: {error}"))
     }
@@ -195,6 +198,66 @@ async fn run(args: &[String]) -> Result<(), String> {
             )
             .await
         }
+        Some("settings") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            settings_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("intake") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            intake_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("assess") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            assess_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("approve") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            approve_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("gate") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 300)?);
+            gate_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("restart") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            restart_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
         Some("summary") => {
             reject_unknown_flags(&args[1..], &["--state", "--artifacts"])?;
             summary_stage(
@@ -218,7 +281,13 @@ Usage:
   factory-e2e-core cassette --path FILE
   factory-e2e-core prepare --run-dir DIR [--cassette FILE]
   factory-e2e-core import  --state FILE --url URL [--timeout-secs N]
-  factory-e2e-core summary --state FILE --artifacts DIR
+  factory-e2e-core settings --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core intake   --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core assess   --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core approve  --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core gate     --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core restart  --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core summary  --state FILE --artifacts DIR
 
 Tokens come only from FACTORY_OPERATOR_TOKEN or FACTORY_E2E_TOKEN_FILE mode 0600;
 never from argv. This binary runs inside Compose. It has no Podman/Compose client
@@ -513,6 +582,477 @@ async fn import_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
     );
     write_json(state_path, &state)?;
     println!("e2e-core: shadow import DONE");
+    Ok(())
+}
+
+fn state_string(state: &Value, key: &str) -> Result<String, String> {
+    state
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("state is missing {key}"))
+}
+
+fn state_set(state: &mut Value, key: &str, value: Value) -> Result<(), String> {
+    state
+        .as_object_mut()
+        .ok_or_else(|| "state root is not an object".to_string())?
+        .insert(key.into(), value);
+    Ok(())
+}
+
+fn path_id(value: &str) -> Result<String, String> {
+    if safe_identifier(value) {
+        Ok(value.to_string())
+    } else {
+        Err("unsafe identifier in state path".into())
+    }
+}
+
+async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
+    api.post(
+        "/test-support/subscription-dispatch-admissions",
+        serde_json::json!({"scope": scope}),
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn settings_stage(
+    state_path: &Path,
+    common: &Common,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let project_id = path_id(&state_string(&state, "project_id")?)?;
+    let config_hash = state_string(&state, "project_config_hash")?;
+    let role = serde_json::json!({
+        "provider": "opencode-go",
+        "model": "deepseek-v4.1-flash",
+        "reasoning": "medium"
+    });
+    for (provider, base, default) in [
+        (
+            "opencode",
+            "https://opencode.ai/inference/go/openai/v1",
+            false,
+        ),
+        ("opencode-go", "http://model-fixture:8080/v1", true),
+    ] {
+        api.put(
+            &format!("/settings/providers/{provider}"),
+            serde_json::json!({
+                "model": "deepseek-v4.1-flash",
+                "baseUrl": base,
+                "credential": "compose-fixture-credential-0123456789",
+                "enabled": true,
+                "isDefault": default
+            }),
+        )
+        .await?;
+    }
+    api.put(
+        "/settings/runtime",
+        serde_json::json!({"semanticReviewEnabled": true}),
+    )
+    .await?;
+    let profile = api
+        .post(
+            "/execution-profiles",
+            serde_json::json!({
+                "name": "Compose Intake Balanced",
+                "description": "Deterministic Compose intake profile",
+                "category": "BALANCED",
+                "roles": {"lead": role.clone(), "implementer": role.clone(), "semanticReviewer": role},
+                "operations": {
+                    "modelRequestTimeoutSecs": 300,
+                    "toolCallTimeoutSecs": 600,
+                    "maxRequestBytes": 2097152,
+                    "maxResponseBytes": 2097152,
+                    "maxGenerationTokens": 32768,
+                    "maxInFlightOperations": 2
+                },
+                "progress": {
+                    "diagnoseAfterStagnantCheckpoints": 2,
+                    "escalateAfterUnsuccessfulReplans": 1,
+                    "observationTimeoutSecs": 300
+                },
+                "auto_start": {"enabled": false, "risk_classes": []}
+            }),
+        )
+        .await?;
+    let profile_id = path_id(&state_string(&profile, "id")?)?;
+    if profile.get("executable").and_then(Value::as_bool) != Some(true) {
+        return Err("execution profile is not executable".into());
+    }
+    api.post(
+        &format!("/execution-profiles/{profile_id}/default"),
+        serde_json::json!({"scope": "global"}),
+    )
+    .await?;
+    api.post(
+        &format!("/projects/{project_id}/execution-policy"),
+        serde_json::json!({
+            "execution_profile_id": profile_id,
+            "expected_revision": profile.get("revision"),
+            "expected_revision_hash": profile.get("contentHash"),
+            "project_config_hash": config_hash,
+            "acknowledge": true,
+            "idempotency_key": "e2e-intake-policy"
+        }),
+    )
+    .await?;
+    for (key, value) in [
+        ("profile_id", profile.get("id")),
+        ("profile_revision", profile.get("revision")),
+        ("profile_revision_id", profile.get("revisionId")),
+        ("profile_hash", profile.get("contentHash")),
+    ] {
+        state_set(
+            &mut state,
+            key,
+            value
+                .cloned()
+                .ok_or_else(|| format!("execution profile missing {key}"))?,
+        )?;
+    }
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow settings DONE");
+    Ok(())
+}
+
+async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let project_id = path_id(&state_string(&state, "project_id")?)?;
+    let profile_id = path_id(&state_string(&state, "profile_id")?)?;
+    let objective =
+        "Add the deterministic Compose fixture candidate and cover it with frozen checks.";
+    let created = api
+        .post(
+            "/intake/requests",
+            serde_json::json!({
+                "project_id": project_id,
+                "objective": objective,
+                "execution_profile_id": profile_id,
+                "mode": "REVIEW_PLAN",
+                "idempotency_key": "e2e-intake-request",
+                "authorized_micros": 5000000
+            }),
+        )
+        .await?;
+    let intake_id = path_id(&state_string(&created, "id")?)?;
+    let action_id = path_id(&state_string(&created, "actionId")?)?;
+    let lead_request_id = path_id(&state_string(&created, "leadRequestId")?)?;
+    for scope in [intake_id.as_str(), lead_request_id.as_str(), "*"] {
+        admit_scope(&api, scope).await?;
+    }
+    let model_dir = PathBuf::from(state_string(&state, "model_dir")?);
+    let context = serde_json::json!({
+        "schema": "factory-compose-model-fixture-v1",
+        "projectId": project_id.clone(),
+        "intakeRequestId": intake_id.clone(),
+        "requestId": lead_request_id.clone(),
+        "actionId": action_id.clone(),
+        "objective": objective,
+        "baseRevision": state_string(&state, "project_base_commit")?,
+        "projectConfigHash": state_string(&state, "project_config_hash")?,
+        "qualityProfile": "generic",
+        "allowedPaths": ["src"],
+        "capabilities": ["repository-edit", "generic-toolchain"],
+        "provider": "opencode-go",
+        "model": "deepseek-v4.1-flash",
+        "checks": [
+            {"id":"build","kind":"build","description":"deterministic build","command":["true"],"expectExit":0,"timeoutSecs":30},
+            {"id":"test","kind":"test","description":"deterministic test","command":["true"],"expectExit":0,"timeoutSecs":30},
+            {"id":"functional","kind":"functional","description":"provider candidate content exists","command":["grep","-q","provider candidate","src/provider.txt"],"expectExit":0,"timeoutSecs":30},
+            {"id":"negative","kind":"negative","description":"absent content is rejected","command":["grep","-q","absent","src/provider.txt"],"expectExit":1,"timeoutSecs":30}
+        ]
+    });
+    fs::create_dir_all(&model_dir).map_err(|error| format!("cannot create model dir: {error}"))?;
+    write_json(&model_dir.join("context.json"), &context)?;
+    for (key, value) in [
+        ("intake_id", Value::String(intake_id)),
+        ("intake_action_id", Value::String(action_id)),
+        ("intake_lead_request_id", Value::String(lead_request_id)),
+        ("intake_objective", Value::String(objective.into())),
+        (
+            "model_context",
+            Value::String(
+                model_dir
+                    .join("context.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ),
+    ] {
+        state_set(&mut state, key, value)?;
+    }
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow intake DONE");
+    Ok(())
+}
+
+async fn assess_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let intake_id = path_id(&state_string(&state, "intake_id")?)?;
+    let assessed = api
+        .post(&format!("/intake/requests/{intake_id}/assess"), Value::Null)
+        .await?;
+    if assessed.get("state").and_then(Value::as_str) != Some("AWAITING_APPROVAL") {
+        return Err("intake assessment did not reach AWAITING_APPROVAL".into());
+    }
+    let plan_hash = assessed
+        .get("plan")
+        .and_then(|plan| plan.get("plan_hash"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "intake assessment produced no plan hash".to_string())?
+        .to_string();
+    state_set(&mut state, "plan_hash", Value::String(plan_hash))?;
+    state_set(
+        &mut state,
+        "assessment_state",
+        Value::String("AWAITING_APPROVAL".into()),
+    )?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow assess DONE");
+    Ok(())
+}
+
+async fn approve_stage(
+    state_path: &Path,
+    common: &Common,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let intake_id = path_id(&state_string(&state, "intake_id")?)?;
+    let plan_hash = state_string(&state, "plan_hash")?;
+    let expected_profile = state_string(&state, "profile_revision_id")?;
+    let approved = api
+        .post(
+            &format!("/intake/requests/{intake_id}/approve"),
+            serde_json::json!({
+                "expected_plan_hash": plan_hash,
+                "rationale": "Reviewed the exact frozen Compose intake plan.",
+                "idempotency_key": "e2e-intake-approve",
+                "authorized_micros": 5000000
+            }),
+        )
+        .await?;
+    let campaign_id = path_id(&state_string(&approved, "campaignId")?)?;
+    let tasks = approved
+        .get("campaign")
+        .and_then(|campaign| campaign.get("tasks"))
+        .and_then(Value::as_array)
+        .filter(|tasks| !tasks.is_empty())
+        .ok_or_else(|| "intake approval returned no tasks".to_string())?;
+    let attempt_id = path_id(&state_string(&tasks[0], "attempt_id")?)?;
+    let profile_revision = approved
+        .get("profile")
+        .and_then(|profile| profile.get("revisionId"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "intake approval returned no profile revision".to_string())?;
+    if profile_revision != expected_profile {
+        return Err("intake Campaign profile revision mismatch".into());
+    }
+    admit_scope(&api, &campaign_id).await?;
+    state_set(&mut state, "campaign_id", Value::String(campaign_id))?;
+    state_set(&mut state, "attempt_id", Value::String(attempt_id))?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow approve DONE");
+    Ok(())
+}
+
+async fn gate_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let attempt_id = state_string(&state, "attempt_id")?;
+    let intake_id = path_id(&state_string(&state, "intake_id")?)?;
+    let campaign_id = path_id(&state_string(&state, "campaign_id")?)?;
+    let plan_hash = state_string(&state, "plan_hash")?;
+    let deadline = Instant::now() + timeout;
+    let mut candidate_id = None;
+    let mut gate = Value::Null;
+    while Instant::now() < deadline {
+        if let Ok(candidates) = api.get("/candidates").await
+            && let Some(items) = candidates.as_array()
+            && let Some(candidate) = items.iter().find(|candidate| {
+                candidate.get("attempt_id").and_then(Value::as_str) == Some(attempt_id.as_str())
+            })
+        {
+            let id = state_string(candidate, "id")?;
+            if let Ok(payload) = api.get(&format!("/quality/candidates/{id}/gate")).await
+                && payload.get("outcome").and_then(Value::as_str) == Some("ACCEPTED")
+            {
+                candidate_id = Some(id);
+                gate = payload;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let candidate_id =
+        path_id(&candidate_id.ok_or_else(|| "no candidate was produced".to_string())?)?;
+    if gate.get("outcome").and_then(Value::as_str) != Some("ACCEPTED") {
+        return Err("intake Quality Gate is not ACCEPTED".into());
+    }
+    let receipts = api
+        .get(&format!("/quality/candidates/{candidate_id}/receipts"))
+        .await?;
+    let receipts = receipts
+        .as_array()
+        .ok_or_else(|| "receipts are not an array".to_string())?;
+    let verifier = receipts
+        .iter()
+        .find(|r| r.get("role").and_then(Value::as_str) == Some("verifier"))
+        .ok_or_else(|| "verifier receipt is missing".to_string())?;
+    let reviewer = receipts
+        .iter()
+        .find(|r| r.get("role").and_then(Value::as_str) == Some("reviewer"))
+        .ok_or_else(|| "reviewer receipt is missing".to_string())?;
+    if reviewer.get("mechanism").and_then(Value::as_str) != Some("MODEL") {
+        return Err("reviewer provenance is not MODEL".into());
+    }
+    let candidates = api.get("/candidates").await?;
+    let candidate = candidates
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|c| c.get("id").and_then(Value::as_str) == Some(candidate_id.as_str()))
+        })
+        .ok_or_else(|| "candidate disappeared".to_string())?;
+    let candidate_commit = state_string(candidate, "commit_sha")?;
+    let diff = api
+        .get(&format!(
+            "/campaigns/{campaign_id}/candidates/{candidate_id}/diff"
+        ))
+        .await?;
+    if diff.get("changed_paths") != Some(&serde_json::json!(["src/provider.txt"])) {
+        return Err("candidate changed paths mismatch".into());
+    }
+    let campaign = api.get(&format!("/campaigns/{campaign_id}")).await?;
+    let task = campaign
+        .get("tasks")
+        .and_then(Value::as_array)
+        .and_then(|tasks| tasks.first())
+        .ok_or_else(|| "Campaign has no tasks".to_string())?;
+    if task.get("status").and_then(Value::as_str) != Some("SUCCEEDED")
+        || task.get("candidate_id").and_then(Value::as_str) != Some(candidate_id.as_str())
+        || task.get("candidate_commit").and_then(Value::as_str) != Some(candidate_commit.as_str())
+    {
+        return Err("Campaign task/candidate binding mismatch".into());
+    }
+    let projection = api.get(&format!("/intake/requests/{intake_id}")).await?;
+    if projection.get("state").and_then(Value::as_str) != Some("COMPLETED")
+        || projection.get("gateOutcome").and_then(Value::as_str) != Some("ACCEPTED")
+        || projection.get("campaignId").and_then(Value::as_str) != Some(campaign_id.as_str())
+        || projection
+            .get("plan")
+            .and_then(|plan| plan.get("planHash"))
+            .and_then(Value::as_str)
+            != Some(plan_hash.as_str())
+    {
+        return Err("intake projection persistence/binding mismatch".into());
+    }
+    for (key, value) in [
+        ("candidate_id", Value::String(candidate_id)),
+        ("candidate_commit", Value::String(candidate_commit)),
+        ("gate_outcome", Value::String("ACCEPTED".into())),
+        (
+            "verifier_receipt_id",
+            verifier
+                .get("receipt_id")
+                .cloned()
+                .ok_or_else(|| "verifier receipt id missing".to_string())?,
+        ),
+        (
+            "reviewer_receipt_id",
+            reviewer
+                .get("receipt_id")
+                .cloned()
+                .ok_or_else(|| "reviewer receipt id missing".to_string())?,
+        ),
+        ("candidate_diff", diff),
+    ] {
+        state_set(&mut state, key, value)?;
+    }
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow gate DONE");
+    Ok(())
+}
+
+async fn restart_stage(
+    state_path: &Path,
+    common: &Common,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let project_id = path_id(&state_string(&state, "project_id")?)?;
+    let campaign_id = path_id(&state_string(&state, "campaign_id")?)?;
+    let candidate_id = path_id(&state_string(&state, "candidate_id")?)?;
+    let intake_id = path_id(&state_string(&state, "intake_id")?)?;
+    let candidate_commit = state_string(&state, "candidate_commit")?;
+    let verifier_receipt = state_string(&state, "verifier_receipt_id")?;
+    let reviewer_receipt = state_string(&state, "reviewer_receipt_id")?;
+    let projects = api.get("/projects").await?;
+    if !projects.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|p| p.get("id").and_then(Value::as_str) == Some(project_id.as_str()))
+    }) {
+        return Err("project persistence lost the exact project".into());
+    }
+    let gate = api
+        .get(&format!("/quality/candidates/{candidate_id}/gate"))
+        .await?;
+    if gate.get("outcome").and_then(Value::as_str) != Some("ACCEPTED") {
+        return Err("gate persistence lost ACCEPTED".into());
+    }
+    let projection = api.get(&format!("/intake/requests/{intake_id}")).await?;
+    if projection.get("state").and_then(Value::as_str) != Some("COMPLETED")
+        || projection.get("gateOutcome").and_then(Value::as_str) != Some("ACCEPTED")
+        || projection.get("campaignId").and_then(Value::as_str) != Some(campaign_id.as_str())
+    {
+        return Err("intake persistence/binding mismatch".into());
+    }
+    let campaign = api.get(&format!("/campaigns/{campaign_id}")).await?;
+    let task = campaign
+        .get("tasks")
+        .and_then(Value::as_array)
+        .and_then(|tasks| tasks.first())
+        .ok_or_else(|| "Campaign persistence has no tasks".to_string())?;
+    if task.get("candidate_id").and_then(Value::as_str) != Some(candidate_id.as_str())
+        || task.get("candidate_commit").and_then(Value::as_str) != Some(candidate_commit.as_str())
+    {
+        return Err("Campaign candidate persistence mismatch".into());
+    }
+    let receipts = api
+        .get(&format!("/quality/candidates/{candidate_id}/receipts"))
+        .await?;
+    let receipts = receipts
+        .as_array()
+        .ok_or_else(|| "receipts are not an array".to_string())?;
+    let verifier = receipts
+        .iter()
+        .find(|r| r.get("receipt_id").and_then(Value::as_str) == Some(verifier_receipt.as_str()));
+    let reviewer = receipts
+        .iter()
+        .find(|r| r.get("receipt_id").and_then(Value::as_str) == Some(reviewer_receipt.as_str()));
+    if verifier.and_then(|r| r.get("role")).and_then(Value::as_str) != Some("verifier")
+        || reviewer.and_then(|r| r.get("role")).and_then(Value::as_str) != Some("reviewer")
+    {
+        return Err("receipt persistence mismatch".into());
+    }
+    state_set(&mut state, "restart_persistence", Value::Bool(true))?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow restart DONE");
     Ok(())
 }
 
@@ -1226,6 +1766,43 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("before network"));
+    }
+
+    #[tokio::test]
+    async fn mock_http_redirect_is_not_followed() {
+        let response = b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let (url, server) = mock_server(response);
+        let api = Api::new(&Common { url, bearer: None }, Duration::from_secs(2));
+        let error = api.get("/x").await.unwrap_err();
+        assert!(error.contains("302"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mock_http_timeout_is_reported() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let api = Api::new(
+            &Common {
+                url: format!("http://{address}"),
+                bearer: None,
+            },
+            Duration::from_millis(20),
+        );
+        let error = api.get("/x").await.unwrap_err();
+        assert!(error.contains("failed"));
+        server.join().unwrap();
     }
 
     #[test]

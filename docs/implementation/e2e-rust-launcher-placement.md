@@ -102,12 +102,13 @@ Rust-owned:
 - in-Compose readiness (`health`), dotted JSON checks (`get`/`wait`);
 - in-Compose provider-cassette shape/redaction validation (`cassette`).
 
-Rust `prepare`, `import` and `summary` are **shadow/diagnostic** only, not
-canonical owners. Python `compose_intake.py` remains the canonical stage
-implementation until an atomic cutover runs the same Core-authenticated
-operations and retires the Python stage in the same change. Rust `summary`
-never reports Quality Gate acceptance from editable `state.json`; it emits
-`PARTIAL` with `acceptance: DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`.
+Rust `prepare`, `import`, `settings`, `intake`, `assess`, `approve`, `gate`,
+`restart` and `summary` are **shadow/diagnostic** only, not canonical owners.
+Python `compose_intake.py` remains the canonical stage implementation until an
+atomic cutover runs the same Core-authenticated operations and retires the
+Python stage in the same change. Rust `summary` never reports Quality Gate
+acceptance from editable `state.json`; it emits `PARTIAL` with
+`acceptance: DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`.
 
 The Rust API client is reusable and bounded: every JSON read, including
 `get`/`wait`/`import`, caps at 1 MiB before and during parsing; errors expose
@@ -116,9 +117,9 @@ require a non-empty operator token from `FACTORY_OPERATOR_TOKEN` or a file with
 exact mode `0600`, never argv; unknown flags such as `--bearer` fail closed;
 project ids are validated before path interpolation; timeout values must be
 1..=3600 and import defaults to 60 s. Source HTTP mock tests cover 401
-code-only errors, oversized response rejection and token-before-network; they
-are not executed until the Cargo lane is free. Success/header/redirect/timeout/
-state-write mock coverage remains pending.
+code-only errors, oversized response rejection, token-before-network, redirect
+non-follow and timeout; they are not executed until the Cargo lane is free.
+Success/header/state-write mock coverage remains pending.
 
 The runtime service mounts the repository and target read-only, runs as the
 explicit non-root dev UID/GID and has no arbitrary host mount. Shadow

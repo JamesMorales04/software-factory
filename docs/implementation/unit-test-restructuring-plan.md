@@ -1045,11 +1045,10 @@ Additional Rust coordination checkpoint (not compiled this round because a
 Cargo job was active in another worktree; reviewer findings fixed in source):
 
 - `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
-- shadow Rust `prepare --run-dir DIR [--cassette FILE]` (not canonical);
-- shadow Rust `import --state FILE --url URL` (Core project/config HTTP, not
-  canonical until parity);
-- shadow Rust `summary --state FILE --artifacts DIR` (diagnostic only, never
-  Quality Gate acceptance);
+- shadow Rust stage bodies (not canonical): `prepare`, `import`, `settings`,
+  `intake`, `assess`, `approve`, `gate`, `restart`, `summary`; Python remains
+  canonical until atomic parity/cutover;
+- shadow `summary` is diagnostic only and never Quality Gate acceptance;
 - `factory-e2e-core cassette --path FILE` for provider-cassette shape,
   Python-compatible canonical hashing, secret redaction and byte bounds;
 - `e2e-core` one-shot Compose profile on `factory-control`, read-only,
