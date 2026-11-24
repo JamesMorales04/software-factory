@@ -1289,6 +1289,27 @@ impl Database {
         self.identity_facts_receipt(&nonce).await
     }
 
+    /// Read-only receipt rows for one plan, newest first. The caller must
+    /// verify each row's MAC and match its digest to the decision; this helper
+    /// never selects a receipt by itself.
+    pub async fn identity_facts_receipts_for_plan(
+        &self,
+        plan_sha256: &str,
+    ) -> Result<Vec<StoredIdentityFactsReceipt>, Error> {
+        let nonces: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT nonce FROM environment_identity_facts_receipts
+             WHERE plan_sha256=?1 ORDER BY created_at DESC, rowid DESC LIMIT 512",
+        )
+        .bind(plan_sha256)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut receipts = Vec::with_capacity(nonces.len());
+        for (nonce,) in nonces {
+            receipts.push(self.identity_facts_receipt(&nonce).await?);
+        }
+        Ok(receipts)
+    }
+
     pub async fn save_environment_build_receipt(
         &self,
         receipt: &EnvironmentBuildReceipt,
