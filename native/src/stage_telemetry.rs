@@ -517,7 +517,7 @@ pub fn project(
     if stages
         .iter()
         .find(|stage| stage.stage == Stage::Run)
-        .is_some_and(|stage| stage.status == StageStatus::NoRun)
+        .is_some_and(|stage| stage.records == 0)
     {
         coverage_reasons.push(CoverageReason::NoDurableRun);
     }
@@ -648,7 +648,9 @@ fn classify(raw: &RawStage, source: Option<&str>) -> (StageStatus, StageCause) {
         },
         Stage::Environment => match source {
             "NOT_REQUIRED" => (StageStatus::Skipped, StageCause::NotRequired),
-            "MISSING" => (StageStatus::Blocked, StageCause::EnvironmentPlanRequired),
+            "MISSING" | "MISSING_SPEC" => {
+                (StageStatus::Blocked, StageCause::EnvironmentPlanRequired)
+            }
             "DRAFT" | "CORE_VALIDATED" | "LEAD_APPROVED" => {
                 (StageStatus::Waiting, StageCause::WaitingForOperator)
             }

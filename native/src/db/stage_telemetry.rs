@@ -72,6 +72,7 @@ struct GateRow {
 
 #[derive(Debug, Clone)]
 struct ModelCallRow {
+    objective_id: String,
     purpose: String,
     state: String,
     usage_known: bool,
@@ -394,7 +395,12 @@ impl Database {
             .collect::<Vec<_>>();
         let reviewer_model_calls = model_calls
             .iter()
-            .filter(|call| call.purpose == "semantic_review")
+            .filter(|call| {
+                call.purpose == "semantic_review"
+                    && latest_candidate.is_some_and(|candidate| {
+                        candidate.id.as_str() == call.objective_id.as_str()
+                    })
+            })
             .cloned()
             .collect::<Vec<_>>();
 
@@ -513,7 +519,11 @@ impl Database {
         } else if let Some((_, _, _, _, status, created_at)) = environment_plan.as_ref() {
             environment.records = 1;
             environment.record_id = environment_plan.as_ref().map(|row| row.0.clone());
-            environment.source_status = Some(status.clone());
+            environment.source_status = Some(if status == "FROZEN" {
+                "MISSING_SPEC".into()
+            } else {
+                status.clone()
+            });
             environment.started_at = Some(created_at.clone());
             environment.wait = if matches!(
                 status.as_str(),
@@ -588,7 +598,11 @@ impl Database {
             run_stage.record_id = Some(run.id.clone());
             run_stage.run_id = Some(run.id.clone());
             run_stage.source_status = Some(run.status.clone());
-            run_stage.started_at = runs.iter().map(|run| run.created_at.clone()).min();
+            run_stage.started_at = if runs_truncated {
+                None
+            } else {
+                runs.iter().map(|run| run.created_at.clone()).min()
+            };
             run_stage.failure_detail =
                 latest_run_event.and_then(|(_, _, detail, _)| extract_reason(detail));
             run_stage.finished_at = later_time(
@@ -616,8 +630,6 @@ impl Database {
             run_stage.records = 0;
             run_stage.wait = if open_hold_count > 0 {
                 WaitTarget::Recovery
-            } else if authorization.is_some() {
-                WaitTarget::Worker
             } else {
                 WaitTarget::None
             };
@@ -701,6 +713,8 @@ impl Database {
             attempt_stage.cleanup = cleanup_state(latest_attempt_session);
         } else {
             attempt_stage.records = 0;
+            attempt_stage.contradiction =
+                latest_run.is_some_and(|run| matches!(run.status.as_str(), "RUNNING" | "LEASED"));
             attempt_stage.wait = if open_hold_count > 0 {
                 WaitTarget::Recovery
             } else if latest_run.is_some_and(|run| run.status == "QUEUED") {
@@ -808,7 +822,8 @@ impl Database {
             } else {
                 usage_from_models(&reviewer_model_calls, !model_calls_truncated)
             };
-            reviewer_stage.retries = count_saturating_minus_one(reviewer_model_calls.len());
+            // Independent reviewers are required cardinality, not retries.
+            reviewer_stage.retries = 0;
         }
         reviewer_stage.truncated =
             latest_candidate.is_some() && (receipts_truncated || model_calls_truncated);
@@ -1263,7 +1278,7 @@ async fn load_model_calls(
     campaign_id: &str,
 ) -> Result<Vec<ModelCallRow>, Error> {
     let rows = sqlx::query::query(
-        "SELECT m.purpose,m.state,m.usage_known,m.input_tokens,m.output_tokens,
+        "SELECT m.objective_id,m.purpose,m.state,m.usage_known,m.input_tokens,m.output_tokens,
                 m.cost_micros
          FROM model_call_reservations m
          LEFT JOIN lead_requests lr ON lr.id=m.objective_id AND m.role='LEAD'
@@ -1281,6 +1296,7 @@ async fn load_model_calls(
     rows.iter()
         .map(|row| {
             Ok(ModelCallRow {
+                objective_id: row.try_get("objective_id")?,
                 purpose: row.try_get("purpose")?,
                 state: row.try_get("state")?,
                 usage_known: row.try_get::<i64, _>("usage_known")? != 0,
