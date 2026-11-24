@@ -32,10 +32,10 @@ rootless Compose development image, current `factory-native` runtime.
 | Git read model | `native/src/git_adapter.rs` (temporary `git-adapter` feature, default off) | `native/src/repository.rs`, `native/src/candidate_diff.rs`, `native/src/project_files.rs` | `FIRST_SLICE_WRITTEN` (focused checks pending) |
 | Podman engine client | `native/src/podman_adapter.rs` (next slice) | Narrow runtime broker only; discovery must fail closed when the private engine exposes no approved endpoint | `SPIKE_NEXT` |
 | GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
-| MCP transport/gateway | `native/src/tool_gateway.rs`, `native/src/context7.rs` | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `BACKLOG_P1` |
-| CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `ADAPTER_WRITTEN` (focused checks pending) |
-| HTTP parsing | `native/src/` bounded protocol module via `httparse`/Hyper | Provider and broker HTTP edges only where a maintained parser replaces a hand-written parser | `EVALUATED` |
-| Filesystem capability | `native/src/` capability module via `cap-std`/`rustix` | Workspace/archive path handling where an anchored directory reduces races; no isolation claim | `EVALUATED` |
+| MCP transport/gateway | external owner `7c0b7428` (`tool_gateway.rs`, `context7.rs`) | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `EXTERNAL_OWNER` |
+| CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `FOCUSED_CHECKS_PASS` |
+| HTTP parsing | `native/src/dependency_egress.rs` CONNECT parser via `httparse` | Dependency egress proxy only; provider/broker HTTP stacks unchanged | `ADOPTED` (delta review pending) |
+| Filesystem capability | external owner `bb675451` (`cap-std`/`rustix`) | Anchored filesystem/lifecycle paths; no isolation claim | `EXTERNAL_OWNER` |
 
 ## Dependency evidence (checked 2026-11-24)
 
@@ -47,11 +47,11 @@ rootless Compose development image, current `factory-native` runtime.
 | `podman-api` | 0.11.0 | MIT | not declared | Alternative candidate; lower activity and no advantage established. |
 | `octocrab` | 0.54.9 | MIT OR Apache-2.0 | 1.85.0, compatible | Candidate for the GitHub slice; must preserve redirect, token and response-bound rules. |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 | stable | Candidate for the CIDR slice. |
-| `httparse` | 1.10.1 | MIT OR Apache-2.0 | stable | Candidate for the HTTP parsing slice. |
-| `cap-std` | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | not declared | Candidate for the filesystem slice. |
-| `rustix` | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.65, compatible | Candidate for syscall-level checks that `cap-std` does not cover. |
-| `rmcp` | 3.11.0 | Apache-2.0 | 1.88, compatible | **P1 backlog, not adopted.** Candidate replacement for the hand-written MCP transport in `tool_gateway.rs`/`context7.rs`; parity must cover transport, role policy, catalog, timeouts, rate limits and Core-owned audit before adoption. |
-| `subtle` | 2.6.1 | BSD-3-Clause | stable | Adjacent backlog candidate for duplicated constant-time comparisons; no change in the first slice. |
+| `httparse` | 1.10.1 | MIT OR Apache-2.0 | stable | **Adopted** for the dependency-egress CONNECT parser; focused tests/audit/deny PASS, final delta review pending. |
+| `cap-std` | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | not declared | External owner `bb675451`; not this lane. |
+| `rustix` | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.65, compatible | External owner `bb675451`; their candidate moves to 1.1.6 and clears RUSTSEC-2026-0486. |
+| `rmcp` | 3.11.0 | Apache-2.0 | 1.88, compatible | External owner `7c0b7428`; removed from this lane's backlog. |
+| `subtle` / `constant_time_eq` | 2.6.1 / 0.6.1 | BSD-3-Clause / MIT | stable | External owner `bb675451`; shared `secure_compare` helper, not this lane. |
 
 License/MSRV entries are primary metadata from crates.io/docs.rs. Advisory and
 license-policy evidence is produced by `cargo audit`/`cargo deny` in the
@@ -160,9 +160,8 @@ verified.
 | Git worktree/lineage expansion | Exact worktree cleanup, symlink/gitlink rejection, candidate lineage and hardened-config parity before replacing any CLI call. |
 | GitHub | Do not reject the `octocrab` token client before testing an isolated instance with explicit redirect refusal, configurable response bounds, token non-disclosure and rate-limit classification; then prove issue/delivery parity. |
 | CIDR | Exact prefix/host-bit validation and peer-subnet containment parity. |
-| HTTP | Request boundaries, header limits, malformed input and no second HTTP stack at a boundary that already owns one. |
-| Filesystem | Anchored-directory behavior, symlink/race negatives and explicit statement that capability APIs are not isolation. |
-| MCP (`rmcp`) | P1. Transport/client parity, role-scoped catalog, timeouts, rate limits, response bounds and Core-owned audit. `rmcp` is never connected directly to a Worker, Reviewer, Verifier or model. |
+| MCP (`rmcp`) | External owner `7c0b7428`: transport/client parity, role-scoped catalog, timeouts, rate limits, response bounds and Core-owned audit. |
+| Filesystem/lifecycle | External owner `bb675451`: anchored capability, cancellation versus process cleanup, process-group timeout, shared constant-time compare. |
 | SQLx offline queries | Evaluate compile-time checked/offline metadata without replacing the vendored SQLite workaround or changing migrations. Compare query ownership and build-time cost before adoption. |
 | Constant-time comparisons | Inventory duplicated `constant_time_eq` implementations; evaluate one reviewed primitive (for example `subtle`) without changing any authorization decision in this program. |
 

@@ -381,7 +381,10 @@ fn parse_connect_request(request: &[u8]) -> Option<(String, String)> {
     }
     let method = parsed.method?;
     let authority = parsed.path?;
-    if authority.is_empty() || authority.len() > MAX_CONNECT_AUTHORITY_BYTES {
+    if authority.is_empty() {
+        return None;
+    }
+    if method.eq_ignore_ascii_case("CONNECT") && authority.len() > MAX_CONNECT_AUTHORITY_BYTES {
         return None;
     }
     Some((method.to_ascii_uppercase(), authority.to_owned()))
@@ -547,6 +550,15 @@ mod tests {
         );
         assert!(parse_connect_request(long_authority.as_bytes()).is_none());
 
+        let long_get = format!(
+            "GET /{} HTTP/1.1\r\n\r\n",
+            "a".repeat(MAX_CONNECT_AUTHORITY_BYTES + 1)
+        );
+        assert_eq!(
+            parse_connect_request(long_get.as_bytes()).map(|(method, _)| method),
+            Some("GET".into())
+        );
+
         let mut many_headers = String::from("CONNECT index.crates.io:443 HTTP/1.1\r\n");
         for index in 0..=MAX_CONNECT_HEADERS {
             many_headers.push_str(&format!("X-{index}: value\r\n"));
@@ -652,18 +664,9 @@ mod tests {
         proxy.abort();
     }
 
-    #[tokio::test]
-    async fn malformed_and_oversized_requests_are_rejected() {
-        let allowlist = EgressAllowlist::new(["index.crates.io:443".into()]).unwrap();
-        let proxy = spawn("127.0.0.1:0".parse().unwrap(), allowlist)
-            .await
-            .unwrap();
-
-        let mut socket = TcpStream::connect(proxy.address()).await.unwrap();
-        socket
-            .write_all(b"GET / HTTP/1.1\r\nHost: index.crates.io\r\n\r\n")
-            .await
-            .unwrap();
+    async fn request_status(proxy: SocketAddr, request: &[u8]) -> String {
+        let mut socket = TcpStream::connect(proxy).await.unwrap();
+        socket.write_all(request).await.unwrap();
         let mut response = Vec::new();
         let mut buffer = [0u8; 256];
         loop {
@@ -676,7 +679,44 @@ mod tests {
                 break;
             }
         }
-        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 405"));
+        String::from_utf8_lossy(&response)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn malformed_and_oversized_requests_are_rejected() {
+        let allowlist = EgressAllowlist::new(["index.crates.io:443".into()]).unwrap();
+        let proxy = spawn("127.0.0.1:0".parse().unwrap(), allowlist)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            request_status(
+                proxy.address(),
+                b"GET / HTTP/1.1\r\nHost: index.crates.io\r\n\r\n"
+            )
+            .await,
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+        let long_get = format!(
+            "GET /{} HTTP/1.1\r\nHost: index.crates.io\r\n\r\n",
+            "a".repeat(MAX_CONNECT_AUTHORITY_BYTES + 1)
+        );
+        assert_eq!(
+            request_status(proxy.address(), long_get.as_bytes()).await,
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+        assert_eq!(
+            request_status(
+                proxy.address(),
+                b"CONNECT index.crates.io:443 HTTP/1.1\r\nBad Header\r\n\r\n"
+            )
+            .await,
+            "HTTP/1.1 400 Bad Request"
+        );
 
         let mut socket = TcpStream::connect(proxy.address()).await.unwrap();
         let oversized = format!(
