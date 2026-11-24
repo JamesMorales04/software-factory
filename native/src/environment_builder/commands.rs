@@ -12,14 +12,18 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError};
+use crate::planning::environment::{
+    EnvironmentBlocker, EnvironmentBlockerCode, EnvironmentBuilderStatus, EnvironmentError,
+};
 
 use super::closure;
 use super::disk::{self, DiskBudget};
 use super::metadata;
 use super::nix::{self, BuildLog};
 use super::policy::{self, BuilderCheck};
+use super::receipt::{self, ReceiptBinding, ReceiptInput};
 use super::request::{self, BuilderRequest};
+use super::sbom;
 use super::util::{builder_error, ensure_ascii, now_rfc3339, write_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +172,7 @@ struct ValidatedRequest {
     files: Vec<policy::EnvironmentFile>,
     resources: crate::planning::environment::ResourceLimits,
     frozen_sbom_sha256: String,
+    environment_digest: String,
 }
 
 fn validate_request(
@@ -213,13 +218,14 @@ fn validate_request(
     policy::validate_sandbox(nix.get("sandbox").unwrap_or(&null))?;
     let resources = policy::validate_resources(plan.get("resources").unwrap_or(&null))?;
     let user = std::env::var("FACTORY_ENVIRONMENT_BUILDER_REQUEST_ID").unwrap_or_default();
-    let _environment_digest = policy::validate_environment_digest(&spec, &plan, &user)?;
+    let environment_digest = policy::validate_environment_digest(&spec, &plan, &user)?;
     Ok(ValidatedRequest {
         spec,
         plan,
         files,
         resources,
         frozen_sbom_sha256,
+        environment_digest,
     })
 }
 
@@ -700,6 +706,361 @@ pub fn resolve(args: &[String]) -> Result<(), EnvironmentError> {
         record["error"] = json!({"code": error.code.as_str(), "message": &error.message});
         record["createdAt"] = json!(now_rfc3339());
         let _ = write_json(&run_dir.join("disk-failure.json"), &record, 0o600);
+    }
+    result
+}
+
+struct BuildArgs {
+    request: String,
+    workspace: Option<String>,
+    output: Option<String>,
+    phase: String,
+}
+
+fn parse_build_args(args: &[String], forced_phase: Option<&str>) -> Result<BuildArgs, EnvironmentError> {
+    let mut request = None;
+    let mut workspace = None;
+    let mut output = None;
+    let mut phase = forced_phase.unwrap_or("build").to_owned();
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .filter(|value| !value.starts_with("--"))
+            .cloned()
+            .ok_or_else(|| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                    format!("{flag} requires a value"),
+                )
+            })?;
+        match flag {
+            "--request" => request = Some(value),
+            "--workspace" => workspace = Some(value),
+            "--output" => output = Some(value),
+            "--phase" if forced_phase.is_none() => phase = value,
+            other => {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                    format!("unknown argument: {other}"),
+                ));
+            }
+        }
+        index += 2;
+    }
+    if phase != "fetch" && phase != "build" {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "phase must be fetch or build",
+        ));
+    }
+    let request = request.filter(|value| !value.is_empty()).ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "a request JSON file is required",
+        )
+    })?;
+    Ok(BuildArgs {
+        request,
+        workspace: workspace.filter(|value| !value.is_empty()),
+        output: output.filter(|value| !value.is_empty()),
+        phase,
+    })
+}
+
+pub fn validate_build_cli(args: &[String], forced_phase: Option<&str>) -> Result<(), String> {
+    parse_build_args(args, forced_phase)
+        .map(|_| ())
+        .map_err(|error| error.message)
+}
+
+fn write_build_json(path: &Path, value: &Value) -> Result<(), EnvironmentError> {
+    write_json(path, value, 0o600).map_err(|error| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentBuildFailed,
+            format!("cannot write {}: {error}", path.display()),
+        )
+    })
+}
+
+fn write_build_failure(
+    run_dir: &Path,
+    spec: Option<&Value>,
+    error: &EnvironmentError,
+    started: Instant,
+    resources: Option<&crate::planning::environment::ResourceLimits>,
+    budget: Option<&DiskBudget>,
+) {
+    let binding = spec
+        .map(ReceiptBinding::from_json)
+        .unwrap_or_default();
+    let blockers = vec![EnvironmentBlocker {
+        code: error.code,
+        message: error.message.clone(),
+    }];
+    let attestation = receipt::observe_attestation(
+        resources.unwrap_or(&crate::planning::environment::ResourceLimits::default()),
+        false,
+        false,
+    );
+    let failed = receipt::build_receipt(
+        &binding,
+        ReceiptInput {
+            status: EnvironmentBuilderStatus::Failed,
+            store_path: "",
+            output_sha256: "",
+            log_ref: "build.log",
+            attestation,
+            blockers,
+            duration_ms: started.elapsed().as_millis() as u64,
+            sbom_sha256: "",
+        },
+    );
+    let _ = write_json(&run_dir.join("result.json"), &failed, 0o600);
+    let evidence = json!({
+        "schemaVersion": super::util::SCHEMA_VERSION,
+        "status": "FAILED",
+        "error": {"code": error.code.as_str(), "message": &error.message},
+        "createdAt": now_rfc3339(),
+    });
+    let _ = write_json(&run_dir.join("builder-evidence.json"), &evidence, 0o600);
+    if error.code == EnvironmentBlockerCode::EnvironmentResourceLimit
+        && let Some(budget) = budget
+    {
+        let (used, complete) = budget.usage();
+        let mut record = budget.failure_record("build", used, complete);
+        record["error"] = json!({"code": error.code.as_str(), "message": &error.message});
+        record["createdAt"] = json!(now_rfc3339());
+        let _ = write_json(&run_dir.join("disk-failure.json"), &record, 0o600);
+    }
+}
+
+/// Build/fetch the exact frozen environment and emit the receipt/SBOM evidence.
+pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), EnvironmentError> {
+    let started = Instant::now();
+    let parsed = parse_build_args(args, forced_phase)?;
+    let request = request::load_request(&parsed.request)?;
+    let source_workspace =
+        request::workspace(&request, parsed.workspace.as_deref().map(Path::new))?;
+    let run_dir = request::run_dir(&request, parsed.output.as_deref().map(Path::new))?;
+    let phase = parsed.phase.as_str();
+    let mut budget: Option<DiskBudget> = None;
+    let mut spec_for_failure: Option<Value> = None;
+    let result = (|| {
+        let validated = validate_request(&request, &source_workspace)?;
+        spec_for_failure = Some(validated.spec.clone());
+        policy::validate_fetch_policy(&request, &validated.plan, phase)?;
+        let plan = &validated.plan;
+        let spec = &validated.spec;
+        let build_workspace = run_dir.join("workspace");
+        let disk = disk::builder_disk_budget(&validated.resources, &run_dir, &build_workspace);
+        budget = Some(disk.clone());
+        nix::prepare_workspace(&source_workspace, &build_workspace, phase == "build")?;
+        nix::write_environment_files(&build_workspace, &validated.files)?;
+        disk.check()?;
+        let network = request_network(&request)?;
+        let offline = phase == "build";
+        let proxy = request.fetch_proxy.as_deref().filter(|_| !offline);
+        let environment = nix::child_environment(
+            &build_workspace,
+            &run_dir,
+            offline,
+            &validated.resources,
+            proxy,
+        );
+        let timeout = std::time::Duration::from_secs(u64::from(validated.resources.timeout_secs));
+        let mut log = BuildLog::new(&run_dir.join("build.log"))?;
+        let root = nix::realize_environment(
+            &build_workspace,
+            &run_dir,
+            offline,
+            &validated.resources,
+            timeout,
+            &mut log,
+            proxy,
+            Some(&disk),
+        )?;
+        disk.check()?;
+        metadata::verify_command_executables(
+            &build_workspace,
+            &run_dir,
+            plan,
+            offline,
+            &validated.resources,
+            timeout,
+            proxy,
+        )?;
+        let manifest = nix::closure_manifest(&[root.clone()])?;
+        let pin = get_nixpkgs(plan)?;
+        let packages = metadata::package_metadata(&pin, plan, &environment, timeout, &mut log)?;
+        let package_values = serde_json::to_value(&packages).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                format!("cannot serialize package metadata: {error}"),
+            )
+        })?;
+        let (license_root, license_manifest, exclude) =
+            if plan.get("source").and_then(Value::as_str) == Some("GENERATED") {
+                let roots: Vec<String> = packages
+                    .iter()
+                    .map(|package| package.store_path.clone())
+                    .collect();
+                let license_manifest = if roots.is_empty() {
+                    Vec::new()
+                } else {
+                    nix::closure_manifest(&roots)?
+                };
+                (root.clone(), license_manifest, BTreeSet::new())
+            } else {
+                let profile = closure::environment_profile(&build_workspace, &run_dir);
+                let license_root = profile.unwrap_or_else(|| root.clone());
+                let license_manifest =
+                    nix::closure_manifest(std::slice::from_ref(&license_root))?;
+                let mut exclude = BTreeSet::new();
+                exclude.insert(license_root.clone());
+                (license_root, license_manifest, exclude)
+            };
+        let closure_licenses = closure::closure_license_entries(
+            plan,
+            &license_manifest,
+            &environment,
+            timeout,
+            &mut log,
+            &exclude,
+        )?;
+        let output_sha = nix::environment_digest(
+            &get_str(spec, "specSha256"),
+            &get_str(spec, "platform"),
+            &root,
+            &manifest,
+            &validated.frozen_sbom_sha256,
+        )?;
+        if phase == "fetch" {
+            let fetch_result = json!({
+                "schemaVersion": super::util::SCHEMA_VERSION,
+                "status": "FETCHED",
+                "specSha256": get_str(spec, "specSha256"),
+                "storePath": root,
+                "outputSha256": output_sha,
+                "environmentDigest": validated.environment_digest,
+                "closureManifestSha256": nix::closure_manifest_sha256(&manifest)?,
+                "closureEntries": manifest.len(),
+                "durationMs": started.elapsed().as_millis() as u64,
+            });
+            write_json(&run_dir.join("fetch-result.json"), &fetch_result, 0o600).map_err(
+                |error| {
+                    builder_error(
+                        EnvironmentBlockerCode::EnvironmentBuildFailed,
+                        format!("cannot write the fetch result: {error}"),
+                    )
+                },
+            )?;
+            println!(
+                "{}",
+                super::util::json_spaced_ascii(&fetch_result).map_err(|error| {
+                    builder_error(
+                        EnvironmentBlockerCode::EnvironmentBuildFailed,
+                        format!("cannot serialize the fetch result: {error}"),
+                    )
+                })?
+            );
+            return Ok(());
+        }
+        let package_array = package_values.as_array().cloned().unwrap_or_default();
+        let document = sbom::build_sbom(
+            spec,
+            plan,
+            &manifest,
+            &closure_licenses,
+            &package_array,
+            &get_str(spec, "nixVersion"),
+            &get_str(spec, "devenvVersion"),
+        )?;
+        let sbom_document_sha = sbom::sbom_sha256(&document)?;
+        write_build_json(&run_dir.join("sbom.cdx.json"), &document)?;
+        write_build_json(
+            &run_dir.join("sbom-digest.json"),
+            &json!({
+                "schemaVersion": super::util::SCHEMA_VERSION,
+                "frozenSbomSha256": &validated.frozen_sbom_sha256,
+                "licenseInventoryEntriesSha256": &validated.frozen_sbom_sha256,
+                "cycloneDxDocumentSha256": &sbom_document_sha,
+                "matchesFrozenSpec": validated.frozen_sbom_sha256 == get_str(spec, "sbomSha256"),
+            }),
+        )?;
+        let inventory = sbom::license_inventory_copy(plan)?;
+        write_build_json(&run_dir.join("license-inventory.json"), &inventory)?;
+        let closure_license_count = closure_licenses.len();
+        write_build_json(
+            &run_dir.join("closure-license-inventory.json"),
+            &json!({"entries": closure_licenses, "count": closure_license_count}),
+        )?;
+        let manifest_count = manifest.len();
+        write_build_json(
+            &run_dir.join("closure.json"),
+            &json!({"entries": manifest, "count": manifest_count}),
+        )?;
+        disk.check()?;
+        let attestation = receipt::observe_attestation(&validated.resources, true, true);
+        let binding = ReceiptBinding::from_json(spec);
+        let receipt = receipt::build_receipt(
+            &binding,
+            ReceiptInput {
+                status: EnvironmentBuilderStatus::Succeeded,
+                store_path: &root,
+                output_sha256: &output_sha,
+                log_ref: "build.log",
+                attestation: attestation.clone(),
+                blockers: Vec::new(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                sbom_sha256: &validated.frozen_sbom_sha256,
+            },
+        );
+        write_build_json(&run_dir.join("result.json"), &serde_json::to_value(&receipt).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot encode the receipt: {error}"),
+            )
+        })?)?;
+        let evidence = json!({
+            "schemaVersion": super::util::SCHEMA_VERSION,
+            "status": "SUCCEEDED",
+            "specSha256": get_str(spec, "specSha256"),
+            "planSha256": get_str(spec, "planSha256"),
+            "environmentDigest": validated.environment_digest,
+            "outputSha256": output_sha,
+            "storePath": root,
+            "closureEntries": manifest.len(),
+            "frozenSbomSha256": &validated.frozen_sbom_sha256,
+            "sbomDocumentSha256": &sbom_document_sha,
+            "licenseInventorySha256": inventory.get("inventorySha256").cloned().unwrap_or(Value::Null),
+            "nixVersion": get_str(spec, "nixVersion"),
+            "devenvVersion": get_str(spec, "devenvVersion"),
+            "sandboxAttestation": attestation,
+            "createdAt": now_rfc3339(),
+        });
+        write_build_json(&run_dir.join("builder-evidence.json"), &evidence)?;
+        println!(
+            "{}",
+            super::util::json_spaced_ascii(&receipt).map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot serialize the receipt: {error}"),
+                )
+            })?
+        );
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        write_build_failure(
+            &run_dir,
+            spec_for_failure.as_ref(),
+            error,
+            started,
+            None,
+            budget.as_ref(),
+        );
     }
     result
 }
