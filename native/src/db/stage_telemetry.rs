@@ -429,9 +429,7 @@ impl Database {
             lead_stage.record_id = Some(id.clone());
             lead_stage.source_status = Some(state.clone());
             lead_stage.started_at = Some(created_at.clone());
-            lead_stage.failure_detail = failure_reason
-                .as_deref()
-                .and_then(|reason| bounded_redacted(reason));
+            lead_stage.failure_detail = failure_reason.as_deref().and_then(bounded_redacted);
             lead_stage.finished_at = match state.as_str() {
                 "FROZEN" | "READY" | "RUNNING" => frozen_plan
                     .as_ref()
@@ -866,8 +864,7 @@ impl Database {
                 gate_stage.records = 1;
                 gate_stage.source_status = Some("MISSING".into());
             }
-            gate_stage.retries =
-                u32::try_from(latest_gate_revisions.saturating_sub(1)).unwrap_or(u32::MAX);
+            gate_stage.retries = latest_gate_revisions.saturating_sub(1);
             gate_stage.truncated = candidates_truncated || gates_truncated;
         }
         stages.push(gate_stage);
