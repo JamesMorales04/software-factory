@@ -80,10 +80,11 @@ impl Database {
             return Err(Error::Invalid("agentic operation status"));
         }
         let _write = self.write_lock.lock().await;
+        let now = Utc::now().to_rfc3339();
         sqlx::query!(
             "UPDATE agentic_operations SET status=?1,updated_at=?2 WHERE request_id=?3",
             status,
-            Utc::now().to_rfc3339(),
+            now,
             request_id
         )
         .execute(&self.pool)
@@ -100,10 +101,11 @@ impl Database {
             return Err(Error::Invalid("agentic operation priority"));
         }
         let _write = self.write_lock.lock().await;
+        let now = Utc::now().to_rfc3339();
         sqlx::query!(
             "UPDATE agentic_operations SET priority=?1,updated_at=?2 WHERE request_id=?3",
             priority,
-            Utc::now().to_rfc3339(),
+            now,
             request_id
         )
         .execute(&self.pool)

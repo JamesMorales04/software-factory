@@ -37,7 +37,7 @@ impl super::Database {
         sqlx::query!(
             "UPDATE factory_settings SET semantic_review_enabled=?1, updated_at=?2 WHERE id=1",
             semantic_review_enabled,
-            &now
+            now
         )
         .execute(&mut *transaction)
         .await?;
