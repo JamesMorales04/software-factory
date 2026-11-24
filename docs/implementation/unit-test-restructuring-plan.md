@@ -812,10 +812,10 @@ exists.
 ### 10.4 Measurement plan, to run only in a Root-approved window
 
 No full target-suite measurement is authorized while ownership `98` and
-adapter `7695` are active. The next light window should run only the two
-coordinator tests in the canonical Compose dev image (command in §14); that
-does not accredit the test until the container log and exit are recorded.
-The following broader measurements are deferred:
+adapter `7695` are active. The authorized light window ran only the two
+coordinator tests in the canonical Compose dev image; §14 records the exact
+command, image ID, source/tree, test blob, exit and cleanup. The following
+broader measurements are deferred:
 
 1. `cargo test --workspace --locked --features test-support -- --list` and
    `cargo test --no-run` for inventory/compile cost.
@@ -971,19 +971,17 @@ compatibility wrapper around `scripts/e2e/scenario.py`, and
 2. missing authoritative runner: fail closed with `AssertionError`, never
    `SkipTest`.
 
-Host smoke: 2 tests PASS. **This is not container accreditation.** A light
-Root window authorizes exactly this target in the canonical Compose dev image:
-
-```sh
-PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
-podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
-  sh -c 'python3 -m unittest discover -s scripts/e2e/tests \
-    -p test_coordinator_contract.py -v'
-```
-
-No Cargo build, image build, host network or full suite is part of that run.
-The candidate-bound exit/log hash/cleanup is recorded in the handoff after the
-run; the map marks canonical evidence `PENDING` until then.
+Canonical light run: **PASS** at source `048c082f`, tree `bc995f73`, test blob
+`be84ff8b`, image `software-factory-dev:local`
+(`43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`).
+Project `factory-unit-test-plan-meta-048c082f`; exit `0`; 2 tests in `0.308 s`;
+down exit `0`; current project containers/networks/volumes empty. Log:
+`/tmp/opencode/unit-test-plan/canonical-048c082f/run.log`, SHA-256
+`7a1b0b627c47b7a51dd863a65a21b04de89671c12de1db4e3c803e3ecbaec877`.
+Full command/metadata: `/tmp/opencode/unit-test-plan/canonical-048c082f/run-meta.txt`.
+A docs-only follow-up may change the commit SHA, but it does not change the
+test blob. No Cargo build, image build, host network or full suite was part of
+the run.
 
 **Cutover remains phased because the wrapper is a gate input:**
 
@@ -1023,9 +1021,14 @@ This is coordination consolidation, not a test migration. Retirement is
 
 - Static inventory commands: `rg`, `find`, `wc`, `git blame`/`git log`, all
   read-only.
-- One host-only targeted Python test run (2 tests) for the coordinator
-  equivalence guard. No Rust/Office/browser/Compose/build execution.
+- One canonical Compose dev-image run of exactly the two coordinator tests:
+  source `048c082f`, tree `bc995f73`, test blob `be84ff8b`, image ID
+  `43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`,
+  exit `0`, 2 tests `0.308 s`, down exit `0`, current project resources empty.
+  Log/metadata under `/tmp/opencode/unit-test-plan/canonical-048c082f/`.
+- No Rust/Office/browser/full-suite/build execution.
 - Historical durations are read from existing evidence and are not attributed
   to this head.
 - Base tree: `12f42093`.
-- Candidate doc SHA/tree recorded in the handoff.
+- Candidate doc SHA/tree recorded in the handoff; a docs-only follow-up does
+  not change the tested blob.
