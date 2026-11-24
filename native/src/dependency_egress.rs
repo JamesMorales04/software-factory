@@ -486,6 +486,35 @@ mod tests {
         assert!(PeerSubnet::parse("10.90.0.1/32").is_ok());
     }
 
+    #[test]
+    fn peer_subnet_matches_reference_mask_semantics() {
+        let addresses = [
+            "0.0.0.0",
+            "10.90.0.0",
+            "10.90.0.1",
+            "127.255.255.255",
+            "128.0.0.0",
+            "192.168.1.0",
+            "192.168.1.255",
+            "255.255.255.255",
+        ];
+        for prefix in 1..=32u8 {
+            let mask = u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0);
+            let network = 0xc0a8_0100u32 & mask;
+            let value = format!("{}/{}", Ipv4Addr::from(network), prefix);
+            let subnet = PeerSubnet::parse(&value).unwrap();
+            for address in addresses {
+                let address: Ipv4Addr = address.parse().unwrap();
+                let expected = u32::from(address) & mask == network & mask;
+                assert_eq!(
+                    subnet.contains(IpAddr::V4(address)),
+                    expected,
+                    "{value} contains {address}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn scoped_proxy_drops_peers_outside_the_dependency_subnet() {
         let allowlist = EgressAllowlist::new(["index.crates.io:443".into()]).unwrap();
