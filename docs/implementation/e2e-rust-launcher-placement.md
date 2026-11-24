@@ -102,9 +102,10 @@ Rust-owned:
 - in-Compose readiness (`health`), dotted JSON checks (`get`/`wait`);
 - in-Compose provider-cassette shape/redaction validation (`cassette`).
 
-Rust `prepare`, `import`, `freeze`, `delegate`, `settings`, `intake`, `assess`,
-`approve`, `gate`, `restart` and `summary` are **shadow/diagnostic** only, not
-canonical owners.
+Rust `prepare`, `import`, `enroll`, `freeze`, `delegate`, `settings`, `intake`,
+`assess`, `approve`, `gate`, `restart` and `summary` are **shadow/diagnostic**
+only, not canonical owners. `start` remains the host bootstrap `up` lifecycle
+with only partial stage-readiness parity.
 Python `compose_intake.py` remains the canonical stage implementation until an
 atomic cutover runs the same Core-authenticated operations and retires the
 Python stage in the same change. Rust `summary` never reports Quality Gate
@@ -117,7 +118,16 @@ only status and an uppercase bounded code, never raw bodies; mutating calls
 require a non-empty operator token from `FACTORY_OPERATOR_TOKEN` or a file with
 exact mode `0600`, never argv; unknown flags such as `--bearer` fail closed;
 project ids are validated before path interpolation; timeout values must be
-1..=3600 and import defaults to 60 s. Test-support admission calls fail unless
+1..=3600 and import defaults to 60 s. Enrollment uses the existing trusted boundary: the host bootstrap runs the fixed
+Compose argv `exec -T core /usr/local/bin/factory-core issue-bootstrap-code`,
+captures stdout in a pipe, and writes it only to `run-dir/bootstrap-code` mode
+`0600`; the code is never logged or passed through argv. `factory-e2e-core
+enroll --code-file` rejects non-`0600` files, removes the file after reading,
+and posts the bounded bootstrap request. No new secret mount, service or
+authority is introduced. `start` remains the host `up` lifecycle with partial
+readiness parity.
+
+Test-support admission calls fail unless
 the process is explicitly identified as fixture mode through
 `FACTORY_E2E_PROVIDER=fixture` or `FACTORY_PROVIDER_KIND=fixture`. This is a
 Rust-shadow client-side guard only; the real boundary remains the Core

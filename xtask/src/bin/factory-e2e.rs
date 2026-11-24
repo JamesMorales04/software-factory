@@ -95,6 +95,10 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let options = parse_options(&args[1..])?;
             restart_core(&options)
         }
+        Some("bootstrap-code") => {
+            let options = parse_options(&args[1..])?;
+            bootstrap_code(&options)
+        }
         Some(other) => Err(format!("unknown command {other:?}")),
     }
 }
@@ -110,6 +114,7 @@ Usage:
   factory-e2e up   --project NAME --port PORT --run-dir DIR [--build]
   factory-e2e down --project NAME --port PORT --run-dir DIR
   factory-e2e restart-core --project NAME --port PORT --run-dir DIR
+  factory-e2e bootstrap-code --project NAME --port PORT --run-dir DIR
   factory-e2e status --project NAME --port PORT --run-dir DIR
 
 This is development/UAT tooling, not the installed product. It never exposes a
@@ -459,6 +464,41 @@ fn restart_core(options: &Options) -> Result<(), String> {
     }
     wait_ready(options.port)?;
     println!("factory-e2e: core restarted project={}", options.project);
+    Ok(())
+}
+
+fn bootstrap_code(options: &Options) -> Result<(), String> {
+    validate_owned_run(options)?;
+    let output = compose(
+        options,
+        &[
+            "exec",
+            "-T",
+            "core",
+            "/usr/local/bin/factory-core",
+            "issue-bootstrap-code",
+        ],
+    )
+    .output()
+    .map_err(|error| format!("cannot execute fixed bootstrap-code command: {error}"))?;
+    if !output.status.success() {
+        return Err("fixed bootstrap-code command failed; stdout was not logged".into());
+    }
+    let code =
+        String::from_utf8(output.stdout).map_err(|_| "bootstrap code was not UTF-8".to_string())?;
+    let code = code.trim();
+    if code.is_empty() || code == "OWNER_ALREADY_ENROLLED" {
+        return Err("bootstrap code was empty or the owner was already enrolled".into());
+    }
+    let path = options.run_dir.join("bootstrap-code");
+    fs::write(&path, code).map_err(|error| format!("cannot write bootstrap code file: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("cannot set bootstrap code permissions: {error}"))?;
+    }
+    println!("factory-e2e: bootstrap code written to {}", path.display());
     Ok(())
 }
 

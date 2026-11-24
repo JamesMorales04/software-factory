@@ -100,6 +100,32 @@ impl Api {
     async fn put(&self, path: &str, body: Value) -> Result<Value, String> {
         self.request(reqwest::Method::PUT, path, Some(body)).await
     }
+
+    async fn bootstrap(&self, code: &str) -> Result<Value, String> {
+        let path = "/auth/bootstrap";
+        let response = client_timeout(self.timeout)?
+            .post(format!("{}{path}", self.base))
+            .json(&serde_json::json!({"code": code, "deviceName": "Compose E2E"}))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() {
+                    format!("HTTP {path} TIMEOUT")
+                } else {
+                    format!("HTTP {path} failed: {error}")
+                }
+            })?;
+        let status = response.status();
+        let bytes = read_bounded_response(response, path).await?;
+        if !status.is_success() {
+            return Err(api_error_message(status.as_u16(), path, &bytes));
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice::<Value>(&bytes)
+            .map_err(|error| format!("HTTP {path} returned invalid JSON: {error}"))
+    }
 }
 
 #[tokio::main]
@@ -198,6 +224,20 @@ async fn run(args: &[String]) -> Result<(), String> {
             import_stage(
                 &PathBuf::from(flag(&args[1..], "--state")?),
                 &parse_common(&args[1..])?,
+                timeout,
+            )
+            .await
+        }
+        Some("enroll") => {
+            reject_unknown_flags(
+                &args[1..],
+                &["--state", "--url", "--code-file", "--timeout-secs"],
+            )?;
+            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
+            enroll_stage(
+                &PathBuf::from(flag(&args[1..], "--state")?),
+                &parse_common(&args[1..])?,
+                &PathBuf::from(flag(&args[1..], "--code-file")?),
                 timeout,
             )
             .await
@@ -305,6 +345,7 @@ Usage:
   factory-e2e-core cassette --path FILE
   factory-e2e-core prepare --run-dir DIR [--cassette FILE]
   factory-e2e-core import  --state FILE --url URL [--timeout-secs N]
+  factory-e2e-core enroll   --state FILE --url URL --code-file FILE [--timeout-secs N]
   factory-e2e-core freeze   --state FILE --url URL [--timeout-secs N]
   factory-e2e-core delegate --state FILE --url URL [--timeout-secs N]
   factory-e2e-core settings --state FILE --url URL [--timeout-secs N]
@@ -654,6 +695,61 @@ async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
     )
     .await
     .map(|_| ())
+}
+
+async fn enroll_stage(
+    state_path: &Path,
+    common: &Common,
+    code_file: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
+    let metadata =
+        fs::metadata(code_file).map_err(|error| format!("cannot stat bootstrap code: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o777 != 0o600 {
+            return Err("bootstrap code file must have mode exactly 0600".into());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+    }
+    let code = fs::read_to_string(code_file)
+        .map_err(|error| format!("cannot read bootstrap code: {error}"))?
+        .trim()
+        .to_string();
+    let _ = fs::remove_file(code_file);
+    if code.is_empty() || code == "OWNER_ALREADY_ENROLLED" {
+        return Err("bootstrap code is empty or the owner is already enrolled".into());
+    }
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    api.bootstrap(&code).await?;
+    let setup = api.get("/setup/status").await?;
+    if setup.get("required").and_then(Value::as_bool) != Some(false) {
+        return Err("enrollment did not clear the setup requirement".into());
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        let workers = api.get("/workers").await?;
+        if workers.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|worker| worker.to_string().contains("compose-worker"))
+        }) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("Compose Worker did not register before the deadline".into());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    state_set(&mut state, "enrolled_at", Value::Number(timestamp().into()))?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow enroll DONE");
+    Ok(())
 }
 
 async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
