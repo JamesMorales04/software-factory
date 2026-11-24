@@ -27,6 +27,8 @@ use tokio::{
 };
 
 pub const MAX_CONNECT_REQUEST_BYTES: usize = 8 * 1024;
+pub const MAX_CONNECT_HEADERS: usize = 32;
+pub const MAX_CONNECT_AUTHORITY_BYTES: usize = 512;
 pub const MAX_PROXY_CONNECTIONS: usize = 16;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -369,16 +371,23 @@ async fn read_request(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
 }
 
 fn parse_connect_request(request: &[u8]) -> Option<(String, String)> {
-    let text = std::str::from_utf8(request).ok()?;
-    let line = text.lines().next()?.trim_end_matches('\r');
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
-    let authority = parts.next()?.to_owned();
-    let version = parts.next()?;
-    if parts.next().is_some() || !version.starts_with("HTTP/1.") {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_CONNECT_HEADERS];
+    let mut parsed = httparse::Request::new(&mut headers);
+    let httparse::Status::Complete(consumed) = parsed.parse(request).ok()? else {
+        return None;
+    };
+    if consumed != request.len() || parsed.version? != 1 {
         return None;
     }
-    Some((method, authority))
+    let method = parsed.method?;
+    let authority = parsed.path?;
+    if !method.eq_ignore_ascii_case("CONNECT")
+        || authority.is_empty()
+        || authority.len() > MAX_CONNECT_AUTHORITY_BYTES
+    {
+        return None;
+    }
+    Some((method.to_ascii_uppercase(), authority.to_owned()))
 }
 
 #[cfg(test)]
@@ -511,6 +520,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn connect_request_parser_is_bounded_and_strict() {
+        assert_eq!(
+            parse_connect_request(
+                b"CONNECT index.crates.io:443 HTTP/1.1\r\nHost: index.crates.io\r\n\r\n"
+            ),
+            Some(("CONNECT".into(), "index.crates.io:443".into()))
+        );
+        assert_eq!(
+            parse_connect_request(b"connect index.crates.io:443 HTTP/1.1\r\n\r\n"),
+            Some(("CONNECT".into(), "index.crates.io:443".into()))
+        );
+
+        for invalid in [
+            b"CONNECT index.crates.io:443 HTTP/2.0\r\n\r\n".as_slice(),
+            b"CONNECT index.crates.io:443 HTTP/1.1\r\nBad Header\r\n\r\n".as_slice(),
+            b"CONNECT index.crates.io:443 HTTP/1.1\r\n\r\nextra".as_slice(),
+            b"CONNECT HTTP/1.1\r\n\r\n".as_slice(),
+        ] {
+            assert!(parse_connect_request(invalid).is_none(), "{invalid:?}");
+        }
+
+        let long_authority = format!(
+            "CONNECT {} HTTP/1.1\r\n\r\n",
+            "a".repeat(MAX_CONNECT_AUTHORITY_BYTES + 1)
+        );
+        assert!(parse_connect_request(long_authority.as_bytes()).is_none());
+
+        let mut many_headers = String::from("CONNECT index.crates.io:443 HTTP/1.1\r\n");
+        for index in 0..=MAX_CONNECT_HEADERS {
+            many_headers.push_str(&format!("X-{index}: value\r\n"));
+        }
+        many_headers.push_str("\r\n");
+        assert!(parse_connect_request(many_headers.as_bytes()).is_none());
     }
 
     #[tokio::test]
