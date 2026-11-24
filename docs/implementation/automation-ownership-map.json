@@ -14,6 +14,14 @@
     "nextCommand": "PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose podman compose -p factory-unit-test-plan-cutover -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev sh -c 'python3 -m unittest discover -s scripts/e2e/tests -p test_coordinator_contract.py -v'",
     "historical": "The 048c082f canonical run covered the pre-cutover wrapper/runner equivalence test. It is historical for that blob and is not evidence for this cutover."
   },
+  "testRefactor": {
+    "id": "python-harness-optin-temp-port",
+    "status": "HOST_ONLY_PASS",
+    "test": "scripts/e2e/tests/test_harness_environment_optin.py",
+    "result": "5 tests PASS on host; assertions unchanged",
+    "scope": "Per-test TemporaryDirectory, ephemeral loopback port and subprocess-local temp root replace fixed /tmp and port 12345.",
+    "canonicalEvidence": "PENDING"
+  },
   "entries": [
     {
       "id": "compose-e2e-wrapper",

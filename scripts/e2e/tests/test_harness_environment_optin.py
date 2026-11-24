@@ -8,7 +8,9 @@ always written explicitly, so a host variable can never leak into the stack.
 from __future__ import annotations
 
 import os
+import socket
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,15 +24,20 @@ from scripts.e2e.common import Config  # noqa: E402
 KEY = "FACTORY_TEST_ENVIRONMENT_BINDING"
 
 
-def config(scenario: str) -> Config:
-    root = Path("/tmp/factory-harness-optin-test")
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def config(scenario: str, root: Path, port: int) -> Config:
     return Config(
         root=root,
         run_id="run-1",
         run_dir=root / "run",
         artifacts_dir=root / "artifacts",
         project="software-factory-e2e-run-1",
-        port=12345,
+        port=port,
         provider="fixture",
         github="fake",
         cassette=None,
@@ -50,11 +57,20 @@ def config(scenario: str) -> Config:
 
 
 class EnvironmentOptInTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory(prefix="factory-harness-optin-")
+        self.addCleanup(self._temp.cleanup)
+        self.root = Path(self._temp.name)
+        self.port = free_port()
+
+    def config(self, scenario: str) -> Config:
+        return config(scenario, self.root, self.port)
+
     def test_autonomous_journey_assigns_zero(self) -> None:
-        self.assertEqual(config("autonomous-intake").environment().get(KEY), "0")
+        self.assertEqual(self.config("autonomous-intake").environment().get(KEY), "0")
 
     def test_fixture_only_journey_assigns_one(self) -> None:
-        self.assertEqual(config("compose-intake").environment().get(KEY), "1")
+        self.assertEqual(self.config("compose-intake").environment().get(KEY), "1")
 
     def test_a_host_value_never_leaks(self) -> None:
         for host, autonomous, fixture in [
@@ -67,9 +83,11 @@ class EnvironmentOptInTests(unittest.TestCase):
                 if host is not None:
                     os.environ[KEY] = host
                 self.assertEqual(
-                    config("autonomous-intake").environment().get(KEY), autonomous
+                    self.config("autonomous-intake").environment().get(KEY), autonomous
                 )
-                self.assertEqual(config("compose-intake").environment().get(KEY), fixture)
+                self.assertEqual(
+                    self.config("compose-intake").environment().get(KEY), fixture
+                )
 
 
 class NoEnvironmentDumpTests(unittest.TestCase):
@@ -109,27 +127,28 @@ class NoEnvironmentDumpTests(unittest.TestCase):
         import subprocess
 
         sentinel = "cr15-synthetic-sentinel-value"
-        script = (
-            "import sys; sys.path.insert(0, %r);"
-            "from pathlib import Path;"
-            "from scripts.e2e.common import Config;"
-            "root = Path('/tmp/factory-harness-optin-test');"
-            "cfg = Config(root=root, run_id='r', run_dir=root, artifacts_dir=root,"
-            " project='software-factory-e2e-r', port=1, provider='fixture',"
-            " github='fake', cassette=None, browser='none', from_stage='prepare',"
-            " to_stage='summary', keep=False, snapshot=False, restore=False,"
-            " snapshot_dir=root, no_build=False, operation_timeout=1,"
-            " readiness_timeout=1, run_timeout=1, scenario='autonomous-intake');"
-            "cfg.environment()"
-        ) % str(ROOT)
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            env={**os.environ, "FACTORY_TEST_ENVIRONMENT_BINDING": sentinel},
-            timeout=60,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="factory-harness-optin-subprocess-") as root:
+            script = (
+                "import sys; sys.path.insert(0, %r);"
+                "from pathlib import Path;"
+                "from scripts.e2e.common import Config;"
+                "root = Path(%r);"
+                "cfg = Config(root=root, run_id='r', run_dir=root, artifacts_dir=root,"
+                " project='software-factory-e2e-r', port=%d, provider='fixture',"
+                " github='fake', cassette=None, browser='none', from_stage='prepare',"
+                " to_stage='summary', keep=False, snapshot=False, restore=False,"
+                " snapshot_dir=root, no_build=False, operation_timeout=1,"
+                " readiness_timeout=1, run_timeout=1, scenario='autonomous-intake');"
+                "cfg.environment()"
+            ) % (str(ROOT), root, free_port())
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "FACTORY_TEST_ENVIRONMENT_BINDING": sentinel},
+                timeout=60,
+                check=False,
+            )
         self.assertEqual(result.returncode, 0, result.stderr[:200])
         self.assertNotIn(sentinel, result.stdout)
         self.assertNotIn(sentinel, result.stderr)

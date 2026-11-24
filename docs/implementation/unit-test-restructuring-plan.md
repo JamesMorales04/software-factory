@@ -455,6 +455,12 @@ keep protocol mocks where they are the contract. This is a P2 activity.
 wall-clock sleeps with injected clocks or explicit barriers where the contract
 allows. Keep the real-process tests where the process boundary is the point.
 
+**First isolation refactor applied:** `test_harness_environment_optin.py` now
+uses a per-test `TemporaryDirectory`, an ephemeral loopback port and a
+subprocess-local temp root instead of `/tmp/factory-harness-optin-test` and
+port 12345. The five assertions are unchanged; host run: 5 tests PASS. The
+canonical Compose run for this slice is recorded in the handoff.
+
 ## 8. Office findings
 
 ### 8.1 Monoliths
