@@ -32,6 +32,7 @@ use factory_native::{
         BrokerError, EnvironmentCheckExecutionRequest, EnvironmentCheckRequest,
         MAX_ENVIRONMENT_REQUEST_BYTES, ManagedResources, ResourceOwner, RuntimeBrokerClient,
     },
+    secure_compare::constant_time_eq,
     workspace::WorkspaceError,
     workspace_archive::ArchiveError,
 };
@@ -1495,16 +1496,6 @@ fn parse_images(raw: &str) -> Result<BTreeSet<String>, String> {
         images.insert(image.to_owned());
     }
     Ok(images)
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
 }
 
 #[cfg(test)]

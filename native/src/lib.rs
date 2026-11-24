@@ -64,6 +64,7 @@ pub mod runtime;
 pub mod runtime_broker;
 pub mod sandbox;
 pub mod secrets;
+pub mod secure_compare;
 pub mod semantic_review;
 pub mod service_network;
 pub mod spec_publish;

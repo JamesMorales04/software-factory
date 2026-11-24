@@ -30,6 +30,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::runtime_broker::{is_valid_dependency_container_name, is_valid_volume_name};
+use crate::secure_compare::constant_time_eq;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -412,17 +413,6 @@ fn authorized(headers: &HeaderMap, expected: &str) -> bool {
         return false;
     };
     constant_time_eq(value.as_bytes(), expected.as_bytes())
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut difference = 0u8;
-    for (left, right) in left.iter().zip(right) {
-        difference |= left ^ right;
-    }
-    difference == 0
 }
 
 fn bad_request(message: &str) -> Response {
