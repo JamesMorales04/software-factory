@@ -9,6 +9,10 @@
 //!
 //! It grants no authority. Query metadata is build-time evidence for SQL shape
 //! and nullability; Core still owns persistence, authorization and policy.
+//!
+//! SQLite describes parameters by arity (`Either::Right`), so the macro path
+//! that needs the `sqlx::ty_match` diagnostic helpers is not reachable for the
+//! only enabled driver.
 
 pub use sqlx_core::arguments::{Arguments, IntoArguments};
 pub use sqlx_core::encode::Encode;
@@ -16,6 +20,7 @@ pub use sqlx_core::row::Row;
 pub use sqlx_core::types::Type;
 pub use sqlx_core::*;
 pub use sqlx_sqlite as sqlite;
+pub use sqlx_sqlite::{Sqlite, SqliteConnection, SqlitePool, SqliteRow, SqliteTransaction};
 
 #[doc(hidden)]
 pub use sqlx_core::query::query_with_result as __query_with_result;
