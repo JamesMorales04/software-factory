@@ -284,11 +284,7 @@ pub(crate) fn tool_versions(input: &str) -> Option<Vec<(String, String)>> {
             values.push((name.clone(), value.to_owned()));
         }
     }
-    if values.is_empty() {
-        None
-    } else {
-        Some(values)
-    }
+    (!values.is_empty()).then_some(values)
 }
 
 #[cfg(test)]

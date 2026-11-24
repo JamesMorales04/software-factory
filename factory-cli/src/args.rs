@@ -137,6 +137,14 @@ where
     if !KNOWN_COMMANDS.contains(&first.as_str()) {
         return Err(unknown_command(first));
     }
+    if first == "stop" {
+        if let Some(argument) = args[1..]
+            .iter()
+            .find(|argument| argument.starts_with("--purge="))
+        {
+            return Err(unexpected_argument(argument.as_str(), true));
+        }
+    }
     // Reject a duplicate --purge before clap so the error remains the exact
     // caller-facing message rather than a clap occurrence diagnostic. Stop at
     // the first non-purge argument so an earlier unexpected argument still
@@ -211,7 +219,13 @@ fn map_clap_error(error: ClapError, args: &[String]) -> ParseError {
                 .unwrap_or_default();
             unknown_command(name)
         }
-        ErrorKind::UnknownArgument | ErrorKind::TooManyValues | ErrorKind::ArgumentConflict => {
+        ErrorKind::UnknownArgument
+        | ErrorKind::TooManyValues
+        | ErrorKind::ArgumentConflict
+        | ErrorKind::InvalidValue
+        | ErrorKind::NoEquals
+        | ErrorKind::WrongNumberOfValues
+        | ErrorKind::TooFewValues => {
             let fallback = error.get(ContextKind::InvalidArg).and_then(context_string);
             if stop {
                 let unexpected = args
@@ -356,6 +370,12 @@ mod tests {
                 .expect_err("stop help is not a global help form")
                 .to_string(),
             "unexpected argument '--help' for 'factory stop'; usage: factory stop [--purge]"
+        );
+        assert_eq!(
+            parse(["stop", "--purge=true"])
+                .expect_err("purge does not take a value")
+                .to_string(),
+            "unexpected argument '--purge=true' for 'factory stop'; usage: factory stop [--purge]"
         );
     }
 }
