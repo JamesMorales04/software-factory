@@ -32,8 +32,6 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
-#[cfg(test)]
-const MAX_CHECK_STREAM_BYTES: usize = 1024 * 1024;
 const MAX_GIT_STREAM_BYTES: usize = 1024 * 1024;
 
 const GIT_CONTEXT_VARIABLES: [&str; 9] = [
@@ -771,35 +769,33 @@ async fn run_local_environment_check(
     let argv = request.check.argv.clone();
     let timeout = Duration::from_secs(u64::from(request.check.timeout_secs));
     let started = std::time::Instant::now();
-    let output = tokio::time::timeout(
-        timeout,
-        tokio::task::spawn_blocking(move || {
-            std::process::Command::new(&argv[0])
-                .args(&argv[1..])
-                .current_dir(root)
-                .env_clear()
-                .env("PATH", command_path())
-                .env("HOME", std::env::temp_dir())
-                .env("TMPDIR", std::env::temp_dir())
-                .output()
-        }),
-    )
-    .await
-    .map_err(|_| VerificationError::Infrastructure("local environment check timed out".into()))?
-    .map_err(|error| {
-        VerificationError::Infrastructure(format!("local environment check runner: {error}"))
-    })?
-    .map_err(|error| {
-        VerificationError::Infrastructure(format!(
-            "local environment check failed to start: {error}"
-        ))
-    })?;
+    let environment = vec![
+        (OsString::from("PATH"), command_path()),
+        (
+            OsString::from("HOME"),
+            std::env::temp_dir().into_os_string(),
+        ),
+        (
+            OsString::from("TMPDIR"),
+            std::env::temp_dir().into_os_string(),
+        ),
+    ];
+    let output = process_runner::run(&argv, &root, &environment, timeout)
+        .await
+        .map_err(|error| {
+            VerificationError::Infrastructure(format!(
+                "local environment check failed to start: {error}"
+            ))
+        })?
+        .ok_or_else(|| {
+            VerificationError::Infrastructure("local environment check timed out".into())
+        })?;
     let exit_code = output.status.code().unwrap_or(-1);
     let passed = exit_code == request.check.expect_exit;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout_truncated = stdout.chars().count() > 4096;
-    let stderr_truncated = stderr.chars().count() > 4096;
+    let stdout_truncated = output.stdout_truncated || stdout.chars().count() > 4096;
+    let stderr_truncated = output.stderr_truncated || stderr.chars().count() > 4096;
     Ok(EnvironmentCheckResult {
         check_id: request.check.check_id.clone(),
         spec_sha256: request.spec.spec_sha256.clone(),
@@ -1095,88 +1091,226 @@ async fn run_checks(
 ) -> Result<(), VerificationError> {
     for check in checks {
         require_complete_environment_binding(check)?;
-        let Some(executable) = check.command.first() else {
+        if check.command.is_empty() {
             return Err(VerificationError::Infrastructure(format!(
                 "check {} has no executable",
                 check.id
             )));
-        };
-        let mut command = tokio::process::Command::new(executable);
-        command
-            .args(&check.command[1..])
-            .current_dir(worktree)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env_clear()
-            .envs(safe_check_environment(check_home))
-            .kill_on_drop(true);
-        let mut child = command.spawn().map_err(|error| {
+        }
+        let output = process_runner::run(
+            &check.command,
+            worktree,
+            &safe_check_environment(check_home),
+            Duration::from_secs(u64::from(check.timeout_secs)),
+        )
+        .await
+        .map_err(|error| {
             VerificationError::Infrastructure(format!(
-                "check {} could not start: {error}",
+                "check {} could not be started or read: {error}",
                 check.id
             ))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            VerificationError::Infrastructure(format!("check {} has no stdout pipe", check.id))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            VerificationError::Infrastructure(format!("check {} has no stderr pipe", check.id))
-        })?;
-        let run = async {
-            tokio::join!(
-                child.wait(),
-                read_bounded(stdout, MAX_CHECK_STREAM_BYTES),
-                read_bounded(stderr, MAX_CHECK_STREAM_BYTES)
-            )
-        };
-        // `kill_on_drop` and the explicit kill only stop the direct child.
-        // Grandchildren that detach into another process group can outlive the
-        // verifier; bounding that requires OS-level isolation this process does
-        // not provide.
-        let (status, stdout, stderr) =
-            match tokio::time::timeout(Duration::from_secs(u64::from(check.timeout_secs)), run)
-                .await
-            {
-                Ok(result) => result,
-                Err(_) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    return Err(VerificationError::Check(format!(
-                        "check {} timed out after {}s",
-                        check.id, check.timeout_secs
-                    )));
-                }
-            };
-        let status = status.map_err(|error| {
-            VerificationError::Infrastructure(format!(
-                "check {} could not be waited for: {error}",
-                check.id
+        })?
+        .ok_or_else(|| {
+            VerificationError::Check(format!(
+                "check {} timed out after {}s",
+                check.id, check.timeout_secs
             ))
         })?;
-        let (stdout, stdout_truncated) = stdout.map_err(|error| {
-            VerificationError::Infrastructure(format!(
-                "check {} stdout could not be read: {error}",
-                check.id
-            ))
-        })?;
-        let (stderr, stderr_truncated) = stderr.map_err(|error| {
-            VerificationError::Infrastructure(format!(
-                "check {} stderr could not be read: {error}",
-                check.id
-            ))
-        })?;
-        let code = status.code().unwrap_or(-1);
+        let code = output.status.code().unwrap_or(-1);
         if code != check.expect_exit {
             return Err(VerificationError::Check(format!(
                 "check {} exited {code}, expected {}: {}",
                 check.id,
                 check.expect_exit,
-                check_diagnostic(&stdout, stdout_truncated, &stderr, stderr_truncated)
+                check_diagnostic(
+                    &output.stdout,
+                    output.stdout_truncated,
+                    &output.stderr,
+                    output.stderr_truncated
+                )
             )));
         }
     }
     Ok(())
+}
+
+/// Bounded process execution with an owned process group.
+///
+/// This is compiled only for the deterministic test-support check runner and
+/// the verifier's unit tests, never for the production broker path. On Unix the
+/// command becomes its own process group (`process-wrap`); a timeout kills the
+/// whole group before waiting. A descendant that deliberately creates a new
+/// session can still escape the group: this is lifecycle bounding, not OS
+/// isolation. Windows is `NOT_TESTED` and uses a plain direct-child fallback.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod process_runner {
+    use std::{
+        ffi::OsString,
+        io,
+        path::Path,
+        process::{ExitStatus, Stdio},
+        time::Duration,
+    };
+
+    use tokio::io::{AsyncRead, AsyncReadExt};
+
+    pub(super) const MAX_STREAM_BYTES: usize = 1024 * 1024;
+    const KILL_GRACE: Duration = Duration::from_secs(2);
+
+    pub(super) struct Output {
+        pub status: ExitStatus,
+        pub stdout: Vec<u8>,
+        pub stdout_truncated: bool,
+        pub stderr: Vec<u8>,
+        pub stderr_truncated: bool,
+    }
+
+    async fn read_stream<R>(mut reader: R, limit: usize) -> io::Result<(Vec<u8>, bool)>
+    where
+        R: AsyncRead + Unpin,
+    {
+        let mut captured = Vec::new();
+        let mut truncated = false;
+        let mut chunk = [0_u8; 8 * 1024];
+        loop {
+            let read = reader.read(&mut chunk).await?;
+            if read == 0 {
+                break;
+            }
+            let remaining = limit.saturating_sub(captured.len());
+            if read > remaining {
+                captured.extend_from_slice(&chunk[..remaining]);
+                truncated = true;
+            } else {
+                captured.extend_from_slice(&chunk[..read]);
+            }
+        }
+        Ok((captured, truncated))
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn run(
+        argv: &[String],
+        cwd: &Path,
+        environment: &[(OsString, OsString)],
+        timeout: Duration,
+    ) -> io::Result<Option<Output>> {
+        use process_wrap::tokio::*;
+
+        let Some(executable) = argv.first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "process argv is empty",
+            ));
+        };
+        let mut command = CommandWrap::with_new(executable, |command| {
+            command
+                .args(&argv[1..])
+                .current_dir(cwd)
+                .env_clear()
+                .envs(environment.iter().map(|(key, value)| (key, value)))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        });
+        command.wrap(ProcessGroup::leader());
+        command.wrap(KillOnDrop);
+        let mut child = command.spawn()?;
+        let stdout = child
+            .stdout()
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "stdout pipe unavailable"))?;
+        let stderr = child
+            .stderr()
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "stderr pipe unavailable"))?;
+        let run = async {
+            tokio::join!(
+                child.wait(),
+                read_stream(stdout, MAX_STREAM_BYTES),
+                read_stream(stderr, MAX_STREAM_BYTES)
+            )
+        };
+        match tokio::time::timeout(timeout, run).await {
+            Ok((status, stdout, stderr)) => {
+                let status = status?;
+                let (stdout, stdout_truncated) = stdout?;
+                let (stderr, stderr_truncated) = stderr?;
+                Ok(Some(Output {
+                    status,
+                    stdout,
+                    stdout_truncated,
+                    stderr,
+                    stderr_truncated,
+                }))
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub(super) async fn run(
+        argv: &[String],
+        cwd: &Path,
+        environment: &[(OsString, OsString)],
+        timeout: Duration,
+    ) -> io::Result<Option<Output>> {
+        let Some(executable) = argv.first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "process argv is empty",
+            ));
+        };
+        let mut command = tokio::process::Command::new(executable);
+        command
+            .args(&argv[1..])
+            .current_dir(cwd)
+            .env_clear()
+            .envs(environment.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "stdout pipe unavailable"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "stderr pipe unavailable"))?;
+        let run = async {
+            tokio::join!(
+                child.wait(),
+                read_stream(stdout, MAX_STREAM_BYTES),
+                read_stream(stderr, MAX_STREAM_BYTES)
+            )
+        };
+        match tokio::time::timeout(timeout, run).await {
+            Ok((status, stdout, stderr)) => {
+                let status = status?;
+                let (stdout, stdout_truncated) = stdout?;
+                let (stderr, stderr_truncated) = stderr?;
+                Ok(Some(Output {
+                    status,
+                    stdout,
+                    stdout_truncated,
+                    stderr,
+                    stderr_truncated,
+                }))
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
+                Ok(None)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1934,6 +2068,51 @@ mod tests {
             )
             .await
             .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_timeout_kills_the_owned_process_group() {
+        fn live(pid: u32) -> bool {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return false;
+            };
+            let state = stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next());
+            !matches!(state, Some("Z" | "X" | "x"))
+        }
+
+        let root = std::env::temp_dir().join(format!("factory-verifier-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let home = root.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let mut timed_out = check(
+            "group-timeout",
+            vec!["sh", "-c", "sleep 60 & echo $! > child.pid; wait"],
+            0,
+        );
+        timed_out.timeout_secs = 1;
+        let result = run_checks(&root, &[timed_out], &home).await;
+        assert!(matches!(result, Err(VerificationError::Check(_))));
+        let pid: u32 = std::fs::read_to_string(root.join("child.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for _ in 0..50 {
+            if !live(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // A reparented group member may remain as a zombie until PID 1 reaps
+        // it; that is not a running process. The group signal is the assertion.
+        assert!(
+            !live(pid),
+            "process-group timeout left the grandchild running"
         );
         let _ = std::fs::remove_dir_all(root);
     }
