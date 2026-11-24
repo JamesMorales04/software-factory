@@ -1,7 +1,9 @@
 # Stage telemetry Core contract (v1)
 
-**Status:** implemented Core read model + tests; independent review, HTTP route
-and Office consumption are **assigned**, not verified. This is not acceptance.
+**Status:** implemented Core read model + tests; RO70 FC5 review requested B1/B2
+repairs and those repairs are in this candidate. Exact-candidate checks,
+independent delta review, HTTP route integration and Office consumption remain
+**NOT_TESTED / assigned**. This is not acceptance.
 **Base:** `12f420936224c3553745020e9d6385007b499d98`
 (`factory/stage-telemetry-20261124`).
 **Transport:** **B** — `GET /campaigns/{id}/telemetry`, read-only bounded
@@ -145,6 +147,14 @@ Rules:
   `MIXED`, `UNKNOWN`. This slice emits `RECORD`, `MIXED` and `UNKNOWN`; an
   `EVENT_TRANSITION` pair is defined for a future fully event-derived timing but
   is not claimed here. There is no estimated duration and no wall-clock fallback.
+- If a bounded row window is truncated, a minimum `startedAt` cannot be proven;
+  Attempt, Verifier and Reviewer timestamps become `null` instead of inventing
+  the first row of a partial window.
+- A Run `finishedAt` requires a terminal Run status (`SUCCEEDED`, `ACCEPTED`,
+  `FAILED`, `CANCELLED`, `BLOCKED`, `REJECTED` or `REPAIR_REQUIRED`) and a
+  terminal transition/Gate timestamp. A `RUNNING`/`WAITING` Run has
+  `finishedAt=null` and `durationMs=null` even when a `status=RUNNING` event is
+  the latest event.
 - `waitingSince` is the durable record time of the wait; `waitingMs` is **not**
   exposed in v1 because Core does not record a durable wait-end for every wait.
   The Office must not compute a fake waiting duration from browser time.
@@ -302,10 +312,12 @@ helper. Do not add authority, writes or a second store.
 | Pure projector `native/src/stage_telemetry.rs` | **IMPLEMENTED** |
 | Durable loader `native/src/db/stage_telemetry.rs` | **IMPLEMENTED** |
 | Module registration | **IMPLEMENTED** |
-| Core unit/DB tests (21 stage-telemetry tests) | **VERIFIED** in the shared dev target on 2026-11-24 |
-| `cargo fmt --all` | **VERIFIED** in the dev container |
-| `cargo check -p factory-native --lib` | **VERIFIED** before the final precision edits; re-check assigned |
-| Strict Clippy | **NOT_TESTED** after final edits; prior run found and the code fixed 4 lints; assign to the 7695 focused window |
+| Focused tests (24 expected: 13 pure + 11 DB) | **NOT_TESTED exact candidate**; 21 passed on a pre-c013 working tree only |
+| `cargo fmt --all -- --check` | **NOT_TESTED exact**; `cargo fmt --all` applied in the dev container |
+| `cargo check -p factory-native --lib` | **NOT_TESTED exact**; earlier check predates final precision edits |
+| Strict Clippy (lib + tests + `factory-core`, `test-support`) | **NOT_TESTED exact**; earlier run found 4 lints and fixes were applied |
+| RO70 B1/B2 repair | **IMPLEMENTED**: truncated Attempt/Verifier/Reviewer start null; Run finish only on terminal status/event/Gate |
+| DB truncation `>limit` + non-terminal Run tests | **IMPLEMENTED** in this candidate; exact run pending |
 | `GET /campaigns/{id}/telemetry` route/handler | **IMPLEMENTED** in this isolated branch; integration with frozen `9eaf25b3` is **ASSIGNED** |
 | Route compile/HTTP auth test | **NOT_TESTED** (Core98 CPU window; exact check assigned) |
 | Office Execution/Budget consumer | **ASSIGNED** (b74) |
@@ -313,7 +325,8 @@ helper. Do not add authority, writes or a second store.
 | OTEL/tracing/cancellation runtime changes | **UNSUPPORTED / separate Action** |
 | New dependency, schema or migration | **ADOPTED: none** |
 
-Commands already run (container-native, shared dev target):
+Historical commands, **not exact-candidate evidence** (container-native, shared
+dev target, pre-c013 working tree):
 
 ```text
 podman run ... cargo fmt --all
@@ -324,11 +337,22 @@ podman run ... cargo clippy -p factory-native --lib --tests -- -D warnings
   -> found 4 lints; fixes applied; rerun pending
 ```
 
-No real model, paid inference, Compose stack, browser, host network, host
-socket, push or merge was used. Evidence is candidate-bound only after the exact
-commit SHA is frozen.
+No real model, paid inference, Compose product stack, browser, host network,
+host socket, push or merge was used. Evidence is candidate-bound only after the
+exact commit SHA is frozen.
 
 The shared dev-target window was released after the 21-test run because a Core98
 `cargo doc` was waiting on the same target lock. No further build, check or test
-is run from this branch until the 7695 focused window is explicitly assigned by
+is run from this branch until the focused window is explicitly assigned by
 Root. The strict-Clippy/check rerun and independent review remain assigned.
+
+## 9. Known non-priority limitations
+
+- A required-but-missing stage uses `records=1` as a sentinel observation, not
+  a durable row. `recordId=null` distinguishes it; `records` is not a row count
+  claim in that state.
+- Reviewer usage prefers reviewer model-call rows and falls back to
+  non-deterministic receipt usage. If both sources coexist, the projection can
+  undercount rather than double-count; `coverage` remains qualified.
+- `coverage=COMPLETE` describes the telemetry read, not lifecycle completion or
+  Campaign acceptance. Only `accepted` (exact ACCEPTED Gate) claims acceptance.

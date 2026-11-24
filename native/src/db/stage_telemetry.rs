@@ -605,14 +605,23 @@ impl Database {
             };
             run_stage.failure_detail =
                 latest_run_event.and_then(|(_, _, detail, _)| extract_reason(detail));
-            run_stage.finished_at = later_time(
-                latest_run_event.map(|(_, _, _, recorded_at)| recorded_at.as_str()),
-                latest_gate.map(|gate| gate.decided_at.as_str()),
-            );
-            run_stage.timing_basis = if latest_run_event.is_some() || latest_gate.is_some() {
-                crate::stage_telemetry::TimingBasis::Mixed
+            let terminal_run_event = latest_run_event.filter(|(_, _, detail, _)| {
+                run_event_status(detail).is_some_and(is_terminal_run_status)
+            });
+            run_stage.finished_at = if is_terminal_run_status(&run.status) {
+                later_time(
+                    terminal_run_event.map(|(_, _, _, recorded_at)| recorded_at.as_str()),
+                    latest_gate.map(|gate| gate.decided_at.as_str()),
+                )
             } else {
+                None
+            };
+            run_stage.timing_basis = if run_stage.finished_at.is_some() {
+                crate::stage_telemetry::TimingBasis::Mixed
+            } else if run_stage.started_at.is_some() {
                 crate::stage_telemetry::TimingBasis::Record
+            } else {
+                crate::stage_telemetry::TimingBasis::Unknown
             };
             run_stage.wait = run_wait(run, open_hold_count, latest_attempt_session);
             run_stage.waiting_since = match run_stage.wait {
@@ -653,10 +662,14 @@ impl Database {
             attempt_stage.attempt_id = Some(attempt.id.clone());
             attempt_stage.run_id = Some(attempt.run_id.clone());
             attempt_stage.source_status = Some(attempt.status.clone());
-            attempt_stage.started_at = attempts
-                .iter()
-                .map(|attempt| attempt.created_at.clone())
-                .min();
+            attempt_stage.started_at = if attempts_truncated {
+                None
+            } else {
+                attempts
+                    .iter()
+                    .map(|attempt| attempt.created_at.clone())
+                    .min()
+            };
             attempt_stage.failure_detail = latest_attempt_session
                 .and_then(|session| bounded_redacted(&session.error))
                 .or_else(|| latest_run_event.and_then(|(_, _, detail, _)| extract_reason(detail)));
@@ -765,14 +778,19 @@ impl Database {
                     .map(|receipt| receipt.receipt_id.clone());
                 verifier_stage.candidate_id = latest_candidate.map(|row| row.id.clone());
                 verifier_stage.source_status = Some(aggregate_receipt_result(&verifier_receipts));
-                verifier_stage.started_at = verifier_receipts
-                    .iter()
-                    .map(|receipt| receipt.received_at.clone())
-                    .min();
-                verifier_stage.finished_at = verifier_receipts
-                    .iter()
-                    .map(|receipt| receipt.received_at.clone())
-                    .max();
+                if receipts_truncated {
+                    verifier_stage.started_at = None;
+                    verifier_stage.finished_at = None;
+                } else {
+                    verifier_stage.started_at = verifier_receipts
+                        .iter()
+                        .map(|receipt| receipt.received_at.clone())
+                        .min();
+                    verifier_stage.finished_at = verifier_receipts
+                        .iter()
+                        .map(|receipt| receipt.received_at.clone())
+                        .max();
+                }
             }
         }
         verifier_stage.truncated = latest_candidate.is_some() && receipts_truncated;
@@ -794,14 +812,19 @@ impl Database {
                     &reviewer_receipts,
                     required_reviewers,
                 ));
-                reviewer_stage.started_at = reviewer_receipts
-                    .iter()
-                    .map(|receipt| receipt.received_at.clone())
-                    .min();
-                reviewer_stage.finished_at = reviewer_receipts
-                    .iter()
-                    .map(|receipt| receipt.received_at.clone())
-                    .max();
+                if receipts_truncated {
+                    reviewer_stage.started_at = None;
+                    reviewer_stage.finished_at = None;
+                } else {
+                    reviewer_stage.started_at = reviewer_receipts
+                        .iter()
+                        .map(|receipt| receipt.received_at.clone())
+                        .min();
+                    reviewer_stage.finished_at = reviewer_receipts
+                        .iter()
+                        .map(|receipt| receipt.received_at.clone())
+                        .max();
+                }
             }
             reviewer_stage.wait = if matches!(
                 reviewer_stage.source_status.as_deref(),
@@ -907,6 +930,29 @@ fn bounded_redacted(value: &str) -> Option<String> {
 fn extract_reason(detail: &str) -> Option<String> {
     let (_, reason) = detail.split_once("reason=")?;
     bounded_redacted(reason)
+}
+
+/// Legacy durable run-status detail is `status=<TOKEN> ...`. A JSON detail is
+/// not a terminal transition for this projection.
+fn run_event_status(detail: &str) -> Option<&str> {
+    detail
+        .trim()
+        .strip_prefix("status=")?
+        .split_whitespace()
+        .next()
+}
+
+fn is_terminal_run_status(status: &str) -> bool {
+    matches!(
+        status,
+        "SUCCEEDED"
+            | "ACCEPTED"
+            | "FAILED"
+            | "CANCELLED"
+            | "BLOCKED"
+            | "REJECTED"
+            | "REPAIR_REQUIRED"
+    )
 }
 
 fn later_time(first: Option<&str>, second: Option<&str>) -> Option<String> {
@@ -1835,6 +1881,172 @@ mod tests {
         assert_eq!(attempt.usage.calls, 0);
         assert_eq!(attempt.usage.measured_calls, 0);
         assert!(!view.accepted);
+
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn running_run_event_does_not_set_a_finished_timestamp() {
+        let (path, db) = temp_db("running").await;
+        seed_project_action_campaign(&db).await;
+        seed_authorization(&db).await;
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at)
+             VALUES ('run','campaign','RUNNING','2026-11-24T10:00:02Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO events(subject_id,kind,detail,recorded_at)
+             VALUES ('run','run.status_changed','status=RUNNING attempt=attempt',
+                     '2026-11-24T10:00:03Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let view = db.campaign_stage_telemetry("campaign").await.unwrap();
+        let run = stage(&view, Stage::Run);
+        assert_eq!(run.status, StageStatus::Running);
+        assert_eq!(run.started_at.as_deref(), Some("2026-11-24T10:00:02Z"));
+        assert_eq!(run.finished_at, None);
+        assert_eq!(run.duration_ms, None);
+        assert_eq!(
+            run.timing_basis,
+            crate::stage_telemetry::TimingBasis::Record
+        );
+        assert!(!view.accepted);
+
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn truncated_run_and_attempt_windows_null_their_start_timestamps() {
+        let (path, db) = temp_db("truncated-windows").await;
+        seed_project_action_campaign(&db).await;
+        seed_authorization(&db).await;
+        let mut transaction = db.pool.begin().await.unwrap();
+        for index in 0..=MAX_RUNS {
+            let created_at = format!("2026-11-24T10:{:02}:{:02}Z", (index / 60) % 60, index % 60);
+            sqlx::query::query(
+                "INSERT INTO runs(id,campaign_id,status,created_at)
+                 VALUES (?1,'campaign','QUEUED',?2)",
+            )
+            .bind(format!("run-{index:03}"))
+            .bind(created_at)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
+        for index in 0..=MAX_ATTEMPTS {
+            let created_at = format!("2026-11-24T10:{:02}:{:02}Z", (index / 60) % 60, index % 60);
+            sqlx::query::query(
+                "INSERT INTO attempts(id,run_id,status,created_at)
+                 VALUES (?1,'run-000','QUEUED',?2)",
+            )
+            .bind(format!("attempt-{index:03}"))
+            .bind(created_at)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
+        transaction.commit().await.unwrap();
+
+        let view = db.campaign_stage_telemetry("campaign").await.unwrap();
+        let run = stage(&view, Stage::Run);
+        let attempt = stage(&view, Stage::Attempt);
+        assert!(view.truncated);
+        assert!(run.truncated);
+        assert!(attempt.truncated);
+        assert_eq!(run.records, u32::try_from(MAX_RUNS).unwrap());
+        assert_eq!(attempt.records, u32::try_from(MAX_ATTEMPTS).unwrap());
+        assert_eq!(run.started_at, None);
+        assert_eq!(attempt.started_at, None);
+        assert_eq!(run.duration_ms, None);
+        assert_eq!(attempt.duration_ms, None);
+
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn truncated_receipt_window_nulls_verifier_and_reviewer_timing() {
+        let (path, db) = temp_db("truncated-receipts").await;
+        seed_project_action_campaign(&db).await;
+        seed_authorization(&db).await;
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at)
+             VALUES ('run','campaign','RUNNING','2026-11-24T10:00:02Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at)
+             VALUES ('attempt','run','CANDIDATE_READY','2026-11-24T10:00:03Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at)
+             VALUES ('candidate','attempt','spec','candidate-commit','candidate-tree','worker',
+                     '2026-11-24T10:00:04Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut transaction = db.pool.begin().await.unwrap();
+        for index in 0..=MAX_RECEIPTS {
+            let seconds = index.saturating_mul(2);
+            let received_at = format!(
+                "2026-11-24T10:{:02}:{:02}Z",
+                (seconds / 60) % 60,
+                seconds % 60
+            );
+            let reviewer_at = format!(
+                "2026-11-24T10:{:02}:{:02}Z",
+                ((seconds + 1) / 60) % 60,
+                (seconds + 1) % 60
+            );
+            for (role, receipt, principal, at) in [
+                ("verifier", "verifier", "verifier:1", received_at),
+                ("reviewer", "reviewer", "reviewer:1", reviewer_at),
+            ] {
+                sqlx::query::query(
+                    "INSERT INTO quality_receipts
+                     (receipt_id,candidate_id,role,principal_id,action_spec_sha256,commit_sha,
+                      tree_sha,result,evidence,received_at,mechanism,usage_known)
+                     VALUES (?1,'candidate',?2,?3,'spec','candidate-commit','candidate-tree',
+                             'PASS','EXECUTED',?4,'DETERMINISTIC',0)",
+                )
+                .bind(format!("{receipt}-{index:04}"))
+                .bind(role)
+                .bind(principal)
+                .bind(at)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            }
+        }
+        transaction.commit().await.unwrap();
+
+        let view = db.campaign_stage_telemetry("campaign").await.unwrap();
+        let verifier = stage(&view, Stage::Verifier);
+        let reviewer = stage(&view, Stage::Reviewer);
+        assert!(view.truncated);
+        assert!(verifier.truncated);
+        assert!(reviewer.truncated);
+        assert_eq!(verifier.started_at, None);
+        assert_eq!(verifier.finished_at, None);
+        assert_eq!(reviewer.started_at, None);
+        assert_eq!(reviewer.finished_at, None);
+        assert_eq!(verifier.duration_ms, None);
+        assert_eq!(reviewer.duration_ms, None);
 
         db.close().await;
         let _ = std::fs::remove_file(path);
