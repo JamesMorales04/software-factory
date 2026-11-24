@@ -252,13 +252,13 @@ pub fn validate_fetch_policy(
 ) -> Result<(), EnvironmentError> {
     let network = match &request.fetch_network {
         None => "none".to_owned(),
-        Some(None) => {
+        Some(Value::String(value)) => value.clone(),
+        Some(value) => {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentNetworkDenied,
-                "fetch network None is not approved",
+                format!("fetch network {value} is not approved"),
             ));
         }
-        Some(Some(value)) => value.clone(),
     };
     let network = network.as_str();
     if !approved_fetch_network(network) {
@@ -2595,6 +2595,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn explicit_null_or_non_string_fetch_network_is_denied() {
+        for body in [r#"{"fetchNetwork": null}"#, r#"{"fetchNetwork": 5}"#] {
+            let request = super::super::request::parse_request(body).unwrap();
+            let error = validate_fetch_policy(&request, &Value::Object(Default::default()), "check")
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                EnvironmentBlockerCode::EnvironmentNetworkDenied
+            );
+        }
     }
 
     #[test]

@@ -221,6 +221,27 @@ pub fn json_spaced<T: Serialize>(value: &T) -> Result<String, serde_json::Error>
         .map_err(|error| serde_json::Error::io(io::Error::new(io::ErrorKind::InvalidData, error)))
 }
 
+/// Python `json.dumps(..., ensure_ascii=True)` escaping for non-ASCII text.
+pub(crate) fn ensure_ascii(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii() {
+            output.push(character);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                output.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    output
+}
+
+/// Sorted single-line JSON with Python's default `ensure_ascii=True` stdout bytes.
+pub fn json_spaced_ascii<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+    json_spaced(value).map(|text| ensure_ascii(&text))
+}
+
 struct SpacedFormatter;
 
 impl serde_json::ser::Formatter for SpacedFormatter {

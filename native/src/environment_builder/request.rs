@@ -57,8 +57,8 @@ pub struct BuilderRequest {
     pub run_dir: Option<String>,
     #[serde(default)]
     pub output_dir: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_nullable_string")]
-    pub fetch_network: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_value")]
+    pub fetch_network: Option<Value>,
     #[serde(default)]
     pub fetch_proxy: Option<String>,
     #[serde(default)]
@@ -71,25 +71,18 @@ fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
-/// Distinguish an absent `fetchNetwork` from an explicit JSON `null`.
+/// Distinguish an absent `fetchNetwork` from any explicit JSON value.
 ///
-/// Python's `request.get("fetchNetwork", "none")` returns `None` for an explicit
-/// null and then fails the string check. A plain `Option<String>` would collapse
-/// both cases and silently treat null as `none`.
-fn deserialize_nullable_string<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
+/// Python's `request.get("fetchNetwork", "none")` preserves an explicit null,
+/// number or object and then fails the string/network check with
+/// `ENVIRONMENT_NETWORK_DENIED`. A typed `Option<String>` would turn some of
+/// those into a request parse error, so keep the raw value and reject it in
+/// policy.
+fn deserialize_nullable_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = Value::deserialize(deserializer)?;
-    match value {
-        Value::Null => Ok(Some(None)),
-        Value::String(text) => Ok(Some(Some(text))),
-        _ => Err(serde::de::Error::custom(
-            "fetchNetwork must be a string or null",
-        )),
-    }
+    Ok(Some(Value::deserialize(deserializer)?))
 }
 
 impl BuilderRequest {
@@ -382,9 +375,11 @@ mod tests {
         let absent = parse_request("{}").unwrap();
         assert_eq!(absent.fetch_network, None);
         let null = parse_request(r#"{"fetchNetwork": null}"#).unwrap();
-        assert_eq!(null.fetch_network, Some(None));
+        assert_eq!(null.fetch_network, Some(Value::Null));
         let value = parse_request(r#"{"fetchNetwork": "none"}"#).unwrap();
-        assert_eq!(value.fetch_network, Some(Some("none".into())));
+        assert_eq!(value.fetch_network, Some(Value::String("none".into())));
+        let number = parse_request(r#"{"fetchNetwork": 5}"#).unwrap();
+        assert_eq!(number.fetch_network, Some(serde_json::json!(5)));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError};
 
 use super::commands::{self, CheckOutcome};
 use super::request;
-use super::util::{builder_error, json_spaced};
+use super::util::{builder_error, json_spaced_ascii};
 
 const USAGE: &str =
     "usage: factory-environment-builder <descriptor|self-test|resolve|build|fetch|check>";
@@ -39,11 +39,18 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => report_error(&error),
         },
-        "check" => match commands::check(rest) {
-            Ok(CheckOutcome::Passed) => ExitCode::SUCCESS,
-            Ok(CheckOutcome::Failed) => ExitCode::from(1),
-            Err(error) => report_error(&error),
-        },
+        "check" => {
+            if let Err(message) = commands::validate_check_cli(rest) {
+                eprintln!("{USAGE}");
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+            match commands::check(rest) {
+                Ok(CheckOutcome::Passed) => ExitCode::SUCCESS,
+                Ok(CheckOutcome::Failed) => ExitCode::from(1),
+                Err(error) => report_error(&error),
+            }
+        }
         "resolve" | "build" | "fetch" => report_error(&commands::unsupported(command)),
         other => {
             eprintln!("unknown command: {other}");
@@ -61,7 +68,7 @@ fn report_error(error: &EnvironmentError) -> ExitCode {
 }
 
 fn print_value<T: Serialize>(value: T) -> Result<(), EnvironmentError> {
-    let text = json_spaced(&value).map_err(|error| {
+    let text = json_spaced_ascii(&value).map_err(|error| {
         builder_error(
             EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
             format!("cannot serialize builder output: {error}"),

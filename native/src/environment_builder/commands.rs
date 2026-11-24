@@ -16,7 +16,7 @@ use super::disk::{self, DiskBudget};
 use super::nix::{self, BuildLog};
 use super::policy::{self, BuilderCheck};
 use super::request::{self, BuilderRequest};
-use super::util::{builder_error, now_rfc3339, write_json};
+use super::util::{builder_error, ensure_ascii, now_rfc3339, write_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOutcome {
@@ -39,12 +39,16 @@ fn parse_check_args(args: &[String]) -> Result<CheckArgs, EnvironmentError> {
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
-        let value = args.get(index + 1).cloned().ok_or_else(|| {
-            builder_error(
-                EnvironmentBlockerCode::EnvironmentSpecInvalid,
-                format!("{flag} requires a value"),
-            )
-        })?;
+        let value = args
+            .get(index + 1)
+            .filter(|value| !value.starts_with("--"))
+            .cloned()
+            .ok_or_else(|| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                    format!("{flag} requires a value"),
+                )
+            })?;
         match flag {
             "--request" => request = Some(value),
             "--workspace" => workspace = Some(value),
@@ -385,12 +389,14 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
         // Python prints the status object in insertion order (status, checkId),
         // not with sort_keys; preserve those bytes for broker parity.
         let status = if passed { "PASSED" } else { "FAILED" };
-        let id_json = serde_json::to_string(&check_id_value).map_err(|error| {
-            builder_error(
-                EnvironmentBlockerCode::EnvironmentBuildFailed,
-                format!("cannot serialize the check output: {error}"),
-            )
-        })?;
+        let id_json = ensure_ascii(
+            &serde_json::to_string(&check_id_value).map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot serialize the check output: {error}"),
+                )
+            })?,
+        );
         println!("{{\"status\": \"{status}\", \"checkId\": {id_json}}}");
         Ok(if passed {
             CheckOutcome::Passed
@@ -410,6 +416,12 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
             Err(error)
         }
     }
+}
+
+/// Preflight the `check` CLI so malformed flags produce argparse-like usage
+/// instead of a JSON builder failure.
+pub fn validate_check_cli(args: &[String]) -> Result<(), String> {
+    parse_check_args(args).map(|_| ()).map_err(|error| error.message)
 }
 
 // Keep the concrete blocker for the not-yet-wired operations in one place.
@@ -441,6 +453,14 @@ mod tests {
         assert_eq!(parsed.workspace.as_deref(), Some("/tmp"));
         assert!(parse_check_args(&["--unknown".to_owned(), "x".to_owned()]).is_err());
         assert!(parse_check_args(&["--request".to_owned()]).is_err());
+        assert!(
+            parse_check_args(&[
+                "--request".to_owned(),
+                "--workspace".to_owned(),
+                "/tmp".to_owned(),
+            ])
+            .is_err()
+        );
     }
 
     #[test]
