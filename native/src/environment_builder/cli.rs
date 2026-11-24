@@ -1,8 +1,8 @@
-//! Command-line entrypoint for the Rust environment builder first slice.
+//! Command-line entrypoint for the Rust environment builder.
 //!
-//! Implemented: `descriptor`, `self-test`.
-//! Not yet ported: `resolve`, `build`, `fetch`, `check`. Those commands fail
-//! closed with `ENVIRONMENT_BUILDER_UNAVAILABLE`; the Python entrypoint remains
+//! Implemented: `descriptor`, `self-test`, `check`.
+//! `resolve`, `build` and `fetch` remain explicit unavailable results until
+//! their package/closure metadata path is ported; the Python entrypoint remains
 //! authoritative in the builder image until behavior parity is proven.
 
 use std::process::ExitCode;
@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError};
 
+use super::commands::{self, CheckOutcome};
 use super::request;
 use super::util::{builder_error, json_spaced};
 
@@ -19,34 +20,44 @@ const USAGE: &str =
     "usage: factory-environment-builder <descriptor|self-test|resolve|build|fetch|check>";
 
 pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let mut args = args.into_iter();
-    let Some(command) = args.next() else {
+    let args: Vec<String> = args.into_iter().collect();
+    let Some(command) = args.first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let result = match command.as_str() {
+    let rest = &args[1..];
+    match command.as_str() {
         "-h" | "--help" => {
             println!("{USAGE}");
-            return ExitCode::SUCCESS;
+            ExitCode::SUCCESS
         }
-        "descriptor" => print_value(request::descriptor()),
-        "self-test" => request::self_test().and_then(print_value),
-        "resolve" | "build" | "fetch" | "check" => Err(not_ported(&command)),
+        "descriptor" => match print_value(request::descriptor()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => report_error(&error),
+        },
+        "self-test" => match request::self_test().and_then(print_value) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => report_error(&error),
+        },
+        "check" => match commands::check(rest) {
+            Ok(CheckOutcome::Passed) => ExitCode::SUCCESS,
+            Ok(CheckOutcome::Failed) => ExitCode::from(1),
+            Err(error) => report_error(&error),
+        },
+        "resolve" | "build" | "fetch" => report_error(&commands::unsupported(command)),
         other => {
             eprintln!("unknown command: {other}");
             eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            if print_value(failure(&error)).is_err() {
-                eprintln!("{}: {}", error.code.as_str(), error.message);
-            }
             ExitCode::from(2)
         }
     }
+}
+
+fn report_error(error: &EnvironmentError) -> ExitCode {
+    if print_value(failure(error)).is_err() {
+        eprintln!("{}: {}", error.code.as_str(), error.message);
+    }
+    ExitCode::from(2)
 }
 
 fn print_value<T: Serialize>(value: T) -> Result<(), EnvironmentError> {
@@ -70,22 +81,13 @@ fn failure(error: &EnvironmentError) -> Value {
     })
 }
 
-fn not_ported(command: &str) -> EnvironmentError {
-    builder_error(
-        EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
-        format!(
-            "the Rust environment-builder first slice does not implement {command}; the Python builder entrypoint remains authoritative until parity"
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn unported_commands_fail_closed_with_a_typed_code() {
-        let error = not_ported("build");
+        let error = commands::unsupported("build");
         assert_eq!(
             error.code,
             EnvironmentBlockerCode::EnvironmentBuilderUnavailable
@@ -95,7 +97,7 @@ mod tests {
 
     #[test]
     fn failure_shape_matches_the_python_cli() {
-        let value = failure(&not_ported("check"));
+        let value = failure(&commands::unsupported("build"));
         assert_eq!(value["status"], "FAILED");
         assert_eq!(value["blocker"]["code"], "ENVIRONMENT_BUILDER_UNAVAILABLE");
     }

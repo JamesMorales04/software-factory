@@ -1,0 +1,428 @@
+//! Command orchestration for the Rust environment builder.
+//!
+//! This slice wires the existing policy, Nix and receipt helpers into `check`.
+//! `resolve`, `build` and `fetch` remain explicit unavailable results until
+//! their package/closure metadata path is ported; the CLI never reports success
+//! for an operation it did not perform.
+
+use std::path::Path;
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
+use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError};
+
+use super::disk::{self, DiskBudget};
+use super::nix::{self, BuildLog};
+use super::policy::{self, BuilderCheck};
+use super::request::{self, BuilderRequest};
+use super::util::{builder_error, json_spaced, now_rfc3339, write_json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Passed,
+    Failed,
+}
+
+fn option(args: &[String], name: &str) -> Option<String> {
+    let mut value = None;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == name {
+            value = args.get(index + 1).cloned();
+        }
+        index += 1;
+    }
+    value
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
+fn get_str(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn with_license_decisions(mut plan: Value, request: &BuilderRequest) -> Value {
+    let decisions = request.license_decisions();
+    if !decisions.is_empty() {
+        plan["licenseDecisions"] = Value::Array(decisions);
+    }
+    plan
+}
+
+fn validate_receipt(spec: &Value, receipt: Option<&Value>) -> Result<Value, EnvironmentError> {
+    let Some(receipt) = receipt else {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentBuildFailed,
+            "the check request has no build receipt",
+        ));
+    };
+    if receipt.get("status").and_then(Value::as_str) != Some("SUCCEEDED") {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentBuildFailed,
+            "the check request receipt did not succeed",
+        ));
+    }
+    if receipt.get("specSha256") != spec.get("specSha256") {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the receipt binds a different environment spec",
+        ));
+    }
+    if receipt.get("platform") != spec.get("platform")
+        || receipt.get("builderImage") != spec.get("builderImage")
+        || receipt.get("builderImageDigest") != spec.get("builderImageDigest")
+    {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the receipt builder identity does not match the spec",
+        ));
+    }
+    let null = Value::Null;
+    let attestation = receipt.get("sandboxAttestation").unwrap_or(&null);
+    for field in [
+        "nonRoot",
+        "noSecrets",
+        "noHostNetwork",
+        "noHostSocket",
+        "noHostMount",
+        "sandbox",
+        "boundedResources",
+    ] {
+        if attestation.get(field).and_then(Value::as_bool) != Some(true) {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentSandboxDenied,
+                "the receipt lacks a complete sandbox attestation",
+            ));
+        }
+    }
+    if attestation.get("impure").and_then(Value::as_bool) != Some(false) {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentSandboxDenied,
+            "the receipt records impure evaluation",
+        ));
+    }
+    if !receipt
+        .get("outputSha256")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the receipt has no output digest",
+        ));
+    }
+    Ok(receipt.clone())
+}
+
+struct ValidatedRequest {
+    spec: Value,
+    plan: Value,
+    files: Vec<policy::EnvironmentFile>,
+    resources: crate::planning::environment::ResourceLimits,
+    frozen_sbom_sha256: String,
+    environment_digest: String,
+}
+
+fn validate_request(
+    request: &BuilderRequest,
+    source_workspace: &Path,
+) -> Result<ValidatedRequest, EnvironmentError> {
+    let Some(spec_value) = request.spec.as_ref() else {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "the check request has no spec",
+        ));
+    };
+    let Some(plan_value) = request.plan.as_ref() else {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "the check request has no plan",
+        ));
+    };
+    let actual_nix = request::nix_version()?;
+    let actual_devenv = request::devenv_version()?;
+    let descriptor = request::descriptor();
+    let (spec, plan) = policy::validate_spec_and_plan(
+        spec_value,
+        plan_value,
+        &actual_nix,
+        &actual_devenv,
+        &descriptor.image,
+        &descriptor.digest,
+        &descriptor.platform,
+    )?;
+    let plan = with_license_decisions(plan, request);
+    let files = policy::validate_environment_files(&plan, source_workspace)?;
+    policy::validate_workspace_environment_overrides(source_workspace)?;
+    policy::validate_workspace_paths(source_workspace)?;
+    policy::validate_nix_constructs(&files)?;
+    policy::validate_nix_config_ast(&files)?;
+    policy::validate_lock_pins(&files, &plan, &spec)?;
+    policy::validate_secrets(&files, &std::env::vars().collect::<Vec<_>>())?;
+    policy::validate_license_inventory(&spec, &plan)?;
+    let frozen_sbom_sha256 = policy::validate_sbom_binding(&spec, &plan)?;
+    let null = Value::Null;
+    let nix = plan.get("nix").unwrap_or(&null);
+    policy::validate_sandbox(nix.get("sandbox").unwrap_or(&null))?;
+    let resources = policy::validate_resources(plan.get("resources").unwrap_or(&null))?;
+    let user = std::env::var("FACTORY_ENVIRONMENT_BUILDER_REQUEST_ID").unwrap_or_default();
+    let environment_digest = policy::validate_environment_digest(&spec, &plan, &user)?;
+    Ok(ValidatedRequest {
+        spec,
+        plan,
+        files,
+        resources,
+        frozen_sbom_sha256,
+        environment_digest,
+    })
+}
+
+fn write_check_failure(
+    run_dir: &Path,
+    error: &EnvironmentError,
+    started: Instant,
+    disk_budget: Option<&DiskBudget>,
+) -> Result<(), EnvironmentError> {
+    let result = json!({
+        "schemaVersion": super::util::SCHEMA_VERSION,
+        "status": "FAILED",
+        "error": {
+            "code": error.code.as_str(),
+            "message": &error.message,
+        },
+        "durationMs": started.elapsed().as_millis() as u64,
+        "createdAt": now_rfc3339(),
+    });
+    write_json(&run_dir.join("check-result.json"), &result, 0o600).map_err(|error| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentBuildFailed,
+            format!("cannot write the check result: {error}"),
+        )
+    })?;
+    if error.code == EnvironmentBlockerCode::EnvironmentResourceLimit
+        && let Some(disk_budget) = disk_budget
+    {
+        let (used, complete) = disk_budget.usage();
+        let mut record = disk_budget.failure_record("check", used, complete);
+        record["error"] = json!({
+            "code": error.code.as_str(),
+            "message": &error.message,
+        });
+        record["createdAt"] = json!(now_rfc3339());
+        write_json(&run_dir.join("disk-failure.json"), &record, 0o600).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot write the disk failure: {error}"),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Run one frozen `SpecCheck` inside the exact restored environment.
+pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
+    let started = Instant::now();
+    let request_path = non_empty(option(args, "--request")).ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "a request JSON file is required",
+        )
+    })?;
+    let check_id = non_empty(option(args, "--check-id"));
+    let request = request::load_request(&request_path)?;
+    let workspace_arg = non_empty(option(args, "--workspace"));
+    let source_workspace = request::workspace(
+        &request,
+        workspace_arg.as_deref().map(Path::new),
+    )?;
+    let output_arg = non_empty(option(args, "--output"));
+    let run_dir = request::run_dir(&request, output_arg.as_deref().map(Path::new))?;
+    let mut disk_budget: Option<DiskBudget> = None;
+    let result = (|| {
+        let validated = validate_request(&request, &source_workspace)?;
+        policy::validate_fetch_policy(&request, &validated.plan, "check")?;
+        let receipt = validate_receipt(&validated.spec, request.receipt.as_ref())?;
+        let check_value = request.check.as_ref().ok_or_else(|| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                "the check request has no check document",
+            )
+        })?;
+        let builder_check: BuilderCheck = policy::validate_check(check_value)?;
+        if let Some(check_id) = &check_id
+            && check_id != &builder_check.check_id
+        {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                "the requested check id does not match the check document",
+            ));
+        }
+        if std::env::var("FACTORY_ENVIRONMENT_BUILDER_SHARED_STORE")
+            .ok()
+            .as_deref()
+            != Some("1")
+        {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
+                "the builder requires a persistent verified Nix store cache; unsigned local closure import is not supported",
+            ));
+        }
+        let check_workspace = run_dir.join("check-workspace");
+        let budget = disk::builder_disk_budget(
+            &validated.resources,
+            &run_dir,
+            &check_workspace,
+        );
+        disk_budget = Some(budget.clone());
+        nix::prepare_workspace(&source_workspace, &check_workspace, false)?;
+        nix::write_environment_files(&check_workspace, &validated.files)?;
+        budget.check()?;
+        let mut log = BuildLog::new(&run_dir.join("check.log"))?;
+        let root = nix::realize_environment(
+            &check_workspace,
+            &run_dir,
+            true,
+            &validated.resources,
+            std::time::Duration::from_secs(u64::from(validated.resources.timeout_secs)),
+            &mut log,
+            None,
+            Some(&budget),
+        )?;
+        budget.check()?;
+        let manifest = nix::closure_manifest(&[root.clone()])?;
+        let output_sha256 = nix::environment_digest(
+            &get_str(&validated.spec, "specSha256"),
+            &get_str(&validated.spec, "platform"),
+            &root,
+            &manifest,
+            &validated.frozen_sbom_sha256,
+        )?;
+        if receipt.get("outputSha256").and_then(Value::as_str) != Some(output_sha256.as_str()) {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentHashMismatch,
+                "the restored environment does not match the frozen build receipt",
+            ));
+        }
+        let cwd = if builder_check.cwd == "." {
+            check_workspace.clone()
+        } else {
+            check_workspace.join(&builder_check.cwd)
+        };
+        if !cwd.is_dir() {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                format!("check working directory {} is missing", builder_check.cwd),
+            ));
+        }
+        let output = nix::run_check(
+            &check_workspace,
+            &run_dir,
+            &cwd,
+            &builder_check.argv,
+            std::time::Duration::from_secs(u64::from(builder_check.timeout_secs)),
+            &validated.resources,
+            &mut log,
+            builder_check.expect_exit,
+            Some(&budget),
+        )?;
+        budget.check()?;
+        let passed = output.returncode == builder_check.expect_exit;
+        let result = json!({
+            "schemaVersion": super::util::SCHEMA_VERSION,
+            "status": if passed { "PASSED" } else { "FAILED" },
+            "checkId": builder_check.check_id,
+            "description": builder_check.description,
+            "specSha256": get_str(&validated.spec, "specSha256"),
+            "outputSha256": receipt.get("outputSha256").cloned().unwrap_or(Value::Null),
+            "exitCode": output.returncode,
+            "expectExit": builder_check.expect_exit,
+            "stdout": output.stdout,
+            "stderr": output.stderr,
+            "stderrTail": nix::last_nonempty_line(&output.stderr),
+            "stdoutTruncated": output.stdout_truncated,
+            "stderrTruncated": output.stderr_truncated,
+            "durationMs": started.elapsed().as_millis() as u64,
+            "createdAt": now_rfc3339(),
+        });
+        write_json(&run_dir.join("check-result.json"), &result, 0o600).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot write the check result: {error}"),
+            )
+        })?;
+        println!(
+            "{}",
+            json_spaced(&json!({
+                "status": if passed { "PASSED" } else { "FAILED" },
+                "checkId": result["checkId"].clone(),
+            }))
+            .map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot serialize the check output: {error}"),
+                )
+            })?
+        );
+        Ok(if passed {
+            CheckOutcome::Passed
+        } else {
+            CheckOutcome::Failed
+        })
+    })();
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            let _ = write_check_failure(
+                &run_dir,
+                &error,
+                started,
+                disk_budget.as_ref(),
+            );
+            Err(error)
+        }
+    }
+}
+
+// Keep the concrete blocker for the not-yet-wired operations in one place.
+pub fn unsupported(command: &str) -> EnvironmentError {
+    builder_error(
+        EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
+        format!(
+            "the Rust environment-builder does not implement {command} yet; the Python builder entrypoint remains authoritative until parity"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_parses_the_last_wins_value() {
+        let args = vec![
+            "--request".to_owned(),
+            "a.json".to_owned(),
+            "--workspace".to_owned(),
+            "/tmp".to_owned(),
+        ];
+        assert_eq!(option(&args, "--request").as_deref(), Some("a.json"));
+        assert_eq!(option(&args, "--workspace").as_deref(), Some("/tmp"));
+        assert_eq!(option(&args, "--missing"), None);
+    }
+
+    #[test]
+    fn unsupported_commands_fail_closed() {
+        let error = unsupported("build");
+        assert_eq!(
+            error.code,
+            EnvironmentBlockerCode::EnvironmentBuilderUnavailable
+        );
+    }
+}

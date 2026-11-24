@@ -13,6 +13,7 @@
 //! Security: `TRUSTED_LOCAL`. A container is not isolation certification.
 
 pub mod cli;
+pub mod commands;
 pub mod disk;
 pub mod nix;
 pub mod path;
