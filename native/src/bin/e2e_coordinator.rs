@@ -697,59 +697,136 @@ async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+#[cfg(unix)]
+fn read_bootstrap_code(
+    state_path: &Path,
+    code_file: &Path,
+) -> Result<(String, fs::Metadata), String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let run_dir = state_path
+        .parent()
+        .ok_or_else(|| "state file has no parent run directory".to_string())?;
+    let expected = run_dir.join("bootstrap-code");
+    if code_file != expected.as_path()
+        || code_file.file_name().and_then(|name| name.to_str()) != Some("bootstrap-code")
+    {
+        return Err("bootstrap code file must be exactly <run-dir>/bootstrap-code".into());
+    }
+    if !run_dir.join("run.json").is_file() {
+        return Err("bootstrap code requires an owned run marker".into());
+    }
+    let link = fs::symlink_metadata(code_file)
+        .map_err(|error| format!("cannot inspect bootstrap code: {error}"))?;
+    if link.file_type().is_symlink() || !link.is_file() {
+        return Err("bootstrap code must be a regular file, not a symlink".into());
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(code_file)
+        .map_err(|error| format!("cannot open bootstrap code without following links: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot stat opened bootstrap code: {error}"))?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o777 != 0o600
+        || metadata.len() > 4096
+    {
+        return Err("bootstrap code must be regular, owned, mode 0600 and <=4096 bytes".into());
+    }
+    let mut code = String::new();
+    file.read_to_string(&mut code)
+        .map_err(|error| format!("cannot read bootstrap code: {error}"))?;
+    Ok((code.trim().to_string(), metadata))
+}
+
+#[cfg(unix)]
+fn remove_bootstrap_code(
+    state_path: &Path,
+    code_file: &Path,
+    opened: &fs::Metadata,
+) -> Result<(), String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
+    let run_dir = state_path
+        .parent()
+        .ok_or_else(|| "state file has no parent run directory".to_string())?;
+    let current = fs::symlink_metadata(code_file)
+        .map_err(|error| format!("cannot re-inspect bootstrap code: {error}"))?;
+    if current.dev() != opened.dev() || current.ino() != opened.ino() {
+        return Err("bootstrap code path changed before safe unlink; left in place".into());
+    }
+    let parent = fs::File::open(run_dir)
+        .map_err(|error| format!("cannot open owned run directory: {error}"))?;
+    let name = CString::new(
+        code_file
+            .file_name()
+            .ok_or_else(|| "bootstrap code has no file name".to_string())?
+            .as_bytes(),
+    )
+    .map_err(|_| "bootstrap code name contains NUL".to_string())?;
+    let result = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "safe bootstrap code unlink failed: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
 async fn enroll_stage(
     state_path: &Path,
     common: &Common,
     code_file: &Path,
     timeout: Duration,
 ) -> Result<(), String> {
-    let metadata =
-        fs::metadata(code_file).map_err(|error| format!("cannot stat bootstrap code: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o777 != 0o600 {
-            return Err("bootstrap code file must have mode exactly 0600".into());
-        }
-    }
     #[cfg(not(unix))]
     {
-        let _ = metadata;
+        let _ = (state_path, common, code_file, timeout);
+        return Err("secure bootstrap code channel requires unix".into());
     }
-    let code = fs::read_to_string(code_file)
-        .map_err(|error| format!("cannot read bootstrap code: {error}"))?
-        .trim()
-        .to_string();
-    let _ = fs::remove_file(code_file);
-    if code.is_empty() || code == "OWNER_ALREADY_ENROLLED" {
-        return Err("bootstrap code is empty or the owner is already enrolled".into());
-    }
-    let mut state = read_json(state_path)?;
-    let api = Api::new(common, timeout);
-    api.bootstrap(&code).await?;
-    let setup = api.get("/setup/status").await?;
-    if setup.get("required").and_then(Value::as_bool) != Some(false) {
-        return Err("enrollment did not clear the setup requirement".into());
-    }
-    let deadline = Instant::now() + timeout;
-    loop {
-        let workers = api.get("/workers").await?;
-        if workers.as_array().is_some_and(|items| {
-            items
-                .iter()
-                .any(|worker| worker.to_string().contains("compose-worker"))
-        }) {
-            break;
+    #[cfg(unix)]
+    {
+        let (code, metadata) = read_bootstrap_code(state_path, code_file)?;
+        if code.is_empty() || code == "OWNER_ALREADY_ENROLLED" {
+            return Err("bootstrap code is empty or the owner is already enrolled".into());
         }
-        if Instant::now() >= deadline {
-            return Err("Compose Worker did not register before the deadline".into());
+        let mut state = read_json(state_path)?;
+        let api = Api::new(common, timeout);
+        api.bootstrap(&code).await?;
+        let setup = api.get("/setup/status").await?;
+        if setup.get("required").and_then(Value::as_bool) != Some(false) {
+            return Err("enrollment did not clear the setup requirement".into());
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let workers = api.get("/workers").await?;
+            if workers.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|worker| worker.to_string().contains("compose-worker"))
+            }) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("Compose Worker did not register before the deadline".into());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        remove_bootstrap_code(state_path, code_file, &metadata)?;
+        state_set(&mut state, "enrolled_at", Value::Number(timestamp().into()))?;
+        write_json(state_path, &state)?;
+        println!("e2e-core: shadow enroll DONE");
+        Ok(())
     }
-    state_set(&mut state, "enrolled_at", Value::Number(timestamp().into()))?;
-    write_json(state_path, &state)?;
-    println!("e2e-core: shadow enroll DONE");
-    Ok(())
 }
 
 async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
@@ -2080,6 +2157,68 @@ mod tests {
         let error = api.get("/x").await.unwrap_err();
         assert!(error.contains("TIMEOUT"));
         server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_code_channel_rejects_symlink_mode_and_outside_paths() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = env::temp_dir().join(format!("factory-bootstrap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("run.json"),
+            "project=factory-e2e-test\nport=19091\n",
+        )
+        .unwrap();
+        let state = root.join("state.json");
+        fs::write(&state, "{}").unwrap();
+        let code_path = root.join("bootstrap-code");
+        fs::write(&code_path, "ABC123").unwrap();
+        fs::set_permissions(&code_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_bootstrap_code(&state, &code_path).unwrap().0, "ABC123");
+
+        fs::set_permissions(&code_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_bootstrap_code(&state, &code_path).is_err());
+
+        let outside = root.join("outside-code");
+        fs::write(&outside, "OUTSIDE").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read_bootstrap_code(&state, &outside).is_err());
+
+        fs::remove_file(&code_path).unwrap();
+        symlink(&outside, &code_path).unwrap();
+        assert!(read_bootstrap_code(&state, &code_path).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_code_unlink_is_inode_bound() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = env::temp_dir().join(format!("factory-bootstrap-unlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("run.json"),
+            "project=factory-e2e-test\nport=19091\n",
+        )
+        .unwrap();
+        let state = root.join("state.json");
+        fs::write(&state, "{}").unwrap();
+        let code_path = root.join("bootstrap-code");
+        let victim = root.join("victim");
+        fs::write(&code_path, "ABC123").unwrap();
+        fs::write(&victim, "KEEP").unwrap();
+        fs::set_permissions(&code_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let (_, opened) = read_bootstrap_code(&state, &code_path).unwrap();
+        fs::remove_file(&code_path).unwrap();
+        symlink(&victim, &code_path).unwrap();
+        assert!(remove_bootstrap_code(&state, &code_path, &opened).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "KEEP");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

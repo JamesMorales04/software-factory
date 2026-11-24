@@ -7,7 +7,7 @@
 //! replace the independent Python scenario assertions.
 
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -491,12 +491,27 @@ fn bootstrap_code(options: &Options) -> Result<(), String> {
         return Err("bootstrap code was empty or the owner was already enrolled".into());
     }
     let path = options.run_dir.join("bootstrap-code");
-    fs::write(&path, code).map_err(|error| format!("cannot write bootstrap code file: {error}"))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("cannot set bootstrap code permissions: {error}"))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|error| {
+                format!(
+                    "cannot create bootstrap code securely (0600, create_new, no-follow): {error}"
+                )
+            })?;
+        file.write_all(code.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|error| format!("cannot write bootstrap code file: {error}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        return Err("secure bootstrap code channel requires unix".into());
     }
     println!("factory-e2e: bootstrap code written to {}", path.display());
     Ok(())

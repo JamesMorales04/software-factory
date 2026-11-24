@@ -10,3 +10,4 @@ name = "factory-e2e"
 path = "src/bin/factory-e2e.rs"
 
 [dependencies]
+libc = "0.2"

@@ -120,19 +120,26 @@ exact mode `0600`, never argv; unknown flags such as `--bearer` fail closed;
 project ids are validated before path interpolation; timeout values must be
 1..=3600 and import defaults to 60 s. Enrollment uses the existing trusted boundary: the host bootstrap runs the fixed
 Compose argv `exec -T core /usr/local/bin/factory-core issue-bootstrap-code`,
-captures stdout in a pipe, and writes it only to `run-dir/bootstrap-code` mode
-`0600`; the code is never logged or passed through argv. `factory-e2e-core
-enroll --code-file` rejects non-`0600` files, removes the file after reading,
-and posts the bounded bootstrap request. No new secret mount, service or
+captures stdout in a pipe, and writes it only to `run-dir/bootstrap-code` with
+`create_new` + `O_NOFOLLOW` + mode `0600` from creation; the code is never
+logged or passed through argv. `factory-e2e-core enroll --code-file` confines
+the path to the owned `<run-dir>/bootstrap-code`, rejects symlinks/foreign
+owners/non-0600/oversized files, opens with `O_NOFOLLOW`, and unlinks only the
+opened inode after a successful bootstrap verification via the owned parent
+directory fd. The file is left in place on POST failure for controlled retry. Source tests
+cover symlink rejection, wrong mode, outside path and inode-bound unlink; they
+are not executed until the Cargo lane is free. No new secret mount, service or
 authority is introduced. `start` remains the host `up` lifecycle with partial
 readiness parity.
 
 Test-support admission calls fail unless
 the process is explicitly identified as fixture mode through
 `FACTORY_E2E_PROVIDER=fixture` or `FACTORY_PROVIDER_KIND=fixture`. This is a
-Rust-shadow client-side guard only; the real boundary remains the Core
-`test-support` build plus bearer authorization, and the Python canonical path
-is not changed by this guard. Freeze/delegate also require fixture mode and
+Rust-shadow client-side marker only and is **not proof** that a remote Core or
+Worker is actually in fixture mode; the real boundary remains the Core
+`test-support` build plus bearer authorization, and runtime fixture binding
+must be verified separately. The Python canonical path is not changed by this
+guard. Freeze/delegate also require fixture mode and
 freeze requires `project_id`, `project_base_commit` and
 `project_config_hash` before network. Delegate expiry is RFC3339 with
 microseconds. Timeout errors are reported as `TIMEOUT`, not generic `failed`;
