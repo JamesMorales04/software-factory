@@ -5,6 +5,8 @@
 //! their package/closure metadata path is ported; the CLI never reports success
 //! for an operation it did not perform.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
@@ -12,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError};
 
+use super::closure;
 use super::disk::{self, DiskBudget};
+use super::metadata;
 use super::nix::{self, BuildLog};
 use super::policy::{self, BuilderCheck};
 use super::request::{self, BuilderRequest};
@@ -418,10 +422,311 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
     }
 }
 
+struct OperationArgs {
+    request: String,
+    workspace: Option<String>,
+    output: Option<String>,
+}
+
+fn parse_operation_args(args: &[String]) -> Result<OperationArgs, EnvironmentError> {
+    let mut request = None;
+    let mut workspace = None;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .filter(|value| !value.starts_with("--"))
+            .cloned()
+            .ok_or_else(|| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                    format!("{flag} requires a value"),
+                )
+            })?;
+        match flag {
+            "--request" => request = Some(value),
+            "--workspace" => workspace = Some(value),
+            "--output" => output = Some(value),
+            other => {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                    format!("unknown argument: {other}"),
+                ));
+            }
+        }
+        index += 2;
+    }
+    let request = request.filter(|value| !value.is_empty()).ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "a request JSON file is required",
+        )
+    })?;
+    Ok(OperationArgs {
+        request,
+        workspace: workspace.filter(|value| !value.is_empty()),
+        output: output.filter(|value| !value.is_empty()),
+    })
+}
+
+fn resolution_file(
+    workspace: &Path,
+    name: &str,
+    origin: &str,
+) -> Result<Value, EnvironmentError> {
+    let path = workspace.join(name);
+    if !path.is_file() {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentPinMissing,
+            format!("the generated environment has no {name}"),
+        ));
+    }
+    let content = fs::read_to_string(&path).map_err(|error| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentPinMissing,
+            format!("cannot read {name}: {error}"),
+        )
+    })?;
+    if content.len() > policy::MAX_ENVIRONMENT_FILE_BYTES {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentPlanInvalid,
+            format!("{name} exceeds its byte bound"),
+        ));
+    }
+    let document: Value = serde_json::from_str(&content).map_err(|_| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentPinMissing,
+            format!("{name} is not a valid lock document"),
+        )
+    })?;
+    let valid = document.is_object()
+        && !document.as_object().is_some_and(|object| object.is_empty())
+        && (name != "flake.lock"
+            || document
+                .get("nodes")
+                .is_some_and(|nodes| nodes.is_object()));
+    if !valid {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentPinMissing,
+            format!("{name} is not a valid lock document"),
+        ));
+    }
+    Ok(json!({
+        "path": name,
+        "sha256": super::util::sha256_text(&content),
+        "origin": origin,
+        "content": content,
+    }))
+}
+
+fn request_network(request: &BuilderRequest) -> Result<String, EnvironmentError> {
+    match &request.fetch_network {
+        None => Ok("none".to_owned()),
+        Some(Value::String(value)) => Ok(value.clone()),
+        Some(value) => Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentNetworkDenied,
+            format!("fetch network {value} is not approved"),
+        )),
+    }
+}
+
+/// Resolve and pin a generated environment before Core freezes the spec.
+pub fn resolve(args: &[String]) -> Result<(), EnvironmentError> {
+    let parsed = parse_operation_args(args)?;
+    let request = request::load_request(&parsed.request)?;
+    let source_workspace =
+        request::workspace(&request, parsed.workspace.as_deref().map(Path::new))?;
+    let run_dir = request::run_dir(&request, parsed.output.as_deref().map(Path::new))?;
+    let descriptor = request::descriptor();
+    let actual_nix = request::nix_version()?;
+    let actual_devenv = request::devenv_version()?;
+    let plan_value = request.plan.as_ref().ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentPlanInvalid,
+            "the resolve request has no plan",
+        )
+    })?;
+    let (plan, files, resources) = policy::validate_resolution_plan(
+        plan_value,
+        &source_workspace,
+        &descriptor.image,
+        &descriptor.digest,
+        &descriptor.platform,
+    )?;
+    policy::validate_nix_config_ast(&files)?;
+    policy::validate_fetch_policy(&request, &plan, "resolve")?;
+    let network = request_network(&request)?;
+    let proxy = request.fetch_proxy.clone();
+    let offline = network == "none";
+    let build_workspace = run_dir.join("workspace");
+    let budget = disk::builder_disk_budget(&resources, &run_dir, &build_workspace);
+    let result = (|| {
+        nix::prepare_workspace(&source_workspace, &build_workspace, true)?;
+        nix::write_environment_files(&build_workspace, &files)?;
+        budget.check()?;
+        let environment = nix::child_environment(
+            &build_workspace,
+            &run_dir,
+            offline,
+            &resources,
+            proxy.as_deref().filter(|_| !offline),
+        );
+        let existing = [
+            ("flake.lock", build_workspace.join("flake.lock").is_file()),
+            ("devenv.lock", build_workspace.join("devenv.lock").is_file()),
+        ];
+        let timeout = std::time::Duration::from_secs(u64::from(resources.timeout_secs));
+        let mut log = BuildLog::new(&run_dir.join("resolve.log"))?;
+        if !existing[0].1 && build_workspace.join("flake.nix").is_file() {
+            let mut command = vec!["nix".to_owned(), "flake".to_owned(), "lock".to_owned()];
+            if offline {
+                command.push("--offline".to_owned());
+            }
+            nix::run_logged(
+                &command,
+                &build_workspace,
+                &environment,
+                timeout,
+                &mut log,
+                EnvironmentBlockerCode::EnvironmentPinMissing,
+                offline,
+                &[],
+                Some(&budget),
+            )?;
+        }
+        if !existing[1].1
+            && (build_workspace.join("devenv.nix").is_file()
+                || build_workspace.join("devenv.yaml").is_file())
+        {
+            nix::run_logged(
+                &["devenv".to_owned(), "update".to_owned()],
+                &build_workspace,
+                &environment,
+                timeout,
+                &mut log,
+                EnvironmentBlockerCode::EnvironmentPinMissing,
+                offline,
+                &[],
+                Some(&budget),
+            )?;
+        }
+        let mut resolution_files = Vec::new();
+        for (name, was_project) in existing {
+            if build_workspace.join(name).is_file() {
+                resolution_files.push(resolution_file(
+                    &build_workspace,
+                    name,
+                    if was_project { "PROJECT" } else { "GENERATED" },
+                )?);
+            }
+        }
+        if resolution_files.is_empty() {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentPinMissing,
+                "the environment builder resolved no flake.lock or devenv.lock",
+            ));
+        }
+        let root = nix::realize_environment(
+            &build_workspace,
+            &run_dir,
+            offline,
+            &resources,
+            timeout,
+            &mut log,
+            proxy.as_deref().filter(|_| !offline),
+            Some(&budget),
+        )?;
+        let pin = get_nixpkgs(&plan)?;
+        let packages = metadata::package_metadata(
+            &pin,
+            &plan,
+            &environment,
+            timeout,
+            &mut log,
+        )?;
+        let (manifest, exclude) = if plan.get("source").and_then(Value::as_str) == Some("GENERATED") {
+            let roots: Vec<String> = packages.iter().map(|package| package.store_path.clone()).collect();
+            (nix::closure_manifest(&roots)?, BTreeSet::new())
+        } else {
+            let profile = closure::environment_profile(&build_workspace, &run_dir);
+            let closure_root = profile.unwrap_or_else(|| root.clone());
+            let manifest = nix::closure_manifest(std::slice::from_ref(&closure_root))?;
+            let mut exclude = BTreeSet::new();
+            exclude.insert(closure_root);
+            (manifest, exclude)
+        };
+        let closure_licenses = closure::closure_license_entries(
+            &plan,
+            &manifest,
+            &environment,
+            timeout,
+            &mut log,
+            &exclude,
+        )?;
+        budget.check()?;
+        let resolution = json!({
+            "schemaVersion": super::util::SCHEMA_VERSION,
+            "planSha256": get_str(&plan, "planSha256"),
+            "files": resolution_files,
+            "nixVersion": actual_nix,
+            "devenvVersion": actual_devenv,
+            "packages": serde_json::to_value(&packages).map_err(|error| builder_error(EnvironmentBlockerCode::EnvironmentPlanInvalid, format!("cannot serialize package metadata: {error}")))?,
+            "closureLicenses": serde_json::to_value(&closure_licenses).map_err(|error| builder_error(EnvironmentBlockerCode::EnvironmentLicenseUnknown, format!("cannot serialize closure licenses: {error}")))?,
+        });
+        write_json(&run_dir.join("resolution.json"), &resolution, 0o600).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot write the resolution: {error}"),
+            )
+        })?;
+        println!(
+            "{}",
+            super::util::json_spaced_ascii(&resolution).map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot serialize the resolution output: {error}"),
+                )
+            })?
+        );
+        Ok(())
+    })();
+    if let Err(error) = &result
+        && error.code == EnvironmentBlockerCode::EnvironmentResourceLimit
+    {
+        let (used, complete) = budget.usage();
+        let mut record = budget.failure_record("resolve", used, complete);
+        record["error"] = json!({"code": error.code.as_str(), "message": &error.message});
+        record["createdAt"] = json!(now_rfc3339());
+        let _ = write_json(&run_dir.join("disk-failure.json"), &record, 0o600);
+    }
+    result
+}
+
+fn get_nixpkgs(plan: &Value) -> Result<String, EnvironmentError> {
+    plan.get("nix")
+        .and_then(|nix| nix.get("nixpkgs"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentPinMissing,
+                "the plan has no pinned nixpkgs",
+            )
+        })
+}
+
 /// Preflight the `check` CLI so malformed flags produce argparse-like usage
 /// instead of a JSON builder failure.
 pub fn validate_check_cli(args: &[String]) -> Result<(), String> {
     parse_check_args(args).map(|_| ()).map_err(|error| error.message)
+}
+
+pub fn validate_operation_cli(args: &[String]) -> Result<(), String> {
+    parse_operation_args(args)
+        .map(|_| ())
+        .map_err(|error| error.message)
 }
 
 // Keep the concrete blocker for the not-yet-wired operations in one place.

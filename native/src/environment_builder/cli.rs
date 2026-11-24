@@ -51,7 +51,25 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
                 Err(error) => report_error(&error),
             }
         }
-        "resolve" | "build" | "fetch" => report_error(&commands::unsupported(command)),
+        "resolve" => {
+            if let Err(message) = commands::validate_operation_cli(rest) {
+                eprintln!("{USAGE}");
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+            match commands::resolve(rest) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => report_error(&error),
+            }
+        }
+        "build" | "fetch" => {
+            if let Err(message) = commands::validate_operation_cli(rest) {
+                eprintln!("{USAGE}");
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+            report_error(&commands::unsupported(command))
+        }
         other => {
             eprintln!("unknown command: {other}");
             eprintln!("{USAGE}");
