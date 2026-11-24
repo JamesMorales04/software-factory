@@ -1159,6 +1159,75 @@ mod tests {
         );
     }
 
+    fn mock_server(response: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(&response);
+            }
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    #[tokio::test]
+    async fn mock_http_401_is_code_only_and_never_echoes_raw_body() {
+        let body = br#"{"code":"UNAUTHORIZED","error":"secret body"}"#;
+        let mut response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        let (url, server) = mock_server(response);
+        let api = Api::new(
+            &Common {
+                url: url.clone(),
+                bearer: None,
+            },
+            Duration::from_secs(2),
+        );
+        let error = api.get("/x").await.unwrap_err();
+        assert!(error.contains("401 code=UNAUTHORIZED"));
+        assert!(!error.contains("secret body"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mock_http_oversized_response_is_rejected_before_parse() {
+        let body = vec![b'x'; MAX_RESPONSE_BYTES + 1];
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&body);
+        let (url, server) = mock_server(response);
+        let api = Api::new(&Common { url, bearer: None }, Duration::from_secs(2));
+        let error = api.get("/x").await.unwrap_err();
+        assert!(error.contains("exceeds"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mutating_request_without_token_fails_before_network() {
+        let api = Api::new(
+            &Common {
+                url: "http://127.0.0.1:9".into(),
+                bearer: None,
+            },
+            Duration::from_secs(1),
+        );
+        let error = api
+            .post("/projects", serde_json::json!({"x": 1}))
+            .await
+            .unwrap_err();
+        assert!(error.contains("before network"));
+    }
+
     #[test]
     fn endpoint_allowlist_and_no_redirects() {
         let args = vec!["--url".into(), "http://evil.example/".into()];

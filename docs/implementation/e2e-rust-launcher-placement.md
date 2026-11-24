@@ -115,7 +115,10 @@ only status and an uppercase bounded code, never raw bodies; mutating calls
 require a non-empty operator token from `FACTORY_OPERATOR_TOKEN` or a file with
 exact mode `0600`, never argv; unknown flags such as `--bearer` fail closed;
 project ids are validated before path interpolation; timeout values must be
-1..=3600 and import defaults to 60 s.
+1..=3600 and import defaults to 60 s. Source HTTP mock tests cover 401
+code-only errors, oversized response rejection and token-before-network; they
+are not executed until the Cargo lane is free. Success/header/redirect/timeout/
+state-write mock coverage remains pending.
 
 The runtime service mounts the repository and target read-only, runs as the
 explicit non-root dev UID/GID and has no arbitrary host mount. Shadow
