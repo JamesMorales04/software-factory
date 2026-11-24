@@ -1394,6 +1394,8 @@ mod tests {
             .unwrap();
         assert_eq!(workspace.lockfile_sha256.len(), 64);
         assert_eq!(workspace.vendor_sha256.len(), 64);
+        // Pin the exact vendor hash input: relative name, NUL, bytes, NUL.
+        assert_eq!(workspace.vendor_sha256, hex_sha256(b"dep.txt\0crate\0"));
         let mut evidence = DependencyEvidence {
             lockfile_sha256: workspace.lockfile_sha256.clone(),
             vendor_sha256: workspace.vendor_sha256.clone(),
