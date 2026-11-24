@@ -29,7 +29,7 @@ rootless Compose development image, current `factory-native` runtime.
 
 | Capability | Adapter home | First integration point (later slice) | Status |
 |---|---|---|---|
-| Git read model | `native/src/git_adapter.rs` (temporary `git-adapter` feature, default off) | `native/src/repository.rs`, `native/src/candidate_diff.rs`, `native/src/project_files.rs` | `FIRST_SLICE_WRITTEN` (focused checks pending) |
+| Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs` migrated; `candidate_diff.rs`/`project_files.rs` still CLI | `CUTOVER_WRITTEN` (focused checks pending) |
 | Podman engine client | `native/src/podman_adapter.rs` (next slice) | Narrow runtime broker only; discovery must fail closed when the private engine exposes no approved endpoint | `SPIKE_NEXT` |
 | GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
 | MCP transport/gateway | external owner `7c0b7428` (`tool_gateway.rs`, `context7.rs`) | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `EXTERNAL_OWNER` |
@@ -60,8 +60,8 @@ Compose development image for the exact candidate; absence of a recorded run is
 the authorized ephemeral workflow downloads the official 0.18.4 musl release
 (`sha256 f476ee4e3213f13ef40a47b0f3ccc4d14a0011d7dd5abfeb9846d5c1d62a9a42`)
 into the container, verifies the published checksum and runs
-`cargo-deny --locked --features git-adapter check licenses bans sources`. It is
-not a host install and does not change the Factory image.
+`cargo-deny --locked check licenses bans sources`. It is not a host install and
+does not change the Factory image.
 
 A throwaway resolution of the exact `gix` 0.90.0 feature set selected 126
 packages with **no declared `rust-version` above 1.90**. The workspace resolver
@@ -132,11 +132,11 @@ runtime caller, plus parity and negative tests against a hardened Git CLI.
 6. The external-owner trust rejection is implemented through
    `bail_if_untrusted` but is `NOT_TESTED` because the development container
    cannot create a repository owned by a different UID.
-7. The adapter is behind the temporary `git-adapter` feature (default off);
-   only focused test/clippy commands enable it, so default product builds do not
-   compile the `gix` closure. Remove the feature at cutover.
-8. No production module calls the adapter yet; no authority, gate, schema,
-   runtime or Office behavior changes.
+7. `native/src/repository.rs` now reads identity, roots and base tips through
+   the adapter; the temporary `git-adapter` feature is removed and `gix` is a
+   normal dependency. Candidate diff and project-file CLI reads remain until
+   their own parity/review slices.
+8. No authority, gate, schema, runtime or Office behavior changes.
 
 ## Candidate ledger
 
@@ -157,7 +157,7 @@ verified.
 | Slice | Required evidence before cutover |
 |---|---|
 | Podman discovery/client | Compose private-engine compatibility, fail-closed endpoint validation, no host/rootful/Docker/TCP fallback, negative discovery tests, cancellation and orphan behavior. |
-| Git worktree/lineage expansion | Exact worktree cleanup, symlink/gitlink rejection, candidate lineage and hardened-config parity before replacing any CLI call. |
+| Git candidate diff/project files | Exact tree/blob parity, symlink/gitlink rejection and hardened-config parity before replacing the remaining CLI reads. |
 | GitHub | Do not reject the `octocrab` token client before testing an isolated instance with explicit redirect refusal, configurable response bounds, token non-disclosure and rate-limit classification; then prove issue/delivery parity. |
 | CIDR | Exact prefix/host-bit validation and peer-subnet containment parity. |
 | MCP (`rmcp`) | External owner `7c0b7428`: transport/client parity, role-scoped catalog, timeouts, rate limits, response bounds and Core-owned audit. |

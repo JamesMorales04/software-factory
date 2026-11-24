@@ -13,10 +13,9 @@
 //! - a repository not owned by the current user is refused;
 //! - replacement objects are disabled explicitly.
 //!
-//! The adapter is not wired into runtime code yet. It is behind the temporary
-//! `git-adapter` feature so the `gix` closure stays out of default product
-//! builds. A cutover requires parity tests, independent review and the
-//! remaining worktree/lineage slices.
+//! The adapter is wired into repository identity reads. Candidate diff and
+//! project-file reads still use the hardened CLI until their equivalence and
+//! worktree/lineage slices pass independent review.
 //!
 //! `canonicalize` followed by `open` is not a TOCTOU-free capability boundary:
 //! a path can be replaced between those calls. This adapter is TRUSTED_LOCAL
@@ -56,6 +55,8 @@ pub enum GitReadError {
     HashLengthMismatch { expected: usize, actual: usize },
     #[error("Git object {0} was not found")]
     ObjectNotFound(String),
+    #[error("Git reference {0} was not found or does not resolve to a commit")]
+    ReferenceNotFound(String),
     #[error("Git object {id} is not a commit")]
     NotACommit { id: String },
     #[error("commit {id} has more than {max} parents")]
@@ -169,6 +170,63 @@ impl GitReader {
     /// Canonical repository worktree or Git directory path.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the opened repository is bare.
+    pub fn is_bare(&self) -> bool {
+        self.repository.is_bare()
+    }
+
+    /// Resolve one repository reference to its peeled commit.
+    ///
+    /// Partial reference names are resolved by Git's normal ref lookup
+    /// (`main`, `heads/main`, `refs/heads/main`, a tag name, and so on).
+    /// Revision expressions such as `HEAD^` or `main..other` are not parsed
+    /// here; callers validate base-ref shape before calling.
+    pub fn resolve_ref_commit(&self, reference: &str) -> Result<GitObjectId, GitReadError> {
+        match self.repository.find_reference(reference) {
+            Ok(mut resolved) => {
+                let commit = resolved.peel_to_commit().map_err(|error| {
+                    GitReadError::Read(format!("reference {reference}: {error}"))
+                })?;
+                Ok(GitObjectId(commit.id().detach().to_hex().to_string()))
+            }
+            Err(error) if error.is_not_found() => {
+                let id = GitObjectId::parse(reference)
+                    .map_err(|_| GitReadError::ReferenceNotFound(reference.to_owned()))?;
+                self.commit(&id)?;
+                Ok(id)
+            }
+            Err(error) => Err(GitReadError::Read(format!(
+                "reference {reference}: {error}"
+            ))),
+        }
+    }
+
+    /// Return the sorted root commits reachable from HEAD, matching
+    /// `git rev-list --max-parents=0 HEAD`.
+    pub fn root_commits(&self) -> Result<Vec<GitObjectId>, GitReadError> {
+        let head = self.repository.head_id().map_err(|error| {
+            if error.is_not_found() {
+                GitReadError::UnbornHead
+            } else {
+                GitReadError::Read(format!("HEAD: {error}"))
+            }
+        })?;
+        let walk = self
+            .repository
+            .rev_walk([head.detach()])
+            .all()
+            .map_err(|error| GitReadError::Read(format!("root walk: {error}")))?;
+        let mut roots = Vec::new();
+        for info in walk {
+            let info = info.map_err(|error| GitReadError::Read(format!("root walk: {error}")))?;
+            if info.parent_ids.is_empty() {
+                roots.push(GitObjectId(info.id.to_hex().to_string()));
+            }
+        }
+        roots.sort();
+        Ok(roots)
     }
 
     /// Resolve HEAD and return its exact commit, tree and ordered parents.

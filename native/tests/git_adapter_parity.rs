@@ -265,6 +265,7 @@ fn bare_repository_head_matches_hardened_cli() {
         ],
     );
     let reader = GitReader::open(bare.path()).expect("open bare repository");
+    assert!(reader.is_bare());
     let head = reader.head().expect("read bare HEAD");
     let expected = oracle_git(bare.path(), &["rev-parse", "HEAD"]);
     assert_eq!(head.commit.commit.as_str(), expected.as_str());
@@ -293,6 +294,35 @@ fn linked_worktree_head_matches_hardened_cli() {
     let expected = oracle_git(&worktree, &["rev-parse", "HEAD"]);
     assert_eq!(head.commit.commit.as_str(), expected.as_str());
     assert_eq!(head.reference.as_deref(), Some("refs/heads/linked"));
+}
+
+#[test]
+fn roots_and_ref_resolution_match_hardened_cli() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    repo.commit("file.txt", "two\n", "two");
+    let reader = GitReader::open(repo.path()).expect("open repository");
+    assert!(!reader.is_bare());
+    let roots: Vec<String> = reader
+        .root_commits()
+        .expect("root commits")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let expected: Vec<String> = oracle_git(repo.path(), &["rev-list", "--max-parents=0", "HEAD"])
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(roots, expected);
+
+    let main = reader.resolve_ref_commit("main").expect("resolve main");
+    let expected_main = oracle_git(repo.path(), &["rev-parse", "main^{commit}"]);
+    assert_eq!(main.as_str(), expected_main.as_str());
+    setup_git(repo.path(), &["tag", "v1"]);
+    let tag = reader.resolve_ref_commit("v1").expect("resolve tag");
+    let expected_tag = oracle_git(repo.path(), &["rev-parse", "v1^{commit}"]);
+    assert_eq!(tag.as_str(), expected_tag.as_str());
+    assert!(reader.resolve_ref_commit("HEAD^").is_err());
 }
 
 #[test]

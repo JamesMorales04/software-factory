@@ -9,18 +9,13 @@ license = "MIT"
 # only by test commands; default and release builds do not contain the
 # per-scope subscription admission fixture.
 test-support = []
-# Temporary migration gate for the read-only Git adapter. It keeps the `gix`
-# closure out of default product builds until a runtime caller replaces the
-# hardened CLI path. Remove this feature at cutover; it is not a permanent
-# dual runtime path.
-git-adapter = ["dep:gix"]
 
 [dependencies]
 axum = { version = "0.8.4", features = ["json"] }
 bytes = "1.12.1"
 chrono = { version = "0.4.42", features = ["serde"] }
 futures-util = "0.3.31"
-gix = { version = "0.90.0", default-features = false, features = ["sha1"], optional = true }
+gix = { version = "0.90.0", default-features = false, features = ["sha1"] }
 httparse = "1.10.1"
 ipnet = "2.12.2"
 reqwest = { version = "0.12.23", features = ["json", "stream", "rustls-tls"], default-features = false }
@@ -45,11 +40,6 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-
-[[test]]
-name = "git_adapter_parity"
-path = "tests/git_adapter_parity.rs"
-required-features = ["git-adapter"]
 
 [[bin]]
 name = "factory-core"
