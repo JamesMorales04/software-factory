@@ -54,6 +54,18 @@ request, run and step IDs must match the canonical UUID, `workflow-<uuid>` or
 `step-<uuid>` formats. Free-form step detail is not exposed. A truncated or
 rejected replay is reported as an alert; Core never invents the missing state.
 
+## Campaign stage telemetry read
+
+`Database::campaign_stage_telemetry` projects the existing intake, Lead, plan,
+environment, authorization, Run, Attempt, candidate, receipt, Gate, provider
+turn, progress-hold and delivery rows into a bounded deterministic stage read
+model. It adds no collector, write, migration, model call or authority. The
+consumer contract and the exact `GET /campaigns/{id}/telemetry` integration
+dependency are in [stage-telemetry-core-contract.md](../implementation/stage-telemetry-core-contract.md).
+Stage success is not Campaign acceptance; only an exact `ACCEPTED` Gate marks
+`accepted`. Unknown usage remains `UNKNOWN`/`PARTIAL` with measured subtotals,
+and cleanup is separately `CONFIRMED`, `PENDING` or `UNCONFIRMED`.
+
 ## Native OTLP log export
 
 `FACTORY_OTLP_ENDPOINT` enables export when it is an absolute http(s) URL; a

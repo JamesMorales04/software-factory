@@ -1272,6 +1272,7 @@ mod device_pairing;
 mod events;
 #[cfg(test)]
 mod issue_intake_tests;
+mod stage_telemetry;
 #[cfg(test)]
 mod tests;
 pub use device_pairing::{

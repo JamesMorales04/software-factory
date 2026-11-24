@@ -67,6 +67,7 @@ pub mod semantic_review;
 pub mod service_network;
 pub mod spec_publish;
 pub mod sse;
+pub mod stage_telemetry;
 pub mod subscription_admission;
 pub mod telemetry;
 pub mod tool_gateway;
