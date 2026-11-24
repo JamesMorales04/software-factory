@@ -30078,6 +30078,160 @@ mod tests {
                 .unwrap()
         }
 
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn campaign_telemetry_route_requires_operator_and_serves_a_seeded_campaign() {
+            use axum::body::Body;
+            use axum::http::{Request, StatusCode};
+            use tower::ServiceExt;
+
+            // Normal Core fixture APIs only: a real temporary project, a normal
+            // Action and a normal (truthfully BLOCKED_AUTHORIZATION) Campaign.
+            // No raw SQL, synthetic Campaign row, model or Gate bypass.
+            let fixture = setup_with_projects_root(
+                None,
+                "https://provider.example/v1",
+                "https://provider.example/v1",
+                profile_content(),
+                None,
+            )
+            .await;
+            let action = fixture
+                .app
+                .db
+                .create_action(
+                    &fixture.project_id,
+                    "Expose bounded Campaign stage telemetry.",
+                    "opencode",
+                    "deepseek-v4.1-flash",
+                    "telemetry-route-action",
+                )
+                .await
+                .unwrap();
+            let campaign = fixture
+                .app
+                .db
+                .create_campaign(&action.id, "telemetry-route-campaign")
+                .await
+                .unwrap();
+            let telemetry = format!("/campaigns/{}/telemetry", campaign.id);
+
+            for (label, router) in [
+                ("api", api_router(fixture.app.clone())),
+                (
+                    "office",
+                    build_office_access_router(fixture.app.clone(), None),
+                ),
+            ] {
+                let no_token = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(telemetry.as_str())
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    no_token.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{label}: telemetry requires the operator bearer"
+                );
+
+                let wrong_token = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(telemetry.as_str())
+                            .header("authorization", "Bearer wrong-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    wrong_token.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{label}: a wrong bearer is never accepted"
+                );
+
+                let missing = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri("/campaigns/does-not-exist/telemetry")
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    missing.status(),
+                    StatusCode::NOT_FOUND,
+                    "{label}: an unknown Campaign is not found"
+                );
+
+                let ok = router
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(telemetry.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    ok.status(),
+                    StatusCode::OK,
+                    "{label}: a seeded Campaign serves bounded telemetry"
+                );
+                let bytes = axum::body::to_bytes(ok.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    body["campaignId"].as_str(),
+                    Some(campaign.id.as_str()),
+                    "{label}: campaign id"
+                );
+                assert_eq!(
+                    body["accepted"].as_bool(),
+                    Some(false),
+                    "{label}: no Gate acceptance"
+                );
+                assert_eq!(
+                    body["stages"].as_array().map(Vec::len),
+                    Some(12),
+                    "{label}: fixed 12-stage projection"
+                );
+            }
+
+            // The real Office mount nests the same router at `/core-api`.
+            let nested = build_office_access_router(fixture.app.clone(), None)
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/core-api/campaigns/{}/telemetry", campaign.id))
+                        .header("authorization", "Bearer operator-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(nested.status(), StatusCode::OK);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
         #[tokio::test]
         async fn license_evidence_review_fails_closed_before_any_model_call() {
             use tower::ServiceExt;
