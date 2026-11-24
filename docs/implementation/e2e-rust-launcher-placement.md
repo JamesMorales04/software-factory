@@ -109,6 +109,12 @@ operations and retires the Python stage in the same change. Rust `summary`
 never reports Quality Gate acceptance from editable `state.json`; it emits
 `PARTIAL` with `acceptance: DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`.
 
+The Rust API client is reusable and bounded: responses cap at 1 MiB before and
+during parsing; errors expose status/code only, never raw bodies; mutating calls
+require a non-empty operator token from `FACTORY_OPERATOR_TOKEN` or a mode-0600
+`FACTORY_E2E_TOKEN_FILE`, never argv; project ids are validated before path
+interpolation; import honors `--timeout-secs` with a 60 s default.
+
 The runtime service mounts the repository and target read-only, runs as the
 explicit non-root dev UID/GID and has no arbitrary host mount. Shadow
 `prepare`/`summary` use the same scoped `FACTORY_E2E_RUN_DIR` mount as the

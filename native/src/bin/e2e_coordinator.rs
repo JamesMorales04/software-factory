@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 const CASSETTE_SCHEMA: &str = "factory-provider-cassette-v1";
 const MAX_CASSETTE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_TURN_BYTES: usize = 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const SECRET_KEYS: &str = r"^(authorization|proxy-authorization|cookie|set-cookie|password|secret|credential|api[_-]?key|x[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|client[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|private[_-]?key[a-z0-9_-]*|signing[_-]?key|encryption[_-]?key|webhook[_-]?secret|session[_-]?key|master[_-]?key|x[_-]?(auth|access|api|github|gitlab|token|key|secret)[a-z0-9_-]*)$";
 const SECRET_VALUES: &str = r"(-----BEGIN [A-Z ]*PRIVATE KEY-----|bearer\s+[a-z0-9._~+/=-]{12,}|sk-[a-z0-9]{12,}|gh[pousr]_[a-z0-9]{12,}|github_pat_[a-z0-9_]{20,}|glpat-[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]{10,}|AKIA[0-9A-Z]{16})";
 
@@ -30,13 +32,15 @@ struct Common {
 struct Api {
     base: String,
     bearer: Option<String>,
+    timeout: Duration,
 }
 
 impl Api {
-    fn new(common: &Common) -> Self {
+    fn new(common: &Common, timeout: Duration) -> Self {
         Self {
             base: common.url.trim_end_matches('/').to_string(),
             bearer: common.bearer.clone(),
+            timeout,
         }
     }
 
@@ -46,7 +50,17 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, String> {
-        let mut request = client()?
+        if method != reqwest::Method::GET
+            && self
+                .bearer
+                .as_deref()
+                .is_none_or(|token| token.trim().is_empty())
+        {
+            return Err(format!(
+                "mutating request {path} requires a non-empty operator token from env/file before network"
+            ));
+        }
+        let mut request = client_timeout(self.timeout)?
             .request(method, format!("{}{}", self.base, path))
             .header("content-type", "application/json");
         if let Some(token) = &self.bearer {
@@ -60,13 +74,28 @@ impl Api {
             .await
             .map_err(|error| format!("HTTP {path} failed: {error}"))?;
         let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("HTTP {path} returned {status}: {body}"));
+        if let Some(length) = response.content_length()
+            && length > MAX_RESPONSE_BYTES as u64
+        {
+            return Err(format!(
+                "HTTP {path} response exceeds {MAX_RESPONSE_BYTES} bytes before parse"
+            ));
         }
-        response
-            .json::<Value>()
-            .await
+        let mut bytes = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| format!("HTTP {path} read failed: {error}"))?;
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(format!(
+                    "HTTP {path} response exceeds {MAX_RESPONSE_BYTES} bytes while streaming"
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            return Err(api_error_message(status.as_u16(), path, &bytes));
+        }
+        serde_json::from_slice::<Value>(&bytes)
             .map_err(|error| format!("HTTP {path} returned invalid JSON: {error}"))
     }
 
@@ -156,9 +185,11 @@ async fn run(args: &[String]) -> Result<(), String> {
             optional_flag(&args[1..], "--cassette").as_deref(),
         ),
         Some("import") => {
+            let timeout = Duration::from_secs(parse_u64_flag(&args[1..], "--timeout-secs", 60)?);
             import_stage(
                 &PathBuf::from(flag(&args[1..], "--state")?),
                 &parse_common(&args[1..])?,
+                timeout,
             )
             .await
         }
@@ -175,16 +206,18 @@ fn print_help() {
         "factory-e2e-core — in-Compose HTTP coordinator
 
 Usage:
-  factory-e2e-core health --url URL [--bearer TOKEN] [--timeout-secs N]
-  factory-e2e-core get    --url URL --json-path dotted.path --expect VALUE [--bearer TOKEN]
-  factory-e2e-core wait   --url URL --json-path dotted.path --expect VALUE [--bearer TOKEN]
+  factory-e2e-core health --url URL [--timeout-secs N]
+  factory-e2e-core get    --url URL --json-path dotted.path --expect VALUE
+  factory-e2e-core wait   --url URL --json-path dotted.path --expect VALUE
                            [--timeout-secs N] [--interval-ms N]
   factory-e2e-core cassette --path FILE
   factory-e2e-core prepare --run-dir DIR [--cassette FILE]
-  factory-e2e-core import  --state FILE --url URL [--bearer TOKEN]
+  factory-e2e-core import  --state FILE --url URL [--timeout-secs N]
   factory-e2e-core summary --state FILE --artifacts DIR
 
-This binary runs inside Compose. It has no Podman/Compose client and no socket."
+Tokens come only from FACTORY_OPERATOR_TOKEN or FACTORY_E2E_TOKEN_FILE mode 0600;
+never from argv. This binary runs inside Compose. It has no Podman/Compose client
+and no socket."
     );
 }
 
@@ -216,8 +249,36 @@ fn parse_common(args: &[String]) -> Result<Common, String> {
     }
     Ok(Common {
         url,
-        bearer: optional_flag(args, "--bearer"),
+        bearer: credential_token()?,
     })
+}
+
+fn credential_token() -> Result<Option<String>, String> {
+    if let Ok(token) = env::var("FACTORY_OPERATOR_TOKEN")
+        && !token.trim().is_empty()
+    {
+        return Ok(Some(token));
+    }
+    let Ok(path) = env::var("FACTORY_E2E_TOKEN_FILE") else {
+        return Ok(None);
+    };
+    let metadata =
+        fs::metadata(&path).map_err(|error| format!("cannot stat token file: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err("token file must have mode 0600".into());
+        }
+    }
+    let token = fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read token file: {error}"))?
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return Err("token file is empty".into());
+    }
+    Ok(Some(token))
 }
 
 fn flag(args: &[String], name: &str) -> Result<String, String> {
@@ -269,11 +330,28 @@ fn matches_expected(observed: &Value, expected: &str) -> bool {
 }
 
 fn client() -> Result<reqwest::Client, String> {
+    client_timeout(Duration::from_secs(10))
+}
+
+fn client_timeout(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| format!("cannot build HTTP client: {error}"))
+}
+
+fn api_error_message(status: u16, path: &str, body: &[u8]) -> String {
+    let code = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "UNKNOWN".into());
+    format!("HTTP {path} returned {status} code={code}")
 }
 
 fn request(common: &Common) -> Result<reqwest::RequestBuilder, String> {
@@ -314,9 +392,18 @@ async fn get_json(common: &Common) -> Result<Value, String> {
         .map_err(|error| format!("invalid JSON response: {error}"))
 }
 
-async fn import_stage(state_path: &Path, common: &Common) -> Result<(), String> {
+fn safe_identifier(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok()
+        || (!value.is_empty()
+            && value.len() <= 128
+            && value
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "-_".contains(character)))
+}
+
+async fn import_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
     let mut state = read_json(state_path)?;
-    let api = Api::new(common);
+    let api = Api::new(common, timeout);
     let project = api
         .post(
             "/projects",
@@ -331,6 +418,9 @@ async fn import_stage(state_path: &Path, common: &Common) -> Result<(), String> 
         .and_then(Value::as_str)
         .ok_or_else(|| "project import returned no id".to_string())?
         .to_string();
+    if !safe_identifier(&project_id) {
+        return Err("project import returned an unsafe project id".into());
+    }
     let config = api.get(&format!("/projects/{project_id}/config")).await?;
     let revision = config
         .get("revision")
@@ -367,7 +457,7 @@ async fn import_stage(state_path: &Path, common: &Common) -> Result<(), String> 
             .ok_or_else(|| "project config update returned no baseCommit".to_string())?,
     );
     write_json(state_path, &state)?;
-    println!("e2e-core: shadow import PASS");
+    println!("e2e-core: shadow import DONE");
     Ok(())
 }
 
@@ -975,6 +1065,22 @@ mod tests {
         assert_eq!(summary["status"].as_str(), Some("PARTIAL"));
         assert_eq!(summary["diagnosticOnly"].as_bool(), Some(true));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn identifiers_and_api_errors_are_bounded_and_typed() {
+        assert!(safe_identifier("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(safe_identifier("project_1"));
+        assert!(!safe_identifier("../../etc/passwd"));
+        assert!(!safe_identifier("project/1"));
+        assert_eq!(
+            api_error_message(
+                401,
+                "/projects",
+                br#"{"code":"UNAUTHORIZED","error":"secret"}"#
+            ),
+            "HTTP /projects returned 401 code=UNAUTHORIZED"
+        );
     }
 
     #[test]
