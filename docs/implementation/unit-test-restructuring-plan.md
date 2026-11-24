@@ -8,6 +8,7 @@ assertions or coverage thresholds were changed.
 **Worktree:** `/home/james/.paseo/worktrees/3morifl5/factory-unit-test-plan-12f42093`.
 **Machine-readable inventory:** [unit-test-inventory.json](unit-test-inventory.json).
 **Automation ownership map:** [automation-ownership-map.json](automation-ownership-map.json).
+**Measured timings (current light window):** [unit-test-timings.csv](unit-test-timings.csv).
 
 ## 1. Purpose and scope
 
@@ -458,8 +459,10 @@ allows. Keep the real-process tests where the process boundary is the point.
 **First isolation refactor applied:** `test_harness_environment_optin.py` now
 uses a per-test `TemporaryDirectory`, an ephemeral loopback port and a
 subprocess-local temp root instead of `/tmp/factory-harness-optin-test` and
-port 12345. The five assertions are unchanged; host run: 5 tests PASS. The
-canonical Compose run for this slice is recorded in the handoff.
+port 12345. The five assertions are unchanged. Canonical Compose evidence at
+source `1a6cc94e`, opt-in test blob `b7d901eb`: 5 tests PASS, exit `0`, down
+exit `0`, project resources empty. Log/metadata:
+`/tmp/opencode/unit-test-plan/cutover-1a6cc94e/`.
 
 ## 8. Office findings
 
@@ -980,10 +983,19 @@ scenario implementation.
 2. retired wrapper is absent and a missing authoritative runner raises
    `AssertionError`, never `SkipTest`.
 
-The earlier canonical run at `048c082f` (blob `be84ff8b`) covered the
-pre-cutover wrapper/runner equivalence test. It remains historical provenance
-for that earlier blob; it is **not** evidence for this cutover. The cutover
-canonical run is recorded in the handoff after the new SHA.
+Canonical Compose evidence at source `1a6cc94e`, tree `dc68e93b`, coordinator
+test blob `299eaaf4`, opt-in test blob `b7d901eb`, image
+`software-factory-dev:local`
+(`43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`):
+project `factory-unit-test-plan-cutover-1a6cc94e`, exit `0`; 2 coordinator
+tests in `0.437 s` and 5 opt-in tests in `0.187 s`; down exit `0`; project
+containers/networks/volumes empty. Log:
+`/tmp/opencode/unit-test-plan/cutover-1a6cc94e/run.log`, SHA-256
+`1115f2f1d2a911112450fa04671897a468d368ce58c8cb59e3c8249b12deb5b0`.
+
+The earlier `048c082f` run covered the pre-cutover wrapper/runner equivalence
+test. It remains historical provenance for that earlier blob; it is not
+evidence for this cutover.
 
 **Cutover applied:**
 
@@ -1017,11 +1029,15 @@ assertion or quality-policy rule was weakened.
 
 - Static inventory commands: `rg`, `find`, `wc`, `git blame`/`git log`, all
   read-only.
-- One canonical Compose dev-image run of exactly the two coordinator tests:
-  source `048c082f`, tree `bc995f73`, test blob `be84ff8b`, image ID
+- Canonical Compose dev-image run at source `1a6cc94e`, tree `dc68e93b`,
+  coordinator blob `299eaaf4`, opt-in blob `b7d901eb`, image ID
   `43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`,
-  exit `0`, 2 tests `0.308 s`, down exit `0`, current project resources empty.
-  Log/metadata under `/tmp/opencode/unit-test-plan/canonical-048c082f/`.
+  project `factory-unit-test-plan-cutover-1a6cc94e`, exit `0`; 2 coordinator
+  tests `0.437 s`; 5 opt-in tests `0.187 s`; down exit `0`; project
+  containers/networks/volumes empty. Log/metadata under
+  `/tmp/opencode/unit-test-plan/cutover-1a6cc94e/`.
+- Historical `048c082f` canonical run (pre-cutover wrapper equivalence) is
+  retained only as provenance; it is not evidence for the retirement.
 - No Rust/Office/browser/full-suite/build execution.
 - Historical durations are read from existing evidence and are not attributed
   to this head.
