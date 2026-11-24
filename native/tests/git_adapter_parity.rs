@@ -1,0 +1,287 @@
+//! Parity tests for the read-only `gix` Git adapter.
+//!
+//! The oracle is a deliberately hardened Git CLI: no system or global config,
+//! no terminal prompt, optional locks disabled and replacement objects
+//! disabled. Fixture creation may use replacement refs; only the oracle reads
+//! must ignore them.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use factory_native::git_adapter::{GitHeadRead, GitObjectId, GitReadError, GitReader};
+
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
+
+static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let unique = DIRECTORY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "factory-git-adapter-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temporary directory");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct TempRepo(TempDir);
+
+impl TempRepo {
+    fn new() -> Self {
+        let directory = TempDir::new("repo");
+        setup_git(directory.path(), &["init", "-q", "-b", "main"]);
+        Self(directory)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn commit(&self, file: &str, content: &str, message: &str) {
+        fs::write(self.path().join(file), content).expect("write fixture file");
+        setup_git(self.path(), &["add", file]);
+        setup_git(
+            self.path(),
+            &[
+                "-c",
+                "user.name=Factory Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        );
+    }
+}
+
+fn run_git(path: &Path, args: &[&str], ignore_replacements: bool) -> std::process::Output {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", NULL_DEVICE);
+    if ignore_replacements {
+        command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    }
+    command.output().expect("run git")
+}
+
+fn setup_git(path: &Path, args: &[&str]) -> String {
+    let output = run_git(path, args, false);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn oracle_git(path: &Path, args: &[&str]) -> String {
+    let output = run_git(path, args, true);
+    assert!(
+        output.status.success(),
+        "hardened git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn oracle_git_optional(path: &Path, args: &[&str]) -> Option<String> {
+    let output = run_git(path, args, true);
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn assert_head_matches_oracle(repo: &TempRepo) -> GitHeadRead {
+    let reader = GitReader::open(repo.path()).expect("open repository");
+    let head = reader.head().expect("read HEAD");
+    assert_eq!(
+        head.commit.commit.as_str(),
+        oracle_git(repo.path(), &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        head.commit.tree.as_str(),
+        oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"])
+    );
+    let expected_parents: Vec<&str> = oracle_git(
+        repo.path(),
+        &["rev-list", "--parents", "-n", "1", "HEAD"],
+    )
+    .split_whitespace()
+    .skip(1)
+    .collect();
+    let actual_parents: Vec<&str> = head.commit.parents.iter().map(GitObjectId::as_str).collect();
+    assert_eq!(actual_parents, expected_parents);
+    assert_eq!(
+        head.reference,
+        oracle_git_optional(repo.path(), &["symbolic-ref", "-q", "HEAD"])
+    );
+    assert_eq!(
+        reader
+            .commit(&head.commit.commit)
+            .expect("read HEAD commit by id"),
+        head.commit
+    );
+    head
+}
+
+#[test]
+fn linear_head_and_commit_match_hardened_cli() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    repo.commit("file.txt", "two\n", "two");
+    let head = assert_head_matches_oracle(&repo);
+    assert_eq!(head.commit.parents.len(), 1);
+    assert_eq!(head.reference.as_deref(), Some("refs/heads/main"));
+}
+
+#[test]
+fn merge_parent_order_matches_hardened_cli() {
+    let repo = TempRepo::new();
+    repo.commit("base.txt", "base\n", "base");
+    setup_git(repo.path(), &["checkout", "-q", "-b", "feature"]);
+    repo.commit("feature.txt", "feature\n", "feature");
+    setup_git(repo.path(), &["checkout", "-q", "main"]);
+    repo.commit("main.txt", "main\n", "main");
+    setup_git(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Factory Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-ff",
+            "-q",
+            "-m",
+            "merge feature",
+            "feature",
+        ],
+    );
+    let head = assert_head_matches_oracle(&repo);
+    assert_eq!(head.commit.parents.len(), 2);
+    assert_eq!(
+        head.commit.parents[0].as_str(),
+        oracle_git(repo.path(), &["rev-parse", "HEAD^1"])
+    );
+    assert_eq!(
+        head.commit.parents[1].as_str(),
+        oracle_git(repo.path(), &["rev-parse", "HEAD^2"])
+    );
+}
+
+#[test]
+fn detached_head_has_no_reference() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    setup_git(repo.path(), &["checkout", "-q", "--detach", "HEAD"]);
+    let head = assert_head_matches_oracle(&repo);
+    assert!(head.reference.is_none());
+}
+
+#[test]
+fn unborn_head_is_rejected() {
+    let repo = TempRepo::new();
+    let reader = GitReader::open(repo.path()).expect("open empty repository");
+    assert_eq!(reader.head(), Err(GitReadError::UnbornHead));
+}
+
+#[test]
+fn non_repository_is_rejected() {
+    let directory = TempDir::new("not-a-repository");
+    match GitReader::open(directory.path()) {
+        Err(GitReadError::Open(_)) => {}
+        other => panic!("expected Open error, got {other:?}"),
+    }
+}
+
+#[test]
+fn invalid_ids_missing_objects_and_non_commits_are_rejected() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    let reader = GitReader::open(repo.path()).expect("open repository");
+
+    let invalid_hex = "g".repeat(40);
+    for invalid in ["HEAD", "abc", invalid_hex.as_str()] {
+        assert_eq!(
+            GitObjectId::parse(invalid),
+            Err(GitReadError::InvalidObjectId(invalid.to_owned()))
+        );
+    }
+
+    let missing = GitObjectId::parse(&"0".repeat(40)).expect("shape-valid id");
+    assert_eq!(
+        reader.commit(&missing),
+        Err(GitReadError::ObjectNotFound(missing.to_string()))
+    );
+
+    let tree = GitObjectId::parse(&oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]))
+        .expect("tree id");
+    assert_eq!(
+        reader.commit(&tree),
+        Err(GitReadError::NotACommit {
+            id: tree.to_string()
+        })
+    );
+}
+
+#[test]
+fn replacement_refs_do_not_change_reads() {
+    let repo = TempRepo::new();
+    repo.commit("file.txt", "one\n", "one");
+    let first = oracle_git(repo.path(), &["rev-parse", "HEAD"]);
+    let first_tree = oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+    repo.commit("file.txt", "two\n", "two");
+    let second = oracle_git(repo.path(), &["rev-parse", "HEAD"]);
+    let second_tree = oracle_git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+    assert_ne!(first_tree, second_tree);
+
+    setup_git(repo.path(), &["replace", &first, &second]);
+    setup_git(repo.path(), &["config", "core.useReplaceRefs", "true"]);
+
+    let reader = GitReader::open(repo.path()).expect("open repository");
+    let first_id = GitObjectId::parse(&first).expect("first commit id");
+    let commit = reader.commit(&first_id).expect("read replaced commit");
+    assert_eq!(commit.tree.as_str(), first_tree);
+    let first_tree_expression = format!("{first}^{{tree}}");
+    assert_eq!(
+        commit.tree.as_str(),
+        oracle_git(repo.path(), &["rev-parse", first_tree_expression.as_str()])
+    );
+    assert_ne!(commit.tree.as_str(), second_tree);
+}
