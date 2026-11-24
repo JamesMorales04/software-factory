@@ -279,8 +279,16 @@ fn read_capped<R: Read + AsRawFd>(
                 Ok(false) => continue,
                 Err(_) => break,
             }
+            if stop.load(Ordering::Relaxed) {
+                return (captured, true);
+            }
             match reader.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    if stop.load(Ordering::Relaxed) {
+                        return (captured, true);
+                    }
+                    break;
+                }
                 Ok(read) => {
                     let remaining = limit.saturating_sub(captured.len());
                     if remaining > 0 {
@@ -321,8 +329,17 @@ fn read_capped<R: Read + AsRawFd>(
             Ok(false) => continue,
             Err(_) => break,
         }
+        if stop.load(Ordering::Relaxed) {
+            stopped = true;
+            break;
+        }
         match reader.read(&mut buffer) {
-            Ok(0) => break,
+            Ok(0) => {
+                if stop.load(Ordering::Relaxed) {
+                    stopped = true;
+                }
+                break;
+            }
             Ok(read) => {
                 total += read;
                 if head.len() < limit {
