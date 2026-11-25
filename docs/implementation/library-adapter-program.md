@@ -30,7 +30,7 @@ rootless Compose development image, current `factory-native` runtime.
 | Capability | Adapter home | First integration point (later slice) | Status |
 |---|---|---|---|
 | Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs` migrated; `candidate_diff.rs`/`project_files.rs`/`db/projects.rs` still CLI | `CUTOVER_WRITTEN` (shallow fix checks pending) |
-| Podman engine client | `native/src/podman_adapter.rs` | Private in-container API socket; typed preflight and volume/container/image existence are wired; all removals, container/network/copy operations remain CLI | `PARTIAL_CUTOVER` (Compose lifecycle/review pending) |
+| Podman engine client | `native/src/podman_adapter.rs` | Private in-container API socket; typed preflight reads native `libpod/info`, and volume/container/image existence is wired; all removals, container/network/copy operations remain CLI | `PARTIAL_CUTOVER` (Compose lifecycle/review pending) |
 | GitHub REST | `native/src/github.rs` single reqwest 0.13 alias `reqwest_rmcp` for every operation | Core issue/delivery sync; Core retains token scope, policy and delivery decisions. No octocrab transport and no GitHub use of reqwest 0.12 | `TRANSPORT_CONSOLIDATED` |
 | MCP transport/gateway | external owner `7c0b7428` (`tool_gateway.rs`, `context7.rs`) | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `EXTERNAL_OWNER` |
 | CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `FOCUSED_CHECKS_PASS` |

@@ -41,7 +41,7 @@ with `0700` at startup; a Containerfile-only directory would be masked.
 
 | Path | Change in this slice |
 |---|---|
-| `native/src/podman_adapter.rs` | Fail-closed discovery/validation plus typed `PodmanEngine` `version`/`info` and volume/container/image existence over the private Unix socket via `bollard` 0.21.1. Calls are bounded, image references are validated before path interpolation and `EngineApi` exposes only these narrow read-only operations to the broker. |
+| `native/src/podman_adapter.rs` | Fail-closed discovery/validation plus typed `PodmanEngine` `version`, native `/libpod/info` and volume/container/image existence over the private Unix socket. Calls are bounded, image references are validated before path interpolation and `EngineApi` exposes only these narrow read-only operations to the broker. |
 | `native/src/bin/runtime_broker.rs` | Connects the typed engine once at startup; preflight and volume/container/image existence checks use the typed API. All forced removals, creation, copy and network operations remain CLI over the same local engine. |
 | `deploy/runtime-entrypoint.sh` | Start `podman system service` on `unix:///run/podman/podman.sock`, wait for readiness, set `CONTAINER_HOST`, fail closed, run the broker as a supervised child, forward termination, reap both children and stop the service if either exits. No `exec` that would lose cleanup. |
 | `deploy/Containerfile.runtime` | Create `/run/podman` with `0700`; update the “socket never created” comment. |
@@ -67,6 +67,19 @@ with `0700` at startup; a Containerfile-only directory would be masked.
    forced removal stays CLI until a typed path preserves Podman's
    container-first cascade.
 6. Independent review on the exact candidate before merge.
+
+## Preflight info shape
+
+Preflight reads `/v{serverApiVersion}/libpod/info`, a fixed narrow path built
+from the API version reported by the engine's `/version` response. The native
+libpod document reports engine rootless state at `host.security.rootless`, which
+is the shape the broker enforces. The Docker-compatible `/info` endpoint reports
+`Rootless` as a top-level field that bollard's typed `SystemInfo` does not model;
+reading only that endpoint would drop the flag and fail closed incorrectly. The
+libpod call uses the same private Unix socket, a 10-second timeout, a 1 MiB body
+bound and the validated `major.minor` API version used in the fixed path. The
+in-memory broker double models this libpod shape, and fake-socket tests cover
+both `rootless=false` and `rootless=true` plus the exact request line.
 
 ## 404 and request-shape limitation
 
