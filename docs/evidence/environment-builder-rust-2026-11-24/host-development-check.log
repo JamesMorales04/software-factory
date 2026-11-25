@@ -1,0 +1,38 @@
+ENVIRONMENT BUILDER RUST FIRST SLICE — HOST DEVELOPMENT LOG
+STATUS: HOST_DEVELOPMENT_ONLY — NOT ACCEPTANCE — NOT INDEPENDENT VERIFICATION
+DATE: 2026-11-24
+HOST TOOLCHAIN: cargo 1.90.0 (840b83a10 2025-07-30), rustc 1.90.0 (1159e78c0 2025-09-14)
+
+COMMAND
+  cargo check -p factory-native --bin factory-environment-builder
+RESULT
+  Finished `dev` profile [unoptimized + debuginfo] target(s) in 45.66s
+NOTE
+  This check passed for an earlier revision of the slice. Later edits (request
+  defaults, path OsStr handling, fixture/parity tests) were not rechecked on the
+  host because subsequent compile/test runs must use the existing Compose dev
+  service.
+
+COMMAND
+  cargo test -p factory-native --lib environment_builder::
+RESULT
+  43 passed; 3 failed; 0 ignored; 1194 filtered out
+
+FAILURES (test-expectation mistakes, fixed after the run)
+  environment_builder::disk::tests::parse_du_requires_total_and_every_expected_path
+    - fixture used path-first columns; real `du -skc` is size-first
+  environment_builder::disk::tests::failure_record_matches_the_python_shape
+    - fixture used 2048 bytes against a 1 MiB bound, so `exceeded` was false
+  environment_builder::process::tests::stderr_tail_is_kept_with_the_marker
+    - output was below the 32-byte limit, so no truncation occurred
+
+POST-FIX RERUN
+  NOT_TESTED. Next run must use the existing Compose dev service after the
+  heavy window. This log must not be presented as a passing candidate check.
+
+COMPOSE DEV
+  NOT_TESTED
+REAL NIX/DEVENV BUILD
+  NOT_TESTED
+INDEPENDENT REVIEW
+  PENDING EXACT SHA

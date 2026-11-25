@@ -328,3 +328,14 @@ digest. The separate
 `deploy/factory-browser/Containerfile` Chromium launch, registry publication,
 Compose/runtime-broker invocation and independent acceptance remain
 **NOT_TESTED**. See the evidence record for exact hashes and durations.
+
+## 7. Rust migration status
+
+The isolated Rust port is tracked in
+[environment builder Rust action](../implementation/environment-builder-rust-action.md).
+The first slice implements only `descriptor`, `self-test`, request parsing,
+path policy, disk accounting/cleanup and receipt/attestation helpers. The Python
+builder remains the authoritative image entrypoint: `resolve`, `build`, `fetch`
+and `check` are **NOT_PORTED** in Rust and fail closed with
+`ENVIRONMENT_BUILDER_UNAVAILABLE`. No Compose, entrypoint, SBOM, licence or Nix
+execution behavior has changed, and no migration completion is claimed.

@@ -140,5 +140,9 @@ path = "src/bin/browser.rs"
 name = "factory-browser-fixture"
 path = "src/bin/browser_fixture_server.rs"
 
+[[bin]]
+name = "factory-environment-builder"
+path = "src/bin/environment_builder.rs"
+
 [dev-dependencies]
 tower = { version = "0.5.2", features = ["util"] }
