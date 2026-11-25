@@ -56,7 +56,7 @@
     "hostExecution": "PENDING_REVIEW70",
     "reviewFindingsAddressed": ["AUT-F1 optional_flag defined", "AUT-F2 one-shot e2e-core service", "AUT-F3 host run removed", "AUT-F4 ownership before down", "AUT-F5 git/model dirs set", "AUT-F6 post-down empty verification", "AUT-F7 Python-compatible cassette hashing", "AUT-F8 bounded wait retry", "AUT-F9 host allowlist and redirects off", "AUT-F10 cassette byte bounds", "AUT-F11 negative tests added"],
     "reviewAddendumAddressed": ["R1 exact ownership lines typed and prefix tests", "R2 repo/target read-only, nonroot user, scoped run root shared with fixtures", "R3 Python canonical; Rust summary diagnostic PARTIAL only, never Quality Gate", "R4 docs --profile e2e-core", "R5 Python float exponent hashing", "R6 no compile/service/cleanup claim", "R7 no new privilege/socket"],
-    "apiHardening": ["all JSON reads cap 1MiB before/stream including get/wait/import", "status/uppercase-code-only bounded errors", "mutating bearer required from env or exact 0600 file before network, never argv", "project id validated before path", "unknown flags including --bearer error", "timeout 1..=3600 and specific TIMEOUT error", "freeze requires project_id/base/config hash", "freeze/delegate require fixture mode; Rust-shadow admission guard only", "delegate expiry microseconds", "Rust shadow test-support admissions require FACTORY_E2E_PROVIDER=fixture or FACTORY_PROVIDER_KIND=fixture; this is a client marker, not proof of remote Core/Worker fixture; real boundary remains Core build/feature/bearer", "unit identifier/error/flag/expiry tests plus source HTTP mock tests for success/header/401/body-cap/chunked-cap/token-before-network/redirect/timeout/discriminating-state-write-positive-and-PUT-failure; not executed", "enroll uses fixed Compose exec argv, captured stdout, create_new/O_NOFOLLOW mode-0600 code file, no log/argv code, owned-run path confinement, inode-bound unlink; source tests not run; start remains host up partial", "shadow stdout says DONE not PASS"],
+    "apiHardening": ["all JSON reads cap 1MiB before/stream including get/wait/import", "status/uppercase-code-only bounded errors", "mutating bearer required from env or exact 0600 file before network, never argv", "project id validated before path", "unknown flags including --bearer error", "timeout 1..=3600 and specific TIMEOUT error", "freeze requires project_id/base/config hash", "freeze/delegate and enroll/settings/intake/assess/approve require fixture mode before network; Rust-shadow client marker only", "delegate expiry microseconds", "Rust shadow test-support admissions require FACTORY_E2E_PROVIDER=fixture or FACTORY_PROVIDER_KIND=fixture; this is a client marker, not proof of remote Core/Worker fixture; real boundary remains Core build/feature/bearer", "unit identifier/error/flag/expiry tests plus HTTP mock tests for success/header/401/body-cap/chunked-cap/token-before-network/redirect/timeout/discriminating-state-write-positive-and-PUT-failure; executed in the coordinator test binary", "enroll uses fixed Compose exec argv, captured stdout, create_new/O_NOFOLLOW mode-0600 code file, no log/argv code, owned-run path confinement, inode-bound unlink; tests execute; start remains host up partial", "shadow stdout says DONE not PASS"],
     "hostBootstrap": {
       "artifact": "xtask/src/bin/factory-e2e.rs",
       "builtIn": "development container",
@@ -76,12 +76,12 @@
     "stagePlanning": {
       "artifact": "xtask/src/bin/factory-e2e.rs",
       "command": "plan --from STAGE --to STAGE",
-      "status": "CHECKPOINT_FIXED_NOT_COMPILED_THIS_ROUND"
+      "status": "COMPILED_NOT_HOST_EXECUTED"
     },
     "cassetteValidation": {
       "artifact": "native/src/bin/e2e_coordinator.rs",
       "command": "cassette --path FILE",
-      "status": "CHECKPOINT_FIXED_NOT_COMPILED_THIS_ROUND",
+      "status": "COMPILED_NOT_HOST_EXECUTED",
       "pythonAuthority": "scripts/e2e/cassette.py remains the independent oracle until cutover evidence"
     },
     "oneShotService": {
