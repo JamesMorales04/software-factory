@@ -34,7 +34,7 @@ reqwest = { version = "0.12.23", features = ["json", "stream", "rustls-tls"], de
 # OTLP 0.33 and the MCP transport both use reqwest 0.13. Cargo rejects two
 # aliases of the same package, so a single `reqwest_rmcp` alias serves both with
 # the same hardened client policy (no proxy, no redirects) and TLS provider.
-reqwest_rmcp = { package = "reqwest", version = "=0.13.5", features = ["json", "stream", "rustls-no-provider"], default-features = false }
+reqwest_rmcp = { package = "reqwest", version = "=0.13.5", features = ["json", "query", "stream", "rustls-no-provider"], default-features = false }
 rmcp = { version = "=3.11.0", default-features = false, features = [
   "client",
   "reqwest-tls-no-provider",

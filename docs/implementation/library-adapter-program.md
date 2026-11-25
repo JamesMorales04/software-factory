@@ -31,7 +31,7 @@ rootless Compose development image, current `factory-native` runtime.
 |---|---|---|---|
 | Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs` migrated; `candidate_diff.rs`/`project_files.rs`/`db/projects.rs` still CLI | `CUTOVER_WRITTEN` (shallow fix checks pending) |
 | Podman engine client | `native/src/podman_adapter.rs` | Private in-container API socket; typed preflight and volume/container/image existence are wired; all removals, container/network/copy operations remain CLI | `PARTIAL_CUTOVER` (Compose lifecycle/review pending) |
-| GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
+| GitHub REST | `native/src/github.rs` single reqwest 0.13 alias `reqwest_rmcp` for every operation | Core issue/delivery sync; Core retains token scope, policy and delivery decisions. No octocrab transport and no GitHub use of reqwest 0.12 | `TRANSPORT_CONSOLIDATED` |
 | MCP transport/gateway | external owner `7c0b7428` (`tool_gateway.rs`, `context7.rs`) | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `EXTERNAL_OWNER` |
 | CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `FOCUSED_CHECKS_PASS` |
 | HTTP parsing | `native/src/dependency_egress.rs` CONNECT parser via `httparse` | Dependency egress proxy only; provider/broker HTTP stacks unchanged | `ADOPTED` (delta review pending) |
@@ -45,7 +45,7 @@ rootless Compose development image, current `factory-native` runtime.
 | `git2` | 0.21.0 | MIT OR Apache-2.0 | not declared | Rejected for this slice: native libgit2 dependency and no additional capability over `gix` for immutable object reads. |
 | `bollard` | 0.21.1 | Apache-2.0 | not declared | **Adopted** for the private engine API (`version`/`info` and read-only existence). Forced removal stays on the local CLI with exact `volume rm --force` parity. |
 | `podman-api` | 0.11.0 | MIT | not declared | Alternative candidate; lower activity and no advantage established. |
-| `octocrab` | 0.54.9 | MIT OR Apache-2.0 | 1.85.0, compatible | Candidate for the GitHub slice; must preserve redirect, token and response-bound rules. |
+| `octocrab` | 0.54.9 | MIT OR Apache-2.0 | 1.85.0, compatible | **RETIRED (2026-11-25).** Its extra-headers layer always emits `User-Agent: octocrab` before caller headers and offers no override; `build_with_reqwest` appends rather than replaces, so the required exact `Accept`, `X-GitHub-Api-Version` and `User-Agent` contract cannot be met. All GitHub operations use the single reqwest 0.13 alias `reqwest_rmcp` with `rustls-no-provider` + ring, redirects/proxies disabled, 20 s timeout, 16 MiB body bound and status-before-body classification. Removing octocrab also removes its `cargo-platform 0.3.2` lock pin and the unused `http-body`/`http-body-util` direct dependencies; no dependency version was raised. |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 | stable | Candidate for the CIDR slice. |
 | `httparse` | 1.10.1 | MIT OR Apache-2.0 | stable | **Adopted** for the dependency-egress CONNECT parser; focused tests/audit/deny PASS, final delta review pending. |
 | `cap-std` | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | not declared | External owner `bb675451`; not this lane. |
@@ -146,6 +146,13 @@ runtime caller, plus parity and negative tests against a hardened Git CLI.
 | `82fa6013e3bc86db9241aee6ed460463540dab23` | CIDR `ipnet` integration + boundary tests | Review submitted; focused checks pending. |
 | `a058ae03738e27326e73f8dc1952ef48944f1814` | Git adapter compile/lifetime corrections | Superseded by the CIDR parity-test commit below for the focused window. |
 | `9c0aead347c3e43a302af58c8c5b219a2917043a` | CIDR reference-mask parity test | Current Git/CIDR candidate for the focused Compose window; no check result yet. |
+| `fcb5d82ec1758bc2bfe1ceb3c153c67d99553094` | GitHub token/repository read via octocrab transport | **SUPERSEDED history.** octocrab is retired because its hardcoded `User-Agent: octocrab` and appended caller headers cannot satisfy the required exact-header contract. Not a candidate and never accepted. |
+| `be2e3225591864b6626a9ce0298e02315f66ffcc` | GitHub transport on integration `70d233b3`: single `reqwest_rmcp` (reqwest 0.13), exact required headers, octocrab retired, recovery/idempotency coverage | Local candidate. `fmt --check`, `check --locked`, `clippy -D warnings`, 36 GitHub tests, 2 `spec_publish` tests and 1361 lib tests PASS with isolated `/target/github`; evidence `github-v2-final-gates-be2e3225591864b6626a9ce0298e02315f66ffcc-20261125T184238Z.log` under `/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/`. This evidence row is part of the final candidate tree; only this row differs from the tested commit. Independent review and acceptance pending. |
+
+The GitHub delta on top of `70d233b3` adds only the `serde_urlencoded` edge to
+reqwest 0.13 for the `query` feature. The Podman `bollard` closure is already
+present in the integration lock; no package version changed, and `octocrab` and
+`cargo-platform 0.3.2` are absent.
 
 `Cargo.lock` is intentionally untouched until that window. The first focused
 run must add only the `gix`/`ipnet` closure, then the diff is compared before a
@@ -159,7 +166,7 @@ verified.
 | Podman discovery/client | Private API preflight and read-only existence are wired under `docs/implementation/podman-adapter-action.md`; forced removal stays CLI because the Podman 5.8.9 compatible handler returns 409 instead of cascading through containers. Remaining: Compose private-engine lifecycle/reconciliation, container/network/copy migration, no-host-socket acceptance and independent review. |
 | Git candidate diff/project files | Exact tree/blob parity, symlink/gitlink rejection and hardened-config parity before replacing the remaining CLI reads. `native/src/db/projects.rs` still shells out for `rev-parse --show-toplevel`, `symbolic-ref` and `remote get-url`. |
 | Git shallow/trust edges | Shallow-boundary commits are treated as roots to match `git rev-list --max-parents=0 HEAD`. `inspect` expects the repository root/worktree, not a subdirectory. Base refs support refs and full object ids, not abbreviated ids or revision expressions. Foreign-owner rejection remains `NOT_TESTED`. |
-| GitHub | Do not reject the `octocrab` token client before testing an isolated instance with explicit redirect refusal, configurable response bounds, token non-disclosure and rate-limit classification; then prove issue/delivery parity. |
+| GitHub | All GitHub operations use the single reqwest 0.13 alias `reqwest_rmcp` with exactly one `Accept` (JSON, or diff media type for the diff read), `X-GitHub-Api-Version: 2022-11-28` and `User-Agent: software-factory-core` per request. Issue/pagination/delivery operations retain the existing policy/error/bounds/idempotency logic; no GitHub path uses reqwest 0.12 or octocrab. Preserve redirect refusal, token non-disclosure, response bounds, status-first classification and rate-limit behavior. |
 | CIDR | Exact prefix/host-bit validation and peer-subnet containment parity. |
 | MCP (`rmcp`) | External owner `7c0b7428`: transport/client parity, role-scoped catalog, timeouts, rate limits, response bounds and Core-owned audit. |
 | Filesystem/lifecycle | External owner `bb675451`: anchored capability, cancellation versus process cleanup, process-group timeout, shared constant-time compare. |

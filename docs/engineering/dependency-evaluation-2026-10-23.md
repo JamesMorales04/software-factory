@@ -10,7 +10,7 @@
 | YAML parsing | `serde-saphyr` 2.0.0 | **EVALUATED / IMPLEMENTED** | Replaces `serde_yaml_ng` and its unmaintained `unsafe-libyaml` dependency (RUSTSEC-2024-0449) with maintained pure-Rust Serde deserialization and unknown-field rejection. Dual MIT/Apache-2.0, declared MSRV 1.89 (compatible with Rust 1.90). Focused registry and negative governance tests pass, and `cargo audit --file Cargo.lock` reports no advisories; Windows behavior is not separately exercised. |
 | Git | `gix` 0.90 (MSRV 1.88), `git2` 0.21, hardened CLI | **RETAIN_CLI (evaluated)** | Current CLI is narrow, uses exact Git semantics and now disables hooks/replace/grafts/global config. A library migration needs a full worktree/lineage/cleanup equivalence suite; not justified in this increment. |
 | Podman | `bollard` 0.21.1, `podman-api` 0.11, CLI | **RETAIN_CLI / SPIKE_REQUIRED** | Docker-compatible APIs may not expose every rootless Podman security control. The supervisor uses named-volume mounts but remains blocked on independent isolation and credential confinement; no API adoption without an explicit endpoint/authorization spike. |
-| GitHub | `octocrab` 0.54.5 (MSRV 1.85) | **EVALUATED / ADOPT_LATER** | Suitable adapter candidate when delivery is implemented; Core delivery authority and token scope remain outside the library. |
+| GitHub | `octocrab` 0.54.9 (MSRV 1.85) | **EVALUATED / NOT_ADOPTED** | Adapter candidate rejected: octocrab injects a hardcoded `User-Agent: octocrab` through its extra-headers layer, appends rather than replaces caller headers, and exposes no override, so the required exact `software-factory-core` header cannot be preserved. GitHub REST uses the single reqwest 0.13 transport in `native/src/github.rs`; Core delivery authority and token scope remain outside any library. |
 | Filesystem | `cap-std` 4.0.3, `rustix` 1.1.5 | **EVALUATED / PARTIAL** | `create_new`, symlink-component checks and raw Git mode checks reduce fixture/write races. Full same-UID pathname-race elimination needs an anchored directory/container boundary; SEC-01 remains blocked. |
 | Async lifecycle | `tokio-util` 0.7.20 | **EVALUATED / DEFER** | Current tasks are bounded and explicitly joined/aborted. Adopt `CancellationToken` when provider/supervisor lifecycle needs it. |
 | SSE | existing bounded parser vs external crate | **RETAIN_CUSTOM** | Custom parser has byte-boundary, reconnect, malformed and size-limit tests. No replacement demonstrated better correctness. |
@@ -24,6 +24,18 @@
 
 ## Follow-up gates
 
+- **2026-11-25 GitHub update:** `octocrab` 0.54.9 was evaluated for bounded
+  token/repository reads and rejected. Its extra-headers layer always emits
+  `User-Agent: octocrab` before caller headers, and `build_with_reqwest`
+  duplicates rather than replaces the required values. All GitHub operations now
+  use the single reqwest 0.13 alias `reqwest_rmcp` with exactly one
+  `Accept: application/vnd.github+json` (or `application/vnd.github.diff` for the
+  diff read), `X-GitHub-Api-Version: 2022-11-28` and
+  `User-Agent: software-factory-core` per request. The octocrab dependency, its
+  `cargo-platform 0.3.2` lock pin and the now-unused `http-body`/`http-body-util`
+  direct dependencies are removed. This change adds no `aws-lc`/`cmake`
+  dependency; the integration graph already contains `aws-lc-rs`, `aws-lc-sys`
+  and `cmake` through other dependencies.
 - Lock closure for this increment adds `clap`, `clap_builder`, `clap_lex`, `toml`, `toml_parser`, `toml_writer`, `serde_spanned` and the first-party `factory-sqlx`; it updates `toml_parser` 1.1.5 -> 1.1.6. The only other lock adjustment is Windows-only `windows-sys` edge unification for `errno`, `mio` and `rustix` to the already-present 0.61.2; no package version changed for those crates and the Linux build inputs are unaffected.
 - Podman client spike must prove explicit rootless endpoint selection, no rootful/Docker fallback, resource/mount/network controls, cancellation and orphan reconciliation before replacing the CLI.
 - Git library migration must preserve exact commit/tree/parent identity, worktree cleanup, symlink/gitlink rejection and hardened config semantics.

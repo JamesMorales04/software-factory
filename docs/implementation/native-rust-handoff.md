@@ -335,7 +335,8 @@ structured-output/dependency doctrines.
 - Library decisions are recorded in
   [dependency-evaluation-2026-10-23.md](../engineering/dependency-evaluation-2026-10-23.md):
   `schemars`/`jsonschema` adopted; hardened Git CLI retained; Podman CLI
-  retained pending a supervisor endpoint spike; `octocrab` adopt-later;
+  retained pending a supervisor endpoint spike; `octocrab` evaluated and not
+  adopted because it cannot preserve the required exact GitHub headers;
   `cap-std`/`rustix` evaluated with the same-UID race still blocking;
   `cargo-deny` evaluate before adoption.
 - Negative tests reject R1/ISOLATED authorization, out-of-scope candidates and
