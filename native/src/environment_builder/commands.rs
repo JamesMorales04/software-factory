@@ -153,10 +153,10 @@ fn validate_receipt(spec: &Value, receipt: Option<&Value>) -> Result<Value, Envi
             "the receipt records impure evaluation",
         ));
     }
-    if !receipt
+    if receipt
         .get("outputSha256")
         .and_then(Value::as_str)
-        .is_some_and(|value| !value.is_empty())
+        .is_none_or(|value| value.is_empty())
     {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentHashMismatch,
@@ -276,10 +276,8 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
     let started = Instant::now();
     let parsed = parse_check_args(args)?;
     let request = request::load_request(&parsed.request)?;
-    let source_workspace = request::workspace(
-        &request,
-        parsed.workspace.as_deref().map(Path::new),
-    )?;
+    let source_workspace =
+        request::workspace(&request, parsed.workspace.as_deref().map(Path::new))?;
     let run_dir = request::run_dir(&request, parsed.output.as_deref().map(Path::new))?;
     let check_id = parsed.check_id;
     let mut disk_budget: Option<DiskBudget> = None;
@@ -313,11 +311,7 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
             ));
         }
         let check_workspace = run_dir.join("check-workspace");
-        let budget = disk::builder_disk_budget(
-            &validated.resources,
-            &run_dir,
-            &check_workspace,
-        );
+        let budget = disk::builder_disk_budget(&validated.resources, &run_dir, &check_workspace);
         disk_budget = Some(budget.clone());
         nix::prepare_workspace(&source_workspace, &check_workspace, false)?;
         nix::write_environment_files(&check_workspace, &validated.files)?;
@@ -334,7 +328,7 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
             Some(&budget),
         )?;
         budget.check()?;
-        let manifest = nix::closure_manifest(&[root.clone()])?;
+        let manifest = nix::closure_manifest(std::slice::from_ref(&root))?;
         let output_sha256 = nix::environment_digest(
             &get_str(&validated.spec, "specSha256"),
             &get_str(&validated.spec, "platform"),
@@ -399,14 +393,12 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
         // Python prints the status object in insertion order (status, checkId),
         // not with sort_keys; preserve those bytes for broker parity.
         let status = if passed { "PASSED" } else { "FAILED" };
-        let id_json = ensure_ascii(
-            &serde_json::to_string(&check_id_value).map_err(|error| {
-                builder_error(
-                    EnvironmentBlockerCode::EnvironmentBuildFailed,
-                    format!("cannot serialize the check output: {error}"),
-                )
-            })?,
-        );
+        let id_json = ensure_ascii(&serde_json::to_string(&check_id_value).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot serialize the check output: {error}"),
+            )
+        })?);
         println!("{{\"status\": \"{status}\", \"checkId\": {id_json}}}");
         Ok(if passed {
             CheckOutcome::Passed
@@ -417,12 +409,7 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
     match result {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            let _ = write_check_failure(
-                &run_dir,
-                &error,
-                started,
-                disk_budget.as_ref(),
-            );
+            let _ = write_check_failure(&run_dir, &error, started, disk_budget.as_ref());
             Err(error)
         }
     }
@@ -477,11 +464,7 @@ fn parse_operation_args(args: &[String]) -> Result<OperationArgs, EnvironmentErr
     })
 }
 
-fn resolution_file(
-    workspace: &Path,
-    name: &str,
-    origin: &str,
-) -> Result<Value, EnvironmentError> {
+fn resolution_file(workspace: &Path, name: &str, origin: &str) -> Result<Value, EnvironmentError> {
     let path = workspace.join(name);
     if !path.is_file() {
         return Err(builder_error(
@@ -509,10 +492,7 @@ fn resolution_file(
     })?;
     let valid = document.is_object()
         && !document.as_object().is_some_and(|object| object.is_empty())
-        && (name != "flake.lock"
-            || document
-                .get("nodes")
-                .is_some_and(|nodes| nodes.is_object()));
+        && (name != "flake.lock" || document.get("nodes").is_some_and(|nodes| nodes.is_object()));
     if !valid {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentPinMissing,
@@ -645,15 +625,13 @@ pub fn resolve(args: &[String]) -> Result<(), EnvironmentError> {
             Some(&budget),
         )?;
         let pin = get_nixpkgs(&plan)?;
-        let packages = metadata::package_metadata(
-            &pin,
-            &plan,
-            &environment,
-            timeout,
-            &mut log,
-        )?;
-        let (manifest, exclude) = if plan.get("source").and_then(Value::as_str) == Some("GENERATED") {
-            let roots: Vec<String> = packages.iter().map(|package| package.store_path.clone()).collect();
+        let packages = metadata::package_metadata(&pin, &plan, &environment, timeout, &mut log)?;
+        let (manifest, exclude) = if plan.get("source").and_then(Value::as_str) == Some("GENERATED")
+        {
+            let roots: Vec<String> = packages
+                .iter()
+                .map(|package| package.store_path.clone())
+                .collect();
             (nix::closure_manifest(&roots)?, BTreeSet::new())
         } else {
             let profile = closure::environment_profile(&build_workspace, &run_dir);
@@ -717,7 +695,10 @@ struct BuildArgs {
     phase: String,
 }
 
-fn parse_build_args(args: &[String], forced_phase: Option<&str>) -> Result<BuildArgs, EnvironmentError> {
+fn parse_build_args(
+    args: &[String],
+    forced_phase: Option<&str>,
+) -> Result<BuildArgs, EnvironmentError> {
     let mut request = None;
     let mut workspace = None;
     let mut output = None;
@@ -792,9 +773,7 @@ fn write_build_failure(
     resources: Option<&crate::planning::environment::ResourceLimits>,
     budget: Option<&DiskBudget>,
 ) {
-    let binding = spec
-        .map(ReceiptBinding::from_json)
-        .unwrap_or_default();
+    let binding = spec.map(ReceiptBinding::from_json).unwrap_or_default();
     let blockers = vec![EnvironmentBlocker {
         code: error.code,
         message: error.message.clone(),
@@ -860,7 +839,7 @@ pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), Environm
         nix::write_environment_files(&build_workspace, &validated.files)?;
         disk.check()?;
         let network = request_network(&request)?;
-        let offline = phase == "build";
+        let offline = phase == "build" || network == "none";
         let proxy = request.fetch_proxy.as_deref().filter(|_| !offline);
         let environment = nix::child_environment(
             &build_workspace,
@@ -891,7 +870,7 @@ pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), Environm
             timeout,
             proxy,
         )?;
-        let manifest = nix::closure_manifest(&[root.clone()])?;
+        let manifest = nix::closure_manifest(std::slice::from_ref(&root))?;
         let pin = get_nixpkgs(plan)?;
         let packages = metadata::package_metadata(&pin, plan, &environment, timeout, &mut log)?;
         let package_values = serde_json::to_value(&packages).map_err(|error| {
@@ -900,7 +879,7 @@ pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), Environm
                 format!("cannot serialize package metadata: {error}"),
             )
         })?;
-        let (license_root, license_manifest, exclude) =
+        let (_license_root, license_manifest, exclude) =
             if plan.get("source").and_then(Value::as_str) == Some("GENERATED") {
                 let roots: Vec<String> = packages
                     .iter()
@@ -915,8 +894,7 @@ pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), Environm
             } else {
                 let profile = closure::environment_profile(&build_workspace, &run_dir);
                 let license_root = profile.unwrap_or_else(|| root.clone());
-                let license_manifest =
-                    nix::closure_manifest(std::slice::from_ref(&license_root))?;
+                let license_manifest = nix::closure_manifest(std::slice::from_ref(&license_root))?;
                 let mut exclude = BTreeSet::new();
                 exclude.insert(license_root.clone());
                 (license_root, license_manifest, exclude)
@@ -1017,12 +995,15 @@ pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), Environm
                 sbom_sha256: &validated.frozen_sbom_sha256,
             },
         );
-        write_build_json(&run_dir.join("result.json"), &serde_json::to_value(&receipt).map_err(|error| {
-            builder_error(
-                EnvironmentBlockerCode::EnvironmentBuildFailed,
-                format!("cannot encode the receipt: {error}"),
-            )
-        })?)?;
+        write_build_json(
+            &run_dir.join("result.json"),
+            &serde_json::to_value(&receipt).map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot encode the receipt: {error}"),
+                )
+            })?,
+        )?;
         let evidence = json!({
             "schemaVersion": super::util::SCHEMA_VERSION,
             "status": "SUCCEEDED",
@@ -1081,7 +1062,9 @@ fn get_nixpkgs(plan: &Value) -> Result<String, EnvironmentError> {
 /// Preflight the `check` CLI so malformed flags produce argparse-like usage
 /// instead of a JSON builder failure.
 pub fn validate_check_cli(args: &[String]) -> Result<(), String> {
-    parse_check_args(args).map(|_| ()).map_err(|error| error.message)
+    parse_check_args(args)
+        .map(|_| ())
+        .map_err(|error| error.message)
 }
 
 pub fn validate_operation_cli(args: &[String]) -> Result<(), String> {
@@ -1118,5 +1101,4 @@ mod tests {
             .is_err()
         );
     }
-
 }

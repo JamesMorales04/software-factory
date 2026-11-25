@@ -197,7 +197,7 @@ pub fn nix_config(offline: bool, resources: &ResourceLimits) -> String {
         "sandbox-fallback = false".to_owned(),
         "build-users-group =".to_owned(),
         "accept-flake-config = false".to_owned(),
-        format!("max-jobs = {}", resources.cpu.min(8).max(1)),
+        format!("max-jobs = {}", resources.cpu.clamp(1, 8)),
         format!("cores = {}", resources.cpu),
         "warn-dirty = false".to_owned(),
         "keep-going = false".to_owned(),
@@ -234,10 +234,19 @@ pub fn child_environment(
     environment.insert("NIX_CONFIG".into(), nix_config(offline, resources));
     environment.insert("NIX_PATH".into(), String::new());
     environment.insert("NIX_REMOTE".into(), String::new());
-    environment.insert("XDG_CACHE_HOME".into(), path_string(&cache.join("xdg-cache")));
-    environment.insert("XDG_CONFIG_HOME".into(), path_string(&cache.join("xdg-config")));
+    environment.insert(
+        "XDG_CACHE_HOME".into(),
+        path_string(&cache.join("xdg-cache")),
+    );
+    environment.insert(
+        "XDG_CONFIG_HOME".into(),
+        path_string(&cache.join("xdg-config")),
+    );
     environment.insert("XDG_DATA_HOME".into(), path_string(&cache.join("xdg-data")));
-    environment.insert("XDG_STATE_HOME".into(), path_string(&cache.join("xdg-state")));
+    environment.insert(
+        "XDG_STATE_HOME".into(),
+        path_string(&cache.join("xdg-state")),
+    );
     environment.insert("DEVENV_ROOT".into(), path_string(workspace));
     environment.insert(
         "DEVENV_STATE".into(),
@@ -247,7 +256,10 @@ pub fn child_environment(
         "DEVENV_DOTFILE".into(),
         path_string(&workspace.join(".devenv")),
     );
-    environment.insert("DEVENV_OFFLINE".into(), if offline { "1" } else { "0" }.into());
+    environment.insert(
+        "DEVENV_OFFLINE".into(),
+        if offline { "1" } else { "0" }.into(),
+    );
     environment.insert("npm_config_cache".into(), path_string(&cache.join("npm")));
     environment.insert(
         "npm_config_offline".into(),
@@ -289,7 +301,10 @@ pub fn child_environment(
         .is_some_and(|path| path.contains("/home/factory/.nix-profile/bin"))
     {
         let path = environment.get("PATH").cloned().unwrap_or_default();
-        environment.insert("PATH".into(), format!("/home/factory/.nix-profile/bin:{path}"));
+        environment.insert(
+            "PATH".into(),
+            format!("/home/factory/.nix-profile/bin:{path}"),
+        );
     }
     environment.into_iter().collect()
 }
@@ -366,12 +381,7 @@ pub fn nix_eval_json(
             ..CaptureLimits::default()
         },
     ))
-    .map_err(|error| {
-        builder_error(
-            failure_code,
-            format!("cannot start nix eval: {error}"),
-        )
-    })?;
+    .map_err(|error| builder_error(failure_code, format!("cannot start nix eval: {error}")))?;
     let oom_after = read_cgroup_oom_kills();
     let rendered = String::from_utf8_lossy(&captured.stdout).into_owned();
     let diagnostics = String::from_utf8_lossy(&captured.stderr).into_owned();
@@ -478,7 +488,10 @@ pub fn nix_parse(
         if captured.returncode != 0 {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentPlanInvalid,
-                format!("{filename} does not parse as Nix: {}", tail(&diagnostics, 2_000)),
+                format!(
+                    "{filename} does not parse as Nix: {}",
+                    tail(&diagnostics, 2_000)
+                ),
             ));
         }
         Ok(String::from_utf8_lossy(&captured.stdout).into_owned())
@@ -615,11 +628,7 @@ pub fn environment_digest(
     })
 }
 
-pub fn environment_command(
-    workspace: &Path,
-    argv: &[String],
-    offline: bool,
-) -> Vec<String> {
+pub fn environment_command(workspace: &Path, argv: &[String], offline: bool) -> Vec<String> {
     let devenv = workspace.join("devenv.nix").is_file() || workspace.join("devenv.yaml").is_file();
     let mut command = if devenv {
         let mut command = vec!["devenv".to_owned(), "shell".to_owned()];
@@ -641,6 +650,9 @@ pub fn environment_command(
     command
 }
 
+// Command context is an explicit, frozen parameter list mirrored from the Python
+// builder contract; grouping it into a struct would obscure the parity mapping.
+#[allow(clippy::too_many_arguments)]
 pub fn run_logged(
     argv: &[String],
     cwd: &Path,
@@ -668,7 +680,10 @@ pub fn run_logged(
     .map_err(|error| {
         builder_error(
             failure_code,
-            format!("cannot start {}: {error}", argv.first().map(String::as_str).unwrap_or("command")),
+            format!(
+                "cannot start {}: {error}",
+                argv.first().map(String::as_str).unwrap_or("command")
+            ),
         )
     })?;
     let stdout = String::from_utf8_lossy(&captured.stdout);
@@ -690,7 +705,11 @@ pub fn run_logged(
     if captured.returncode != 0 && !allow_exit.contains(&captured.returncode) {
         let diagnostic = log.diagnostic();
         let lowered = diagnostic.to_lowercase();
-        if offline && OFFLINE_MARKERS.iter().any(|marker| lowered.contains(*marker)) {
+        if offline
+            && OFFLINE_MARKERS
+                .iter()
+                .any(|marker| lowered.contains(*marker))
+        {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentNetworkDenied,
                 "the offline build needs a store path that the broker did not prefetch",
@@ -759,6 +778,9 @@ pub fn check_command_available(
     ))
 }
 
+// Command context is an explicit, frozen parameter list mirrored from the Python
+// builder contract; grouping it into a struct would obscure the parity mapping.
+#[allow(clippy::too_many_arguments)]
 pub fn realize_environment(
     workspace: &Path,
     cache: &Path,
@@ -770,8 +792,7 @@ pub fn realize_environment(
     disk_budget: Option<&DiskBudget>,
 ) -> Result<String, EnvironmentError> {
     let env = child_environment(workspace, cache, offline, resources, proxy);
-    let devenv =
-        workspace.join("devenv.nix").is_file() || workspace.join("devenv.yaml").is_file();
+    let devenv = workspace.join("devenv.nix").is_file() || workspace.join("devenv.yaml").is_file();
     let command = if devenv {
         environment_command(workspace, &["true".to_owned()], offline)
     } else {
@@ -833,6 +854,9 @@ pub fn realize_environment(
     ))
 }
 
+// Command context is an explicit, frozen parameter list mirrored from the Python
+// builder contract; grouping it into a struct would obscure the parity mapping.
+#[allow(clippy::too_many_arguments)]
 pub fn run_check(
     workspace: &Path,
     cache: &Path,
@@ -868,7 +892,10 @@ pub fn run_check(
     .map_err(|error| {
         builder_error(
             EnvironmentBlockerCode::EnvironmentBuildFailed,
-            format!("cannot start {}: {error}", command.first().map(String::as_str).unwrap_or("check")),
+            format!(
+                "cannot start {}: {error}",
+                command.first().map(String::as_str).unwrap_or("check")
+            ),
         )
     })?;
     if let Some(budget) = disk_budget {
@@ -891,7 +918,10 @@ pub fn run_check(
     }
     if captured.returncode != 0 && captured.returncode != expect_exit {
         let diagnostic = log.diagnostic().to_lowercase();
-        if OFFLINE_MARKERS.iter().any(|marker| diagnostic.contains(*marker)) {
+        if OFFLINE_MARKERS
+            .iter()
+            .any(|marker| diagnostic.contains(*marker))
+        {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentNetworkDenied,
                 "the offline check needs a store path that the broker did not prefetch",
@@ -1099,8 +1129,10 @@ mod tests {
             deriver: String::new(),
             references: Vec::new(),
         }];
-        let first = environment_digest("a", "x86_64-linux", "/nix/store/a", &manifest, "b").unwrap();
-        let second = environment_digest("a", "x86_64-linux", "/nix/store/a", &manifest, "b").unwrap();
+        let first =
+            environment_digest("a", "x86_64-linux", "/nix/store/a", &manifest, "b").unwrap();
+        let second =
+            environment_digest("a", "x86_64-linux", "/nix/store/a", &manifest, "b").unwrap();
         assert_eq!(first, second);
         assert_eq!(first.len(), 64);
     }

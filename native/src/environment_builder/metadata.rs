@@ -40,9 +40,9 @@ pub struct PackageMetadata {
 
 fn valid_version_constraint(value: &str) -> bool {
     !value.is_empty()
-        && value.split('.').all(|part| {
-            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
-        })
+        && value
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 pub fn version_constraint_matches(constraint: &str, observed: &str) -> bool {
@@ -174,7 +174,10 @@ pub fn package_metadata(
         claims.push((
             package_version_constraint(
                 &name,
-                package.get("version").and_then(Value::as_str).unwrap_or_default(),
+                package
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
             )?,
             package
                 .get("license")
@@ -208,7 +211,7 @@ pub fn package_metadata(
         ));
     }
     let mut result = Vec::with_capacity(observed.len());
-    for (raw, expected, claim) in observed.iter().zip(entries.iter()).zip(claims.iter()) {
+    for ((raw, expected), claim) in observed.iter().zip(entries.iter()).zip(claims.iter()) {
         let Some(raw) = raw.as_object() else {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentPlanInvalid,

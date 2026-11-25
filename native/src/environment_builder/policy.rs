@@ -312,7 +312,11 @@ pub fn validate_fetch_policy(
     let expected_list = require_list(&expected_value, "plan.network.fetchAllowlist")?;
     let mut expected = Vec::with_capacity(expected_list.len());
     for entry in expected_list {
-        expected.push(require_str(Some(entry), "plan.network.fetchAllowlist entry", 256)?);
+        expected.push(require_str(
+            Some(entry),
+            "plan.network.fetchAllowlist entry",
+            256,
+        )?);
     }
     expected.sort();
     let actual_value = policy.get("allowlist").cloned().unwrap_or(Value::Null);
@@ -660,10 +664,7 @@ fn argument_span(chars: &[char], start: usize) -> usize {
     index
 }
 
-pub fn reject_computed_nixpkgs_import(
-    ast: &str,
-    filename: &str,
-) -> Result<(), EnvironmentError> {
+pub fn reject_computed_nixpkgs_import(ast: &str, filename: &str) -> Result<(), EnvironmentError> {
     static IMPORT_ALIAS: OnceLock<Regex> = OnceLock::new();
     let alias = IMPORT_ALIAS.get_or_init(|| {
         Regex::new(r"\bimport\s*(?:;|\bin\b)").expect("static import alias pattern")
@@ -671,7 +672,9 @@ pub fn reject_computed_nixpkgs_import(
     if alias.is_match(ast) {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentSandboxDenied,
-            format!("{filename} aliases import; committed Nix may only call import nixpkgs directly"),
+            format!(
+                "{filename} aliases import; committed Nix may only call import nixpkgs directly"
+            ),
         ));
     }
     let chars: Vec<char> = ast.chars().collect();
@@ -759,7 +762,11 @@ pub fn validate_nix_config_ast(files: &[EnvironmentFile]) -> Result<(), Environm
         if !file.path.ends_with(".nix") {
             continue;
         }
-        let ast = super::nix::nix_parse(&file.content, &file.path, std::time::Duration::from_secs(60))?;
+        let ast = super::nix::nix_parse(
+            &file.content,
+            &file.path,
+            std::time::Duration::from_secs(60),
+        )?;
         reject_dynamic_config_ast(&ast, &file.path)?;
         reject_computed_nixpkgs_import(&ast, &file.path)?;
     }
@@ -782,7 +789,10 @@ pub fn validate_resolution_plan(
         ));
     }
     let status = require_str(plan.get("status"), "plan.status", 32)?;
-    if !matches!(status.as_str(), "CORE_VALIDATED" | "LEAD_APPROVED" | "FROZEN") {
+    if !matches!(
+        status.as_str(),
+        "CORE_VALIDATED" | "LEAD_APPROVED" | "FROZEN"
+    ) {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentNotFrozen,
             "the environment plan is not validated for resolution",
@@ -791,8 +801,16 @@ pub fn validate_resolution_plan(
     for field in ["planId", "projectId", "requestId", "actionId", "baseCommit"] {
         require_str(plan.get(field), &format!("plan.{field}"), 200)?;
     }
-    require_str(plan.get("planSha256"), "plan.planSha256", 64)
-        .and_then(|value| if is_sha256(&value) { Ok(()) } else { Err(builder_error(EnvironmentBlockerCode::EnvironmentSpecInvalid, "plan.planSha256 must be SHA-256")) })?;
+    require_str(plan.get("planSha256"), "plan.planSha256", 64).and_then(|value| {
+        if is_sha256(&value) {
+            Ok(())
+        } else {
+            Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                "plan.planSha256 must be SHA-256",
+            ))
+        }
+    })?;
     if !matches!(
         require_str(plan.get("source"), "plan.source", 32)?.as_str(),
         "GENERATED" | "PROJECT_COMMITTED"
@@ -950,7 +968,9 @@ pub fn validate_spec_and_plan(
     if nix_version != actual_nix_version {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentHashMismatch,
-            format!("the spec pins Nix {nix_version} but the builder provides {actual_nix_version}"),
+            format!(
+                "the spec pins Nix {nix_version} but the builder provides {actual_nix_version}"
+            ),
         ));
     }
     if devenv_version != actual_devenv_version {
@@ -1019,10 +1039,9 @@ pub fn validate_spec_and_plan(
         let entry = require_mapping(entry, "plan.nix.inputs entry")?;
         let name = require_str(entry.get("name"), "plan.nix.inputs.name", 100)?;
         let url = require_str(entry.get("url"), "plan.nix.inputs.url", 512)?;
-        if !name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-'))
-        {
+        if !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-')
+        }) {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentPlanInvalid,
                 "a Nix input name is not a safe identifier",
@@ -1126,7 +1145,10 @@ pub fn validate_environment_files(
     let mut by_path: BTreeMap<String, EnvironmentFile> = BTreeMap::new();
     for raw in entries {
         let entry = require_mapping(raw, "plan.files entry")?;
-        let path_value = entry.get("path").and_then(Value::as_str).unwrap_or_default();
+        let path_value = entry
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let path = safe_relative_path(path_value).map_err(|error| {
             builder_error(
                 EnvironmentBlockerCode::EnvironmentPlanInvalid,
@@ -1233,29 +1255,109 @@ fn forbidden_nix_patterns() -> &'static Vec<(Regex, EnvironmentBlockerCode, &'st
                 label,
             ));
         };
-        add(r"\bbuiltins\.exec\b", EnvironmentSandboxDenied, "builtins.exec");
-        add(r"\bbuiltins\.getEnv\b", EnvironmentSandboxDenied, "builtins.getEnv");
-        add(r"\bbuiltins\.currentSystem\b", EnvironmentPinMissing, "builtins.currentSystem");
-        add(r"\bbuiltins\.storePath\b", EnvironmentSandboxDenied, "builtins.storePath");
+        add(
+            r"\bbuiltins\.exec\b",
+            EnvironmentSandboxDenied,
+            "builtins.exec",
+        );
+        add(
+            r"\bbuiltins\.getEnv\b",
+            EnvironmentSandboxDenied,
+            "builtins.getEnv",
+        );
+        add(
+            r"\bbuiltins\.currentSystem\b",
+            EnvironmentPinMissing,
+            "builtins.currentSystem",
+        );
+        add(
+            r"\bbuiltins\.storePath\b",
+            EnvironmentSandboxDenied,
+            "builtins.storePath",
+        );
         add(r"\b__noChroot\b", EnvironmentSandboxDenied, "__noChroot");
         add(r"\b--impure\b", EnvironmentSandboxDenied, "--impure");
-        add(r"\bimpure\s*[=:]\s*true\b", EnvironmentSandboxDenied, "impure=true");
-        add(r"\bimport\s+<nixpkgs>", EnvironmentPinMissing, "import <nixpkgs>");
+        add(
+            r"\bimpure\s*[=:]\s*true\b",
+            EnvironmentSandboxDenied,
+            "impure=true",
+        );
+        add(
+            r"\bimport\s+<nixpkgs>",
+            EnvironmentPinMissing,
+            "import <nixpkgs>",
+        );
         add(r"unfree", EnvironmentLicenseDenied, "unfree policy");
-        add(r"\bbuiltins\.getAttr\b", EnvironmentSandboxDenied, "builtins.getAttr");
-        add(r"\bbuiltins\.listToAttrs\b", EnvironmentSandboxDenied, "builtins.listToAttrs");
-        add(r"\bbuiltins\.mapAttrs\b", EnvironmentSandboxDenied, "builtins.mapAttrs");
-        add(r"\bbuiltins\.fromJSON\b", EnvironmentSandboxDenied, "builtins.fromJSON");
-        add(r"\bbuiltins\.attrNames\b", EnvironmentSandboxDenied, "builtins.attrNames");
-        add(r"\bbuiltins\.functionArgs\b", EnvironmentSandboxDenied, "builtins.functionArgs");
-        add(r"\bsandbox\s*=\s*false\b", EnvironmentSandboxDenied, "sandbox=false");
-        add(r"\bnixConfig\s*=\b", EnvironmentSandboxDenied, "flake nixConfig");
-        add(r"\bextra-substituters\b", EnvironmentNetworkDenied, "extra substituter");
-        add(r"\bextra-trusted-public-keys\b", EnvironmentNetworkDenied, "extra trusted key");
-        add(r"\b(?:builtins\.)?fetchTarball\b", EnvironmentPinMissing, "fetchTarball");
-        add(r"\b(?:builtins\.)?fetchGit\b", EnvironmentPinMissing, "fetchGit");
-        add(r"\b(?:builtins\.)?fetchurl\b", EnvironmentPinMissing, "fetchurl");
-        add(r"\b(?:builtins\.)?fetchTree\b", EnvironmentPinMissing, "fetchTree");
+        add(
+            r"\bbuiltins\.getAttr\b",
+            EnvironmentSandboxDenied,
+            "builtins.getAttr",
+        );
+        add(
+            r"\bbuiltins\.listToAttrs\b",
+            EnvironmentSandboxDenied,
+            "builtins.listToAttrs",
+        );
+        add(
+            r"\bbuiltins\.mapAttrs\b",
+            EnvironmentSandboxDenied,
+            "builtins.mapAttrs",
+        );
+        add(
+            r"\bbuiltins\.fromJSON\b",
+            EnvironmentSandboxDenied,
+            "builtins.fromJSON",
+        );
+        add(
+            r"\bbuiltins\.attrNames\b",
+            EnvironmentSandboxDenied,
+            "builtins.attrNames",
+        );
+        add(
+            r"\bbuiltins\.functionArgs\b",
+            EnvironmentSandboxDenied,
+            "builtins.functionArgs",
+        );
+        add(
+            r"\bsandbox\s*=\s*false\b",
+            EnvironmentSandboxDenied,
+            "sandbox=false",
+        );
+        add(
+            r"\bnixConfig\s*=\b",
+            EnvironmentSandboxDenied,
+            "flake nixConfig",
+        );
+        add(
+            r"\bextra-substituters\b",
+            EnvironmentNetworkDenied,
+            "extra substituter",
+        );
+        add(
+            r"\bextra-trusted-public-keys\b",
+            EnvironmentNetworkDenied,
+            "extra trusted key",
+        );
+        add(
+            r"\b(?:builtins\.)?fetchTarball\b",
+            EnvironmentPinMissing,
+            "fetchTarball",
+        );
+        add(
+            r"\b(?:builtins\.)?fetchGit\b",
+            EnvironmentPinMissing,
+            "fetchGit",
+        );
+        add(
+            r"\b(?:builtins\.)?fetchurl\b",
+            EnvironmentPinMissing,
+            "fetchurl",
+        );
+        add(
+            r"\b(?:builtins\.)?fetchTree\b",
+            EnvironmentPinMissing,
+            "fetchTree",
+        );
         patterns
     })
 }
@@ -1297,10 +1399,7 @@ fn validate_fetch_use(
     let nar = Regex::new(r#"\bnarHash\s*=\s*["']sha256-[A-Za-z0-9+/=_-]+["']"#)
         .expect("static fetch narHash pattern");
     for found in pattern.find_iter(&file.content) {
-        let window: String = file.content[found.start()..]
-            .chars()
-            .take(2_000)
-            .collect();
+        let window: String = file.content[found.start()..].chars().take(2_000).collect();
         let pinned = if matches!(label, "fetchTarball" | "fetchurl") {
             sha.is_match(&window)
         } else {
@@ -1332,16 +1431,13 @@ pub fn validate_nix_constructs(files: &[EnvironmentFile]) -> Result<(), Environm
                 *label,
                 "fetchTarball" | "fetchGit" | "fetchurl" | "fetchTree"
             ) {
-                validate_fetch_use(file, *label, *code)?;
+                validate_fetch_use(file, label, *code)?;
                 continue;
             }
             if *label == "builtins.currentSystem" && file.path.ends_with("flake.nix") {
                 return Err(builder_error(
                     *code,
-                    format!(
-                        "{} uses {label}, which is not reproducible",
-                        file.path
-                    ),
+                    format!("{} uses {label}, which is not reproducible", file.path),
                 ));
             }
             return Err(builder_error(
@@ -1548,10 +1644,16 @@ fn validate_lock_document(
                 format!("{label} node {name} has an invalid narHash"),
             ));
         }
-        let kind = locked.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = locked
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match kind {
             "github" => {
-                let rev = locked.get("rev").and_then(Value::as_str).unwrap_or_default();
+                let rev = locked
+                    .get("rev")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if !is_git_revision(rev) {
                     return Err(builder_error(
                         EnvironmentBlockerCode::EnvironmentPinMissing,
@@ -1568,7 +1670,10 @@ fn validate_lock_document(
                 }
             }
             "git" => {
-                let rev = locked.get("rev").and_then(Value::as_str).unwrap_or_default();
+                let rev = locked
+                    .get("rev")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if !is_git_revision(rev) {
                     return Err(builder_error(
                         EnvironmentBlockerCode::EnvironmentPinMissing,
@@ -1577,7 +1682,10 @@ fn validate_lock_document(
                 }
             }
             "tarball" => {
-                let url = locked.get("url").and_then(Value::as_str).unwrap_or_default();
+                let url = locked
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 let nar = locked
                     .get("narHash")
                     .and_then(Value::as_str)
@@ -1644,10 +1752,7 @@ pub fn core_entries_sha256(entries: &[Value]) -> Result<String, EnvironmentError
     Ok(inventory.compute_sbom_sha256())
 }
 
-pub fn validate_sbom_binding(
-    spec: &Value,
-    plan: &Value,
-) -> Result<String, EnvironmentError> {
+pub fn validate_sbom_binding(spec: &Value, plan: &Value) -> Result<String, EnvironmentError> {
     let null = Value::Null;
     let expected = spec
         .get("sbomSha256")
@@ -1703,7 +1808,12 @@ pub fn validate_license_expression(value: &str) -> Result<(), EnvironmentError> 
             format!("the license expression {value:?} is unknown"),
         ));
     }
-    match evaluate(value, LicenseContext::Selected, default_catalog(), default_profile()) {
+    match evaluate(
+        value,
+        LicenseContext::Selected,
+        default_catalog(),
+        default_profile(),
+    ) {
         LicenseDecision::Allowed => Ok(()),
         LicenseDecision::Denied => Err(builder_error(
             EnvironmentBlockerCode::EnvironmentLicenseDenied,
@@ -1748,17 +1858,20 @@ struct ReviewedSourceLicenseEntry {
 
 type ReviewedOriginKey = (String, String, String);
 
-fn parse_reviewed_source_license_origins(
-) -> Result<BTreeMap<ReviewedOriginKey, ReviewedSourceLicenseEntry>, String> {
+fn parse_reviewed_source_license_origins()
+-> Result<BTreeMap<ReviewedOriginKey, ReviewedSourceLicenseEntry>, String> {
     let document: ReviewedSourceLicenseOrigins = serde_json::from_str(SOURCE_LICENSE_ORIGINS_JSON)
         .map_err(|_| "the reviewed source license origins are not valid JSON".to_owned())?;
     if document.schema_version != 1 {
         return Err("unsupported reviewed source license origins schema".to_owned());
     }
     if document.evidence.len() != REQUIRED_SOURCE_LICENSE_EVIDENCE.len()
-        || !REQUIRED_SOURCE_LICENSE_EVIDENCE
-            .iter()
-            .all(|key| document.evidence.get(*key).is_some_and(|value| is_sha256(value)))
+        || !REQUIRED_SOURCE_LICENSE_EVIDENCE.iter().all(|key| {
+            document
+                .evidence
+                .get(*key)
+                .is_some_and(|value| is_sha256(value))
+        })
     {
         return Err("the reviewed source license evidence binding is malformed".to_owned());
     }
@@ -1889,9 +2002,7 @@ fn validate_source_license_origin(
     Ok(origin)
 }
 
-pub fn validate_closure_licenses(
-    entries: &Value,
-) -> Result<Vec<ClosureLicense>, EnvironmentError> {
+pub fn validate_closure_licenses(entries: &Value) -> Result<Vec<ClosureLicense>, EnvironmentError> {
     let entries = require_list(entries, "closure license entries")?;
     if entries.len() > MAX_CLOSURE_PACKAGES {
         return Err(builder_error(
@@ -1920,11 +2031,7 @@ pub fn validate_closure_licenses(
                 ));
             }
         };
-        let license_value = require_str(
-            entry.get("license"),
-            "closure license expression",
-            200,
-        )?;
+        let license_value = require_str(entry.get("license"), "closure license expression", 200)?;
         let (version, source_origin) = if version_state == LicenseVersionState::Unversioned {
             let Some(origin_value) = entry.get("sourceOrigin") else {
                 return Err(builder_error(
@@ -2017,9 +2124,9 @@ pub fn validate_package_source(package: &Value) -> Result<(), EnvironmentError> 
         && attr.len() <= 128
         && attr.split('.').all(|part| {
             !part.is_empty()
-                && part
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+                && part.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+                })
         });
     if name.is_empty() || !valid_attr {
         return Err(builder_error(
@@ -2027,7 +2134,10 @@ pub fn validate_package_source(package: &Value) -> Result<(), EnvironmentError> 
             "a package nix attribute is not a bounded dotted identifier",
         ));
     }
-    let source = package.get("source").and_then(Value::as_str).unwrap_or_default();
+    let source = package
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let expected_source = format!("nixpkgs:{attr}");
     if source != "nixpkgs" && source != expected_source.as_str() {
         return Err(builder_error(
@@ -2038,10 +2148,7 @@ pub fn validate_package_source(package: &Value) -> Result<(), EnvironmentError> 
     Ok(())
 }
 
-pub fn validate_license_inventory(
-    spec: &Value,
-    plan: &Value,
-) -> Result<Value, EnvironmentError> {
+pub fn validate_license_inventory(spec: &Value, plan: &Value) -> Result<Value, EnvironmentError> {
     let null = Value::Null;
     let inventory = require_mapping(
         plan.get("licenseInventory").unwrap_or(&null),
@@ -2062,17 +2169,13 @@ pub fn validate_license_inventory(
             "the license inventory uses an unknown policy revision",
         ));
     }
-    if inventory.get("catalogSha256").and_then(Value::as_str)
-        != Some(default_catalog_sha256())
-    {
+    if inventory.get("catalogSha256").and_then(Value::as_str) != Some(default_catalog_sha256()) {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentHashMismatch,
             "the license inventory catalogue hash is inconsistent",
         ));
     }
-    if inventory.get("profileSha256").and_then(Value::as_str)
-        != Some(default_profile_sha256())
-    {
+    if inventory.get("profileSha256").and_then(Value::as_str) != Some(default_profile_sha256()) {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentHashMismatch,
             "the license inventory profile hash is inconsistent",
@@ -2225,17 +2328,56 @@ pub fn validate_license_inventory(
 }
 
 const ALLOWED_SECRET_ENVIRONMENT: &[&str] = &[
-    "PATH", "HOME", "TMPDIR", "TMP", "PWD", "OLDPWD", "SHLVL", "_", "LANG", "LC_ALL", "TERM",
-    "HOSTNAME", "NIX_CONFIG", "NIX_PATH", "NIX_REMOTE", "NIX_USER_CONF_FILES", "XDG_CACHE_HOME",
-    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DEVENV_ROOT", "DEVENV_STATE",
-    "DEVENV_DOTFILE", "DEVENV_OFFLINE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
-    "all_proxy", "no_proxy", "npm_config_cache", "npm_config_offline", "npm_config_proxy",
-    "npm_config_https_proxy", "PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD",
-    "CHROMIUM_EXE", "FACTORY_PLAYWRIGHT_CORE", "FACTORY_ENVIRONMENT_BUILDER_IMAGE",
-    "FACTORY_ENVIRONMENT_BUILDER_DIGEST", "FACTORY_ENVIRONMENT_BUILDER_PLATFORM",
-    "FACTORY_ENVIRONMENT_BUILDER_POLICY_REVISION", "FACTORY_ENVIRONMENT_NIX_VERSION",
-    "FACTORY_ENVIRONMENT_DEVENV_VERSION", "FACTORY_ENVIRONMENT_BUILDER_REQUEST_ID",
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "HOSTNAME",
+    "NIX_CONFIG",
+    "NIX_PATH",
+    "NIX_REMOTE",
+    "NIX_USER_CONF_FILES",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "DEVENV_ROOT",
+    "DEVENV_STATE",
+    "DEVENV_DOTFILE",
+    "DEVENV_OFFLINE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "npm_config_cache",
+    "npm_config_offline",
+    "npm_config_proxy",
+    "npm_config_https_proxy",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD",
+    "CHROMIUM_EXE",
+    "FACTORY_PLAYWRIGHT_CORE",
+    "FACTORY_ENVIRONMENT_BUILDER_IMAGE",
+    "FACTORY_ENVIRONMENT_BUILDER_DIGEST",
+    "FACTORY_ENVIRONMENT_BUILDER_PLATFORM",
+    "FACTORY_ENVIRONMENT_BUILDER_POLICY_REVISION",
+    "FACTORY_ENVIRONMENT_NIX_VERSION",
+    "FACTORY_ENVIRONMENT_DEVENV_VERSION",
+    "FACTORY_ENVIRONMENT_BUILDER_REQUEST_ID",
 ];
 
 pub fn validate_secrets(
@@ -2339,27 +2481,30 @@ fn walk_workspace(
         })?;
         let path = entry.path();
         let relative = path.strip_prefix(root).unwrap_or(&path);
-        if relative
-            .components()
-            .any(|component| {
-                IGNORED.iter().any(|ignored| {
-                    component.as_os_str() == std::ffi::OsStr::new(*ignored)
-                })
-            })
-        {
+        if relative.components().any(|component| {
+            IGNORED
+                .iter()
+                .any(|ignored| component.as_os_str() == std::ffi::OsStr::new(*ignored))
+        }) {
             continue;
         }
         let metadata = fs::symlink_metadata(&path).map_err(|error| {
             builder_error(
                 EnvironmentBlockerCode::EnvironmentPlanInvalid,
-                format!("workspace entry {} cannot be inspected: {error}", path.display()),
+                format!(
+                    "workspace entry {} cannot be inspected: {error}",
+                    path.display()
+                ),
             )
         })?;
         if metadata.file_type().is_symlink() {
             let target = fs::canonicalize(&path).map_err(|error| {
                 builder_error(
                     EnvironmentBlockerCode::EnvironmentPlanInvalid,
-                    format!("workspace symlink {} cannot be resolved: {error}", path.display()),
+                    format!(
+                        "workspace symlink {} cannot be resolved: {error}",
+                        path.display()
+                    ),
                 )
             })?;
             if !target.starts_with(canonical_root) {
@@ -2417,11 +2562,7 @@ pub fn validate_check(value: &Value) -> Result<BuilderCheck, EnvironmentError> {
         command.push(argument.to_owned());
     }
     let dot = Value::String(".".to_owned());
-    let cwd = require_str(
-        Some(check.get("cwd").unwrap_or(&dot)),
-        "check.cwd",
-        512,
-    )?;
+    let cwd = require_str(Some(check.get("cwd").unwrap_or(&dot)), "check.cwd", 512)?;
     if cwd != "." {
         safe_relative_path(&cwd).map_err(|error| {
             builder_error(
@@ -2550,26 +2691,24 @@ mod tests {
 
     #[test]
     fn pinned_urls_require_an_exact_revision_or_hash() {
-        assert!(validate_pinned_url(
-            "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d",
-            "input",
-            false
-        )
-        .is_ok());
+        assert!(
+            validate_pinned_url(
+                "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d",
+                "input",
+                false
+            )
+            .is_ok()
+        );
         assert!(validate_pinned_url("github:NixOS/nixpkgs/main", "input", false).is_err());
     }
 
     #[test]
     fn dynamic_config_and_aliased_import_are_rejected() {
-        assert!(
-            reject_dynamic_config_ast("config = args;", "flake.nix").is_err()
-        );
+        assert!(reject_dynamic_config_ast("config = args;", "flake.nix").is_err());
         assert!(
             reject_dynamic_config_ast("config = { allowUnfree = true; };", "flake.nix").is_ok()
         );
-        assert!(
-            reject_computed_nixpkgs_import("import nixpkgs args", "flake.nix").is_err()
-        );
+        assert!(reject_computed_nixpkgs_import("import nixpkgs args", "flake.nix").is_err());
         assert!(
             reject_computed_nixpkgs_import(
                 "import nixpkgs { config = { allowUnfree = true; }; }",
@@ -2578,16 +2717,9 @@ mod tests {
             .is_ok()
         );
         assert!(
-            reject_dynamic_config_ast(
-                "config = { a = 1; } // { b = 2; };",
-                "flake.nix"
-            )
-            .is_ok()
+            reject_dynamic_config_ast("config = { a = 1; } // { b = 2; };", "flake.nix").is_ok()
         );
-        assert!(
-            reject_dynamic_config_ast("config = { \"${key}\" = 1; };", "flake.nix")
-                .is_err()
-        );
+        assert!(reject_dynamic_config_ast("config = { \"${key}\" = 1; };", "flake.nix").is_err());
         assert!(
             reject_computed_nixpkgs_import(
                 "let f = import; in f nixpkgs { config = {}; }",
@@ -2601,22 +2733,17 @@ mod tests {
     fn explicit_null_or_non_string_fetch_network_is_denied() {
         for body in [r#"{"fetchNetwork": null}"#, r#"{"fetchNetwork": 5}"#] {
             let request = super::super::request::parse_request(body).unwrap();
-            let error = validate_fetch_policy(&request, &Value::Object(Default::default()), "check")
-                .unwrap_err();
-            assert_eq!(
-                error.code,
-                EnvironmentBlockerCode::EnvironmentNetworkDenied
-            );
+            let error =
+                validate_fetch_policy(&request, &Value::Object(Default::default()), "check")
+                    .unwrap_err();
+            assert_eq!(error.code, EnvironmentBlockerCode::EnvironmentNetworkDenied);
         }
     }
 
     #[test]
     fn secret_environment_names_are_rejected() {
-        let error = validate_secrets(
-            &[],
-            &[("GITHUB_TOKEN".to_owned(), "x".to_owned())],
-        )
-        .unwrap_err();
+        let error =
+            validate_secrets(&[], &[("GITHUB_TOKEN".to_owned(), "x".to_owned())]).unwrap_err();
         assert_eq!(
             error.code,
             EnvironmentBlockerCode::EnvironmentSecretDetected

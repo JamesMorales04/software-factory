@@ -80,6 +80,9 @@ pub fn split_store_path(path: &str) -> (String, String) {
     (name.to_owned(), "unknown".to_owned())
 }
 
+// The CycloneDX component fields are positional contract fields; grouping them
+// would only move the same eight values into a temporary struct.
+#[allow(clippy::too_many_arguments)]
 fn component(
     name: &str,
     version: &str,
@@ -126,17 +129,14 @@ fn truncate_chars(value: &str, limit: usize) -> String {
 }
 
 fn as_str(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+    value.and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 fn uuid5_url(name: &str) -> String {
     // Python uuid.NAMESPACE_URL is 6ba7b811-9dad-11d1-80b4-00c04fd430c8.
     const NAMESPACE_URL: [u8; 16] = [
-        0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4,
-        0x30, 0xc8,
+        0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
+        0xc8,
     ];
     let mut data = Vec::with_capacity(16 + name.len());
     data.extend_from_slice(&NAMESPACE_URL);
@@ -171,7 +171,8 @@ pub fn build_sbom(
             "",
         ));
     }
-    let mut plan_entries: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    let mut plan_entries: std::collections::BTreeMap<String, Value> =
+        std::collections::BTreeMap::new();
     if let Some(entries) = plan
         .get("licenseInventory")
         .and_then(|inventory| inventory.get("entries"))
@@ -185,7 +186,10 @@ pub fn build_sbom(
         std::collections::BTreeMap::new();
     for entry in packages.iter().filter(|entry| entry.is_object()) {
         observed_packages.insert(
-            (as_str(entry.get("name")).to_lowercase(), as_str(entry.get("attr"))),
+            (
+                as_str(entry.get("name")).to_lowercase(),
+                as_str(entry.get("attr")),
+            ),
             entry.clone(),
         );
     }
@@ -266,8 +270,12 @@ pub fn build_sbom(
         }
         let observed = closure_by_path.get(&entry.path);
         let observed_name = observed.map(|entry| entry.name.trim()).unwrap_or_default();
-        let observed_version = observed.map(|entry| entry.version.trim()).unwrap_or_default();
-        let observed_license = observed.map(|entry| entry.license.trim()).unwrap_or_default();
+        let observed_version = observed
+            .map(|entry| entry.version.trim())
+            .unwrap_or_default();
+        let observed_license = observed
+            .map(|entry| entry.license.trim())
+            .unwrap_or_default();
         if !observed_name.is_empty() {
             name = observed_name.to_owned();
         }
@@ -349,8 +357,7 @@ pub fn build_sbom(
 /// CycloneDX 1.5 requires unique `bom-ref`; this helper is diagnostic evidence for
 /// a reviewed contract change, not an enforcement mechanism.
 pub fn duplicate_bom_refs(sbom: &Value) -> Vec<String> {
-    let mut counts: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     if let Some(components) = sbom.get("components").and_then(Value::as_array) {
         for component in components {
             if let Some(bom_ref) = component.get("bom-ref").and_then(Value::as_str) {
@@ -454,10 +461,7 @@ mod tests {
             uuid5_url("software-factory:environment:test"),
             uuid5_url("software-factory:environment:test")
         );
-        assert_eq!(
-            uuid5_url("software-factory:environment:test").len(),
-            36
-        );
+        assert_eq!(uuid5_url("software-factory:environment:test").len(), 36);
     }
 
     #[test]

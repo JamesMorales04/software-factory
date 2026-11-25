@@ -10,14 +10,12 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use factory_native::environment_builder::disk::DiskBudget;
-use factory_native::environment_builder::receipt::{ReceiptBinding, ReceiptInput, build_receipt};
 use factory_native::environment_builder::nix::ClosureEntry;
+use factory_native::environment_builder::receipt::{ReceiptBinding, ReceiptInput, build_receipt};
 use factory_native::environment_builder::request::{
     descriptor_from, parse_request, self_test_value,
 };
-use factory_native::environment_builder::sbom::{
-    build_sbom, duplicate_bom_refs, sbom_text,
-};
+use factory_native::environment_builder::sbom::{build_sbom, duplicate_bom_refs, sbom_text};
 use factory_native::environment_builder::util::{
     canonical_json, json_spaced, pretty_json, sha256_json,
 };
@@ -250,13 +248,7 @@ fn sbom_matches_the_python_golden_exactly() {
         source_origin: None,
     }];
     let document = build_sbom(
-        &spec,
-        &plan,
-        &manifest,
-        &closure,
-        &packages,
-        "2.28.3",
-        "1.11.2",
+        &spec, &plan, &manifest, &closure, &packages, "2.28.3", "1.11.2",
     )
     .unwrap();
     assert_eq!(

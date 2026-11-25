@@ -144,8 +144,7 @@ pub(crate) fn safe_relative_path(value: &str) -> Result<String, String> {
         if part.is_empty() || part == "." || part == ".." {
             return Err("path must not contain empty, '.' or '..' components".into());
         }
-        if part.starts_with('.')
-            && !matches!(part, ".nvmrc" | ".python-version" | ".tool-versions")
+        if part.starts_with('.') && !matches!(part, ".nvmrc" | ".python-version" | ".tool-versions")
         {
             return Err("hidden path components are not accepted in environment files".into());
         }
@@ -169,7 +168,7 @@ pub fn sha256_text(value: &str) -> String {
 /// and wire output. Converting to `Value` and sorting every object explicitly
 /// makes the ordering independent of struct layout and of the `serde_json`
 /// `preserve_order` feature. Arrays keep their order, matching Python.
-fn sorted_value<T: Serialize>(value: &T) -> Result<Value, serde_json::Error> {
+fn sorted_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, serde_json::Error> {
     serde_json::to_value(value).map(sort_json)
 }
 
@@ -192,16 +191,16 @@ fn sort_json(value: Value) -> Value {
 ///
 /// Matches Python's
 /// `json.dumps(..., ensure_ascii=False, separators=(",", ":"), sort_keys=True)`.
-pub fn canonical_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub fn canonical_json<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
     serde_json::to_string(&sorted_value(value)?)
 }
 
-pub fn sha256_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub fn sha256_json<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
     canonical_json(value).map(|text| sha256_text(&text))
 }
 
 /// Python-compatible `json.dumps(value, indent=2, sort_keys=True) + "\n"`.
-pub fn pretty_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub fn pretty_json<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
     let mut text = serde_json::to_string_pretty(&sorted_value(value)?)?;
     text.push('\n');
     Ok(text)
@@ -212,7 +211,7 @@ pub fn pretty_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error>
 /// Python's default separators are `", "` and `": "`. `serde_json`'s compact
 /// formatter omits those spaces, so a tiny formatter restores the exact wire
 /// shape while the sorted `Value` guarantees key order.
-pub fn json_spaced<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub fn json_spaced<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
     let value = sorted_value(value)?;
     let mut output = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut output, SpacedFormatter);
@@ -238,7 +237,7 @@ pub(crate) fn ensure_ascii(text: &str) -> String {
 }
 
 /// Sorted single-line JSON with Python's default `ensure_ascii=True` stdout bytes.
-pub fn json_spaced_ascii<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub fn json_spaced_ascii<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
     json_spaced(value).map(|text| ensure_ascii(&text))
 }
 

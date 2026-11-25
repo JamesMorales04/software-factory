@@ -22,8 +22,7 @@ use super::nix::{self, BuildLog, ClosureEntry};
 use super::policy;
 use super::util::{builder_error, canonical_json, sha256_text};
 
-const REVIEWED_PIN: &str =
-    "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d";
+const REVIEWED_PIN: &str = "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d";
 
 // (pin, deriver, path, name, version, license)
 const REVIEWED_INTERNAL: &[(&str, &str, &str, &str, &str, &str)] = &[(
@@ -249,11 +248,11 @@ const SOURCE_ORIGINS_JSON: &str = include_str!(
     "../../../deploy/environment-builder/environment_builder/source_license_origins.json"
 );
 
+type ReviewedOriginMap = BTreeMap<(String, String, String), ReviewedOriginIdentity>;
+
 fn reviewed_origins()
 -> Result<&'static BTreeMap<(String, String, String), ReviewedOriginIdentity>, EnvironmentError> {
-    static ORIGINS: OnceLock<
-        Result<BTreeMap<(String, String, String), ReviewedOriginIdentity>, String>,
-    > = OnceLock::new();
+    static ORIGINS: OnceLock<Result<ReviewedOriginMap, String>> = OnceLock::new();
     ORIGINS
         .get_or_init(|| {
             let document: ReviewedOriginsDocument = serde_json::from_str(SOURCE_ORIGINS_JSON)
@@ -286,10 +285,7 @@ fn reviewed_origins()
                 if pin.is_empty() || path.is_empty() {
                     return Err("a reviewed source license origin is malformed".to_owned());
                 }
-                map.insert(
-                    (pin.to_owned(), deriver.to_owned(), path.to_owned()),
-                    entry,
-                );
+                map.insert((pin.to_owned(), deriver.to_owned(), path.to_owned()), entry);
             }
             Ok(map)
         })
@@ -321,7 +317,9 @@ fn reviewed_substrate(pin: &str, path: &str, deriver: &str) -> Option<Value> {
                 *entry_pin == pin && *entry_deriver == deriver && *entry_path == path
             })
     {
-        return Some(json!({"path": path, "name": name, "version": version, "license": license, "unfree": false}));
+        return Some(
+            json!({"path": path, "name": name, "version": version, "license": license, "unfree": false}),
+        );
     }
     if let Ok(origins) = reviewed_origins()
         && let Some(entry) = origins.get(&(pin.to_owned(), deriver.to_owned(), path.to_owned()))
@@ -339,14 +337,20 @@ fn reviewed_substrate(pin: &str, path: &str, deriver: &str) -> Option<Value> {
     None
 }
 
-fn helper_identity(pin: &str, path: &str) -> Option<(&'static str, &'static str, &'static str, bool)> {
+fn helper_identity(
+    pin: &str,
+    path: &str,
+) -> Option<(&'static str, &'static str, &'static str, bool)> {
     APPROVED_HELPERS
         .iter()
         .find(|(entry_pin, entry_path, _, _, _, _)| *entry_pin == pin && *entry_path == path)
         .map(|(_, _, name, nar_hash, referrer, legacy)| (*name, *nar_hash, *referrer, *legacy))
 }
 
-fn helper_referrer_set_sha256(manifest: &[ClosureEntry], path: &str) -> Result<String, EnvironmentError> {
+fn helper_referrer_set_sha256(
+    manifest: &[ClosureEntry],
+    path: &str,
+) -> Result<String, EnvironmentError> {
     let mut referrers: Vec<&str> = manifest
         .iter()
         .filter(|entry| entry.references.iter().any(|reference| reference == path))
@@ -439,8 +443,10 @@ fn approved_identity_deriver_conflicts(
     conflicts
 }
 
+#[cfg(test)]
 fn wildcard_name(name: &str) -> bool {
-    name.chars().any(|character| matches!(character, '*' | '?' | '[' | ']'))
+    name.chars()
+        .any(|character| matches!(character, '*' | '?' | '[' | ']'))
 }
 
 pub fn closure_metadata_expression(
@@ -496,7 +502,10 @@ pub fn closure_metadata_expression(
         .replace("__WANTED__", &wanted)
         .replace("__NAMES__", &names_expression)
         .replace("__NESTED__", &nested);
-    Ok(format!("{}{body}", metadata::nixpkgs_expression_prefix(pin)?))
+    Ok(format!(
+        "{}{body}",
+        metadata::nixpkgs_expression_prefix(pin)?
+    ))
 }
 
 const CLOSURE_BODY: &str = r#"  wanted = builtins.fromJSON __WANTED__;
@@ -568,6 +577,48 @@ fn store_name_version() -> &'static Regex {
     })
 }
 
+/// Merge one closure-metadata evaluation result into the accumulated observations.
+///
+/// Kept as a free function rather than a closure so the caller can inspect and
+/// extend `matched_paths` while a batch loop is still running; the closure form
+/// held a mutable borrow for the whole loop.
+fn collect_closure_metadata(
+    observed: Value,
+    seen_entries: &mut BTreeSet<String>,
+    observed_entries: &mut Vec<Value>,
+    matched_paths: &mut BTreeSet<String>,
+) -> Result<(), EnvironmentError> {
+    let Some(observed) = observed.as_array() else {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentLicenseUnknown,
+            "closure metadata evaluation did not return a list",
+        ));
+    };
+    for entry in observed {
+        let key = canonical_json(entry).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentLicenseUnknown,
+                format!("cannot encode closure metadata: {error}"),
+            )
+        })?;
+        if !seen_entries.insert(key) {
+            continue;
+        }
+        observed_entries.push(entry.clone());
+        let output_paths = entry
+            .get("outputPaths")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| vec![entry.get("path").cloned().unwrap_or(Value::Null)]);
+        for output in output_paths {
+            if let Some(output) = output.as_str() {
+                matched_paths.insert(output.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn closure_license_entries(
     plan: &Value,
     manifest: &[ClosureEntry],
@@ -593,8 +644,14 @@ pub fn closure_license_entries(
             EnvironmentBlockerCode::EnvironmentLicenseUnknown,
             format!(
                 "an approved helper identity arrived with a non-empty deriver: {} ({}); total={}",
-                first.get("storePath").and_then(Value::as_str).unwrap_or_default(),
-                first.get("deriver").and_then(Value::as_str).unwrap_or_default(),
+                first
+                    .get("storePath")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                first
+                    .get("deriver")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
                 conflicts.len()
             ),
         ));
@@ -640,37 +697,6 @@ pub fn closure_license_entries(
     let mut observed_entries: Vec<Value> = Vec::new();
     let mut seen_entries: BTreeSet<String> = BTreeSet::new();
     let mut matched_paths: BTreeSet<String> = BTreeSet::new();
-    let mut collect = |observed: Value| -> Result<(), EnvironmentError> {
-        let Some(observed) = observed.as_array() else {
-            return Err(builder_error(
-                EnvironmentBlockerCode::EnvironmentLicenseUnknown,
-                "closure metadata evaluation did not return a list",
-            ));
-        };
-        for entry in observed {
-            let key = canonical_json(entry).map_err(|error| {
-                builder_error(
-                    EnvironmentBlockerCode::EnvironmentLicenseUnknown,
-                    format!("cannot encode closure metadata: {error}"),
-                )
-            })?;
-            if !seen_entries.insert(key) {
-                continue;
-            }
-            observed_entries.push(entry.clone());
-            let output_paths = entry
-                .get("outputPaths")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_else(|| vec![entry.get("path").cloned().unwrap_or(Value::Null)]);
-            for output in output_paths {
-                if let Some(output) = output.as_str() {
-                    matched_paths.insert(output.to_owned());
-                }
-            }
-        }
-        Ok(())
-    };
     let selected = metadata::selected_package_set_names(plan);
     let mut sets = selected.clone();
     for name in metadata::NESTED_PACKAGE_SET_NAMES {
@@ -693,11 +719,18 @@ pub fn closure_license_entries(
             log,
             EnvironmentBlockerCode::EnvironmentLicenseUnknown,
         )?;
-        collect(observed)?;
+        collect_closure_metadata(
+            observed,
+            &mut seen_entries,
+            &mut observed_entries,
+            &mut matched_paths,
+        )?;
     }
     if !wanted_paths.is_subset(&matched_paths) {
         let attribute_names = metadata::package_attribute_names(pin, environment, timeout, log)?;
-        let total_batches = attribute_names.len().div_ceil(metadata::CLOSURE_TOP_LEVEL_BATCH);
+        let total_batches = attribute_names
+            .len()
+            .div_ceil(metadata::CLOSURE_TOP_LEVEL_BATCH);
         for (index, batch) in attribute_names
             .chunks(metadata::CLOSURE_TOP_LEVEL_BATCH)
             .enumerate()
@@ -721,10 +754,14 @@ pub fn closure_license_entries(
                 log,
                 EnvironmentBlockerCode::EnvironmentLicenseUnknown,
             )?;
-            collect(observed)?;
+            collect_closure_metadata(
+                observed,
+                &mut seen_entries,
+                &mut observed_entries,
+                &mut matched_paths,
+            )?;
         }
     }
-    drop(collect);
     let mut by_path: BTreeMap<String, Value> = BTreeMap::new();
     let mut by_deriver: BTreeMap<String, Value> = BTreeMap::new();
     for entry in &observed_entries {
@@ -744,8 +781,10 @@ pub fn closure_license_entries(
             by_deriver.insert(deriver.to_owned(), entry.clone());
         }
     }
-    let manifest_by_path: BTreeMap<String, &ClosureEntry> =
-        manifest.iter().map(|entry| (entry.path.clone(), entry)).collect();
+    let manifest_by_path: BTreeMap<String, &ClosureEntry> = manifest
+        .iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect();
     let mut resolved = Vec::new();
     for path in &ordered_paths {
         let observed = by_path.get(path).or_else(|| {
@@ -767,8 +806,18 @@ pub fn closure_license_entries(
             if version.is_empty()
                 && let Some(captures) = store_name_version().captures(&name)
             {
-                name = captures.get(1).map(|m| m.as_str()).unwrap_or_default().to_owned();
-                version = captures.get(2).map(|m| m.as_str()).unwrap_or_default().to_owned();
+                let parsed_name = captures
+                    .get(1)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let parsed_version = captures
+                    .get(2)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                name = parsed_name;
+                version = parsed_version;
             }
             resolved.push(json!({
                 "path": path,
@@ -800,12 +849,12 @@ pub fn closure_license_entries(
 
 pub fn environment_profile(workspace: &Path, run_dir: &Path) -> Option<String> {
     for candidate in [workspace.join(".devenv/profile"), run_dir.join("profile")] {
-        if candidate.exists() || candidate.symlink_metadata().is_ok() {
-            if let Ok(resolved) = fs::canonicalize(&candidate) {
-                let resolved = resolved.to_string_lossy().into_owned();
-                if resolved.starts_with("/nix/store/") {
-                    return Some(resolved);
-                }
+        if (candidate.exists() || candidate.symlink_metadata().is_ok())
+            && let Ok(resolved) = fs::canonicalize(&candidate)
+        {
+            let resolved = resolved.to_string_lossy().into_owned();
+            if resolved.starts_with("/nix/store/") {
+                return Some(resolved);
             }
         }
     }
@@ -818,24 +867,23 @@ mod tests {
 
     #[test]
     fn reviewed_identities_are_exact() {
-        assert!(reviewed_internal(
-            REVIEWED_PIN,
-            "/nix/store/16hvpw4b3r05girazh4rnwbw0jgjkb4l-xgcc-14.3.0-libgcc",
-            "/nix/store/p8vpplfq13sjvxxvcfswp8p2rajji7yh-xgcc-14.3.0.drv"
-        )
-        .is_some());
-        assert!(reviewed_substrate(
-            REVIEWED_PIN,
-            "/nix/store/mxi4r8qi2y79pybxyfzlqg5i8hl5a910-devenv-1.11.2",
-            "/nix/store/aiijyyiz8mrml76mr1kvx0r62aw8ccbn-devenv-1.11.2.drv"
-        )
-        .is_some());
-        assert!(reviewed_substrate(
-            REVIEWED_PIN,
-            "/nix/store/not-a-reviewed-path",
-            ""
-        )
-        .is_none());
+        assert!(
+            reviewed_internal(
+                REVIEWED_PIN,
+                "/nix/store/16hvpw4b3r05girazh4rnwbw0jgjkb4l-xgcc-14.3.0-libgcc",
+                "/nix/store/p8vpplfq13sjvxxvcfswp8p2rajji7yh-xgcc-14.3.0.drv"
+            )
+            .is_some()
+        );
+        assert!(
+            reviewed_substrate(
+                REVIEWED_PIN,
+                "/nix/store/mxi4r8qi2y79pybxyfzlqg5i8hl5a910-devenv-1.11.2",
+                "/nix/store/aiijyyiz8mrml76mr1kvx0r62aw8ccbn-devenv-1.11.2.drv"
+            )
+            .is_some()
+        );
+        assert!(reviewed_substrate(REVIEWED_PIN, "/nix/store/not-a-reviewed-path", "").is_none());
     }
 
     #[test]
