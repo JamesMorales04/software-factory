@@ -149,6 +149,10 @@ name = "factory-architecture-check"
 path = "src/bin/architecture_check.rs"
 
 [[bin]]
+name = "factory-e2e-core"
+path = "src/bin/e2e_coordinator.rs"
+
+[[bin]]
 name = "factory-browser"
 path = "src/bin/browser.rs"
 

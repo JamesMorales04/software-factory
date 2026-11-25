@@ -67,7 +67,7 @@ head_sha: {self.head}
 impact: changed
 services: core,worker
 commands: podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev cargo xtask check
-real_podman: bash scripts/compose-e2e.sh
+real_podman: podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev cargo xtask check
 negative_tests: compose-policy,provider egress
 not_tested: Windows,SELinux
 rationale: This changes container behavior and requires real Podman evidence.
@@ -95,7 +95,7 @@ head_sha: {self.head}
             "capability": ("CAP-999", "GET /actions", "office/e2e-browser/rust-journey.mjs"),
             "route": ("CAP-011", "GET /actions", "office/e2e-browser/rust-journey.mjs"),
             "api": ("CAP-011", "GET /missing", "office/e2e-browser/rust-journey.mjs"),
-            "acceptance": ("CAP-011", "GET /actions", "scripts/compose-e2e.sh"),
+            "acceptance": ("CAP-011", "GET /actions", "scripts/e2e/tests/test_scenario.py"),
         }
         for name, (capability, api, acceptance) in variants.items():
             if name == "route":
@@ -111,7 +111,7 @@ head_sha: {self.head}
                 self.assertFalse(impact_check.evaluate(["office/src/App.tsx"], body, self.base, self.head)[0])
 
     def test_container_declaration_requires_bound_fields(self):
-        body = self.container_body().replace("real_podman: bash scripts/compose-e2e.sh", "real_podman: none")
+        body = self.container_body().replace("real_podman: podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev cargo xtask check", "real_podman: none")
         self.assertFalse(impact_check.evaluate(["compose.yaml"], body, self.base, self.head)[0])
         body = self.container_body().replace(self.head, "c" * 40)
         self.assertFalse(impact_check.evaluate(["compose.yaml"], body, self.base, self.head)[0])

@@ -25,4 +25,4 @@ jobs:
       - name: Deterministic container-native acceptance
         env:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
-        run: bash scripts/compose-e2e.sh
+        run: python3 scripts/e2e/scenario.py

@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -84,6 +85,14 @@ def _optional_deadline(config) -> float | None:
 
 def _deadline_expired(deadline: float | None) -> bool:
     return deadline is not None and time.monotonic() >= deadline
+
+
+_SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _require_safe_identifier(value: Any, label: str) -> str:
+    require(isinstance(value, str) and _SAFE_IDENTIFIER.fullmatch(value) is not None, label)
+    return value
 
 
 def _git(cwd: Path, arguments: list[str]) -> str:
@@ -223,7 +232,7 @@ def import_project(context: Context) -> None:
             "idempotency_key": "e2e-project",
         },
     )
-    project_id = project["id"]
+    project_id = _require_safe_identifier(project["id"], "project id")
     config = context.api.get(f"/projects/{project_id}/config")
     updated = context.api.put(
         f"/projects/{project_id}/config",
