@@ -1229,17 +1229,106 @@ mod tests {
 #[cfg(test)]
 mod stage_telemetry_bindings {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use ts_rs::{Config, TS};
 
     /// Regenerate the single TypeScript surface from the actual Rust DTO.
     /// `scripts/ci/check-stage-telemetry-generated.sh` sets the output path and
-    /// fails on drift. This is a codegen test, not product acceptance.
+    /// fails on drift. Without it, write to an ephemeral directory so a plain
+    /// `cargo test --lib` never dirties the checkout. This is a codegen test,
+    /// not product acceptance.
     #[test]
     fn export_stage_telemetry_bindings() {
-        let dir = std::env::var_os("TS_RS_EXPORT_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("office/src/generated"));
+        let export = ExportDirectory::from_environment();
+        write_stage_telemetry_bindings(&export.path);
+    }
+
+    /// The fallback must stay outside the checkout. Cargo runs this test with
+    /// the package root as its working directory, so the historical relative
+    /// default silently created `native/office/src/generated/stageTelemetry.ts`.
+    #[test]
+    fn export_stage_telemetry_bindings_default_path_is_outside_the_repository() {
+        let export = ExportDirectory::temporary();
+        assert!(
+            !export.path.starts_with(repository_root()),
+            "default bindings directory {} must not be inside {}",
+            export.path.display(),
+            repository_root().display(),
+        );
+        assert!(
+            !export
+                .path
+                .starts_with(repository_root().join("native").join("office")),
+            "default bindings directory {} must not be under native/office",
+            export.path.display(),
+        );
+    }
+
+    /// A plain `cargo test --lib` must never recreate the accidentally
+    /// committed `native/office` tree.
+    #[test]
+    fn export_stage_telemetry_bindings_does_not_create_native_office() {
+        let export = ExportDirectory::temporary();
+        write_stage_telemetry_bindings(&export.path);
+        let native_office = repository_root().join("native").join("office");
+        assert!(
+            !native_office.exists(),
+            "test execution created {}",
+            native_office.display(),
+        );
+    }
+
+    /// Directory that owns generated bindings and removes it when temporary.
+    struct ExportDirectory {
+        path: PathBuf,
+        temporary: bool,
+    }
+
+    impl ExportDirectory {
+        fn from_environment() -> Self {
+            match std::env::var_os("TS_RS_EXPORT_DIR") {
+                Some(dir) => Self {
+                    path: PathBuf::from(dir),
+                    temporary: false,
+                },
+                None => Self::temporary(),
+            }
+        }
+
+        fn temporary() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "factory-stage-telemetry-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            assert!(
+                !path.starts_with(repository_root()),
+                "refusing to write generated bindings inside the repository: {}",
+                path.display(),
+            );
+            Self {
+                path,
+                temporary: true,
+            }
+        }
+    }
+
+    impl Drop for ExportDirectory {
+        fn drop(&mut self) {
+            if self.temporary {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+    }
+
+    fn repository_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("factory-native is a crate inside the repository")
+            .to_path_buf()
+    }
+
+    fn write_stage_telemetry_bindings(dir: &Path) {
         let path = dir.join("stageTelemetry.ts");
         let cfg = Config::default();
         let mut output = String::from(
@@ -1272,7 +1361,7 @@ mod stage_telemetry_bindings {
             .collect::<Vec<_>>()
             .join("\n");
         let normalized = format!("{}\n", body.trim_end());
-        std::fs::create_dir_all(&dir).expect("create bindings directory");
+        std::fs::create_dir_all(dir).expect("create bindings directory");
         std::fs::write(path, normalized).expect("write stage telemetry bindings");
     }
 }
