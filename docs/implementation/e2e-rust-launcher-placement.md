@@ -231,3 +231,34 @@ SHA-bound log is authoritative for counts. `podman compose config` without
 Executing a new host launcher requires Reviewer70 placement approval and
 container tests. This document is the assessment, not the approval. No host
 execution is claimed before that review.
+
+## 2026-11-25 parity slice
+
+The first Rust host-side parity slice is implemented on
+`factory/automation-cutover-20261125` (base `97ab9440`):
+
+- `factory-e2e start` performs ownership validation before `down -v`, exact
+  `DEV_UID`/`DEV_GID`, candidate-bound sequential prebuild (or verified
+  `--no-build`), the four one-shot prerequisites, Core container identity,
+  host `/health` and `/core-api/health`, Supervisor/Runtime/Git/Model readiness
+  from inside Core, and the builder-readiness record.
+- `factory-e2e prepare/init-run/snapshot/restore/manifest/diagnostics/cleanup`
+  port the common host helpers with run-root confinement, symlink refusal,
+  snapshot index validation and candidate-bound manifest rules.
+- `factory-e2e bind` ports the plan/apply binding with an allowlisted plain-HTTP
+  client, no redirects, a 1 MiB response cap, private token files and an
+  atomic `0600` interface.
+- `factory-e2e provision` ports the narrow credential-copy sequence with fixed
+  argv, fake-Podman sequence tests and no secret printing.
+- `factory-e2e recovery` ports the deterministic P1-P4 plan, barriers,
+  quiescence, authorization/environment binding and verdicts. Live execution
+  still requires paid inference and Core database reconciliation and remains
+  `BLOCKED`.
+
+The real `start` run is `BLOCKED` by a product-side defect: the nested engine is
+rootful, but `runtime_broker.rs::preflight` reads `host.security.rootless` from
+the Docker `/info` shape, where the field is top-level `Rootless`. A realistic
+fake and the product repair belong to the Podman broker lane. The harness
+captures the failure durably; the stack was removed with `down -v`. Python
+remains canonical and CI is unchanged. See
+[e2e-rust-cutover-20261125.md](e2e-rust-cutover-20261125.md).
