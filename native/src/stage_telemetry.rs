@@ -1229,6 +1229,7 @@ mod tests {
 #[cfg(test)]
 mod stage_telemetry_bindings {
     use super::*;
+    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use ts_rs::{Config, TS};
 
@@ -1248,19 +1249,20 @@ mod stage_telemetry_bindings {
     /// default silently created `native/office/src/generated/stageTelemetry.ts`.
     #[test]
     fn export_stage_telemetry_bindings_default_path_is_outside_the_repository() {
-        let export = ExportDirectory::temporary();
+        let export = resolve_export_directory(None);
+        let path = absolute(&export.path);
+        let repository = repository_root();
+        let native_office = repository.join("native").join("office");
         assert!(
-            !export.path.starts_with(repository_root()),
+            !path.starts_with(&repository),
             "default bindings directory {} must not be inside {}",
-            export.path.display(),
-            repository_root().display(),
+            path.display(),
+            repository.display(),
         );
         assert!(
-            !export
-                .path
-                .starts_with(repository_root().join("native").join("office")),
+            !path.starts_with(&native_office),
             "default bindings directory {} must not be under native/office",
-            export.path.display(),
+            path.display(),
         );
     }
 
@@ -1268,12 +1270,23 @@ mod stage_telemetry_bindings {
     /// committed `native/office` tree.
     #[test]
     fn export_stage_telemetry_bindings_does_not_create_native_office() {
-        let export = ExportDirectory::temporary();
-        write_stage_telemetry_bindings(&export.path);
         let native_office = repository_root().join("native").join("office");
+        let existed_before = native_office.exists();
+        let export = resolve_export_directory(None);
+        write_stage_telemetry_bindings(&export.path);
+        let created = !existed_before && native_office.exists();
+        drop(export);
+        if !existed_before {
+            let _ = std::fs::remove_dir_all(&native_office);
+        }
+        assert!(
+            !created,
+            "default export created {}",
+            native_office.display(),
+        );
         assert!(
             !native_office.exists(),
-            "test execution created {}",
+            "test cleanup left {} behind",
             native_office.display(),
         );
     }
@@ -1286,30 +1299,27 @@ mod stage_telemetry_bindings {
 
     impl ExportDirectory {
         fn from_environment() -> Self {
-            match std::env::var_os("TS_RS_EXPORT_DIR") {
-                Some(dir) => Self {
-                    path: PathBuf::from(dir),
-                    temporary: false,
-                },
-                None => Self::temporary(),
-            }
+            resolve_export_directory(std::env::var_os("TS_RS_EXPORT_DIR"))
         }
+    }
 
-        fn temporary() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "factory-stage-telemetry-{}-{}",
-                std::process::id(),
-                uuid::Uuid::new_v4()
-            ));
-            assert!(
-                !path.starts_with(repository_root()),
-                "refusing to write generated bindings inside the repository: {}",
-                path.display(),
-            );
-            Self {
-                path,
+    /// Resolve the codegen target from an explicit configuration value.
+    /// `None` uses an ephemeral directory; the canonical drift gate passes
+    /// `TS_RS_EXPORT_DIR` so its checked-in output is regenerated in place.
+    fn resolve_export_directory(configured: Option<OsString>) -> ExportDirectory {
+        match configured {
+            Some(dir) => ExportDirectory {
+                path: PathBuf::from(dir),
+                temporary: false,
+            },
+            None => ExportDirectory {
+                path: std::env::temp_dir().join(format!(
+                    "factory-stage-telemetry-{}-{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                )),
                 temporary: true,
-            }
+            },
         }
     }
 
@@ -1326,6 +1336,12 @@ mod stage_telemetry_bindings {
             .parent()
             .expect("factory-native is a crate inside the repository")
             .to_path_buf()
+    }
+
+    /// Interpret a relative default the way Cargo does: relative to the
+    /// package root, which is the test process working directory.
+    fn absolute(path: &Path) -> PathBuf {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
     }
 
     fn write_stage_telemetry_bindings(dir: &Path) {
