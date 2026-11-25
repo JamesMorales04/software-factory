@@ -66,6 +66,14 @@ Stage success is not Campaign acceptance; only an exact `ACCEPTED` Gate marks
 `accepted`. Unknown usage remains `UNKNOWN`/`PARTIAL` with measured subtotals,
 and cleanup is separately `CONFIRMED`, `PENDING` or `UNCONFIRMED`.
 
+On each authorized read, Core also records bounded stage metrics and span facts
+through the OpenTelemetry SDK (`otel_signals`/`otel_sink`). Signal emission is
+best-effort, deduplicated in-process by campaign/ledger sequence, never changes
+Core state or acceptance, and is disabled when `FACTORY_OTLP_ENDPOINT` is absent.
+Metrics/traces have no durable cursor; signal loss and span replay after restart
+are possible. At-least-once delivery is claimed for the durable log cursor only.
+See [otel-sdk-transport.md](../implementation/otel-sdk-transport.md).
+
 ## Native OTLP log export
 
 `FACTORY_OTLP_ENDPOINT` enables export when it is an absolute http(s) URL; a
