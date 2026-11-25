@@ -319,6 +319,7 @@ impl StageSignalSink {
         parent_context.span().end();
     }
 
+    #[cfg(test)]
     pub fn force_flush(&self) -> Result<(), String> {
         self.meter_provider
             .force_flush()
@@ -386,17 +387,21 @@ mod tests {
         None
     }
 
-    fn accepted_view() -> crate::stage_telemetry::CampaignStageTelemetry {
+    fn view(
+        campaign: &str,
+        ledger_sequence: i64,
+        gate_status: &str,
+    ) -> crate::stage_telemetry::CampaignStageTelemetry {
         use crate::stage_telemetry::{
             RawStage, RecoveryTelemetry, Stage, StageExpectation, project,
         };
         let mut gate = RawStage::new(Stage::Gate, StageExpectation::Required);
         gate.records = 1;
-        gate.source_status = Some("ACCEPTED".into());
-        gate.accepted = true;
+        gate.source_status = Some(gate_status.into());
+        gate.accepted = gate_status == "ACCEPTED";
         gate.finished_at = Some("2026-11-24T10:00:06Z".into());
         let mut view = project(
-            "campaign",
+            campaign,
             "action",
             None,
             None,
@@ -404,8 +409,13 @@ mod tests {
             vec![gate],
             RecoveryTelemetry::default(),
         );
+        view.ledger_sequence = ledger_sequence;
         view.coverage = crate::stage_telemetry::TelemetryCoverage::Complete;
         view
+    }
+
+    fn accepted_view() -> crate::stage_telemetry::CampaignStageTelemetry {
+        view("campaign", 0, "ACCEPTED")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -496,6 +506,214 @@ mod tests {
                 &[
                     ("scope_coverage", "COMPLETE"),
                     ("population_coverage", "UNKNOWN")
+                ],
+            ),
+            Some(1.0)
+        );
+
+        sink.shutdown().await;
+        drop(sink);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_metrics_export_two_campaigns_and_status_flip() {
+        use std::sync::Arc;
+
+        use axum::{Router, body::Bytes, extract::State, http::StatusCode, routing::post};
+        use serde_json::Value;
+        use tokio::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct Capture {
+            metrics: Arc<Mutex<Vec<Value>>>,
+        }
+        async fn metrics(State(capture): State<Capture>, body: Bytes) -> StatusCode {
+            if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                capture.metrics.lock().await.push(value);
+            }
+            StatusCode::OK
+        }
+        async fn ok() -> StatusCode {
+            StatusCode::OK
+        }
+
+        let capture = Capture::default();
+        let app = Router::new()
+            .route("/v1/metrics", post(metrics))
+            .route("/v1/traces", post(ok))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let endpoint = format!("http://{address}/v1/logs");
+        let sink =
+            std::sync::Arc::new(StageSignalSink::new(&endpoint, Duration::from_secs(2)).unwrap());
+
+        sink.record(&view("campaign-a", 1, "ACCEPTED"));
+        sink.record(&view("campaign-b", 1, "ACCEPTED"));
+        let flush_sink = std::sync::Arc::clone(&sink);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || flush_sink.force_flush()),
+        )
+        .await
+        .expect("flush timeout")
+        .expect("flush join")
+        .expect("flush");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !capture.metrics.lock().await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("collector timeout");
+        let metrics = capture.metrics.lock().await;
+        assert_eq!(
+            metric_value(
+                &metrics[0],
+                otel_signals::METRIC_OUTCOMES,
+                &[
+                    ("stage", "GATE"),
+                    ("status", "SUCCEEDED"),
+                    ("cause", "NONE")
+                ],
+            ),
+            Some(2.0)
+        );
+        drop(metrics);
+
+        sink.record(&view("campaign-a", 2, "REPAIR_REQUIRED"));
+        let flush_sink = std::sync::Arc::clone(&sink);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || flush_sink.force_flush()),
+        )
+        .await
+        .expect("flush timeout")
+        .expect("flush join")
+        .expect("flush");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if capture.metrics.lock().await.len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("collector timeout");
+        let metrics = capture.metrics.lock().await;
+        let latest = metrics.last().unwrap();
+        assert_eq!(
+            metric_value(
+                latest,
+                otel_signals::METRIC_OUTCOMES,
+                &[
+                    ("stage", "GATE"),
+                    ("status", "FAILED"),
+                    ("cause", "QUALITY_REPAIR_REQUIRED")
+                ],
+            ),
+            Some(1.0)
+        );
+        assert_eq!(
+            metric_value(
+                latest,
+                otel_signals::METRIC_OUTCOMES,
+                &[
+                    ("stage", "GATE"),
+                    ("status", "SUCCEEDED"),
+                    ("cause", "NONE")
+                ],
+            ),
+            Some(1.0)
+        );
+
+        sink.shutdown().await;
+        drop(sink);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_metrics_zero_old_label_after_single_campaign_flip() {
+        use std::sync::Arc;
+
+        use axum::{Router, body::Bytes, extract::State, http::StatusCode, routing::post};
+        use serde_json::Value;
+        use tokio::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct Capture {
+            metrics: Arc<Mutex<Vec<Value>>>,
+        }
+        async fn metrics(State(capture): State<Capture>, body: Bytes) -> StatusCode {
+            if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                capture.metrics.lock().await.push(value);
+            }
+            StatusCode::OK
+        }
+        async fn ok() -> StatusCode {
+            StatusCode::OK
+        }
+
+        let capture = Capture::default();
+        let app = Router::new()
+            .route("/v1/metrics", post(metrics))
+            .route("/v1/traces", post(ok))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let endpoint = format!("http://{address}/v1/logs");
+        let sink =
+            std::sync::Arc::new(StageSignalSink::new(&endpoint, Duration::from_secs(2)).unwrap());
+        sink.record(&view("campaign", 1, "ACCEPTED"));
+        sink.record(&view("campaign", 2, "REPAIR_REQUIRED"));
+        let flush_sink = std::sync::Arc::clone(&sink);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || flush_sink.force_flush()),
+        )
+        .await
+        .expect("flush timeout")
+        .expect("flush join")
+        .expect("flush");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !capture.metrics.lock().await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("collector timeout");
+        let metrics = capture.metrics.lock().await;
+        let latest = metrics.last().unwrap();
+        assert_eq!(
+            metric_value(
+                latest,
+                otel_signals::METRIC_OUTCOMES,
+                &[
+                    ("stage", "GATE"),
+                    ("status", "SUCCEEDED"),
+                    ("cause", "NONE")
+                ],
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            metric_value(
+                latest,
+                otel_signals::METRIC_OUTCOMES,
+                &[
+                    ("stage", "GATE"),
+                    ("status", "FAILED"),
+                    ("cause", "QUALITY_REPAIR_REQUIRED")
                 ],
             ),
             Some(1.0)
