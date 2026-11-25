@@ -332,6 +332,7 @@ impl Config {
 
     pub fn environment(&self) -> BTreeMap<String, String> {
         let mut environment = std::env::vars().collect::<BTreeMap<_, _>>();
+        sanitize_podman_environment(&mut environment);
         if let Ok(provider) = std::env::var("PODMAN_COMPOSE_PROVIDER") {
             environment.insert("PODMAN_COMPOSE_PROVIDER".into(), provider);
         } else {
@@ -368,6 +369,22 @@ impl Config {
             },
         );
         environment
+    }
+}
+
+pub fn sanitize_podman_environment(environment: &mut BTreeMap<String, String>) {
+    // Podman exports these to child processes. Passing them into Compose makes
+    // the nested runtime engine believe it is already inside a user namespace
+    // and fail closed. The harness owns the ids explicitly through DEV_UID and
+    // DEV_GID, so host podman internals must not leak into scenario services.
+    for key in [
+        "_CONTAINERS_USERNS_CONFIGURED",
+        "CONTAINER_HOST",
+        "CONTAINERS_CONF",
+        "CONTAINERS_STORAGE_CONF",
+        "CONTAINERS_REGISTRIES_CONF",
+    ] {
+        environment.remove(key);
     }
 }
 
@@ -1267,5 +1284,23 @@ mod tests {
         assert!(!redacted.contains("bearer-secret"));
         assert!(!redacted.contains("hunter2"));
         assert!(redacted.contains("authorization=[REDACTED]"));
+    }
+
+    #[test]
+    fn host_podman_internals_do_not_leak_into_scenario_services() {
+        let mut environment = BTreeMap::new();
+        environment.insert("_CONTAINERS_USERNS_CONFIGURED".into(), String::new());
+        environment.insert(
+            "CONTAINER_HOST".into(),
+            "unix:///run/podman/podman.sock".into(),
+        );
+        environment.insert("PATH".into(), "/usr/bin".into());
+        sanitize_podman_environment(&mut environment);
+        assert!(!environment.contains_key("_CONTAINERS_USERNS_CONFIGURED"));
+        assert!(!environment.contains_key("CONTAINER_HOST"));
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/usr/bin")
+        );
     }
 }

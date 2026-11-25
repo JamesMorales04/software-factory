@@ -81,7 +81,8 @@ struct ProvisionHost<'a> {
 
 impl<'a> ProvisionHost<'a> {
     fn new(options: &'a ProvisionOptions, runner: &'a dyn CommandRunner) -> Self {
-        let environment = std::env::vars().collect();
+        let mut environment: BTreeMap<String, String> = std::env::vars().collect();
+        super::common::sanitize_podman_environment(&mut environment);
         Self {
             options,
             runner,
