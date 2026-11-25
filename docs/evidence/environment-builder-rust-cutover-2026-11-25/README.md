@@ -7,8 +7,8 @@ the exact cutover from the former Python entrypoint to the Rust
 
 **Base:** integration `70d233b377266c7610df73c0b21b98ba71c1368b` (tree
 `a3d12196ad3d72b52e3ac7f379b6116b0bc90bcd`), branch
-`factory/builder-cutover-v3-20261125`. The commit containing this record is the
-candidate; the v1/v2 branches are superseded.
+`factory/builder-cutover-v2-20261125`. The commit containing this record is the
+candidate; the v1 branch is superseded.
 **Owner authorization:** the Product Owner authorized the cutover, wrapper/image
 parity and build.
 **Security:** the builder runs `TRUSTED_LOCAL`; a container is not isolation
@@ -18,8 +18,8 @@ certification and no isolation is claimed.
 
 | Item | Value |
 |---|---|
-| Tag | `localhost/software-factory-environment-builder:cutover-v3` (final SHA alias recorded in the handoff) |
-| Image ID | recorded in the SHA-bound v3 image build log under the evidence directory |
+| Tag | `localhost/software-factory-environment-builder:cutover-4614bdc6` (final SHA alias recorded in the handoff) |
+| Image ID | `sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2` |
 | Entrypoint | `["/usr/local/bin/factory-environment-builder"]` |
 | User / workdir | `10001:10001` / `/cache` |
 | Build | `podman build -f deploy/environment-builder/Containerfile -t <tag> .` (exit 0) |
@@ -31,7 +31,9 @@ stage.
 
 The Core image was also built to prove the moved policy assets and the
 pre-existing `deploy/evidence` embed still resolve:
-`localhost/software-factory-core:cutover-v3` (exit 0). This required copying
+`localhost/software-factory-core:cutover-4614bdc6`, ID
+`sha256:4629d265d1947771f6512f21a463842f50689092f327e138e5249ee95ada6502`
+(exit 0). This required copying
 `deploy/evidence` in `deploy/Containerfile.core`; without it the base tree could
 not build `factory-core` because `native/src/bin/core.rs` embeds
 `deploy/evidence/ed-1.21.1-source-proof.json`.
@@ -47,8 +49,8 @@ The Rust entrypoint and the former Python reference were run in the same image
 with identical environment:
 
 ```text
-FACTORY_ENVIRONMENT_BUILDER_IMAGE=localhost/software-factory-environment-builder:cutover-7e29fe62
-FACTORY_ENVIRONMENT_BUILDER_DIGEST=sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886
+FACTORY_ENVIRONMENT_BUILDER_IMAGE=localhost/software-factory-environment-builder:cutover-4614bdc6
+FACTORY_ENVIRONMENT_BUILDER_DIGEST=sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2
 FACTORY_ENVIRONMENT_BUILDER_PLATFORM=x86_64-linux
 FACTORY_ENVIRONMENT_BUILDER_POLICY_REVISION=nix-devenv-environment-v1
 FACTORY_ENVIRONMENT_NIX_VERSION=2.28.3
@@ -61,13 +63,13 @@ The Python reference was mounted read-only at `/ref` and invoked with
 `descriptor` (both commands exited 0; byte-identical):
 
 ```json
-{"digest": "sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886", "image": "localhost/software-factory-environment-builder:cutover-7e29fe62", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}
+{"digest": "sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2", "image": "localhost/software-factory-environment-builder:cutover-4614bdc6", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}
 ```
 
 `self-test` (both commands exited 0; byte-identical):
 
 ```json
-{"builderPolicyRevision": "nix-devenv-environment-v1", "descriptor": {"digest": "sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886", "image": "localhost/software-factory-environment-builder:cutover-7e29fe62", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}, "devenvVersion": "1.11.2", "nixVersion": "2.28.3", "schemaVersion": 1}
+{"builderPolicyRevision": "nix-devenv-environment-v1", "descriptor": {"digest": "sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2", "image": "localhost/software-factory-environment-builder:cutover-4614bdc6", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}, "devenvVersion": "1.11.2", "nixVersion": "2.28.3", "schemaVersion": 1}
 ```
 
 Normalized JSON diffs are empty (`0` bytes for both `descriptor.diff` and
@@ -77,7 +79,7 @@ Normalized JSON diffs are empty (`0` bytes for both `descriptor.diff` and
 set to the values above.
 
 Raw outputs and diffs:
-`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-parity-20261125T180841Z/`.
+`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-v3-parity-20261125T190920Z/`.
 
 ## 3. Deterministic checks
 
@@ -93,15 +95,21 @@ Run in the container-native dev image, isolated target `/target/cutover`, under
 | `cargo test --locked -p factory-native --lib planning::identity_facts` | 15 passed |
 | `cargo test --locked -p factory-native --test environment_builder_parity` | 10 passed |
 | `cargo check --locked -p factory-native --bin factory-runtime-broker` | passed |
+| `cargo clippy --locked -p factory-native --lib --test environment_builder_parity -- -D warnings` | passed |
 | `python3 -m unittest test_wrapper.py test_paths.py test_disk.py` | 11 passed |
+| `scripts/environment-check-reproduce.sh` against the image | PASS (empty → 254; worktree/plain → 0), both fallback and `FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF` legacy modes |
 
-The broker compile check covers the updated environment-builder `podman import`
-entrypoint. No Compose stack, provider or paid inference was used.
+The new Rust check tests cover: non-zero exit and preserved stdout/stderr,
+requested working directory, typed timeout, offline npm/network denial, and
+candidate-workspace copy with `.git`/local-file exclusion and stale build-state
+removal. The broker compile check covers the updated environment-builder
+`podman import` entrypoint. No Compose stack, provider or paid inference was
+used.
 
 Logs:
-`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-cargo-20261125T174823Z.log`
-and
-`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-host-tests-20261125T180923Z.log`.
+`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-v3-gates-20261125T191012Z.log`,
+`builder-cutover-v3-host-tests-20261125T191031Z.log` and
+`builder-cutover-v3-check-reproduce-clean-20261125T191031Z.log`.
 
 ## 4. Negative retirement evidence
 
@@ -116,9 +124,19 @@ and
   `deploy/environment-builder/environment_builder/` or
   `deploy/environment-builder/entrypoint.py`; historical evidence records and
   the retired generation notes are explicitly marked as provenance.
+- glibc linkage: `readelf -l` reports
+  `[Requesting program interpreter: /nix/store/i3ibgfskl99qd8rslafbpaa1dmxdzh1z-glibc-2.40-66/lib/ld-linux-x86-64.so.2]`;
+  `readelf -d` reports `RUNPATH` to the image's glibc and gcc-lib store paths
+  and `NEEDED` `libgcc_s.so.1`, `libc.so.6` and `ld-linux-x86-64.so.2`; the
+  binary runs `--help` inside the image.
+- `.containerignore` context test: temporary `deploy/evidence/.env`,
+  `build.token` and `master.key` did not enter the context; only `README.md`
+  and `ed-1.21.1-source-proof.json` did.
 
-Log:
-`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-negative-20261125T181249Z/negative.txt`.
+Logs:
+`builder-cutover-v3-negative-20261125T190948Z/` and
+`builder-cutover-v3-glibc-20261125T191*.txt`; the context-only build is in
+`builder-cutover-v3-containerignore-20261125T190108Z.log`.
 
 ## 5. Limits
 

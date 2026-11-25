@@ -58,8 +58,8 @@ Author-run evidence:
 | Remaining host-script tests | 11 passed |
 | Image inspect / negative import | binary entrypoint present; no `/opt/factory-environment-builder` and no importable Python package |
 
-Image: `localhost/software-factory-environment-builder:cutover-7e29fe62`,
-image ID `sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886`.
+Image: `localhost/software-factory-environment-builder:cutover-4614bdc6`,
+image ID `sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2`.
 
 Limits:
 
@@ -316,13 +316,13 @@ Deliberately not implemented in that first slice (now superseded):
 
 | Risk | Effect | Mitigation in this slice |
 |---|---|---|
-| `spec`/`plan` are still JSON, not fully validated typed values | Build/check must not run | Those commands fail closed; validation is the next slice |
+| `spec`/`plan` remain JSON at the builder boundary | A malformed request could reach execution | Rust policy validation runs before execution and fails closed; real Nix build/check remains `NOT_TESTED` after the Owner-authorized cutover |
 | Realpath parity for exotic non-existent symlink tails | A path could be classified differently | Existing-symlink and `..` negative tests; Compose parity remains required |
 | Continuous disk monitor not ported | A long child could exceed the bound between samples | Cutover applied with pre/post and after-command checks; the continuous sampler remains unported and is a documented limit |
 | `du` output parsing | Incomplete scan could be treated as success | Any malformed/missing/extra/negative row returns incomplete and fails closed |
 | Mount attestation is local observation | Not provenance | Broker inspection remains authoritative; no claim is upgraded |
 | SBOM/licence crate divergence | Contract drift or a policy bypass | Crate adoption gated on fixture parity; policy stays in Factory code |
-| Python/Rust behavior drift | Two builders disagree during migration | Golden fixtures from Python; cutover only after full parity and independent review |
+| Python/Rust behavior drift | Two builders disagree during migration | Golden fixtures from Python; the Owner-authorized cutover is applied and real parity covers descriptor/self-test; independent review remains pending |
 | Host compiler run is not evidence | False acceptance | The host run below is labelled development-only; Compose and reviewer evidence are still required |
 | Accidental second runtime | Compose ambiguity | First slice kept the Python entrypoint; the 2026-11-25 cutover makes the Rust binary the single image entrypoint |
 
@@ -332,7 +332,7 @@ Deliberately not implemented in that first slice (now superseded):
 |---|---|---|
 | `cargo check` (host) | **HOST_DEVELOPMENT_ONLY: passed** | `cargo check -p factory-native --bin factory-environment-builder` after the code was written; not Compose evidence |
 | Unit/parity tests (host, first run) | **43 passed, 3 failed assertions** | Failures were test-expectation mistakes (du column order, stderr limit, disk limit); fixed after the run |
-| Unit/parity tests after fixes | **NOT_TESTED** | Next run must use the existing Compose dev service, after the heavy window |
+| Unit/parity tests after fixes | **SUPERSEDED BY §0** | Historical first-slice entry; the Rust suites now pass (see §0) |
 | Compose dev build/test | **NOT_TESTED** | Heavy window occupied by suite 98 at the time of this slice |
 | Real Nix/devenv build | **NOT_TESTED** | Out of the first slice and not re-run in the 2026-11-25 cutover |
 | RO89 review findings | **CODE_FIXED, NOT_TESTED** | Recursive sorted JSON with exact-byte descriptor/receipt/hash tests; bounded reader shutdown with a child-holds-pipe test; Core constants used as the single source |
