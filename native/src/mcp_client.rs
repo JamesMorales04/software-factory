@@ -9,7 +9,10 @@
 //! The handshake is pinned to [`MCP_PROTOCOL_VERSION`]; a server may answer with
 //! another version it supports, and any version outside the SDK's known
 //! handshake set fails closed. HTTP endpoints must be HTTPS, redirects are
-//! disabled, and loopback HTTP is test-only.
+//! disabled, and loopback HTTP is test-only. A per-call deadline that expires
+//! drops the bound SDK session so the next call reconnects; dropping an
+//! in-flight call future without deadline expiry leaves an existing session in
+//! place and the next call reuses it.
 
 use std::{collections::BTreeMap, future::Future, process::Stdio, time::Duration};
 

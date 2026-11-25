@@ -147,9 +147,12 @@ not the installed runtime and not authority.
   boundary. Destination restriction is the immutable trusted endpoint table in
   `GatewayConfig::validate` (`context7` and `github-read` exact URLs, or explicit
   loopback for tests). Do not reuse the client as a general outbound HTTP path.
-- A client deadline or dropped call cancels the in-flight request, drops the SDK
-  session and forces the next call to re-handshake instead of reusing a wedged
-  session.
+- When the per-call client deadline expires, the adapter cancels the in-flight
+  request, drops the SDK session and forces the next call to re-handshake
+  instead of reusing a wedged session. Dropping the caller's future without a
+  deadline expiry does not reset the session: an already-bound session stays in
+  place and the next call reuses it (the SDK only emits a best-effort request
+  cancellation).
 - The handshake advertises exactly `2025-03-26`. A server answer must be a known
   handshake version; anything else fails closed before a tool call.
 - stdio MCP: explicit command/argv; no shell; a cleared environment with only

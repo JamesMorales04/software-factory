@@ -69,9 +69,11 @@ the RustSec advisory database.
   endpoint table (`context7` and `github-read` exact URLs, or explicit loopback
   for tests) enforced by `tool_gateway::GatewayConfig::validate`; the adapter
   must not be reused as a general outbound HTTP client.
-- A client deadline or dropped call cancels the in-flight request, drops the
-  SDK session and makes the next call re-handshake instead of reusing a wedged
-  session.
+- When the per-call client deadline expires, the adapter cancels the in-flight
+  request, drops the SDK session and makes the next call re-handshake instead of
+  reusing a wedged session. Dropping the caller's future without deadline expiry
+  does not reset the session: an already-bound session remains and the next call
+  reuses it; only the timeout branch resets.
 - stdio: explicit argv, cleared environment plus the configured map, stderr
   discarded, child killed on drop/timeout/reset.
 - `tool_gateway.rs` keeps the immutable catalog, role filter, argument digest,
@@ -116,11 +118,12 @@ the RustSec advisory database.
 | `tool_gateway::stdio_timeout_resets_and_kills_the_child` | timeout, reset and process cleanup |
 | `sse::rejects_oversized_records_with_explicit_limit` | bounded SSE payload |
 | `sse::event_without_a_data_field_is_not_dispatched` | a `data`-less frame is dropped while an empty `data:` frame is dispatched |
+| `sse::sticky_id_is_inherited_by_a_frame_without_its_own_id` | parser-level sticky id inheritance |
 | `sse::handles_split_crlf_and_multiline_data`, `every_byte_chunk_boundary_is_supported` | framing equivalence |
 | `sse::ignores_unknown_fields_and_retry_only_events` | extension fields do not break the stream |
 | `sse::invalid_utf8_data_is_bounded_and_never_becomes_a_valid_envelope` | invalid bytes never become a valid envelope |
 | `provider_stream::replayed_event_is_not_reapplied_after_a_reconnect` | same-id/same-payload replay suppression after reconnect |
-| `provider_stream::sticky_id_replay_after_a_reconnect_can_repeat_a_payload` | at-least-once boundary: a sticky-id payload can repeat after reconnect |
+| `provider_stream::sticky_id_replay_after_a_reconnect_can_repeat_a_payload` | at-least-once boundary: a sticky-id payload can repeat after reconnect (asserts the inherited ids) |
 | `provider_stream::duplicate_ids_with_the_same_payload_do_not_repeat_effects` | duplicate id + payload suppression |
 | `provider_stream::sticky_id_does_not_suppress_events_without_their_own_id` | sticky-id semantics |
 | `provider_stream::missing_terminal_exhausts_reconnect_budget` | reconnect budget fails closed |
@@ -135,7 +138,7 @@ with the owner's build window and a lane-private target directory):
 | --- | --- |
 | `cargo check -p factory-native --lib` | `PASS` |
 | `cargo clippy -p factory-native --locked --all-targets --all-features -- -D warnings` | `PASS` (exit 0) |
-| `cargo test -p factory-native --locked --lib` | `PASS` — 1208 passed, 0 failed, 4 ignored |
+| `cargo test -p factory-native --locked --lib` | `PASS` — 1209 passed, 0 failed, 4 ignored |
 | `cargo test -p factory-native --locked --test provider_chaos` | `PASS` — 16 passed |
 | `cargo fmt --all --check` | `PASS` |
 | `cargo deny check licenses bans sources` | `PASS` — bans, licenses and sources ok (duplicate `reqwest` majors are a warning under the existing policy) |

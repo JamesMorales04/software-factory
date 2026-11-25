@@ -432,7 +432,7 @@ mod tests {
                 if frame.data.contains("session.idle") {
                     TerminalDecision::Terminal("idle")
                 } else {
-                    effects.push(frame.data.clone());
+                    effects.push((frame.id.clone(), frame.data.clone()));
                     TerminalDecision::Continue
                 }
             })
@@ -447,7 +447,14 @@ mod tests {
             3,
             "the sticky-id payload repeats after reconnect"
         );
-        assert_eq!(effects[1], effects[2]);
+        for (index, (id, _)) in effects.iter().enumerate() {
+            assert_eq!(
+                id.as_deref(),
+                Some("e1"),
+                "frame {index} must carry the sticky id e1"
+            );
+        }
+        assert_eq!(effects[1].1, effects[2].1);
         assert_eq!(*cursors.lock().unwrap(), vec![None, Some("e1".into())]);
     }
 

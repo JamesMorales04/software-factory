@@ -244,6 +244,20 @@ mod tests {
     }
 
     #[test]
+    fn sticky_id_is_inherited_by_a_frame_without_its_own_id() {
+        let mut parser = SseParser::new(128);
+        let events = parser.push(b"data: a\nid: 1\n\ndata: b\n\n").unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id.as_deref(), Some("1"));
+        assert_eq!(events[1].data, "b");
+        assert_eq!(
+            events[1].id.as_deref(),
+            Some("1"),
+            "a frame without its own id inherits the previous id"
+        );
+    }
+
+    #[test]
     fn every_byte_chunk_boundary_is_supported() {
         let input = "event: update\r\ndata: café\ndata: line 2\r\nid: 9\n\r\n".as_bytes();
         let mut parser = SseParser::new(128);
