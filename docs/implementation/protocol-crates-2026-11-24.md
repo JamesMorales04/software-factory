@@ -63,6 +63,15 @@ the RustSec advisory database.
 - HTTP: HTTPS only (loopback HTTP only when the caller explicitly allows it for
   a test), no redirects, no embedded credentials, one session per client,
   bounded JSON body and SSE event size, bounded error diagnostics.
+- The endpoint check is not a general SSRF boundary: it rejects a non-HTTPS
+  scheme and embedded credentials but does not resolve or pin the destination
+  address. Destination restriction comes from the gateway's immutable trusted
+  endpoint table (`context7` and `github-read` exact URLs, or explicit loopback
+  for tests) enforced by `tool_gateway::GatewayConfig::validate`; the adapter
+  must not be reused as a general outbound HTTP client.
+- A client deadline or dropped call cancels the in-flight request, drops the
+  SDK session and makes the next call re-handshake instead of reusing a wedged
+  session.
 - stdio: explicit argv, cleared environment plus the configured map, stderr
   discarded, child killed on drop/timeout/reset.
 - `tool_gateway.rs` keeps the immutable catalog, role filter, argument digest,
@@ -73,10 +82,16 @@ the RustSec advisory database.
 - `sse.rs` delegates framing and the payload limit to `SseDecoder::with_limit`
   and keeps the OpenCode session identity envelope. The decoder exposes the SSE
   id as sticky, as the standard requires; `provider_stream.rs` keeps its
-  reconnect policy and bounded replay window and treats a frame as a duplicate
-  only when a replayed id is in that window, or when the same id repeats with the
-  same payload inside one stream. An event that inherits the sticky id but
-  carries a new payload is delivered.
+  reconnect policy and bounded replay window. Duplicate suppression is a
+  best-effort, id-keyed filter, not exactly-once: a replayed id still in the
+  window is skipped for the first resumed frame and a same-id/same-payload frame
+  inside one stream is skipped, but a sticky-id frame with a new payload is
+  delivered. An effect can therefore be applied at least once around a
+  reconnect, and callers must be idempotent or reconcile duplicates.
+- An SSE event with no `data:` field is not dispatched; a present but empty
+  `data:` field dispatches an empty payload, which the OpenCode envelope then
+  rejects as non-JSON. The parser does not silently drop the empty-payload
+  frame.
 
 ## Negative and equivalence coverage
 
@@ -85,7 +100,7 @@ the RustSec advisory database.
 | `context7::resolves_ranks_and_fetches_bounded_docs_on_one_session` | SSE response framing, session header binding, one `initialize`, protocol version `2025-03-26` |
 | `context7::rejects_a_server_that_negotiates_an_unsupported_protocol_version` | handshake fails closed on an unknown version |
 | `context7::rejects_non_https_endpoints` | HTTPS-only egress |
-| `mcp_client::rejects_plaintext_non_loopback_and_credential_endpoints` | SSRF/credential endpoint rejection |
+| `mcp_client::rejects_plaintext_non_loopback_and_credential_endpoints` | non-HTTPS and embedded-credential rejection (destination allowlisting belongs to the gateway) |
 | `mcp_client::response_bound_cannot_exceed_the_hard_ceiling` | 256 KiB hard ceiling |
 | `mcp_client::only_object_arguments_reach_the_sdk` | argument shape validation |
 | `tool_gateway::http_streamable_sse_response_is_parsed` | Streamable HTTP SSE path |
@@ -100,24 +115,27 @@ the RustSec advisory database.
 | `tool_gateway::stdio_malformed_line_fails_closed` | malformed stdio framing |
 | `tool_gateway::stdio_timeout_resets_and_kills_the_child` | timeout, reset and process cleanup |
 | `sse::rejects_oversized_records_with_explicit_limit` | bounded SSE payload |
+| `sse::event_without_a_data_field_is_not_dispatched` | a `data`-less frame is dropped while an empty `data:` frame is dispatched |
 | `sse::handles_split_crlf_and_multiline_data`, `every_byte_chunk_boundary_is_supported` | framing equivalence |
 | `sse::ignores_unknown_fields_and_retry_only_events` | extension fields do not break the stream |
 | `sse::invalid_utf8_data_is_bounded_and_never_becomes_a_valid_envelope` | invalid bytes never become a valid envelope |
-| `provider_stream::replayed_event_is_not_reapplied_after_a_reconnect` | replay suppression after reconnect |
+| `provider_stream::replayed_event_is_not_reapplied_after_a_reconnect` | same-id/same-payload replay suppression after reconnect |
+| `provider_stream::sticky_id_replay_after_a_reconnect_can_repeat_a_payload` | at-least-once boundary: a sticky-id payload can repeat after reconnect |
 | `provider_stream::duplicate_ids_with_the_same_payload_do_not_repeat_effects` | duplicate id + payload suppression |
 | `provider_stream::sticky_id_does_not_suppress_events_without_their_own_id` | sticky-id semantics |
 | `provider_stream::missing_terminal_exhausts_reconnect_budget` | reconnect budget fails closed |
+| `tool_gateway::http_timeout_cancels_the_in_flight_request_and_reconnects` | client deadline cancels the request and the next call re-handshakes |
 
 ## Verification
 
 Commands run in the isolated worktree at this revision (Cargo lane coordinated
-with the owner's build window):
+with the owner's build window and a lane-private target directory):
 
 | Command | Result |
 | --- | --- |
 | `cargo check -p factory-native --lib` | `PASS` |
 | `cargo clippy -p factory-native --locked --all-targets --all-features -- -D warnings` | `PASS` (exit 0) |
-| `cargo test -p factory-native --locked --lib` | `PASS` — 1205 passed, 0 failed, 4 ignored |
+| `cargo test -p factory-native --locked --lib` | `PASS` — 1208 passed, 0 failed, 4 ignored |
 | `cargo test -p factory-native --locked --test provider_chaos` | `PASS` — 16 passed |
 | `cargo fmt --all --check` | `PASS` |
 | `cargo deny check licenses bans sources` | `PASS` — bans, licenses and sources ok (duplicate `reqwest` majors are a warning under the existing policy) |
@@ -167,3 +185,7 @@ destinations are unchanged.
    Playwright behavior beyond the deterministic fakes is `NOT_TESTED`.
 5. **No live or browser evidence.** This note does not claim a real MCP call,
    independent verification, acceptance or merge.
+6. **At-least-once reconnect.** `provider_stream` deduplicates by event id over a
+   bounded window; a sticky-id payload can be delivered again after a reconnect.
+   The Worker must keep effects idempotent or reconcile them. No exactly-once
+   delivery is claimed.

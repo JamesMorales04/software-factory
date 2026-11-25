@@ -10,11 +10,15 @@
 //! terminal is retried up to [`SseReconnectPolicy::max_attempts`] and then
 //! fails closed.
 //!
-//! SSE event ids are sticky per the standard. This waiter treats an id as a
-//! replay marker when a resumed stream repeats an id that is still in the
-//! bounded replay window, and treats a same-id frame as duplicate evidence only
-//! when its payload is also identical. An id-inheriting event with a new
-//! payload is delivered.
+//! SSE event ids are sticky per the standard. Duplicate suppression is a
+//! best-effort, id-keyed filter over a bounded replay window; it is not an
+//! exactly-once delivery guarantee. Inside one stream a frame is dropped when
+//! its id was already observed, except that a sticky id carrying a new payload
+//! is delivered. After a reconnect the first replayed frame whose id is still
+//! in the window is dropped, but a following sticky-id event whose payload
+//! differs from that replayed frame is delivered again. An effect can therefore
+//! be applied at least once around a reconnect; callers must make effects
+//! idempotent or reconcile the duplicates.
 
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -93,11 +97,13 @@ pub enum TerminalDecision<T> {
 /// Waits for one terminal event on one provider turn.
 ///
 /// The waiter retains the last complete event id and reconnects with it after a
-/// cut. Duplicate suppression is fail-closed for an already-applied effect: a
-/// replayed id after a reconnect is skipped, and two frames with the same id and
-/// the same payload inside one stream are skipped. An event that inherits the
-/// sticky SSE id but carries a different payload is delivered, so a server that
-/// omits `id:` on some events does not lose them.
+/// cut. Duplicate suppression is best-effort and id-keyed, not exactly-once: a
+/// replayed id that is still in the bounded window is skipped for the first
+/// resumed frame, and two frames with the same id and the same payload inside
+/// one stream are skipped. An event that inherits the sticky SSE id but carries
+/// a different payload is delivered, so a server that omits `id:` on some
+/// events does not lose them. That also means a sticky payload can be delivered
+/// again after a reconnect; effects must be idempotent or reconciled.
 pub struct ReconnectWaiter<C> {
     connector: C,
     policy: SseReconnectPolicy,
@@ -210,14 +216,15 @@ impl<C: EventStreamConnector> ReconnectWaiter<C> {
         self.last_frame_data = None;
     }
 
-    /// Returns `true` when the frame repeats an effect that was already
-    /// delivered and must not reach the classifier.
+    /// Returns `true` when the frame is a best-effort duplicate of an id that
+    /// was already observed and must not reach the classifier.
     ///
     /// The SSE id is sticky: an event without an `id:` field keeps the previous
     /// one. A same-id frame is therefore only duplicate evidence when its payload
     /// is also identical. A changed id is checked against the bounded replay
     /// window; reconnects reset the identity so the first resumed frame is
-    /// checked against that window even when it repeats the same id.
+    /// checked against that window even when it repeats the same id. A following
+    /// sticky-id frame with a different payload is delivered again.
     fn frame_is_duplicate(&mut self, frame: &SseEvent) -> Result<bool, String> {
         let Some(id) = frame.id.as_deref() else {
             return Ok(false);
@@ -392,6 +399,56 @@ mod tests {
             vec![None, Some("e1".into())],
             "the reconnect resumes from the last applied event id"
         );
+    }
+
+    #[tokio::test]
+    async fn sticky_id_replay_after_a_reconnect_can_repeat_a_payload() {
+        let cursors = Arc::new(Mutex::new(Vec::new()));
+        let connector = IterConnector {
+            scripts: VecDeque::from([
+                vec![
+                    Ok(Bytes::from(event("e1", "message.updated"))),
+                    Ok(Bytes::from(bare_event("message.part.updated"))),
+                ],
+                vec![
+                    Ok(Bytes::from(event("e1", "message.updated"))),
+                    Ok(Bytes::from(bare_event("message.part.updated"))),
+                    Ok(Bytes::from(event("e2", "session.idle"))),
+                ],
+            ]),
+            cursors: cursors.clone(),
+        };
+        let mut waiter = ReconnectWaiter::new(
+            connector,
+            SseReconnectPolicy {
+                max_attempts: 1,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        );
+        let mut effects = Vec::new();
+        let terminal = waiter
+            .wait(&ZeroClock, |frame| {
+                if frame.data.contains("session.idle") {
+                    TerminalDecision::Terminal("idle")
+                } else {
+                    effects.push(frame.data.clone());
+                    TerminalDecision::Continue
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(terminal, "idle");
+        // Delivery is at-least-once, not exactly-once: the replayed anchor
+        // frame is suppressed by id, but the sticky-id payload that follows it
+        // is delivered a second time because its payload is new to this stream.
+        assert_eq!(
+            effects.len(),
+            3,
+            "the sticky-id payload repeats after reconnect"
+        );
+        assert_eq!(effects[1], effects[2]);
+        assert_eq!(*cursors.lock().unwrap(), vec![None, Some("e1".into())]);
     }
 
     #[tokio::test]

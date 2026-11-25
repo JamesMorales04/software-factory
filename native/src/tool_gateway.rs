@@ -1323,6 +1323,149 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_timeout_cancels_the_in_flight_request_and_reconnects() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            response::{IntoResponse, Response},
+            routing::post,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        #[derive(Clone)]
+        struct Probe {
+            started: Arc<Notify>,
+            cancelled: Arc<Notify>,
+            initializations: Arc<AtomicU32>,
+            calls: Arc<AtomicU32>,
+        }
+
+        struct CancelOnDrop(Arc<Notify>);
+
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+
+        async fn handler(State(probe): State<Probe>, Json(body): Json<Value>) -> Response {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match body.get("method").and_then(Value::as_str) {
+                Some("initialize") => {
+                    probe.initializations.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
+                    }))
+                    .into_response()
+                }
+                Some("tools/call") => {
+                    if probe.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // The first call never answers; the client deadline has
+                        // to cancel it. Dropping this handler future is the
+                        // server-side cancellation signal.
+                        let _cancelled = CancelOnDrop(probe.cancelled.clone());
+                        probe.started.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"content": [{"type": "text", "text": "after-cancel"}]}
+                    }))
+                    .into_response()
+                }
+                Some(method) if method.starts_with("notifications/") => {
+                    axum::http::StatusCode::ACCEPTED.into_response()
+                }
+                _ => Json(json!({"jsonrpc": "2.0", "id": id, "result": {}})).into_response(),
+            }
+        }
+
+        let probe = Probe {
+            started: Arc::new(Notify::new()),
+            cancelled: Arc::new(Notify::new()),
+            initializations: Arc::new(AtomicU32::new(0)),
+            calls: Arc::new(AtomicU32::new(0)),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server_probe = probe.clone();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/mcp", post(handler))
+                    .with_state(server_probe),
+            )
+            .await
+            .expect("fake MCP server");
+        });
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Http {
+            id: "context7".into(),
+            endpoint: format!("http://{address}/mcp"),
+            bearer_env: None,
+            allow_loopback_http: true,
+        }];
+        config.tools = vec![tool(
+            "context7.query-docs",
+            "context7",
+            "query-docs",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        config.tools[0].timeout_secs = 1;
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+
+        let timed_out = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await;
+        assert!(matches!(
+            timed_out,
+            Err(GatewayError::Transport(message)) if message.contains("timed out")
+        ));
+        // `Notify` keeps a permit, so these waits still observe events that were
+        // signalled before the await.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), probe.started.notified())
+                .await
+                .is_ok(),
+            "the fake server never received the tool call"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), probe.cancelled.notified())
+                .await
+                .is_ok(),
+            "the in-flight HTTP request was not cancelled after the client timeout"
+        );
+
+        // A timed-out call resets the session, so the next call handshakes again
+        // instead of reusing a wedged one.
+        let outcome = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await
+            .expect("call after a cancelled one");
+        assert_eq!(outcome.content["content"][0]["text"], "after-cancel");
+        assert_eq!(probe.initializations.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn stdio_transport_initializes_and_calls_a_tool() {
         let script = r#"
 import json, sys

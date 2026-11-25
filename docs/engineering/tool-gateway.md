@@ -142,6 +142,14 @@ not the installed runtime and not authority.
 - HTTP MCP: HTTPS only, except explicit loopback HTTP for tests; no redirects;
   no embedded endpoint credentials; one tool deadline covers initialization and
   the call; optional bearer from env; one bound session per client.
+- The endpoint check rejects a non-HTTPS scheme and embedded credentials but does
+  not resolve or pin the destination address, so it is not a general SSRF
+  boundary. Destination restriction is the immutable trusted endpoint table in
+  `GatewayConfig::validate` (`context7` and `github-read` exact URLs, or explicit
+  loopback for tests). Do not reuse the client as a general outbound HTTP path.
+- A client deadline or dropped call cancels the in-flight request, drops the SDK
+  session and forces the next call to re-handshake instead of reusing a wedged
+  session.
 - The handshake advertises exactly `2025-03-26`. A server answer must be a known
   handshake version; anything else fails closed before a tool call.
 - stdio MCP: explicit command/argv; no shell; a cleared environment with only

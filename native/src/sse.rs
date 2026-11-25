@@ -14,8 +14,9 @@ use sse_core::{MessageEvent, PayloadTooLargeError, SseDecoder, SseEvent as Decod
 
 use std::fmt;
 
-/// One complete SSE event. Events without a `data` field are not dispatched, so
-/// an event with empty data is never produced (SSE 9.2.6 dispatch rule).
+/// One complete SSE event. An event with no `data:` field is not dispatched
+/// (SSE 9.2.6 dispatch rule). A present but empty `data:` field still dispatches
+/// an event whose payload is empty; the parser does not filter it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
     /// Effective SSE event type (`message` when the field is absent).
@@ -281,6 +282,12 @@ mod tests {
                 id: None,
             }]
         );
+    }
+
+    #[test]
+    fn event_without_a_data_field_is_not_dispatched() {
+        let mut parser = SseParser::new(128);
+        assert!(parser.push(b"event: ping\nid: 7\n\n").unwrap().is_empty());
     }
 
     #[test]
