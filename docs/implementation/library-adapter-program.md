@@ -30,7 +30,7 @@ rootless Compose development image, current `factory-native` runtime.
 | Capability | Adapter home | First integration point (later slice) | Status |
 |---|---|---|---|
 | Git read model | `native/src/git_adapter.rs` | `native/src/repository.rs` migrated; `candidate_diff.rs`/`project_files.rs`/`db/projects.rs` still CLI | `CUTOVER_WRITTEN` (shallow fix checks pending) |
-| Podman engine client | `native/src/podman_adapter.rs` (next slice) | Narrow runtime broker only; discovery must fail closed when the private engine exposes no approved endpoint | `SPIKE_NEXT` |
+| Podman engine client | `native/src/podman_adapter.rs` | Private in-container API socket; typed preflight and volume/container/image existence are wired; all removals, container/network/copy operations remain CLI | `PARTIAL_CUTOVER` (Compose lifecycle/review pending) |
 | GitHub REST | `native/src/github.rs` refactor behind `octocrab` | Core issue/delivery sync; Core retains token scope, policy and delivery decisions | `EVALUATED` |
 | MCP transport/gateway | external owner `7c0b7428` (`tool_gateway.rs`, `context7.rs`) | Core tool gateway only; `rmcp` is a P1 candidate, never a direct agent-to-server path | `EXTERNAL_OWNER` |
 | CIDR arithmetic | `native/src/dependency_egress.rs` via `ipnet` | Dependency egress proxy peer subnet and allowlist checks | `FOCUSED_CHECKS_PASS` |
@@ -43,7 +43,7 @@ rootless Compose development image, current `factory-native` runtime.
 |---|---|---|---|---|
 | `gix` | 0.90.0 | MIT OR Apache-2.0 | 1.88, compatible | Adopt for the first read-only Git slice. 0.91.0 declares Rust 1.95 and is **BLOCKED** by the pinned 1.90.0 toolchain; it must not be forced. |
 | `git2` | 0.21.0 | MIT OR Apache-2.0 | not declared | Rejected for this slice: native libgit2 dependency and no additional capability over `gix` for immutable object reads. |
-| `bollard` | 0.21.1 | Apache-2.0 | not declared | Candidate for the Podman slice after endpoint/authorization spike. |
+| `bollard` | 0.21.1 | Apache-2.0 | not declared | **Adopted** for the private engine API (`version`/`info` and read-only existence). Forced removal stays on the local CLI with exact `volume rm --force` parity. |
 | `podman-api` | 0.11.0 | MIT | not declared | Alternative candidate; lower activity and no advantage established. |
 | `octocrab` | 0.54.9 | MIT OR Apache-2.0 | 1.85.0, compatible | Candidate for the GitHub slice; must preserve redirect, token and response-bound rules. |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 | stable | Candidate for the CIDR slice. |
@@ -156,7 +156,7 @@ verified.
 
 | Slice | Required evidence before cutover |
 |---|---|
-| Podman discovery/client | Compose private-engine compatibility, fail-closed endpoint validation, no host/rootful/Docker/TCP fallback, negative discovery tests, cancellation and orphan behavior. |
+| Podman discovery/client | Private API preflight and read-only existence are wired under `docs/implementation/podman-adapter-action.md`; forced removal stays CLI because the Podman 5.8.9 compatible handler returns 409 instead of cascading through containers. Remaining: Compose private-engine lifecycle/reconciliation, container/network/copy migration, no-host-socket acceptance and independent review. |
 | Git candidate diff/project files | Exact tree/blob parity, symlink/gitlink rejection and hardened-config parity before replacing the remaining CLI reads. `native/src/db/projects.rs` still shells out for `rev-parse --show-toplevel`, `symbolic-ref` and `remote get-url`. |
 | Git shallow/trust edges | Shallow-boundary commits are treated as roots to match `git rev-list --max-parents=0 HEAD`. `inspect` expects the repository root/worktree, not a subdirectory. Base refs support refs and full object ids, not abbreviated ids or revision expressions. Foreign-owner rejection remains `NOT_TESTED`. |
 | GitHub | Do not reject the `octocrab` token client before testing an isolated instance with explicit redirect refusal, configurable response bounds, token non-disclosure and rate-limit classification; then prove issue/delivery parity. |
