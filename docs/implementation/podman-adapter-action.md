@@ -77,9 +77,11 @@ is the shape the broker enforces. The Docker-compatible `/info` endpoint reports
 `Rootless` as a top-level field that bollard's typed `SystemInfo` does not model;
 reading only that endpoint would drop the flag and fail closed incorrectly. The
 libpod call uses the same private Unix socket, a 10-second timeout, a 1 MiB body
-bound and the validated `major.minor` API version used in the fixed path. The
-in-memory broker double models this libpod shape, and fake-socket tests cover
-both `rootless=false` and `rootless=true` plus the exact request line.
+bound and a `major.minor` API version whose parts are limited to four digits and
+parsed as `u16` (major 1–9, minor ≤ 999). The in-memory broker double models
+this libpod shape, and fake-socket tests cover `rootless=false`, `rootless=true`,
+the exact request line, non-2xx responses, an unresponsive endpoint and an
+oversized body.
 
 ## 404 and request-shape limitation
 
