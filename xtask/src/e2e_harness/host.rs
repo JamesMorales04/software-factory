@@ -358,7 +358,7 @@ impl<'a> Host<'a> {
             }
             if let Some(service) = line
                 .strip_prefix("  ")
-                .and_then(|value| value.strip_suffix(':'))
+                .map(|value| value.split(':').next().unwrap_or_default())
                 .filter(|value| {
                     !value.is_empty()
                         && value
@@ -641,17 +641,15 @@ impl<'a> Host<'a> {
             if !line.is_empty() && !line.starts_with(' ') {
                 break;
             }
-            if let Some(name) = line
-                .strip_prefix("  ")
-                .and_then(|value| value.strip_suffix(':'))
-                .filter(|value| {
-                    !value.is_empty()
-                        && value
-                            .chars()
-                            .all(|ch| ch.is_ascii_alphanumeric() || "_.-".contains(ch))
-                })
-            {
-                names.insert(format!("{}_{}", self.config.project, name));
+            if let Some(value) = line.strip_prefix("  ") {
+                let name = value.split(':').next().unwrap_or_default();
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || "_.-".contains(ch))
+                {
+                    names.insert(format!("{}_{}", self.config.project, name));
+                }
             }
         }
         Ok((!names.is_empty()).then_some(names))
@@ -1286,6 +1284,36 @@ mod tests {
             readiness_timeout: Some(Duration::from_secs(5)),
             run_timeout: Some(Duration::from_secs(5)),
         }
+    }
+
+    #[test]
+    fn compose_declared_volumes_accept_null_scalars() {
+        struct ConfigRunner;
+        impl CommandRunner for ConfigRunner {
+            fn run(&self, request: &RunRequest) -> Result<CommandOutput> {
+                Ok(CommandOutput {
+                    success: true,
+                    code: Some(0),
+                    stdout: if request.args.last().map(String::as_str) == Some("config") {
+                        "services:\n  core: null\nvolumes:\n  factory-data: null\n  factory-engine: null\n"
+                            .into()
+                    } else {
+                        String::new()
+                    },
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            }
+        }
+        let config = config("volumes");
+        let runner = ConfigRunner;
+        let names = Host::new(&config, &runner)
+            .declared_volume_names()
+            .unwrap()
+            .unwrap();
+        assert!(names.contains(&format!("{}_factory-data", config.project)));
+        assert!(names.contains(&format!("{}_factory-engine", config.project)));
+        let _ = fs::remove_dir_all(config.root);
     }
 
     #[test]
