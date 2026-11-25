@@ -374,10 +374,8 @@ impl<'a> Host<'a> {
                 continue;
             };
             let trimmed = line.trim_start();
-            if let Some(value) = trimmed.strip_prefix("build:") {
-                if !value.trim().is_empty() {
-                    plan.get_mut(service).expect("service").1 = true;
-                }
+            if trimmed.starts_with("build:") {
+                plan.get_mut(service).expect("service").1 = true;
             } else if let Some(value) = trimmed.strip_prefix("image:") {
                 plan.get_mut(service).expect("service").0 =
                     value.trim().trim_matches('"').to_string();
