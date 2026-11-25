@@ -402,13 +402,14 @@ fetch/resolve.
   Python builder cutover. Equivalent deterministic coverage now lives in the
   Rust `environment_builder::` tests; the remaining host-script tests are
   `test_paths`, `test_wrapper` and `test_disk` (11 tests).
-- The Python-era `scripts/environment-check-reproduce.sh` was removed with the
-  2026-11-25 builder cutover because it imported the retired Python package.
-  Its historical PASS (empty workspace volume → npm exit 254; Git worktree and
-  plain project → exit 0) remains provenance in the
-  [staging evidence](../evidence/environment-check-staging-2026-11-11/README.md);
-  the Rust `real_podman_environment_check_staging` test above is the current
-  substitute.
+- `TMPDIR=/tmp/opencode bash scripts/environment-check-reproduce.sh` — manual
+  staging reproduction against the real builder image. With
+  `FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF` set it exercises the former Python
+  `prepare_workspace`/`run_check`; against the current Rust image it reproduces
+  the same copy-and-run contract (empty volume → npm exit 254; Git worktree and
+  plain project → exit 0). It is not a substitute for the Rust unit tests or
+  the `real_podman_environment_check_staging` test. See the
+  [staging evidence](../evidence/environment-check-staging-2026-11-11/README.md).
 - `podman compose -f compose.yaml config --quiet` — exit 0.
 - `factory-architecture-check --root .` — PASS.
 - `cargo audit --file Cargo.lock` — exit 0 with patched `libsqlite3-sys`

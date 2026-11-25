@@ -103,7 +103,7 @@ Author-run evidence at branch `factory/builder-cutover-20261125` (base
 - Rust and former-Python `descriptor`/`self-test` outputs were byte-identical
   under the same `FACTORY_ENVIRONMENT_BUILDER_*` environment;
 - `scripts/environment-builder.sh descriptor` passed with the new image;
-- Rust `environment_builder::` tests (72), affected planning suites (47),
+- Rust `environment_builder::` tests (78), affected planning suites (47),
   parity tests (10) and remaining host-script tests (11) passed;
 - the image has the Rust entrypoint at `/usr/local/bin`, no
   `/opt/factory-environment-builder` package and no importable

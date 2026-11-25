@@ -33,9 +33,12 @@ Changes in the cutover delivery:
   fixtures are frozen golden files. The host-script tests `test_paths.py`,
   `test_wrapper.py` and `test_disk.py` remain.
 - `scripts/environment-builder-real-*-smoke.sh` now invoke the Rust binary
-  instead of the deleted Python entrypoint. The Python-era
-  `scripts/environment-check-reproduce.sh` was removed because it imported the
-  removed package; its historical result remains provenance.
+  instead of the deleted Python entrypoint. The
+  `scripts/environment-check-reproduce.sh` harness is retained as
+  `ACTIVE-MANUAL`: it exercises the legacy Python functions when a
+  `FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF` is supplied and otherwise reproduces
+  the same copy-and-run contract against the current image. The Rust staging
+  test is not its substitute.
 - The runtime broker's environment-builder `podman import` entrypoint now
   points at `/usr/local/bin/factory-environment-builder`.
 - The Core image build was revalidated because it compiles the same moved policy
@@ -49,7 +52,7 @@ Author-run evidence:
 | `descriptor` Rust vs former Python reference, same environment | byte-identical JSON, `READY` |
 | `self-test` Rust vs former Python reference, same environment | byte-identical JSON, `nixVersion=2.28.3`, `devenvVersion=1.11.2` |
 | `scripts/environment-builder.sh descriptor` with the new image | PASS |
-| Rust `environment_builder::` tests | 72 passed |
+| Rust `environment_builder::` tests | 78 passed (includes check exit/streams, cwd, timeout, offline and workspace-copy doubles) |
 | Affected planning suites (`license_policy`, `license_decision`, `identity_facts`) | 47 passed |
 | `native/tests/environment_builder_parity.rs` | 10 passed |
 | Remaining host-script tests | 11 passed |
@@ -134,7 +137,7 @@ both are retired. The current image entrypoint is
 | Concern | Former Python source (retired) | Rust path | Status |
 |---|---|---|---|
 | Module root | `environment_builder/__init__.py` | `native/src/environment_builder/mod.rs` | Implemented |
-| CLI/descriptor/self-test | `cli.py` | `native/src/environment_builder/cli.rs`, `request.rs` | Implemented (descriptor/self-test only) |
+| CLI commands | `cli.py` | `native/src/environment_builder/cli.rs`, `request.rs` | Implemented: `descriptor`, `self-test`, `resolve`, `build`, `fetch`, `check`; real Nix execution `NOT_TESTED` |
 | Binary | `entrypoint.py` (retired) | `native/src/bin/environment_builder.rs` | Installed as image entrypoint `/usr/local/bin/factory-environment-builder` since 2026-11-25 |
 | Request parsing | `cli.py` | `environment_builder/request.rs` | Implemented |
 | Deterministic helpers | `util.py` | `environment_builder/util.rs` | Implemented |
@@ -265,14 +268,19 @@ identity instead of a narrow suffix:
 Evidence: `native/fixtures/environment-builder/sbom.succeeded.json` was
 regenerated (at the time) by `native/fixtures/environment-builder/generate.py`
 and changed exactly one line for the documented pair; the generator is now
-removed and the fixture is frozen. Python 174 tests and the Rust `environment_builder::sbom`
-plus parity suites pass with an isolated target. Known limits: the
+removed and the fixture is frozen. The Rust `environment_builder::sbom` and
+parity suites pass with an isolated target; the retired Python suite is not a
+current oracle. Known limits: the
 `duplicate_bom_refs` helper only inspects top-level `components` (CycloneDX
 uniqueness is document-wide), and byte-exact document binding to the receipt is
 not implemented. This is a source decision with unit/parity evidence, not
 Quality Gate approval.
 
-## 5. First-slice implementation
+## 5. First-slice implementation (historical, superseded by §0)
+
+The list below is the 2026-11-24 first-slice record. All six commands are now
+implemented in Rust and the cutover is applied; real Nix execution remains
+`NOT_TESTED`.
 
 Implemented and unit-tested:
 
@@ -292,11 +300,13 @@ Implemented and unit-tested:
 - Bounded child-process capture with head/tail stderr retention and process-group
   termination.
 
-Deliberately not implemented in this slice:
+Deliberately not implemented in that first slice (now superseded):
 
-- `resolve`, `build`, `fetch`, `check`.
+- `resolve`, `build`, `fetch`, `check` — all are implemented in Rust; only real
+  Nix/devenv execution is `NOT_TESTED`.
 - `policy.py` validation, Nix/devenv execution, SBOM generation and licence
-  decisions.
+  decisions — ported to Rust with deterministic tests; real Nix observation is
+  `NOT_TESTED`.
 - The background disk monitor used by the Nix runner.
 - (Historical first slice) The host wrapper in Rust and any Compose/image
   entrypoint change. The 2026-11-25 cutover changed the image entrypoint with
@@ -308,7 +318,7 @@ Deliberately not implemented in this slice:
 |---|---|---|
 | `spec`/`plan` are still JSON, not fully validated typed values | Build/check must not run | Those commands fail closed; validation is the next slice |
 | Realpath parity for exotic non-existent symlink tails | A path could be classified differently | Existing-symlink and `..` negative tests; Compose parity remains required |
-| Disk monitor not ported | A long child could exceed the bound between pre/post checks | No runner in this slice; monitor is a cutover prerequisite |
+| Continuous disk monitor not ported | A long child could exceed the bound between samples | Cutover applied with pre/post and after-command checks; the continuous sampler remains unported and is a documented limit |
 | `du` output parsing | Incomplete scan could be treated as success | Any malformed/missing/extra/negative row returns incomplete and fails closed |
 | Mount attestation is local observation | Not provenance | Broker inspection remains authoritative; no claim is upgraded |
 | SBOM/licence crate divergence | Contract drift or a policy bypass | Crate adoption gated on fixture parity; policy stays in Factory code |
@@ -327,7 +337,7 @@ Deliberately not implemented in this slice:
 | Real Nix/devenv build | **NOT_TESTED** | Out of the first slice and not re-run in the 2026-11-25 cutover |
 | RO89 review findings | **CODE_FIXED, NOT_TESTED** | Recursive sorted JSON with exact-byte descriptor/receipt/hash tests; bounded reader shutdown with a child-holds-pipe test; Core constants used as the single source |
 | Independent review | **PENDING exact SHA** | Root-assigned reviewer; author PASS is not review |
-| Cutover / Python removal | **NOT_CHANGED** | Blocked on full parity + review |
+| Cutover / Python removal | **APPLIED 2026-11-25** | Rust binary is the image entrypoint; Python package, its tests and generator removed. Implementer evidence; independent review pending. |
 
 ## 8. Test-expectation corrections (no oracle weakening)
 

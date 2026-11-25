@@ -267,15 +267,35 @@ environment-check remains **NOT_TESTED** and is not claimed.
 The retired Python builder suite was removed with the implementation. The
 remaining host-script tests are `test_wrapper.py`, `test_paths.py` and
 `test_disk.py` (11 tests) against `scripts/environment-builder.sh` and its path
-and disk helpers; they do not import the builder package. Builder behavior is
-now covered by the Rust `environment_builder::` unit tests and
-`native/tests/environment_builder_parity.rs`, both run in the container-native
-dev image. The 2026-11-25 cutover run passed 72 `environment_builder::` tests,
-the three affected planning suites (47 tests) and 10 parity tests; the
-host-script tests passed 11/11. Those results are author-run development
-evidence, not independent acceptance. The remaining host-script tests are not
-part of `scripts/ci/quality-harness.sh`; adding them to an existing lane is a
-separate, concrete CI change and is not claimed here.
+and disk helpers; they do not import the builder package. Rust coverage is
+explicit, not a blanket claim:
+
+- `nix::check_preserves_exit_code_and_streams` covers a non-zero check exit and
+  preserved stdout/stderr.
+- `nix::check_runs_in_the_requested_working_directory` covers the `env -C`
+  working-directory binding.
+- `nix::check_timeout_is_a_typed_builder_error` covers the typed
+  `ENVIRONMENT_BUILD_TIMEOUT`.
+- `nix::offline_check_sets_the_npm_offline_cache` and
+  `nix::offline_check_maps_a_fetch_failure_to_network_denied` cover the offline
+  npm cache/network contract.
+- `nix::prepare_workspace_copies_the_candidate_and_drops_build_state` covers the
+  candidate-workspace copy, `.git`/local-file exclusion and stale build-state
+  removal (the build-cache-vs-candidate separation).
+- The metadata/closure unit tests cover deterministic selection, version
+  constraints and reviewed closure identities using fixtures. Real Nix metadata
+  and closure observation with a live store remains **NOT_TESTED**.
+- `native/tests/environment_builder_parity.rs` covers exact descriptor,
+  self-test, receipt, disk, JSON and SBOM wire shapes against frozen golden
+  files.
+
+The 2026-11-25 cutover run passed 78 `environment_builder::` tests, the three
+affected planning suites (47 tests) and 10 parity tests; the host-script tests
+passed 11/11. Those results are author-run development evidence, not independent
+acceptance. The remaining host-script tests and the manual
+`environment-check-reproduce.sh` harness are not part of
+`scripts/ci/quality-harness.sh`; adding them to an existing lane is a separate,
+concrete CI change and is not claimed here.
 
 Diagnostics keep the failure cause visible: `stderr` is retained as a bounded
 head **and** tail separated by an explicit truncation marker, and the typed
@@ -352,7 +372,7 @@ Author-run cutover evidence:
 - the image contains `/usr/local/bin/factory-environment-builder`, no
   `/opt/factory-environment-builder` package and no importable
   `environment_builder` module;
-- the Rust `environment_builder::` tests (72), the affected planning suites
+- the Rust `environment_builder::` tests (78), the affected planning suites
   (47) and the parity suite (10) passed in the container-native dev image; the
   remaining host-script tests passed 11/11.
 

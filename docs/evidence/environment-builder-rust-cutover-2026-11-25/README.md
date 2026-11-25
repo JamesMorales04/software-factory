@@ -5,10 +5,10 @@ acceptance, Quality Gate approval, PR/merge or deployment evidence. It records
 the exact cutover from the former Python entrypoint to the Rust
 `factory-environment-builder` binary.
 
-**Base:** branch `factory/builder-cutover-20261125` at
-`7e29fe62d552b26c3ac94797bfd0d309dd1f1e42` (base tree
-`9cace21f6f7ac7efdb84a465d93294779f611359`). The commit containing this record
-is the candidate.
+**Base:** integration `70d233b377266c7610df73c0b21b98ba71c1368b` (tree
+`a3d12196ad3d72b52e3ac7f379b6116b0bc90bcd`), branch
+`factory/builder-cutover-v3-20261125`. The commit containing this record is the
+candidate; the v1/v2 branches are superseded.
 **Owner authorization:** the Product Owner authorized the cutover, wrapper/image
 parity and build.
 **Security:** the builder runs `TRUSTED_LOCAL`; a container is not isolation
@@ -18,8 +18,8 @@ certification and no isolation is claimed.
 
 | Item | Value |
 |---|---|
-| Tag | `localhost/software-factory-environment-builder:cutover-7e29fe62` |
-| Image ID | `sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886` |
+| Tag | `localhost/software-factory-environment-builder:cutover-v3` (final SHA alias recorded in the handoff) |
+| Image ID | recorded in the SHA-bound v3 image build log under the evidence directory |
 | Entrypoint | `["/usr/local/bin/factory-environment-builder"]` |
 | User / workdir | `10001:10001` / `/cache` |
 | Build | `podman build -f deploy/environment-builder/Containerfile -t <tag> .` (exit 0) |
@@ -31,12 +31,15 @@ stage.
 
 The Core image was also built to prove the moved policy assets and the
 pre-existing `deploy/evidence` embed still resolve:
-`localhost/software-factory-core:cutover-7e29fe62`, ID
-`sha256:00c61d6b0d32a82e77396e5f33966daa28e4fac1c2c8267f47e9f8ab53dda4fe`
-(exit 0). This required re-including `deploy/evidence` in `.containerignore`
-and copying it in `deploy/Containerfile.core`; without it the base tree could
+`localhost/software-factory-core:cutover-v3` (exit 0). This required copying
+`deploy/evidence` in `deploy/Containerfile.core`; without it the base tree could
 not build `factory-core` because `native/src/bin/core.rs` embeds
 `deploy/evidence/ed-1.21.1-source-proof.json`.
+
+`.containerignore` re-includes only `deploy/evidence/README.md` and
+`deploy/evidence/ed-1.21.1-source-proof.json`; a context-only build proved that
+temporary `deploy/evidence/.env`, `build.token` and `master.key` files did not
+enter the context while those two files did.
 
 ## 2. Real descriptor/self-test parity
 
@@ -84,7 +87,7 @@ Run in the container-native dev image, isolated target `/target/cutover`, under
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | passed |
-| `cargo test --locked -p factory-native --lib environment_builder::` | 72 passed |
+| `cargo test --locked -p factory-native --lib environment_builder::` | 78 passed |
 | `cargo test --locked -p factory-native --lib planning::license_policy` | 11 passed |
 | `cargo test --locked -p factory-native --lib planning::license_decision` | 21 passed |
 | `cargo test --locked -p factory-native --lib planning::identity_facts` | 15 passed |
