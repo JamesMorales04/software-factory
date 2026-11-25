@@ -939,7 +939,16 @@ fn start_run(flags: &HostFlags) -> Result<(), String> {
     let mut state = harness::common::State::load_or_create(&flags.config.state_path())?;
     harness::common::ensure_run_identity(&flags.config, &mut state)?;
     let host = harness::host::Host::new(&flags.config, &harness::common::RealRunner);
-    harness::start::start(&flags.config, &mut state, &host, flags.restore)?;
+    if let Err(error) = harness::start::start(&flags.config, &mut state, &host, flags.restore) {
+        if let Err(capture_error) =
+            host.capture_failure(&error, &["core", "runtime", "supervisor", "worker"])
+        {
+            harness::common::log(&format!(
+                "failure capture failed (original failure preserved): {capture_error}"
+            ));
+        }
+        return Err(error);
+    }
     println!(
         "factory-e2e: start PASS project={} port={}",
         flags.config.project, flags.config.port

@@ -909,6 +909,114 @@ impl<'a> Host<'a> {
         }))
     }
 
+    pub fn capture_failure(&self, error: &str, services: &[&str]) -> Result<PathBuf> {
+        let stamp = super::common::now_utc().replace([':', '.'], "");
+        let directory = ensure_dir(
+            &self
+                .config
+                .artifacts_dir
+                .join("diagnostics")
+                .join(format!("start-failure-{stamp}")),
+        )?;
+        let mut summary = serde_json::json!({
+            "at": super::common::now_utc(),
+            "error": redact_text(error),
+            "project": self.config.project,
+            "port": self.config.port,
+            "candidateSha": super::common::git_output(&self.config.root, &["rev-parse", "HEAD"]),
+            "candidateTree": super::common::git_output(&self.config.root, &["rev-parse", "HEAD^{tree}"]),
+            "dirty": !super::common::git_status(&self.config.root).unwrap_or_default().is_empty(),
+            "services": {},
+        });
+        if let Ok(output) = self.compose(&["ps".into(), "-a".into()], Some("compose-ps-failure")) {
+            let path = directory.join("compose-ps.txt");
+            fs::write(
+                &path,
+                redact_text(&format!(
+                    "$ podman compose ps -a\n{}\n{}\n",
+                    output.stdout, output.stderr
+                )),
+            )
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        }
+        for service in services {
+            let container = self.service_container(service).unwrap_or_default();
+            let inspect = if container.is_empty() {
+                "container=absent\n".to_string()
+            } else {
+                match self.podman_timeout(
+                    &[
+                        "inspect".into(),
+                        container.clone(),
+                        "--format".into(),
+                        "State.Status={{.State.Status}} ExitCode={{.State.ExitCode}} \
+                         Error={{.State.Error}} UsernsMode={{.HostConfig.UsernsMode}} \
+                         Privileged={{.HostConfig.Privileged}} CapAdd={{json .HostConfig.CapAdd}} \
+                         CapDrop={{json .HostConfig.CapDrop}} \
+                         ReadonlyRootfs={{.HostConfig.ReadonlyRootfs}}"
+                            .into(),
+                    ],
+                    "failure inspect",
+                    Duration::from_secs(30),
+                ) {
+                    Ok(output) => redact_text(&format!(
+                        "container={container}\n{}\n{}\n",
+                        output.stdout, output.stderr
+                    )),
+                    Err(error) => format!(
+                        "container={container}\ninspect failed: ScenarioError: {}\n",
+                        redact_text(&error)
+                    ),
+                }
+            };
+            let inspect_path = directory.join(format!("{service}.inspect.txt"));
+            fs::write(&inspect_path, inspect)
+                .map_err(|error| format!("cannot write {}: {error}", inspect_path.display()))?;
+            let logs = if container.is_empty() {
+                "container=absent\n".to_string()
+            } else {
+                match self.podman_timeout(
+                    &[
+                        "logs".into(),
+                        "--tail".into(),
+                        "200".into(),
+                        container.clone(),
+                    ],
+                    "failure logs",
+                    Duration::from_secs(30),
+                ) {
+                    Ok(output) => redact_text(&format!(
+                        "container={container}\n{}\n{}\n",
+                        tail(&output.stdout, 32_000),
+                        tail(&output.stderr, 32_000)
+                    )),
+                    Err(error) => format!(
+                        "container={container}\nlogs failed: ScenarioError: {}\n",
+                        redact_text(&error)
+                    ),
+                }
+            };
+            let logs_path = directory.join(format!("{service}.logs.txt"));
+            fs::write(&logs_path, logs)
+                .map_err(|error| format!("cannot write {}: {error}", logs_path.display()))?;
+            summary["services"][service] = serde_json::json!({
+                "container": container,
+                "inspect": format!("{service}.inspect.txt"),
+                "logs": format!("{service}.logs.txt"),
+            });
+        }
+        let summary_path = directory.join("failure.json");
+        super::common::write_json(&summary_path, &summary)?;
+        let run_copy = ensure_dir(&self.config.run_dir.join("diagnostics"))?;
+        let run_summary = run_copy.join("failure.json");
+        let _ = super::common::write_json(&run_summary, &summary);
+        log(&format!(
+            "failure capture written to {}",
+            directory.display()
+        ));
+        Ok(directory)
+    }
+
     pub fn collect_diagnostics(&self) -> Result<()> {
         let directory = match ensure_dir(&self.config.artifacts_dir.join("diagnostics")) {
             Ok(directory) => directory,
@@ -1215,6 +1323,24 @@ mod tests {
         kept_config.keep = true;
         let kept = Host::new(&kept_config, &runner).cleanup().unwrap();
         assert_eq!(kept["status"], "KEPT");
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn start_failure_capture_is_durable_and_redacted() {
+        let config = config("failure");
+        let runner = FakeRunner::default();
+        let host = Host::new(&config, &runner);
+        let directory = host
+            .capture_failure("runtime: token=super-secret failed", &["runtime"])
+            .unwrap();
+        assert!(directory.join("failure.json").is_file());
+        assert!(directory.join("runtime.logs.txt").is_file());
+        assert!(config.run_dir.join("diagnostics/failure.json").is_file());
+        let summary = fs::read_to_string(directory.join("failure.json")).unwrap();
+        assert!(summary.contains("\"project\""));
+        assert!(!summary.contains("super-secret"));
+        assert!(summary.contains("[REDACTED]"));
         let _ = fs::remove_dir_all(config.root);
     }
 
