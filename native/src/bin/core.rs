@@ -8437,7 +8437,10 @@ async fn campaign_telemetry(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match app.db.campaign_stage_telemetry(&id).await {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            app.observability.record_stage_telemetry(&value);
+            Json(value).into_response()
+        }
         Err(error) => api_error(error),
     }
 }

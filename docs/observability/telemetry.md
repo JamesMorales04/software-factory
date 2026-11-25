@@ -70,15 +70,21 @@ and cleanup is separately `CONFIRMED`, `PENDING` or `UNCONFIRMED`.
 
 `FACTORY_OTLP_ENDPOINT` enables export when it is an absolute http(s) URL; a
 bare origin gains `/v1/logs`. Core polls the durable `events` ledger in
-sequence order from the `observability_cursor` row and exports sanitized OTLP
-JSON log records. Detail bodies are not exported; correlation uses the event
+sequence order from the `observability_cursor` row and exports sanitized log
+records through the OpenTelemetry OTLP log SDK (`opentelemetry-otlp` 0.33.1,
+HTTP/JSON). Detail bodies are not exported; correlation uses the event
 sequence, kind, subject ID and a `kind:subject` correlation ID, all redacted and
-bounded. The cursor advances only after the collector accepts a batch, so a
-restart resumes without replaying accepted records. A bounded wake queue and
-batch limit account for backpressure; a full queue drops only wake-up hints.
-Collector failure increments the failure count and records a bounded error in
-`GET /observability`, but never fails or blocks Core writes. Export is disabled
-when the variable is absent.
+bounded. The cursor advances only after the SDK reports a successful batch
+export, so a restart resumes without replaying accepted records. This is
+**at-least-once**, not exactly-once: a collector that accepted data but failed
+to acknowledge it, or a retried batch, can produce duplicates; consumers must
+deduplicate by event sequence/kind/subject. OTLP `partialSuccess` with rejected
+records is treated as a failed export and does not advance the cursor. A bounded
+wake queue and batch limit account for backpressure; a full queue drops only
+wake-up hints. Collector failure increments the failure count and records a bounded
+error in `GET /observability`, but never fails or blocks Core writes. Export is
+disabled when the variable is absent. Design and dependency status:
+[otel-sdk-transport.md](../implementation/otel-sdk-transport.md).
 
 ## Security, retention and reliability
 
