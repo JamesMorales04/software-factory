@@ -360,6 +360,10 @@ impl Config {
             "TMPDIR".into(),
             self.run_dir.join("tmp").to_string_lossy().into_owned(),
         );
+        // Compose/build needs a real temporary directory even after a cleanup
+        // removed the per-run tmp tree. Python's Config.environment did the
+        // same, and a missing TMPDIR makes Podman fail before the build starts.
+        let _ = std::fs::create_dir_all(self.run_dir.join("tmp"));
         environment.insert(
             "FACTORY_TEST_ENVIRONMENT_BINDING".into(),
             if self.scenario == "autonomous-intake" {
@@ -1302,5 +1306,20 @@ mod tests {
             environment.get("PATH").map(String::as_str),
             Some("/usr/bin")
         );
+    }
+
+    #[test]
+    fn environment_recreates_the_run_tmp_directory_after_cleanup() {
+        let config = config("tmpdir");
+        fs::create_dir_all(&config.run_dir).unwrap();
+        let tmp = config.run_dir.join("tmp");
+        assert!(!tmp.exists());
+        let environment = config.environment();
+        assert_eq!(
+            environment.get("TMPDIR").map(String::as_str),
+            Some(tmp.to_string_lossy().as_ref())
+        );
+        assert!(tmp.is_dir());
+        let _ = fs::remove_dir_all(config.root);
     }
 }
