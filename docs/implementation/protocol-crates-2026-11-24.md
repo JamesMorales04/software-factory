@@ -131,8 +131,11 @@ the RustSec advisory database.
 
 ## Verification
 
-Commands run in the isolated worktree at this revision (Cargo lane coordinated
-with the owner's build window and a lane-private target directory):
+Candidate-bound commands run in the isolated worktree at this revision (Cargo
+lane coordinated with the owner's build window and a lane-private target
+directory). The exact `sha`, `tree`, `dirty_count`, `CARGO_TARGET_DIR`,
+start/end UTC and exit codes are recorded in
+`protocol-gates-0bffe007e6b7-20261125T164333Z.log`:
 
 | Command | Result |
 | --- | --- |
@@ -141,9 +144,15 @@ with the owner's build window and a lane-private target directory):
 | `cargo test -p factory-native --locked --lib` | `PASS` — 1209 passed, 0 failed, 4 ignored |
 | `cargo test -p factory-native --locked --test provider_chaos` | `PASS` — 16 passed |
 | `cargo fmt --all --check` | `PASS` |
-| `cargo deny check licenses bans sources` | `PASS` — bans, licenses and sources ok (duplicate `reqwest` majors are a warning under the existing policy) |
-| `cargo audit` | `PASS` (exit 0) with the two pre-existing allowed warnings `RUSTSEC-2026-0543` (chrono unmaintained) and `RUSTSEC-2026-0486` (rustix); both are present on the base commit |
-| `cargo check -p factory-cli -p xtask --all-targets --locked` | `PASS` |
+
+The following gates are **not** candidate-bound for `0bffe007` and are not
+presented as a `PASS` for this SHA:
+
+| Command | Status |
+| --- | --- |
+| `cargo deny check licenses bans sources` | `NOT_RUN for this candidate` — inherited from `409e0453` (author-reported; not re-run here) |
+| `cargo audit` | `NOT_RUN for this candidate` — inherited from `409e0453` (author-reported; its two allowed warnings were not re-observed here) |
+| `cargo check -p factory-cli -p xtask --all-targets --locked` | `NOT_RUN for this candidate` — no candidate-bound log; not re-run here |
 
 `cargo check --workspace --all-targets` without `test-support` is not a
 supported lane: the pre-existing `tests/test_support_environment_optin_store.rs`
