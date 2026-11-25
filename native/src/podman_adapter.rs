@@ -18,6 +18,12 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::{Method, Request, header};
+use hyper_util::{client::legacy::Client, rt::TokioExecutor};
+use hyperlocal::{UnixConnector, Uri as UnixUri};
+
 /// Private engine socket used inside the Compose runtime container.
 pub const CONTAINER_SOCKET: &str = "/run/podman/podman.sock";
 /// API version configured on the typed client. Bollard carries it as a client
@@ -29,6 +35,8 @@ pub fn api_version() -> bollard::ClientVersion {
 }
 /// Bound for every typed engine call, including inspect body reads.
 const API_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound for the narrow libpod info response body.
+const MAX_INFO_BYTES: usize = 1024 * 1024;
 /// Rootful host socket that must never be selected outside container mode.
 pub const ROOTFUL_SOCKET: &str = "/run/podman/podman.sock";
 const DOCKER_SOCKET: &str = "/var/run/docker.sock";
@@ -135,6 +143,7 @@ pub trait EngineApi: Send + Sync {
 /// resource policy; this client only performs the transport calls.
 pub struct PodmanEngine {
     docker: bollard::Docker,
+    socket: PathBuf,
 }
 
 impl PodmanEngine {
@@ -144,9 +153,10 @@ impl PodmanEngine {
             .socket()
             .to_str()
             .ok_or(PodmanDiscoveryError::InvalidPath)?;
+        let socket = endpoint.socket().to_path_buf();
         let docker = bollard::Docker::connect_with_unix(path, 20, bollard::API_DEFAULT_VERSION)
             .map_err(|error| PodmanDiscoveryError::Api(error.to_string()))?;
-        Ok(Self { docker })
+        Ok(Self { docker, socket })
     }
 
     #[cfg(not(unix))]
@@ -162,12 +172,61 @@ impl PodmanEngine {
         serde_json::to_value(version).map_err(|error| PodmanDiscoveryError::Api(error.to_string()))
     }
 
+    /// Read the native libpod info document, not the Docker-compatible one.
+    ///
+    /// The Docker-compatible `/info` response carries `Rootless` as a top-level
+    /// field that bollard's typed `SystemInfo` does not model, so the broker
+    /// cannot reliably decide rootful-in-rootless from it. `libpod/info` keeps
+    /// `host.security.rootless`, which is the documented shape the preflight
+    /// already checks. The path is fixed to the server-reported API version and
+    /// never accepts caller input.
     pub async fn info(&self) -> Result<serde_json::Value, PodmanDiscoveryError> {
-        let info = tokio::time::timeout(API_TIMEOUT, self.docker.info())
+        let version = tokio::time::timeout(API_TIMEOUT, self.docker.version())
             .await
-            .map_err(|_| PodmanDiscoveryError::Api("info request timed out".into()))?
+            .map_err(|_| PodmanDiscoveryError::Api("info version request timed out".into()))?
             .map_err(|error| PodmanDiscoveryError::Api(error.to_string()))?;
-        serde_json::to_value(info).map_err(|error| PodmanDiscoveryError::Api(error.to_string()))
+        let api_version = version
+            .api_version
+            .as_deref()
+            .filter(|value| valid_api_version(value))
+            .ok_or_else(|| {
+                PodmanDiscoveryError::Api(
+                    "podman did not report a safe API version for libpod info".into(),
+                )
+            })?;
+        let uri: hyper::Uri =
+            UnixUri::new(&self.socket, &format!("/v{api_version}/libpod/info")).into();
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(header::ACCEPT, "application/json")
+            .body(Empty::<Bytes>::new())
+            .map_err(|error| PodmanDiscoveryError::Api(error.to_string()))?;
+        let client: Client<UnixConnector, Empty<Bytes>> =
+            Client::builder(TokioExecutor::new()).build(UnixConnector);
+        tokio::time::timeout(API_TIMEOUT, async {
+            let response = client
+                .request(request)
+                .await
+                .map_err(|error| PodmanDiscoveryError::Api(error.to_string()))?;
+            if !response.status().is_success() {
+                return Err(PodmanDiscoveryError::Api(format!(
+                    "libpod info returned {}",
+                    response.status()
+                )));
+            }
+            let body = Limited::new(response.into_body(), MAX_INFO_BYTES)
+                .collect()
+                .await
+                .map_err(|error| {
+                    PodmanDiscoveryError::Api(format!("libpod info body failed: {error}"))
+                })?
+                .to_bytes();
+            serde_json::from_slice(&body)
+                .map_err(|error| PodmanDiscoveryError::Api(format!("libpod info JSON: {error}")))
+        })
+        .await
+        .map_err(|_| PodmanDiscoveryError::Api("libpod info timed out".into()))?
     }
 
     pub async fn volume_exists(&self, name: &str) -> Result<bool, PodmanDiscoveryError> {
@@ -231,6 +290,18 @@ impl EngineApi for PodmanEngine {
     fn image_exists<'a>(&'a self, image: &'a str) -> EngineFuture<'a, bool> {
         Box::pin(PodmanEngine::image_exists(self, image))
     }
+}
+
+/// Accept only `major.minor` digits reported by the server before using the
+/// value in a fixed libpod path.
+fn valid_api_version(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let valid_part = |part: Option<&str>| {
+        part.is_some_and(|part| {
+            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
+        })
+    };
+    valid_part(parts.next()) && valid_part(parts.next()) && parts.next().is_none()
 }
 
 /// Image references are interpolated into the inspect path by the client;
@@ -758,6 +829,44 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn libpod_info_reports_rootful_and_rootless_engines() {
+        for (rootless, body) in [
+            (
+                false,
+                r#"{"host":{"security":{"rootless":false}},"version":{"Version":"5.8.9"}}"#,
+            ),
+            (
+                true,
+                r#"{"host":{"security":{"rootless":true}},"version":{"Version":"5.8.9"}}"#,
+            ),
+        ] {
+            let (root, socket) = api_root("libpod-info");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
+            let server = serve_api(
+                listener,
+                vec![(200, r#"{"ApiVersion":"1.40"}"#), (200, body)],
+            )
+            .await;
+
+            let endpoint = discover(&env(&root)).unwrap();
+            let engine = PodmanEngine::connect(&endpoint).unwrap();
+            let info = engine.info().await.unwrap();
+            assert_eq!(
+                info.pointer("/host/security/rootless")
+                    .and_then(serde_json::Value::as_bool),
+                Some(rootless),
+                "libpod info must preserve host.security.rootless"
+            );
+
+            let seen = server.await.unwrap();
+            assert_eq!(seen[1], "GET /v1.40/libpod/info HTTP/1.1");
+            assert!(!seen[1].contains('?'), "libpod info path must be fixed");
+            let _ = fs::remove_dir_all(root);
+        }
     }
 
     #[tokio::test]
