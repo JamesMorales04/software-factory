@@ -1225,8 +1225,8 @@ async fn gate_stage(state_path: &Path, common: &Common, timeout: Duration) -> Re
         })
         .ok_or_else(|| "candidate disappeared".to_string())?;
     let candidate_commit = state_string(candidate, "commit_sha")?;
-    let verifier_commit = state_string(verifier, "candidate_commit_sha")?;
-    let reviewer_commit = state_string(reviewer, "candidate_commit_sha")?;
+    let verifier_commit = state_string(verifier, "commit_sha")?;
+    let reviewer_commit = state_string(reviewer, "commit_sha")?;
     if verifier_commit != candidate_commit || reviewer_commit != candidate_commit {
         return Err("independent receipts are not bound to the exact candidate commit".into());
     }
@@ -2444,5 +2444,84 @@ mod tests {
         assert!(parse_common(&args).is_err());
         let args = vec!["--url".into(), "http://core-control:8765/".into()];
         assert!(parse_common(&args).is_ok());
+    }
+
+    #[tokio::test]
+    async fn mock_http_gate_binds_receipt_commit_and_summary_reports_it() {
+        const CANDIDATE: &str = "11111111-1111-4111-8111-111111111111";
+        const CAMPAIGN: &str = "22222222-2222-4222-8222-222222222222";
+        const INTAKE: &str = "33333333-3333-4333-8333-333333333333";
+        const ATTEMPT: &str = "44444444-4444-4444-8444-444444444444";
+        const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let root = env::temp_dir().join(format!("factory-e2e-gate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("artifacts")).unwrap();
+        let state_path = root.join("state.json");
+        write_json(
+            &state_path,
+            &serde_json::json!({
+                "attempt_id": ATTEMPT,
+                "intake_id": INTAKE,
+                "campaign_id": CAMPAIGN,
+                "plan_hash": "plan-hash",
+                "profile_revision_id": "profile-revision-1",
+                "project_id": CANDIDATE,
+                "paid_inference": false,
+                "dirty": false
+            }),
+        )
+        .unwrap();
+        let (url, captured, server) = route_server(7, |request| {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/candidates") => (
+                    200,
+                    r#"[{"id":"11111111-1111-4111-8111-111111111111","attempt_id":"44444444-4444-4444-8444-444444444444","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]"#,
+                ),
+                ("GET", "/quality/candidates/11111111-1111-4111-8111-111111111111/gate") => {
+                    (200, r#"{"outcome":"ACCEPTED"}"#)
+                }
+                ("GET", "/quality/candidates/11111111-1111-4111-8111-111111111111/receipts") => (
+                    200,
+                    r#"[{"receipt_id":"verifier-receipt","role":"verifier","mechanism":"MODEL","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"receipt_id":"reviewer-receipt","role":"reviewer","mechanism":"MODEL","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]"#,
+                ),
+                (
+                    "GET",
+                    "/campaigns/22222222-2222-4222-8222-222222222222/candidates/11111111-1111-4111-8111-111111111111/diff",
+                ) => (200, r#"{"changed_paths":["src/provider.txt"]}"#),
+                ("GET", "/campaigns/22222222-2222-4222-8222-222222222222") => (
+                    200,
+                    r#"{"tasks":[{"status":"SUCCEEDED","candidate_id":"11111111-1111-4111-8111-111111111111","candidate_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#,
+                ),
+                ("GET", "/intake/requests/33333333-3333-4333-8333-333333333333") => (
+                    200,
+                    r#"{"state":"COMPLETED","gateOutcome":"ACCEPTED","campaignId":"22222222-2222-4222-8222-222222222222","plan":{"planHash":"plan-hash"}}"#,
+                ),
+                _ => (500, r#"{"code":"UNEXPECTED_REQUEST"}"#),
+            }
+        });
+        let common = Common { url, bearer: None };
+        gate_stage(&state_path, &common, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let requests = captured
+            .recv_timeout(Duration::from_secs(6))
+            .expect("mock server captures");
+        server.join().unwrap();
+        assert_eq!(requests.len(), 7);
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path.ends_with("/receipts"))
+                .count(),
+            1
+        );
+        let state = read_json(&state_path).unwrap();
+        assert_eq!(state["verifier_candidate_commit"].as_str(), Some(COMMIT));
+        assert_eq!(state["reviewer_candidate_commit"].as_str(), Some(COMMIT));
+        summary_stage(&state_path, &root.join("artifacts")).unwrap();
+        let summary = read_json(&root.join("artifacts/summary.json")).unwrap();
+        assert_eq!(summary["receiptsBoundInState"].as_bool(), Some(true));
+        assert_eq!(summary["status"].as_str(), Some("PARTIAL"));
+        let _ = fs::remove_dir_all(root);
     }
 }

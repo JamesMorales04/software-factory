@@ -323,19 +323,58 @@ fn e2e_run_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_RUN_ROOT))
 }
 
+fn resolve_allow_missing(path: &Path) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() {
+        return Err("path is empty".into());
+    }
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(format!("path must not contain '..': {}", path.display()));
+    }
+    let mut current = path.to_path_buf();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match current.canonicalize() {
+            Ok(mut resolved) => {
+                for component in suffix.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let name = current
+                    .file_name()
+                    .ok_or_else(|| {
+                        format!("cannot resolve {}: no existing ancestor", path.display())
+                    })?
+                    .to_os_string();
+                suffix.push(name);
+                if !current.pop() {
+                    return Err(format!(
+                        "cannot resolve {}: reached the filesystem root",
+                        path.display()
+                    ));
+                }
+            }
+            Err(error) => return Err(format!("cannot resolve {}: {error}", path.display())),
+        }
+    }
+}
+
 fn validate_run_root(run_dir: &Path, root: &Path) -> Result<(), String> {
-    let canonical_root = root
-        .canonicalize()
+    let canonical_root = resolve_allow_missing(root)
         .map_err(|error| format!("cannot resolve E2E run root {}: {error}", root.display()))?;
-    let canonical_run = run_dir.canonicalize().map_err(|error| {
+    let canonical_run = resolve_allow_missing(run_dir).map_err(|error| {
         format!(
-            "cannot resolve run directory {} before deletion: {error}",
+            "cannot resolve run directory {} before use: {error}",
             run_dir.display()
         )
     })?;
     if canonical_run == canonical_root || !canonical_run.starts_with(&canonical_root) {
         return Err(format!(
-            "refusing to remove a run directory outside the E2E run root: {} (root {})",
+            "refusing run directory outside the E2E run root: {} (root {})",
             canonical_run.display(),
             canonical_root.display()
         ));
@@ -346,11 +385,16 @@ fn validate_run_root(run_dir: &Path, root: &Path) -> Result<(), String> {
 fn reject_root_identity(euid: u32) -> Result<(), String> {
     if euid == 0 {
         return Err(
-            "refusing bootstrap as root: the code channel must be owned by the invoking non-root developer user"
+            "refusing lifecycle command as root: bootstrap code and run directories must be owned by the invoking non-root developer user"
                 .into(),
         );
     }
     Ok(())
+}
+
+fn require_non_root_identity() -> Result<(), String> {
+    let (uid, _gid) = validate_dev_identity()?;
+    reject_root_identity(uid)
 }
 
 fn host_identity() -> (u32, u32) {
@@ -433,7 +477,7 @@ fn compose(options: &Options, arguments: &[&str]) -> Command {
         .env("DEV_UID", uid.to_string())
         .env("DEV_GID", gid.to_string())
         .env("FACTORY_PORT", options.port.to_string())
-        .env("FACTORY_E2E_ROOT", &options.run_dir)
+        .env("FACTORY_E2E_ROOT", e2e_run_root())
         .env("FACTORY_E2E_RUN_DIR", &options.run_dir)
         .env("FACTORY_E2E_GIT_DIR", options.run_dir.join("git/server"))
         .env("FACTORY_E2E_MODEL_DIR", options.run_dir.join("model"))
@@ -445,7 +489,8 @@ fn compose(options: &Options, arguments: &[&str]) -> Command {
 }
 
 fn up(options: &Options) -> Result<(), String> {
-    validate_dev_identity()?;
+    require_non_root_identity()?;
+    validate_run_root(&options.run_dir, &e2e_run_root())?;
     ensure_run_dir(options)?;
     let mode = if options.build {
         "--build"
@@ -467,7 +512,7 @@ fn up(options: &Options) -> Result<(), String> {
 }
 
 fn down(options: &Options) -> Result<(), String> {
-    validate_dev_identity()?;
+    require_non_root_identity()?;
     validate_owned_run(options)?;
     validate_run_root(&options.run_dir, &e2e_run_root())?;
     let status = compose(options, &["down", "-v", "--remove-orphans"])
@@ -544,7 +589,7 @@ fn verify_project_empty(options: &Options) -> Result<(), String> {
 }
 
 fn restart_core(options: &Options) -> Result<(), String> {
-    validate_dev_identity()?;
+    require_non_root_identity()?;
     validate_owned_run(options)?;
     let status = compose(options, &["restart", "core"])
         .status()
@@ -558,8 +603,7 @@ fn restart_core(options: &Options) -> Result<(), String> {
 }
 
 fn bootstrap_code(options: &Options) -> Result<(), String> {
-    let (uid, _gid) = validate_dev_identity()?;
-    reject_root_identity(uid)?;
+    require_non_root_identity()?;
     validate_owned_run(options)?;
     let output = compose(
         options,
@@ -731,6 +775,7 @@ mod tests {
         ));
         fs::create_dir_all(root.join("owned")).unwrap();
         assert!(validate_run_root(&root.join("owned"), &root).is_ok());
+        assert!(validate_run_root(&root.join("created-later"), &root).is_ok());
         assert!(validate_run_root(&root, &root).is_err());
         let outside = parse_options(&[
             "--project".into(),
@@ -746,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_refuses_root_identity() {
+    fn lifecycle_commands_refuse_root_identity() {
         assert!(reject_root_identity(0).is_err());
         assert!(reject_root_identity(1000).is_ok());
     }
