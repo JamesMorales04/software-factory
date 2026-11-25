@@ -1,11 +1,20 @@
 //! Isolated TOML helpers.
 //!
-//! The `toml` crate performs TOML parsing and string unescaping. The strict
-//! Cargo source-replacement helper keeps the repository's fail-closed subset:
-//! only bracketed tables of simple quoted string values are accepted. Arrays,
-//! inline tables, multiline strings, non-string values, quoted/dotted key
-//! tricks and unsupported escapes remain rejected. This module is deliberately
-//! small; the large environment planner consumes only the two read helpers.
+//! Two deliberately separate surfaces:
+//!
+//! - `parse_strict_string_tables` is the fail-closed Cargo source-replacement
+//!   subset: only bracketed tables of simple quoted string values. Arrays,
+//!   inline tables, multiline strings, non-string values, quoted/dotted key
+//!   tricks, duplicate keys/tables and unsupported escapes are rejected.
+//! - `lookup_string` and `tool_versions` are read-only pin extractors for
+//!   `rust-toolchain.toml`/`mise.toml`. They use `toml` for parsing and
+//!   unescaping, tolerate unrelated valid TOML (for example a `components`
+//!   array) and return only string values at the requested path. They grant
+//!   no authority and never widen the Cargo-config subset.
+//!
+//! Diagnostics are fail-closed categories, not byte-identical legacy messages;
+//! duplicate keys/tables and unterminated strings have dedicated errors, other
+//! malformed input maps to `InvalidLine`.
 //!
 //! Decision mechanism: `DETERMINISTIC`. Parsed values are configuration data,
 //! never authority.
@@ -17,6 +26,7 @@ use std::collections::BTreeMap;
 pub(crate) enum StrictTomlError {
     UnsupportedHeader,
     InvalidLine,
+    UnterminatedString,
     KeyOutsideTable,
     EmptyKey,
     DuplicateKeyOrTable,
@@ -30,6 +40,7 @@ impl StrictTomlError {
         match self {
             Self::UnsupportedHeader => "Cargo config has an unsupported table header",
             Self::InvalidLine => "Cargo config has an invalid key/value line",
+            Self::UnterminatedString => "Cargo config has an unterminated string",
             Self::KeyOutsideTable => "Cargo config has a key outside a table",
             Self::EmptyKey => "Cargo config has an empty key",
             Self::DuplicateKeyOrTable => "Cargo config has a duplicate key",
@@ -48,6 +59,7 @@ pub(crate) fn parse_strict_string_tables(
 ) -> Result<BTreeMap<String, BTreeMap<String, String>>, StrictTomlError> {
     reject_forbidden_syntax(input)?;
     reject_dotted_and_quoted_keys(input)?;
+    reject_duplicate_keys_and_tables(input)?;
     let value: toml::Value = toml::from_str(input).map_err(|_| StrictTomlError::InvalidLine)?;
     let root = value.as_table().ok_or(StrictTomlError::EmptyKey)?;
     let mut sections = BTreeMap::new();
@@ -70,7 +82,11 @@ fn reject_dotted_and_quoted_keys(input: &str) -> Result<(), StrictTomlError> {
                 continue;
             };
             let header = &line[1..end];
-            if header.contains('"') || header.contains('\'') {
+            if header.contains('"')
+                || header.contains('\'')
+                || header.chars().any(char::is_whitespace)
+                || header.split('.').any(str::is_empty)
+            {
                 return Err(StrictTomlError::UnsupportedHeader);
             }
             continue;
@@ -82,7 +98,11 @@ fn reject_dotted_and_quoted_keys(input: &str) -> Result<(), StrictTomlError> {
         if key.is_empty() {
             return Err(StrictTomlError::EmptyKey);
         }
-        if key.contains('.') || key.contains('"') || key.contains('\'') {
+        if key.contains('.')
+            || key.contains('"')
+            || key.contains('\'')
+            || key.chars().any(char::is_whitespace)
+        {
             return Err(StrictTomlError::UnsupportedHeader);
         }
     }
@@ -110,6 +130,49 @@ fn strip_toml_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+/// Reject duplicate keys or table headers before the TOML crate can collapse
+/// them into a generic parse error. TOML forbids both, and the removed parser
+/// reported them as a duplicate failure; keeping the dedicated category makes
+/// the fail-closed behavior testable. Other malformed TOML (for example a
+/// scalar/table collision) remains fail-closed as `InvalidLine`.
+fn reject_duplicate_keys_and_tables(input: &str) -> Result<(), StrictTomlError> {
+    let mut tables = std::collections::BTreeSet::new();
+    let mut keys: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut current = String::new();
+    for raw in input.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let Some(end) = rest.find(']') else {
+                continue;
+            };
+            let header = rest[..end].trim();
+            if !tables.insert(header.to_owned()) {
+                return Err(StrictTomlError::DuplicateKeyOrTable);
+            }
+            current = header.to_owned();
+            continue;
+        }
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if !keys
+            .entry(current.clone())
+            .or_default()
+            .insert(key.to_owned())
+        {
+            return Err(StrictTomlError::DuplicateKeyOrTable);
+        }
+    }
+    Ok(())
 }
 
 fn flatten_tables(
@@ -191,6 +254,8 @@ fn reject_forbidden_syntax(input: &str) -> Result<(), StrictTomlError> {
             }
             if byte == b'"' {
                 in_basic = false;
+            } else if byte == b'\n' || byte == b'\r' {
+                return Err(StrictTomlError::UnterminatedString);
             } else if byte < 0x20 {
                 return Err(StrictTomlError::ControlCharacter);
             }
@@ -200,6 +265,8 @@ fn reject_forbidden_syntax(input: &str) -> Result<(), StrictTomlError> {
         if in_literal {
             if byte == b'\'' {
                 in_literal = false;
+            } else if byte == b'\n' || byte == b'\r' {
+                return Err(StrictTomlError::UnterminatedString);
             } else if byte < 0x20 {
                 return Err(StrictTomlError::ControlCharacter);
             }
@@ -245,13 +312,18 @@ fn reject_forbidden_syntax(input: &str) -> Result<(), StrictTomlError> {
         }
     }
     if in_basic || in_literal {
-        return Err(StrictTomlError::InvalidLine);
+        return Err(StrictTomlError::UnterminatedString);
     }
     Ok(())
 }
 
-/// Read one string at an exact table path. Missing or non-string values yield
-/// `None`; callers decide whether absence is a pinning failure.
+/// Read one string at an exact table path from a pin file.
+///
+/// This is a read-only pin extractor, not the strict Cargo-config parser. It
+/// tolerates unrelated valid TOML (for example `rust-toolchain.toml`
+/// `components = [...]`) and returns only a string at the requested path;
+/// missing, non-string or malformed values yield `None`. Callers decide
+/// whether absence is a pinning failure.
 pub(crate) fn lookup_string(input: &str, path: &[&str]) -> Option<String> {
     let value: toml::Value = toml::from_str(input).ok()?;
     let mut current = &value;
@@ -264,6 +336,10 @@ pub(crate) fn lookup_string(input: &str, path: &[&str]) -> Option<String> {
 /// Read string entries from `[tools]` (or the root table when no `[tools]`
 /// section exists). Returns `None` when the document is not TOML or has no
 /// string entries, so plain `.tool-versions` input keeps its line parser.
+///
+/// This is a read-only pin-reader surface, not the strict Cargo-config parser:
+/// unrelated valid TOML is tolerated, while a non-string entry inside the
+/// selected table falls back to the caller's line parser (`None`).
 pub(crate) fn tool_versions(input: &str) -> Option<Vec<(String, String)>> {
     let value: toml::Value = toml::from_str(input).ok()?;
     let root = value.as_table()?;
@@ -344,6 +420,80 @@ mod tests {
         assert_eq!(
             parse_strict_string_tables("[[source]]").expect_err("array of tables"),
             StrictTomlError::UnsupportedHeader
+        );
+    }
+
+    #[test]
+    fn reports_dedicated_fail_closed_diagnostics() {
+        assert_eq!(
+            parse_strict_string_tables("[source]\nreplace-with = \"a\"\nreplace-with = \"b\"\n")
+                .expect_err("duplicate key"),
+            StrictTomlError::DuplicateKeyOrTable
+        );
+        assert_eq!(
+            parse_strict_string_tables("[source]\n[source]\n").expect_err("duplicate table"),
+            StrictTomlError::DuplicateKeyOrTable
+        );
+        assert_eq!(
+            parse_strict_string_tables("[source]\nreplace-with = \"unterminated\n")
+                .expect_err("unterminated string"),
+            StrictTomlError::UnterminatedString
+        );
+        assert_eq!(
+            parse_strict_string_tables("[source]\nreplace-with = \"\"\"multi\"\"\"\n")
+                .expect_err("multiline string"),
+            StrictTomlError::UnsupportedEscape
+        );
+        assert_eq!(
+            parse_strict_string_tables("[source . crates-io]\nreplace-with = \"x\"\n")
+                .expect_err("header whitespace"),
+            StrictTomlError::UnsupportedHeader
+        );
+        assert_eq!(
+            parse_strict_string_tables("[source..crates]\nreplace-with = \"x\"\n")
+                .expect_err("empty header segment"),
+            StrictTomlError::UnsupportedHeader
+        );
+    }
+
+    #[test]
+    fn pin_readers_are_read_only_and_do_not_widen_the_cargo_subset() {
+        let toolchain =
+            "[toolchain]\nchannel = \"1.90.0\"\ncomponents = [\"rustfmt\", \"clippy\"]\n";
+        assert!(
+            parse_strict_string_tables(toolchain).is_err(),
+            "the strict Cargo parser rejects the components array"
+        );
+        assert_eq!(
+            lookup_string(toolchain, &["toolchain", "channel"]).as_deref(),
+            Some("1.90.0"),
+            "the pin reader tolerates unrelated valid TOML"
+        );
+        assert_eq!(
+            lookup_string(
+                "[toolchain]\nchannel = [\"1.90.0\"]\n",
+                &["toolchain", "channel"]
+            ),
+            None,
+            "a non-string target is not a pin"
+        );
+        assert_eq!(
+            lookup_string("channel = 1\n", &["channel"]),
+            None,
+            "a non-string target is not a pin"
+        );
+        assert_eq!(
+            lookup_string("channel = \"unterminated\n", &["channel"]),
+            None,
+            "malformed TOML is fail-closed for the pin reader"
+        );
+        let mise = "[tools]\nnode = \"20.19.0\"\n[settings]\nexperimental = true\n";
+        let versions = tool_versions(mise).expect("tools");
+        assert!(versions.contains(&("node".into(), "20.19.0".into())));
+        assert_eq!(
+            tool_versions("[tools]\nnode = [\"20\"]\n"),
+            None,
+            "a non-string tool entry falls back to the line parser"
         );
     }
 
