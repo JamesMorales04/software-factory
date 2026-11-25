@@ -3,7 +3,7 @@
   "base": "12f420936224c3553745020e9d6385007b499d98",
   "method": "STATIC_ONLY",
   "generatedAt": "2026-11-24",
-  "notes": "Clustered inventory. Retire candidates are hypotheses, never deletion authorization. Protected entries must keep their assertions and independence.",
+  "notes": "Clustered inventory generated 2026-11-24, before the 2026-11-25 Python builder retirement. Python builder paths listed here are historical and no longer exist; do not treat them as live test locations. Retire candidates are hypotheses, never deletion authorization. Protected entries must keep their assertions and independence.",
   "retireGate": "See unit-test-restructuring-plan.md §12. Every RETIRE-CANDIDATE needs a named canonical substitute, mutation/fault evidence, repeated runs, Reviewer70 review, and no gate/coverage/assertion reduction.",
   "counts": {
     "rustFirstPartyFilesWithTests": 157,

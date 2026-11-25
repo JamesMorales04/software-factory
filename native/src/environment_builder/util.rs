@@ -1,7 +1,7 @@
 //! Deterministic helpers shared by the Rust environment builder.
 //!
-//! These functions are a behavior-preserving port of
-//! `deploy/environment-builder/environment_builder/util.py`. They never decide
+//! These functions are a behavior-preserving port of the retired Python
+//! builder's `util.py`. They never decide
 //! policy: they only format, hash, redact and write builder-local evidence.
 
 use std::fs;

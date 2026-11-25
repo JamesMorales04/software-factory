@@ -1,10 +1,10 @@
 //! Rust port of the containerized Nix/devenv environment builder.
 //!
-//! The Python implementation under `deploy/environment-builder` remains the
-//! authoritative container entrypoint until this port reaches behavior parity.
-//! This module is the isolated Rust builder binary and its deterministic
-//! helpers: descriptor/self-test, request parsing, path policy, disk accounting
-//! and cleanup, receipt construction and sandbox observation.
+//! This module is the Rust builder binary and its deterministic helpers:
+//! descriptor/self-test, request parsing, path policy, disk accounting and
+//! cleanup, receipt construction and sandbox observation. The image entrypoint
+//! is `/usr/local/bin/factory-environment-builder`; the retired Python builder
+//! is not part of the tracked tree.
 //!
 //! The module never grants authority, credentials, network or a licence
 //! decision. Core remains the authority for the frozen `EnvironmentPlan` and

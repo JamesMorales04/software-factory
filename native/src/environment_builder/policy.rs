@@ -1,8 +1,7 @@
 //! Deterministic policy validation for one frozen environment build.
 //!
-//! Behavior-preserving port of
-//! `deploy/environment-builder/environment_builder/policy.py`. Everything is
-//! fail-closed: a missing pin, unpinned input, forbidden Nix construct,
+//! Behavior-preserving port of the retired Python builder's `policy.py`.
+//! Everything is fail-closed: a missing pin, unpinned input, forbidden Nix construct,
 //! secret-shaped value, unfree package or sandbox/network disagreement is a
 //! typed blocker. The builder never falls back to a host or language image.
 //!
@@ -1826,9 +1825,8 @@ pub fn validate_license_expression(value: &str) -> Result<(), EnvironmentError> 
     }
 }
 
-const SOURCE_LICENSE_ORIGINS_JSON: &str = include_str!(
-    "../../../deploy/environment-builder/environment_builder/source_license_origins.json"
-);
+const SOURCE_LICENSE_ORIGINS_JSON: &str =
+    include_str!("../../../deploy/environment-builder/policy/source_license_origins.json");
 
 const REQUIRED_SOURCE_LICENSE_EVIDENCE: [&str; 4] = [
     "compositionAuditCanonicalVerifyLogSha256",

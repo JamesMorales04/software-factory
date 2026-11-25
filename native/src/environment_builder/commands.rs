@@ -1,9 +1,10 @@
 //! Command orchestration for the Rust environment builder.
 //!
-//! This slice wires the existing policy, Nix and receipt helpers into `check`.
-//! `resolve`, `build` and `fetch` remain explicit unavailable results until
-//! their package/closure metadata path is ported; the CLI never reports success
-//! for an operation it did not perform.
+//! `descriptor`, `self-test`, `resolve`, `build`, `fetch` and `check` are
+//! implemented and the Rust binary is the image entrypoint. The CLI never
+//! reports success for an operation it did not perform. Real Nix/devenv
+//! execution in the current image remains `NOT_TESTED`; the deterministic
+//! policy, receipt, metadata, SBOM and process-capture paths are unit-tested.
 
 use std::collections::BTreeSet;
 use std::fs;

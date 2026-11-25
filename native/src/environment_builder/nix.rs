@@ -1,7 +1,7 @@
 //! Nix/devenv execution helpers for the environment builder.
 //!
-//! Behavior-preserving port of
-//! `deploy/environment-builder/environment_builder/nix.py`. The builder runs
+//! Behavior-preserving port of the retired Python builder's `nix.py`. The
+//! builder runs
 //! offline for build/check, uses a narrow child environment and records bounded,
 //! redacted logs. A container is not isolation certification.
 
@@ -857,30 +857,31 @@ pub fn realize_environment(
 // Command context is an explicit, frozen parameter list mirrored from the Python
 // builder contract; grouping it into a struct would obscure the parity mapping.
 #[allow(clippy::too_many_arguments)]
-pub fn run_check(
-    workspace: &Path,
-    cache: &Path,
-    cwd: &Path,
-    argv: &[String],
-    timeout: Duration,
-    resources: &ResourceLimits,
-    log: &mut BuildLog,
-    expect_exit: i32,
-    disk_budget: Option<&DiskBudget>,
-) -> Result<CheckOutput, EnvironmentError> {
-    let env = child_environment(workspace, cache, true, resources, None);
+fn check_command_argv(workspace: &Path, cwd: &Path, argv: &[String]) -> Vec<String> {
     let mut command_argv = argv.to_vec();
     if fs::canonicalize(cwd).ok() != fs::canonicalize(workspace).ok() {
         let mut prefixed = vec!["env".to_owned(), "-C".to_owned(), path_string(cwd)];
         prefixed.extend(command_argv);
         command_argv = prefixed;
     }
-    let command = environment_command(workspace, &command_argv, true);
+    command_argv
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_check(
+    command: &[String],
+    env: &[(String, String)],
+    workspace: &Path,
+    timeout: Duration,
+    log: &mut BuildLog,
+    expect_exit: i32,
+    disk_budget: Option<&DiskBudget>,
+) -> Result<CheckOutput, EnvironmentError> {
     log.write(&format!("$ {}\n", command.join(" ")));
     let captured = run_captured(&command_spec(
-        &command,
+        command,
         Some(workspace),
-        Some(env.as_slice()),
+        Some(env),
         timeout,
         CaptureLimits {
             stdout: MAX_CHECK_STREAM_BYTES,
@@ -935,6 +936,32 @@ pub fn run_check(
         stdout_truncated: captured.stdout_truncated,
         stderr_truncated: captured.stderr_truncated,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_check(
+    workspace: &Path,
+    cache: &Path,
+    cwd: &Path,
+    argv: &[String],
+    timeout: Duration,
+    resources: &ResourceLimits,
+    log: &mut BuildLog,
+    expect_exit: i32,
+    disk_budget: Option<&DiskBudget>,
+) -> Result<CheckOutput, EnvironmentError> {
+    let env = child_environment(workspace, cache, true, resources, None);
+    let command_argv = check_command_argv(workspace, cwd, argv);
+    let command = environment_command(workspace, &command_argv, true);
+    execute_check(
+        &command,
+        env.as_slice(),
+        workspace,
+        timeout,
+        log,
+        expect_exit,
+        disk_budget,
+    )
 }
 
 const WORKSPACE_IGNORE: &[&str] = &[
@@ -1135,5 +1162,181 @@ mod tests {
             environment_digest("a", "x86_64-linux", "/nix/store/a", &manifest, "b").unwrap();
         assert_eq!(first, second);
         assert_eq!(first.len(), 64);
+    }
+
+    fn test_root(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("factory-nix-{label}-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn test_environment(workspace: &Path, cache: &Path) -> Vec<(String, String)> {
+        child_environment(workspace, cache, true, &ResourceLimits::default(), None)
+    }
+
+    #[test]
+    fn check_preserves_exit_code_and_streams() {
+        let root = test_root("check-streams");
+        let workspace = root.join("workspace");
+        let cache = root.join("cache");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let command = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "printf 'compile failed\\n'; printf 'compiler error\\n' >&2; exit 101".to_owned(),
+        ];
+        let mut log = BuildLog::new(&cache.join("check.log")).unwrap();
+        let output = execute_check(
+            &command,
+            &test_environment(&workspace, &cache),
+            &workspace,
+            Duration::from_secs(10),
+            &mut log,
+            0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(output.returncode, 101);
+        assert_eq!(output.stdout, "compile failed\n");
+        assert_eq!(output.stderr, "compiler error\n");
+        assert!(!output.stdout_truncated);
+        assert!(!output.stderr_truncated);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn check_runs_in_the_requested_working_directory() {
+        let root = test_root("check-cwd");
+        let workspace = root.join("workspace");
+        let subdir = workspace.join("projects/node");
+        let cache = root.join("cache");
+        fs::create_dir_all(&subdir).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let argv = check_command_argv(
+            &workspace,
+            &subdir,
+            &["sh".to_owned(), "-c".to_owned(), "pwd".to_owned()],
+        );
+        assert_eq!(argv[0], "env");
+        assert_eq!(argv[1], "-C");
+        assert_eq!(argv[2], subdir.to_string_lossy());
+        let mut log = BuildLog::new(&cache.join("check.log")).unwrap();
+        let output = execute_check(
+            &argv,
+            &test_environment(&workspace, &cache),
+            &workspace,
+            Duration::from_secs(10),
+            &mut log,
+            0,
+            None,
+        )
+        .unwrap();
+        let expected_cwd = fs::canonicalize(&subdir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(output.stdout.trim(), expected_cwd);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn check_timeout_is_a_typed_builder_error() {
+        let root = test_root("check-timeout");
+        let workspace = root.join("workspace");
+        let cache = root.join("cache");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let command = vec!["sleep".to_owned(), "5".to_owned()];
+        let mut log = BuildLog::new(&cache.join("check.log")).unwrap();
+        let error = execute_check(
+            &command,
+            &test_environment(&workspace, &cache),
+            &workspace,
+            Duration::from_millis(50),
+            &mut log,
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, EnvironmentBlockerCode::EnvironmentBuildTimeout);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn offline_check_sets_the_npm_offline_cache() {
+        let root = test_root("check-offline");
+        let workspace = root.join("workspace");
+        let cache = root.join("cache");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let offline = test_environment(&workspace, &cache)
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            offline.get("npm_config_offline").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            offline.get("npm_config_cache").map(String::as_str),
+            Some(cache.join("npm").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            offline.get("HOME").map(String::as_str),
+            Some(cache.join("home").to_string_lossy().as_ref())
+        );
+        assert!(
+            offline
+                .get("NIX_CONFIG")
+                .unwrap()
+                .contains("substituters =\n")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn offline_check_maps_a_fetch_failure_to_network_denied() {
+        let root = test_root("check-network");
+        let workspace = root.join("workspace");
+        let cache = root.join("cache");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let command = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "printf 'error: unable to download source\\n' >&2; exit 1".to_owned(),
+        ];
+        let mut log = BuildLog::new(&cache.join("check.log")).unwrap();
+        let error = execute_check(
+            &command,
+            &test_environment(&workspace, &cache),
+            &workspace,
+            Duration::from_secs(10),
+            &mut log,
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, EnvironmentBlockerCode::EnvironmentNetworkDenied);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn prepare_workspace_copies_the_candidate_and_drops_build_state() {
+        let root = test_root("prepare-workspace");
+        let source = root.join("candidate");
+        let destination = root.join("run/check-workspace");
+        fs::create_dir_all(source.join(".git")).unwrap();
+        fs::create_dir_all(source.join("projects/node")).unwrap();
+        fs::write(source.join("package.json"), "{}\n").unwrap();
+        fs::write(source.join("projects/node/index.js"), "ok\n").unwrap();
+        fs::write(source.join("devenv.local.nix"), "stale\n").unwrap();
+        fs::create_dir_all(destination.join(".devenv")).unwrap();
+        fs::write(destination.join("stale.txt"), "stale\n").unwrap();
+        prepare_workspace(&source, &destination, false).unwrap();
+        assert!(destination.join("package.json").is_file());
+        assert!(destination.join("projects/node/index.js").is_file());
+        assert!(!destination.join(".git").exists());
+        assert!(!destination.join("devenv.local.nix").exists());
+        assert!(!destination.join("stale.txt").exists());
+        let _ = fs::remove_dir_all(root);
     }
 }

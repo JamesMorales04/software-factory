@@ -38,9 +38,8 @@ use super::license_policy::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const VERSIONED_SOURCE_EVIDENCE_JSON: &str = include_str!(
-    "../../../deploy/environment-builder/environment_builder/versioned_source_evidence.json"
-);
+pub const VERSIONED_SOURCE_EVIDENCE_JSON: &str =
+    include_str!("../../../deploy/environment-builder/policy/versioned_source_evidence.json");
 
 /// The candidate Core executed, or the raw existing base commit.
 ///

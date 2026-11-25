@@ -16,3 +16,10 @@ native/tests
 master.key
 *.token
 evidence/
+# Core embeds only these two exact files at compile time. Other files under
+# deploy/evidence stay excluded so a secret-shaped .env/.token/master.key can
+# never enter the build context.
+!deploy/evidence/
+deploy/evidence/**
+!deploy/evidence/README.md
+!deploy/evidence/ed-1.21.1-source-proof.json

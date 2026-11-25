@@ -1,7 +1,7 @@
 //! Deterministic CycloneDX 1.5 SBOM and licence evidence.
 //!
-//! Behavior-preserving port of
-//! `deploy/environment-builder/environment_builder/sbom.py`. Only plan-selected
+//! Behavior-preserving port of the retired Python builder's `sbom.py`. Only
+//! plan-selected
 //! packages participate in the licence gate; transitive closure entries are
 //! recorded for provenance and marked `NOASSERTION`. The deterministic
 //! serializer is retained because it is the frozen contract shape; a generic

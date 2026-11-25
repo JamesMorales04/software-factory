@@ -4464,9 +4464,8 @@ impl SourceLicenseOrigin {
 /// The data file is compiled into Core, so a caller, model or forged receipt
 /// cannot mint a source-licence origin: an origin is accepted only when it
 /// equals a reviewed entry keyed by exact pin, derivation and store path.
-const SOURCE_LICENSE_ORIGINS_JSON: &str = include_str!(
-    "../../../deploy/environment-builder/environment_builder/source_license_origins.json"
-);
+const SOURCE_LICENSE_ORIGINS_JSON: &str =
+    include_str!("../../../deploy/environment-builder/policy/source_license_origins.json");
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

@@ -7,6 +7,9 @@ assertions or coverage thresholds were changed.
 **Base:** `12f420936224c3553745020e9d6385007b499d98` (`Merge PR #103`).
 **Worktree:** `/home/james/.paseo/worktrees/3morifl5/factory-unit-test-plan-12f42093`.
 **Machine-readable inventory:** [unit-test-inventory.json](unit-test-inventory.json).
+The inventory and the Python builder test counts below are a 2026-11-24
+snapshot; the Python builder was retired on 2026-11-25 and those paths are
+historical, not live test locations.
 **Automation ownership map:** [automation-ownership-map.json](automation-ownership-map.json).
 **Measured timings (current light window):** [unit-test-timings.csv](unit-test-timings.csv).
 
@@ -940,7 +943,7 @@ The readable map is summarized below; exact callers/resources are in
 | `scripts/compose-oneprompt-uat.sh`, `compose-browser-uat.sh`, `developer-preview-uat.sh` | Manual Compose/browser UAT coordination | Candidate for existing/new xtask E2E command after a Root window; keep product/browser assertions in their own harness |
 | `scripts/ci/*.sh` | CI entrypoints/canonical lanes | Keep; CI owns invocation |
 | `scripts/reset-test-data.*` | Destructive test-data reset coordination | Product/operator command candidate in Rust `factory` CLI, not xtask; protected destructive semantics |
-| `scripts/environment-builder*`, `environment-check-reproduce.sh` | Builder/forbidden ownership | Do not touch in this programme |
+| `scripts/environment-builder*`, `environment-check-reproduce.sh` | Builder/forbidden ownership; `environment-check-reproduce.sh` remains `ACTIVE-MANUAL` | Retained; do not touch in this programme |
 | `scripts/identity-facts-*` | Podman/identity evidence | Do not touch in this programme |
 | `scripts/real-provider-uat.*` | Independent provider UAT | Keep Node/Shell; separate authorization lane |
 
