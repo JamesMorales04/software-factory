@@ -44,6 +44,7 @@ pub mod otel_metrics;
 pub mod otel_signals;
 pub mod otel_sink;
 pub mod planning;
+pub mod podman_adapter;
 pub mod progress;
 pub mod project_files;
 pub mod project_import;

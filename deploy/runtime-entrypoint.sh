@@ -64,4 +64,64 @@ done
 
 mkdir -p /var/lib/containers/tmp
 export TMPDIR=/var/lib/containers/tmp
-exec /usr/local/bin/factory-runtime-broker
+
+# The broker reaches the private engine through a local Unix API socket. The
+# socket is created only inside this runtime container, owned by root and
+# never published or mounted into another container. The broker API remains the
+# external boundary; the engine socket is not a host socket or a fallback.
+mkdir -p /run/podman
+chmod 700 /run/podman
+podman system service --time=0 --log-level=error unix:///run/podman/podman.sock &
+podman_service_pid=$!
+broker_pid=""
+cleanup_runtime_children() {
+  trap - EXIT INT TERM
+  if [ -n "$broker_pid" ] && kill -0 "$broker_pid" 2>/dev/null; then
+    kill -TERM "$broker_pid" 2>/dev/null || true
+  fi
+  if [ -n "$broker_pid" ]; then
+    wait "$broker_pid" 2>/dev/null || true
+  fi
+  if kill -0 "$podman_service_pid" 2>/dev/null; then
+    kill -TERM "$podman_service_pid" 2>/dev/null || true
+  fi
+  wait "$podman_service_pid" 2>/dev/null || true
+}
+trap cleanup_runtime_children EXIT
+trap 'exit 143' INT TERM
+
+ready=0
+for _ in $(seq 1 100); do
+  if [ -S /run/podman/podman.sock ]; then
+    ready=1
+    break
+  fi
+  if ! kill -0 "$podman_service_pid" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+if [ "$ready" != "1" ] || [ ! -S /run/podman/podman.sock ]; then
+  echo "factory-runtime: private Podman API socket did not become ready" >&2
+  exit 78
+fi
+chmod 700 /run/podman/podman.sock
+export CONTAINER_HOST=unix:///run/podman/podman.sock
+
+# Keep the entrypoint alive as the supervisor: it reaps both children, forwards
+# termination to the broker, and stops the private engine if either child dies.
+/usr/local/bin/factory-runtime-broker &
+broker_pid=$!
+while kill -0 "$broker_pid" 2>/dev/null; do
+  if ! kill -0 "$podman_service_pid" 2>/dev/null; then
+    wait "$podman_service_pid" 2>/dev/null || true
+    echo "factory-runtime: private Podman service exited unexpectedly" >&2
+    kill -TERM "$broker_pid" 2>/dev/null || true
+    wait "$broker_pid" 2>/dev/null || true
+    exit 78
+  fi
+  sleep 1
+done
+status=0
+wait "$broker_pid" || status=$?
+exit "$status"
