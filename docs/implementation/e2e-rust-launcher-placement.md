@@ -128,8 +128,7 @@ owners/non-0600/oversized files, opens with `O_NOFOLLOW`, and unlinks only the
 opened inode after a successful bootstrap verification via the owned parent
 directory fd. The file is left in place on POST failure for controlled retry.
 Source tests cover symlink rejection, wrong mode, outside path and inode-bound
-unlink; they execute in the Cargo lane (22 coordinator tests at `241ea74a`, 23
-after the receipt-binding test). No
+unlink; they execute in the Cargo lane (23 coordinator tests at `b1a29c1b`). No
 new secret mount, service or authority is introduced. `start` remains the host
 `up` lifecycle with partial readiness parity.
 
@@ -207,24 +206,24 @@ Cargo/free-lane build of the artifact.
 
 ## Container test evidence
 
-At source `241ea74a` (tree `b5e6e32f`), compiled and unit-tested in the
+At source `b1a29c1b` (tree `cd59780a`), compiled and unit-tested in the
 canonical dev container with `CARGO_TARGET_DIR=/target/automation`:
 
 - `cargo test -p xtask --bin factory-e2e --locked`: **7 passed**; fmt/clippy PASS.
 - `cargo test -p factory-native --features test-support --bin factory-e2e-core
-  --locked`: **22 passed**; fmt/clippy PASS.
+  --locked`: **23 passed**; fmt/clippy PASS.
 - Status: `COMPILED_NOT_HOST_EXECUTED`.
 
 Logs are in the round evidence directory
-(`automation-gates-isolated-241ea74a-20261125T170629Z.log`). No host bootstrap
+(`automation-gates-isolated-b1a29c1b-20261125T172556Z.log`). No host bootstrap
 was executed. Host execution remains pending Reviewer70.
 
 The post-review repair commit adds fixture-mode guards for
 `enroll`/`settings`/`intake`/`assess`/`approve`, run-root containment before
-`down -v` and `up`, root refusal on every lifecycle command, and receipt
-binding through the real `commit_sha` receipt field with a mock
-gate-plus-summary test (coordinator suite becomes 23). The final SHA-bound log
-is authoritative for counts. `podman compose config` without
+`down -v`, `up`, `restart-core` and `bootstrap-code`, root refusal on every
+lifecycle command, and receipt binding through the real `commit_sha` receipt
+field with a mock gate-plus-summary test (coordinator suite is 23). The final
+SHA-bound log is authoritative for counts. `podman compose config` without
 `FACTORY_E2E_RUN_DIR` fails fast by design; the UAT scripts export it.
 
 ## Open H requirement

@@ -30,9 +30,8 @@ a named substitute and a separate removal gate.
 
 This cut began as **static analysis plus one host-only, two-test coordinator
 check**. The Rust E2E lane was subsequently compiled and unit-tested in the
-canonical dev container at source `241ea74a` (7 host-bootstrap + 22 coordinator
-tests, fmt/clippy green, isolated `CARGO_TARGET_DIR`; the follow-up
-receipt-binding test raises the coordinator suite to 23). No Office/Playwright/
+canonical dev container at source `b1a29c1b` (7 host-bootstrap + 23 coordinator
+tests, fmt/clippy green, isolated `CARGO_TARGET_DIR`). No Office/Playwright/
 Compose/browser suite or full-workspace build was executed for this document.
 Historical measurements are cited only as provenance and are not claims about
 this base; host execution and container accreditation are not claimed.
@@ -1042,13 +1041,13 @@ Implemented two separated artifacts:
 Placement assessment: [e2e-rust-launcher-placement.md](e2e-rust-launcher-placement.md).
 Host execution is optional development convenience and remains
 `PENDING_REVIEW70`; the Python stage assertions remain independent oracles.
-Container evidence at source `6d34ea8e`:
+Container evidence at source `b1a29c1b` (tree `cd59780a`):
 
 - host bootstrap `factory-e2e`: 7 Rust tests PASS, fmt/clippy PASS;
-- in-Compose `factory-e2e-core`: 22 Rust tests PASS, fmt/clippy PASS;
+- in-Compose `factory-e2e-core`: 23 Rust tests PASS, fmt/clippy PASS;
 - CLI `list`/`help` PASS.
 
-Compiled coordination checkpoint at source `241ea74a` (tree `b5e6e32f`) with
+Compiled coordination checkpoint at source `b1a29c1b` (tree `cd59780a`) with
 `CARGO_TARGET_DIR=/target/automation`; status `COMPILED_NOT_HOST_EXECUTED`:
 
 - `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
@@ -1084,12 +1083,12 @@ root, Python-canonical stage ownership until atomic cutover, summary as
 `--profile e2e-core` docs, Python float exponent hashing, and no
 compile/service/cleanup claim.
 
-These checkpoints are **compiled and unit-tested** at `241ea74a` with an
+These checkpoints are **compiled and unit-tested** at `b1a29c1b` with an
 isolated target; they are **not host-executed and not container-validated as a
 journey**. Do not treat them as PASS or acceptance. The post-review repair
-commit adds fixture guards, run-root containment, receipt-to-candidate commit
-binding (with a mock gate/summary test), and root refusal on every lifecycle
-command.
+commit adds fixture guards, run-root containment on every destructive/lifecycle
+path, receipt-to-candidate commit binding (with a mock gate/summary test), and
+root refusal on every lifecycle command.
 
 ## 15. Open questions for Root and Reviewer70
 

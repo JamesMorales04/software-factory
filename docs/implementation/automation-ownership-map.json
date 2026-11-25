@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "base": "12f420936224c3553745020e9d6385007b499d98",
   "method": "STATIC_ONLY",
-  "generatedAt": "2026-11-24",
+  "generatedAt": "2026-11-25",
   "notes": "Active Python/Shell coordination map. Independent assertions stay in the test suite; xtask may launch/aggregate, not become the sole oracle. Forbidden: environment builder, Git/Podman ownership, Core product logic.",
   "firstAction": {
     "id": "compose-e2e-wrapper-retention",
     "status": "CANONICAL_PASS",
     "test": "scripts/e2e/tests/test_coordinator_contract.py",
-    "result": "Compatibility wrapper retained and delegates to the canonical Python runner; Rust lane compiled/unit-tested at 241ea74a (7 host-bootstrap + 22 coordinator; 23 after the receipt-binding test)",
+    "result": "Compatibility wrapper retained and delegates to the canonical Python runner; Rust lane compiled/unit-tested at b1a29c1b (7 host-bootstrap + 23 coordinator)",
     "scope": "Canonical runner is scripts/e2e/scenario.py; developers use cargo xtask e2e scenario; host CI calls the Python runner directly; the shim adds no second runner.",
     "canonicalEvidence": "PASS",
     "canonicalRun": {
@@ -52,7 +52,7 @@
     "id": "factory-e2e-level-b",
     "status": "COMPILED_NOT_HOST_EXECUTED",
     "repairCommit": "0d0b6e1f1ff4d59d14e8ddbc1a3e359da6d3d752",
-    "reviewRepairs": "post-review: fixture-mode guards on enroll/settings/intake/assess/approve, strict E2E-run-root containment before up/down, root refusal on up/down/restart-core/bootstrap-code, receipt-to-candidate binding through the real commit_sha field with mock gate/summary coverage; no test weakening",
+    "reviewRepairs": "post-review: fixture-mode guards on enroll/settings/intake/assess/approve, strict E2E-run-root containment before up/down/restart-core/bootstrap-code, root refusal on up/down/restart-core/bootstrap-code, receipt-to-candidate binding through the real commit_sha field with mock gate/summary coverage; no test weakening",
     "hostExecution": "PENDING_REVIEW70",
     "reviewFindingsAddressed": ["AUT-F1 optional_flag defined", "AUT-F2 one-shot e2e-core service", "AUT-F3 host run removed", "AUT-F4 ownership before down", "AUT-F5 git/model dirs set", "AUT-F6 post-down empty verification", "AUT-F7 Python-compatible cassette hashing", "AUT-F8 bounded wait retry", "AUT-F9 host allowlist and redirects off", "AUT-F10 cassette byte bounds", "AUT-F11 negative tests added"],
     "reviewAddendumAddressed": ["R1 exact ownership lines typed and prefix tests", "R2 repo/target read-only, nonroot user, scoped run root shared with fixtures", "R3 Python canonical; Rust summary diagnostic PARTIAL only, never Quality Gate", "R4 docs --profile e2e-core", "R5 Python float exponent hashing", "R6 no compile/service/cleanup claim", "R7 no new privilege/socket"],
@@ -105,15 +105,15 @@
     },
     "tests": {
       "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 7 passed; fmt/clippy PASS (isolated CARGO_TARGET_DIR=/target/automation)",
-      "hostBootstrapLog": "/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/automation-gates-isolated-241ea74a-20261125T170629Z.log",
-      "inComposeCoordinator": "cargo test -p factory-native --features test-support --bin factory-e2e-core: 22 passed at 241ea74a, 23 after the receipt-binding test; fmt/clippy PASS (isolated CARGO_TARGET_DIR=/target/automation)",
-      "inComposeCoordinatorLog": "/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/automation-gates-isolated-241ea74a-20261125T170629Z.log",
+      "hostBootstrapLog": "/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/automation-gates-isolated-b1a29c1b-20261125T172556Z.log",
+      "inComposeCoordinator": "cargo test -p factory-native --features test-support --bin factory-e2e-core: 23 passed; fmt/clippy PASS (isolated CARGO_TARGET_DIR=/target/automation)",
+      "inComposeCoordinatorLog": "/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/automation-gates-isolated-b1a29c1b-20261125T172556Z.log",
       "cliLog": "/tmp/opencode/unit-test-plan/rust-e2e/cli.log",
       "cliLogSha256": "54d9507e77f7bcc44d162742a7a70addf99a34a525bbc2f086e73c0e156fa6ca",
-      "sourceCommit": "241ea74a1f953d534950b792b6224c89575a9d41",
-      "sourceTree": "b5e6e32fcfe1305d46ee1e44889a3e21830310ba",
-      "hostBootstrapBlob": "81f3538aae7269013b1ee57dadba414618242639",
-      "inComposeCoordinatorBlob": "0150db3fab81efd6bb1ef6848ad86871dd604b4b"
+      "sourceCommit": "b1a29c1bb54ce9cba052e970a219836ac30e858c",
+      "sourceTree": "cd59780ac257ec9354fca605951e9ab9753b05e9",
+      "hostBootstrapBlob": "613f270ee0b2aa8c4957197308717ebd521c6494",
+      "inComposeCoordinatorBlob": "eb2cd2fb2e9b29b090e7b0a33f78ca18474b0d91"
     },
     "pythonOracles": "Independent Python stage/oracle tests remain authoritative"
   },

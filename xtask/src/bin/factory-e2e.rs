@@ -397,6 +397,11 @@ fn require_non_root_identity() -> Result<(), String> {
     reject_root_identity(uid)
 }
 
+fn require_owned_run_in_root(options: &Options, root: &Path) -> Result<(), String> {
+    validate_owned_run(options)?;
+    validate_run_root(&options.run_dir, root)
+}
+
 fn host_identity() -> (u32, u32) {
     unsafe { (libc::geteuid(), libc::getegid()) }
 }
@@ -513,8 +518,7 @@ fn up(options: &Options) -> Result<(), String> {
 
 fn down(options: &Options) -> Result<(), String> {
     require_non_root_identity()?;
-    validate_owned_run(options)?;
-    validate_run_root(&options.run_dir, &e2e_run_root())?;
+    require_owned_run_in_root(options, &e2e_run_root())?;
     let status = compose(options, &["down", "-v", "--remove-orphans"])
         .status()
         .map_err(|error| format!("cannot stop Compose: {error}"))?;
@@ -590,7 +594,7 @@ fn verify_project_empty(options: &Options) -> Result<(), String> {
 
 fn restart_core(options: &Options) -> Result<(), String> {
     require_non_root_identity()?;
-    validate_owned_run(options)?;
+    require_owned_run_in_root(options, &e2e_run_root())?;
     let status = compose(options, &["restart", "core"])
         .status()
         .map_err(|error| format!("cannot restart Core: {error}"))?;
@@ -604,7 +608,7 @@ fn restart_core(options: &Options) -> Result<(), String> {
 
 fn bootstrap_code(options: &Options) -> Result<(), String> {
     require_non_root_identity()?;
-    validate_owned_run(options)?;
+    require_owned_run_in_root(options, &e2e_run_root())?;
     let output = compose(
         options,
         &[
@@ -787,6 +791,17 @@ mod tests {
         ])
         .unwrap();
         assert!(validate_run_root(&outside.run_dir, &root).is_err());
+        let outside_dir = env::temp_dir().join(format!(
+            "factory-e2e-outside-{}-{}",
+            std::process::id(),
+            timestamp()
+        ));
+        let mut outside_owned = parse_options(&base_args()).unwrap();
+        outside_owned.run_dir = outside_dir.clone();
+        ensure_run_dir(&outside_owned).unwrap();
+        let error = require_owned_run_in_root(&outside_owned, &root).unwrap_err();
+        assert!(error.contains("outside the E2E run root"), "{error}");
+        let _ = fs::remove_dir_all(outside_dir);
         let _ = fs::remove_dir_all(root);
     }
 
