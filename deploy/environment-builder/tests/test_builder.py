@@ -64,7 +64,11 @@ from environment_builder.receipt import (  # noqa: E402
     build_receipt,
     limits_within_plan,
 )
-from environment_builder.sbom import build_sbom, license_inventory_copy  # noqa: E402
+from environment_builder.sbom import (  # noqa: E402
+    _disambiguate_bom_refs,
+    build_sbom,
+    license_inventory_copy,
+)
 
 SHA = "a" * 64
 
@@ -2255,6 +2259,89 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(transitive[0]["licenses"], [])
         selected = [component for component in first["components"] if component["name"] == "nodejs"]
         self.assertEqual(selected[0]["licenses"][0]["license"]["id"], "MIT")
+        refs = [component["bom-ref"] for component in first["components"]]
+        self.assertEqual(len(refs), len(set(refs)), "CycloneDX 1.5 requires unique bom-ref values")
+
+    def test_bom_refs_avoid_natural_suffix_collisions(self) -> None:
+        components = [
+            {
+                "name": "a",
+                "version": "1",
+                "scope": "required",
+                "bom-ref": "pkg:a@1",
+                "properties": [{"name": "factory:source", "value": "nixpkgs"}],
+            },
+            {
+                "name": "a",
+                "version": "1",
+                "scope": "required",
+                "bom-ref": "pkg:a@1",
+                "properties": [{"name": "factory:source", "value": "playwright-driver"}],
+            },
+            {
+                "name": "a",
+                "version": "1#2",
+                "scope": "required",
+                "bom-ref": "pkg:a@1#2",
+                "properties": [{"name": "factory:source", "value": "nixpkgs"}],
+            },
+        ]
+        _disambiguate_bom_refs(components)
+        self.assertEqual(
+            [component["bom-ref"] for component in components],
+            ["pkg:a@1", "pkg:a@1#3", "pkg:a@1#2"],
+        )
+
+    def test_sbom_bom_refs_are_unique_across_roles_and_store_paths(self) -> None:
+        plan = {
+            "packages": [
+                {"name": "nodejs", "version": "22.20.0", "license": "MIT", "source": "nixpkgs"},
+                {"name": "chromium", "version": "1.64.1", "license": "Apache-2.0", "source": "nixpkgs"},
+            ],
+            "browsers": [
+                {"name": "chromium", "version": "1.64.1", "license": "Apache-2.0", "source": "playwright-driver"},
+            ],
+            "licenseInventory": license_inventory(
+                [
+                    {"name": "nodejs", "version": "22.20.0", "license": "MIT", "source": "nixpkgs"},
+                    {"name": "chromium", "version": "1.64.1", "license": "Apache-2.0", "source": "nixpkgs"},
+                ]
+            ),
+        }
+        manifest = [
+            {"path": "/nix/store/" + "a" * 32 + "-nodejs-22.20.0", "narHash": "sha256-x", "narSize": 1},
+            {"path": "/nix/store/" + "b" * 32 + "-file-5.45", "narHash": "sha256-y", "narSize": 1},
+            {"path": "/nix/store/" + "c" * 32 + "-file-5.45", "narHash": "sha256-z", "narSize": 1},
+        ]
+        document = build_sbom(
+            spec=spec(), plan=plan, manifest=manifest, nix_version="2.28.3", devenv_version="1.11.2"
+        )
+        components = document["components"]
+        refs = [component["bom-ref"] for component in components]
+        self.assertEqual(len(refs), len(set(refs)), "CycloneDX 1.5 requires unique bom-ref values")
+        by_role = {
+            (component["name"], component["scope"], component["properties"][1]["value"]): component[
+                "bom-ref"
+            ]
+            for component in components
+        }
+        self.assertEqual(by_role[("nodejs", "required", "nixpkgs")], "pkg:nodejs@22.20.0")
+        self.assertEqual(
+            by_role[("nodejs", "excluded", "")], "pkg:nodejs@22.20.0#excluded"
+        )
+        chromium_refs = {
+            component["properties"][1]["value"]: component["bom-ref"]
+            for component in components
+            if component["name"] == "chromium"
+        }
+        self.assertEqual(chromium_refs["nixpkgs"], "pkg:chromium@1.64.1")
+        self.assertEqual(chromium_refs["playwright-driver"], "pkg:chromium@1.64.1#2")
+        self.assertEqual(
+            sorted(
+                component["bom-ref"] for component in components if component["name"] == "file"
+            ),
+            ["pkg:file@5.45#excluded", "pkg:file@5.45#excluded-2"],
+        )
 
     def test_sbom_uses_the_observed_exact_version_and_records_the_constraint(
         self,

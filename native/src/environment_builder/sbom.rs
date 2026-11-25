@@ -109,9 +109,17 @@ fn component(
     } else {
         vec![json!({"license": {"id": license_value}})]
     };
+    let bom_ref = if scope == "excluded" {
+        // CycloneDX 1.5 requires unique bom-ref values. A selected package can
+        // also appear as a transitive closure entry; the scope-qualified suffix
+        // keeps both components addressable without changing their purl.
+        format!("pkg:{name}@{version}#excluded")
+    } else {
+        format!("pkg:{name}@{version}")
+    };
     let mut component = json!({
         "type": "library",
-        "bom-ref": format!("pkg:{name}@{version}"),
+        "bom-ref": bom_ref,
         "name": name,
         "version": version,
         "scope": scope,
@@ -147,6 +155,56 @@ fn uuid5_url(name: &str) -> String {
     bytes[6] = (bytes[6] & 0x0f) | 0x50;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Uuid::from_bytes(bytes).to_string()
+}
+
+/// Make every `bom-ref` unique without changing the readable first value.
+///
+/// CycloneDX 1.5 requires unique `bom-ref` values. The same
+/// `(name, version, scope)` can legitimately appear more than once: one package
+/// declared both as a package and as a browser, or two store paths sharing a
+/// name/version. The first member of each group in canonical order keeps its
+/// stable ref; later members receive a deterministic fragment suffix, so the
+/// objects also stop being byte-identical.
+fn disambiguate_bom_refs(components: &mut [Value]) {
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (index, component) in components.iter().enumerate() {
+        if let Some(base) = component.get("bom-ref").and_then(Value::as_str) {
+            groups.entry(base.to_owned()).or_default().push(index);
+        }
+    }
+    // Reserve every natural base before assigning suffixes. Otherwise a
+    // component whose natural base already looks like a generated suffix
+    // (`pkg:a@1#2`) would collide with the value generated for another one.
+    let mut used: std::collections::BTreeSet<String> = groups.keys().cloned().collect();
+    for (base, mut indexes) in groups {
+        if indexes.len() < 2 {
+            continue;
+        }
+        indexes.sort_by_key(|index| {
+            let mut identity = components[*index].clone();
+            if let Some(object) = identity.as_object_mut() {
+                object.remove("bom-ref");
+            }
+            canonical_json(&identity).unwrap_or_default()
+        });
+        for index in indexes.into_iter().skip(1) {
+            let mut number = 2_u64;
+            let candidate = loop {
+                let candidate = if base.contains('#') {
+                    format!("{base}-{number}")
+                } else {
+                    format!("{base}#{number}")
+                };
+                if !used.contains(&candidate) {
+                    break candidate;
+                }
+                number += 1;
+            };
+            used.insert(candidate.clone());
+            components[index]["bom-ref"] = Value::String(candidate);
+        }
+    }
 }
 
 pub fn build_sbom(
@@ -301,6 +359,7 @@ pub fn build_sbom(
             "",
         ));
     }
+    disambiguate_bom_refs(&mut components);
     components.sort_by(|left, right| {
         let left_key = (
             as_str(left.get("name")),
@@ -350,12 +409,12 @@ pub fn build_sbom(
     }))
 }
 
-/// Report duplicated `bom-ref` values without changing the frozen output.
+/// Report duplicated `bom-ref` values in the top-level component list.
 ///
-/// The inherited Python SBOM can emit one `pkg:<name>@<version>` for a selected
-/// package and again for the same transitive closure path with `scope=excluded`.
-/// CycloneDX 1.5 requires unique `bom-ref`; this helper is diagnostic evidence for
-/// a reviewed contract change, not an enforcement mechanism.
+/// `build_sbom` disambiguates repeated bases before returning, so a document
+/// produced by either builder should report none. This helper is diagnostic
+/// evidence for regressions and for callers that need to validate an external
+/// document; it deliberately does not mutate the input.
 pub fn duplicate_bom_refs(sbom: &Value) -> Vec<String> {
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     if let Some(components) = sbom.get("components").and_then(Value::as_array) {
@@ -453,6 +512,135 @@ mod tests {
             split_store_path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source"),
             ("source".into(), "unknown".into())
         );
+    }
+
+    #[test]
+    fn duplicate_bom_refs_still_detects_collisions() {
+        let synthetic = json!({
+            "components": [
+                {"bom-ref": "pkg:a@1"},
+                {"bom-ref": "pkg:a@1"},
+                {"bom-ref": "pkg:b@2"},
+                {"bom-ref": "pkg:a@1#excluded"}
+            ]
+        });
+        assert_eq!(duplicate_bom_refs(&synthetic), vec!["pkg:a@1".to_owned()]);
+    }
+
+    #[test]
+    fn bom_refs_avoid_natural_suffix_collisions() {
+        let mut components = vec![
+            json!({
+                "name": "a", "version": "1", "scope": "required",
+                "bom-ref": "pkg:a@1",
+                "properties": [{"name": "factory:source", "value": "nixpkgs"}]
+            }),
+            json!({
+                "name": "a", "version": "1", "scope": "required",
+                "bom-ref": "pkg:a@1",
+                "properties": [{"name": "factory:source", "value": "playwright-driver"}]
+            }),
+            json!({
+                "name": "a", "version": "1#2", "scope": "required",
+                "bom-ref": "pkg:a@1#2",
+                "properties": [{"name": "factory:source", "value": "nixpkgs"}]
+            }),
+        ];
+        disambiguate_bom_refs(&mut components);
+        let refs: Vec<&str> = components
+            .iter()
+            .filter_map(|component| component.get("bom-ref").and_then(Value::as_str))
+            .collect();
+        assert_eq!(refs, vec!["pkg:a@1", "pkg:a@1#3", "pkg:a@1#2"]);
+        assert!(duplicate_bom_refs(&json!({"components": components})).is_empty());
+    }
+
+    #[test]
+    fn build_sbom_disambiguates_required_and_closure_collisions() {
+        let spec = json!({"specSha256": "3".repeat(64), "platform": "x86_64-linux"});
+        let plan = json!({
+            "packages": [
+                {"name": "nodejs", "version": "22.20.0", "license": "MIT", "source": "nixpkgs"},
+                {"name": "chromium", "version": "1.64.1", "license": "Apache-2.0", "source": "nixpkgs"}
+            ],
+            "browsers": [
+                {"name": "chromium", "version": "1.64.1", "source": "playwright-driver"}
+            ],
+            "licenseInventory": {"entries": [
+                {"name": "nodejs", "version": "22.20.0", "license": "MIT"},
+                {"name": "chromium", "version": "1.64.1", "license": "Apache-2.0"}
+            ]}
+        });
+        let entry = |prefix: char, name: &str| ClosureEntry {
+            path: format!("/nix/store/{}-{name}", prefix.to_string().repeat(32)),
+            nar_hash: "sha256-x".to_owned(),
+            nar_size: 1,
+            deriver: String::new(),
+            references: Vec::new(),
+        };
+        let manifest = vec![
+            entry('a', "nodejs-22.20.0"),
+            entry('b', "file-5.45"),
+            entry('c', "file-5.45"),
+        ];
+        let document = build_sbom(&spec, &plan, &manifest, &[], &[], "2.28.3", "1.11.2").unwrap();
+        let refs: Vec<&str> = document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|component| component.get("bom-ref").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            refs.iter()
+                .filter(|value| **value == "pkg:nodejs@22.20.0")
+                .count(),
+            1
+        );
+        assert!(refs.contains(&"pkg:nodejs@22.20.0#excluded"));
+        assert!(refs.contains(&"pkg:chromium@1.64.1"));
+        assert!(refs.contains(&"pkg:chromium@1.64.1#2"));
+        assert!(refs.contains(&"pkg:file@5.45#excluded"));
+        assert!(refs.contains(&"pkg:file@5.45#excluded-2"));
+        assert!(duplicate_bom_refs(&document).is_empty());
+    }
+
+    #[test]
+    fn bom_refs_are_disambiguated_deterministically() {
+        let mut components = vec![
+            json!({
+                "name": "chromium", "version": "1.64.1", "scope": "required",
+                "bom-ref": "pkg:chromium@1.64.1",
+                "properties": [{"name": "factory:source", "value": "nixpkgs"}]
+            }),
+            json!({
+                "name": "chromium", "version": "1.64.1", "scope": "required",
+                "bom-ref": "pkg:chromium@1.64.1",
+                "properties": [{"name": "factory:source", "value": "playwright-driver"}]
+            }),
+            json!({
+                "name": "file", "version": "5.45", "scope": "excluded",
+                "bom-ref": "pkg:file@5.45#excluded"
+            }),
+            json!({
+                "name": "file", "version": "5.45", "scope": "excluded",
+                "bom-ref": "pkg:file@5.45#excluded"
+            }),
+        ];
+        disambiguate_bom_refs(&mut components);
+        let refs: Vec<&str> = components
+            .iter()
+            .filter_map(|component| component.get("bom-ref").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            refs,
+            vec![
+                "pkg:chromium@1.64.1",
+                "pkg:chromium@1.64.1#2",
+                "pkg:file@5.45#excluded",
+                "pkg:file@5.45#excluded-2",
+            ]
+        );
+        assert!(duplicate_bom_refs(&json!({"components": components})).is_empty());
     }
 
     #[test]
