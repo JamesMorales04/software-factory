@@ -1,0 +1,621 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "evidence": {
+          "attempt_id": "attempt-1",
+          "campaign_id": "campaign-1",
+          "candidate": {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          },
+          "claimed_at": "2026-11-25T12:00:00Z",
+          "generation_two_session_error": "",
+          "generation_two_session_state": "ACTIVE",
+          "p1_status_receipt": {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          },
+          "p3_version_receipt": {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          },
+          "pre_intervention_version_outcome": ""
+        },
+        "reason": "generation-1 verified, pending work completed and verified in generation 2, candidate after the claim, Gate/Campaign satisfied",
+        "status": "ACCEPTED"
+      },
+      "name": "accepted",
+      "observation": {
+        "allocation_conflict": false,
+        "attempt_id": "attempt-1",
+        "campaign_action": "action-1",
+        "campaign_detail_id": "campaign-1",
+        "campaign_id": "campaign-1",
+        "campaign_status": "COMPLETED",
+        "candidate_base": "cccccccccccccccccccccccccccccccccccccccc",
+        "candidate_id": "candidate-1",
+        "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidate_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidates_after_claim": [
+          {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          }
+        ],
+        "claimed_at": "2026-11-25T12:00:00Z",
+        "claimed_generation_two": true,
+        "expected_action": "action-1",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+        "expected_model": "deepseek-v4.1-flash",
+        "expected_provider": "opencode-go",
+        "expected_provider_mode": "subscription",
+        "expected_status_command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+        "expected_work_item": "work-1",
+        "gate_candidate_id": "candidate-1",
+        "gate_outcome": "ACCEPTED",
+        "gen1_session_record_ids": [
+          "session-1"
+        ],
+        "gen2_model": "deepseek-v4.1-flash",
+        "gen2_provider": "opencode-go",
+        "gen2_provider_mode": "subscription",
+        "gen2_session_record_id": "session-2",
+        "generation_one_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_session_error": "",
+        "generation_two_session_state": "ACTIVE",
+        "late_effect_risk": "NONE",
+        "pre_intervention_version_outcome": "",
+        "restart_observed": false,
+        "restart_required": false
+      }
+    },
+    {
+      "expected": {
+        "evidence": {
+          "attempt_id": "attempt-1",
+          "campaign_id": "campaign-1",
+          "claimed_at": "2026-11-25T12:00:00Z",
+          "generation_two_session_error": "",
+          "generation_two_session_state": "ACTIVE",
+          "p1_status_receipt": {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          },
+          "pre_intervention_version_outcome": ""
+        },
+        "reason": "P3: generation 2 has no passing version receipt for the pending work",
+        "status": "FAIL"
+      },
+      "name": "missing_version",
+      "observation": {
+        "allocation_conflict": false,
+        "attempt_id": "attempt-1",
+        "campaign_action": "action-1",
+        "campaign_detail_id": "campaign-1",
+        "campaign_id": "campaign-1",
+        "campaign_status": "COMPLETED",
+        "candidate_base": "cccccccccccccccccccccccccccccccccccccccc",
+        "candidate_id": "candidate-1",
+        "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidate_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidates_after_claim": [
+          {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          }
+        ],
+        "claimed_at": "2026-11-25T12:00:00Z",
+        "claimed_generation_two": true,
+        "expected_action": "action-1",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+        "expected_model": "deepseek-v4.1-flash",
+        "expected_provider": "opencode-go",
+        "expected_provider_mode": "subscription",
+        "expected_status_command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+        "expected_work_item": "work-1",
+        "gate_candidate_id": "candidate-1",
+        "gate_outcome": "ACCEPTED",
+        "gen1_session_record_ids": [
+          "session-1"
+        ],
+        "gen2_model": "deepseek-v4.1-flash",
+        "gen2_provider": "opencode-go",
+        "gen2_provider_mode": "subscription",
+        "gen2_session_record_id": "session-2",
+        "generation_one_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_receipts": [],
+        "generation_two_session_error": "",
+        "generation_two_session_state": "ACTIVE",
+        "late_effect_risk": "NONE",
+        "pre_intervention_version_outcome": "",
+        "restart_observed": false,
+        "restart_required": false
+      }
+    },
+    {
+      "expected": {
+        "evidence": {
+          "attempt_id": "attempt-1",
+          "campaign_id": "campaign-1",
+          "claimed_at": "2026-11-25T12:00:00Z",
+          "generation_two_session_error": "",
+          "generation_two_session_state": "ACTIVE",
+          "p1_status_receipt": {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          },
+          "pre_intervention_version_outcome": "PASS"
+        },
+        "reason": "P2: generation 1 already completed the version result",
+        "status": "NOT_TESTED"
+      },
+      "name": "already_done",
+      "observation": {
+        "allocation_conflict": false,
+        "attempt_id": "attempt-1",
+        "campaign_action": "action-1",
+        "campaign_detail_id": "campaign-1",
+        "campaign_id": "campaign-1",
+        "campaign_status": "COMPLETED",
+        "candidate_base": "cccccccccccccccccccccccccccccccccccccccc",
+        "candidate_id": "candidate-1",
+        "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidate_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidates_after_claim": [
+          {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          }
+        ],
+        "claimed_at": "2026-11-25T12:00:00Z",
+        "claimed_generation_two": true,
+        "expected_action": "action-1",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+        "expected_model": "deepseek-v4.1-flash",
+        "expected_provider": "opencode-go",
+        "expected_provider_mode": "subscription",
+        "expected_status_command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+        "expected_work_item": "work-1",
+        "gate_candidate_id": "candidate-1",
+        "gate_outcome": "ACCEPTED",
+        "gen1_session_record_ids": [
+          "session-1"
+        ],
+        "gen2_model": "deepseek-v4.1-flash",
+        "gen2_provider": "opencode-go",
+        "gen2_provider_mode": "subscription",
+        "gen2_session_record_id": "session-2",
+        "generation_one_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_session_error": "",
+        "generation_two_session_state": "ACTIVE",
+        "late_effect_risk": "NONE",
+        "pre_intervention_version_outcome": "PASS",
+        "restart_observed": false,
+        "restart_required": false
+      }
+    },
+    {
+      "expected": {
+        "evidence": {
+          "attempt_id": "attempt-1",
+          "campaign_id": "campaign-1",
+          "claimed_at": "2026-11-25T12:00:00Z",
+          "generation_two_session_error": "",
+          "generation_two_session_state": "ACTIVE",
+          "pre_intervention_version_outcome": ""
+        },
+        "reason": "late generation-1 effect after the kill: DANGEROUS",
+        "status": "NOT_TESTED"
+      },
+      "name": "dangerous_late",
+      "observation": {
+        "allocation_conflict": false,
+        "attempt_id": "attempt-1",
+        "campaign_action": "action-1",
+        "campaign_detail_id": "campaign-1",
+        "campaign_id": "campaign-1",
+        "campaign_status": "COMPLETED",
+        "candidate_base": "cccccccccccccccccccccccccccccccccccccccc",
+        "candidate_id": "candidate-1",
+        "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidate_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidates_after_claim": [
+          {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          }
+        ],
+        "claimed_at": "2026-11-25T12:00:00Z",
+        "claimed_generation_two": true,
+        "expected_action": "action-1",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+        "expected_model": "deepseek-v4.1-flash",
+        "expected_provider": "opencode-go",
+        "expected_provider_mode": "subscription",
+        "expected_status_command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+        "expected_work_item": "work-1",
+        "gate_candidate_id": "candidate-1",
+        "gate_outcome": "ACCEPTED",
+        "gen1_session_record_ids": [
+          "session-1"
+        ],
+        "gen2_model": "deepseek-v4.1-flash",
+        "gen2_provider": "opencode-go",
+        "gen2_provider_mode": "subscription",
+        "gen2_session_record_id": "session-2",
+        "generation_one_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_session_error": "",
+        "generation_two_session_state": "ACTIVE",
+        "late_effect_risk": "DANGEROUS",
+        "pre_intervention_version_outcome": "",
+        "restart_observed": false,
+        "restart_required": false
+      }
+    },
+    {
+      "expected": {
+        "evidence": {
+          "attempt_id": "attempt-1",
+          "campaign_id": "campaign-1",
+          "claimed_at": "2026-11-25T12:00:00Z",
+          "generation_two_session_error": "",
+          "generation_two_session_state": "ACTIVE",
+          "pre_intervention_version_outcome": ""
+        },
+        "reason": "generation-2 provider workspace allocation was refused",
+        "status": "FAIL"
+      },
+      "name": "allocation_conflict",
+      "observation": {
+        "allocation_conflict": true,
+        "attempt_id": "attempt-1",
+        "campaign_action": "action-1",
+        "campaign_detail_id": "campaign-1",
+        "campaign_id": "campaign-1",
+        "campaign_status": "COMPLETED",
+        "candidate_base": "cccccccccccccccccccccccccccccccccccccccc",
+        "candidate_id": "candidate-1",
+        "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidate_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidates_after_claim": [
+          {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          }
+        ],
+        "claimed_at": "2026-11-25T12:00:00Z",
+        "claimed_generation_two": true,
+        "expected_action": "action-1",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+        "expected_model": "deepseek-v4.1-flash",
+        "expected_provider": "opencode-go",
+        "expected_provider_mode": "subscription",
+        "expected_status_command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+        "expected_work_item": "work-1",
+        "gate_candidate_id": "candidate-1",
+        "gate_outcome": "ACCEPTED",
+        "gen1_session_record_ids": [
+          "session-1"
+        ],
+        "gen2_model": "deepseek-v4.1-flash",
+        "gen2_provider": "opencode-go",
+        "gen2_provider_mode": "subscription",
+        "gen2_session_record_id": "session-2",
+        "generation_one_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_session_error": "",
+        "generation_two_session_state": "ACTIVE",
+        "late_effect_risk": "NONE",
+        "pre_intervention_version_outcome": "",
+        "restart_observed": false,
+        "restart_required": false
+      }
+    },
+    {
+      "expected": {
+        "evidence": {
+          "attempt_id": "attempt-1",
+          "campaign_id": "campaign-1",
+          "candidate": {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          },
+          "claimed_at": "2026-11-25T12:00:00Z",
+          "generation_two_session_error": "",
+          "generation_two_session_state": "ACTIVE",
+          "p1_status_receipt": {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          },
+          "p3_version_receipt": {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          },
+          "pre_intervention_version_outcome": ""
+        },
+        "reason": "P1-P3 recovered and verified; not full acceptance: quality gate=NOT_RUN",
+        "status": "OK_SCOPED"
+      },
+      "name": "gate_missing",
+      "observation": {
+        "allocation_conflict": false,
+        "attempt_id": "attempt-1",
+        "campaign_action": "action-1",
+        "campaign_detail_id": "campaign-1",
+        "campaign_id": "campaign-1",
+        "campaign_status": "COMPLETED",
+        "candidate_base": "cccccccccccccccccccccccccccccccccccccccc",
+        "candidate_id": "candidate-1",
+        "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidate_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidates_after_claim": [
+          {
+            "attempt_id": "attempt-1",
+            "id": "candidate-1"
+          }
+        ],
+        "claimed_at": "2026-11-25T12:00:00Z",
+        "claimed_generation_two": true,
+        "expected_action": "action-1",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+        "expected_model": "deepseek-v4.1-flash",
+        "expected_provider": "opencode-go",
+        "expected_provider_mode": "subscription",
+        "expected_status_command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+        "expected_work_item": "work-1",
+        "gate_candidate_id": "candidate-1",
+        "gate_outcome": "NOT_RUN",
+        "gen1_session_record_ids": [
+          "session-1"
+        ],
+        "gen2_model": "deepseek-v4.1-flash",
+        "gen2_provider": "opencode-go",
+        "gen2_provider_mode": "subscription",
+        "gen2_session_record_id": "session-2",
+        "generation_one_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-1",
+            "candidate_sha256": "",
+            "check_id": "status",
+            "command_sha256": "481c9b235fec387ab426c3fab49116a3d08023ed52cd65f81f231adca75102dc",
+            "generation": 1,
+            "outcome": "PASS",
+            "receipt_id": "r1",
+            "recorded_at": "2026-11-25T11:00:00Z",
+            "sequence": 1,
+            "session_record_id": "session-1",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_receipts": [
+          {
+            "attempt_id": "attempt-1",
+            "call_id": "call-2",
+            "candidate_sha256": "",
+            "check_id": "version",
+            "command_sha256": "a1d00c89505695f8db86093de2d875710587e58feedd1f26e5dec7849d447824",
+            "generation": 2,
+            "outcome": "PASS",
+            "receipt_id": "r2",
+            "recorded_at": "2026-11-25T12:10:00Z",
+            "sequence": 2,
+            "session_record_id": "session-2",
+            "work_item_id": "work-1"
+          }
+        ],
+        "generation_two_session_error": "",
+        "generation_two_session_state": "ACTIVE",
+        "late_effect_risk": "NONE",
+        "pre_intervention_version_outcome": "",
+        "restart_observed": false,
+        "restart_required": false
+      }
+    }
+  ]
+}
