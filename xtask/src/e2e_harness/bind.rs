@@ -939,3 +939,225 @@ mod tests {
         assert!(!encoded.contains("hunter2"));
     }
 }
+
+#[cfg(test)]
+mod apply_tests {
+    use super::*;
+    use std::env;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    struct Captured {
+        method: String,
+        path: String,
+        headers: String,
+        body: String,
+    }
+
+    fn read_request(stream: &mut TcpStream) -> Option<Captured> {
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        let mut bytes = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+            if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&bytes[..end]);
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        let end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
+        let headers = String::from_utf8_lossy(&bytes[..end]).to_string();
+        let body = String::from_utf8_lossy(&bytes[end + 4..]).to_string();
+        let mut first = headers.lines().next()?.split_whitespace();
+        Some(Captured {
+            method: first.next()?.to_string(),
+            path: first.next()?.to_string(),
+            headers: headers.to_ascii_lowercase(),
+            body,
+        })
+    }
+
+    fn server(
+        responses: Vec<(u16, String)>,
+    ) -> (
+        String,
+        mpsc::Receiver<Vec<Captured>>,
+        thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let mut captures = Vec::new();
+            let mut index = 0usize;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while index < responses.len() && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        if let Some(request) = read_request(&mut stream) {
+                            let (status, body) = &responses[index];
+                            let reason = if *status == 200 { "OK" } else { "Error" };
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            captures.push(request);
+                            index += 1;
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = sender.send(captures);
+        });
+        (format!("http://{address}"), receiver, handle)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_binds_project_profile_and_grant_without_leaking_the_token() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = env::temp_dir().join(format!("factory-bind-apply-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let token_path = root.join("operator.token");
+        fs::write(&token_path, "x".repeat(32)).unwrap();
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let output = root.join("interface.json");
+
+        let profile = canonical_profile(
+            "Real recovery e2e-recovery",
+            "d",
+            DEFAULT_PROVIDER,
+            DEFAULT_MODEL,
+        );
+        let mut projection = profile.clone();
+        projection["id"] = json!("profile-1");
+        projection["revision"] = json!(1);
+        projection["revisionId"] = json!("revision-1");
+        projection["contentHash"] = json!("c".repeat(64));
+        projection["executable"] = json!(true);
+        let grant = json!({
+            "grant": {
+                "delegation_id": "delegation-1",
+                "project_id": "project-1",
+                "profile_id": "profile-1",
+                "profile_revision_id": "revision-1",
+                "profile_revision": 1,
+                "profile_hash": "c".repeat(64),
+                "project_config_hash": "h".repeat(64),
+                "acknowledged": true,
+                "autonomous": false,
+                "subscription_confirmed": false,
+            },
+            "delegation": {
+                "id": "delegation-1",
+                "projectId": "project-1",
+                "revision": 1,
+                "contentHash": "d".repeat(64),
+                "autonomousStart": false,
+                "allowedPaths": ["src"],
+                "capabilities": ["repository-edit", "generic-toolchain"],
+                "revokedAt": null,
+            },
+        });
+        let responses = vec![
+            (200, json!({"id": "project-1"}).to_string()),
+            (200, json!({"active": false, "revision": 1}).to_string()),
+            (
+                200,
+                json!({
+                    "active": true,
+                    "allowedPaths": ["src"],
+                    "capabilities": ["repository-edit", "generic-toolchain"],
+                    "qualityProfile": "generic",
+                    "configHash": "h".repeat(64),
+                    "baseCommit": "b".repeat(40),
+                })
+                .to_string(),
+            ),
+            (200, json!({"profiles": []}).to_string()),
+            (200, projection.to_string()),
+            (200, grant.to_string()),
+        ];
+        let (url, captured, server) = server(responses);
+        let options = BindOptions {
+            plan: false,
+            core_api: Some(url),
+            operator_token_file: Some(token_path),
+            project_id: None,
+            project_repository: Some("http://git-fixture:8080/repo.git".into()),
+            compose_project: "e2e-recovery".into(),
+            git_dir: Some("/run/git/server".into()),
+            core_database: None,
+            output: Some(output.clone()),
+            profile_name: Some("Real recovery e2e-recovery".into()),
+            provider: DEFAULT_PROVIDER.into(),
+            model: DEFAULT_MODEL.into(),
+            idempotency_key: DEFAULT_IDEMPOTENCY_KEY.into(),
+        };
+        run(&options).unwrap();
+        let requests = captured
+            .recv_timeout(Duration::from_secs(6))
+            .expect("captured requests");
+        server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].path, "/projects");
+        assert!(requests[0].body.contains("git-fixture:8080/repo.git"));
+        assert!(requests[1].path.ends_with("/config"));
+        assert_eq!(requests[2].method, "PUT");
+        assert!(requests[2].body.contains("\"expectedRevision\":1"));
+        assert_eq!(requests[3].path, "/execution-profiles");
+        assert_eq!(requests[4].method, "POST");
+        assert!(requests[4].body.contains("\"category\":\"BALANCED\""));
+        assert!(requests[5].path.ends_with("/execution-policy"));
+        assert!(requests[5].body.contains("\"autonomous\":false"));
+        assert!(
+            requests[5]
+                .body
+                .contains("\"subscription_confirmed\":false")
+        );
+        for request in &requests {
+            assert!(
+                request
+                    .headers
+                    .contains("authorization: bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+            );
+            assert!(request.headers.contains("origin: http://127.0.0.1:"));
+        }
+        let interface = read_json(&output).unwrap();
+        assert_eq!(interface["project_id"], "project-1");
+        assert_eq!(interface["profile_id"], "profile-1");
+        assert_eq!(interface["grant_id"], "delegation-1");
+        let mode = fs::metadata(&output).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let encoded = fs::read_to_string(&output).unwrap();
+        assert!(!encoded.contains(&"x".repeat(32)));
+        let _ = fs::remove_dir_all(root);
+    }
+}
