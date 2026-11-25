@@ -58,8 +58,10 @@ Author-run evidence:
 | Remaining host-script tests | 11 passed |
 | Image inspect / negative import | binary entrypoint present; no `/opt/factory-environment-builder` and no importable Python package |
 
-Image: `localhost/software-factory-environment-builder:cutover-4614bdc6`,
-image ID `sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2`.
+Image: `localhost/software-factory-environment-builder:cutover-3bac33f3`
+(product-consumed final tag; byte-identical to the code-tree image built at
+`4614bdc6`), image ID
+`sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2`.
 
 Limits:
 
