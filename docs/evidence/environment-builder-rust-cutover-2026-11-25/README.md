@@ -14,6 +14,29 @@ parity and build.
 **Security:** the builder runs `TRUSTED_LOCAL`; a container is not isolation
 certification and no isolation is claimed.
 
+## 0. Integration-bound final images (c0b9e3f5)
+
+Final product images were rebuilt from the integration commit
+`c0b9e3f54e65402d8808cc8491bc7d12e5a3df67` (tree
+`4df4f523db02ef598b39755932f65af2d8fa1568`) in a detached worktree with
+`dirty_count=0`:
+
+| Image | Tag | Image ID | Build |
+|---|---|---|---|
+| Builder | `localhost/software-factory-environment-builder:cutover-c0b9e3f54e65` | `sha256:2d0144c9858d34298e9da7de37ab63843785c4787b6dc97b278b9ae92488b9a9` | exit 0 |
+| Core | `localhost/software-factory-core:cutover-c0b9e3f54e65` | `sha256:9ce4b0036dbfff98adb1079436a66e39b808dff49d1dfca7909f7921bd1bc015` | exit 0 |
+
+Logs:
+`integration-c0b9e3f5-builder-image-20261125T192726Z.log` and
+`integration-c0b9e3f5-core-image-20261125T193332Z.log`.
+
+`descriptor` and `self-test` were byte-identical to the Python reference in
+`/tmp/opencode/builder-python-ref`, and
+`scripts/environment-builder.sh descriptor` passed. The builder image contains
+`/usr/local/bin/factory-environment-builder`, has no
+`/opt/factory-environment-builder` and keeps the Rust entrypoint. This tag
+supersedes `cutover-3bac33f3` for product use.
+
 ## 1. Image
 
 | Item | Value |
