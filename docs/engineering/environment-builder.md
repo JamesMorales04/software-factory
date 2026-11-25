@@ -362,10 +362,10 @@ retired Python package is not part of the image or the tracked tree.
 
 Author-run cutover evidence:
 
-- image `localhost/software-factory-environment-builder:cutover-3bac33f3`
-  (product-consumed final tag; byte-identical to the code-tree image built at
-  `4614bdc6`), image ID
-  `sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2`;
+- image `localhost/software-factory-environment-builder:cutover-95e6e173`
+  (final product tag; byte-identical to the integration-built `c0b9e3f5` image
+  because the delta is docs-only), image ID
+  `sha256:2d0144c9858d34298e9da7de37ab63843785c4787b6dc97b278b9ae92488b9a9`;
 - `descriptor` and `self-test` returned byte-identical JSON from the Rust
   entrypoint and the former Python reference under the same
   `FACTORY_ENVIRONMENT_BUILDER_*` environment;

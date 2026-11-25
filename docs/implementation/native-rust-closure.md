@@ -98,10 +98,10 @@ build stage.
 Author-run evidence at branch `factory/builder-cutover-v2-20261125` (base
 `70d233b3`):
 
-- image `localhost/software-factory-environment-builder:cutover-3bac33f3`
-  (product-consumed final tag; byte-identical to the code-tree image built at
-  `4614bdc6`), ID
-  `sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2`;
+- image `localhost/software-factory-environment-builder:cutover-95e6e173`
+  (final product tag; byte-identical to the integration-built `c0b9e3f5` image
+  because the delta is docs-only), ID
+  `sha256:2d0144c9858d34298e9da7de37ab63843785c4787b6dc97b278b9ae92488b9a9`;
 - Rust and former-Python `descriptor`/`self-test` outputs were byte-identical
   under the same `FACTORY_ENVIRONMENT_BUILDER_*` environment;
 - `scripts/environment-builder.sh descriptor` passed with the new image;

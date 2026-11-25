@@ -35,13 +35,35 @@ Logs:
 `scripts/environment-builder.sh descriptor` passed. The builder image contains
 `/usr/local/bin/factory-environment-builder`, has no
 `/opt/factory-environment-builder` and keeps the Rust entrypoint. This tag
-supersedes `cutover-3bac33f3` for product use.
+superseded `cutover-3bac33f3` for product use.
 
-## 1. Image
+### Final product tag (95e6e173)
+
+Integration advanced to `95e6e1734f39b1f26a8ff7379c53b363cdf09d90` (tree
+`e77c25d7b4d2302d7916aef3d8a5f9261ece597e`) with a docs-only delta from
+`c0b9e3f5`: `git diff --name-only c0b9e3f5 95e6e173` returns only
+`docs/evidence/environment-builder-rust-cutover-2026-11-25/README.md`, and no
+path copied by either Containerfile changed. The existing images were
+retagged, not rebuilt; both tags resolve to the same IDs:
+
+```text
+builder cutover-c0b9e3f54e65 -> 2d0144c9858d…
+builder cutover-95e6e173     -> 2d0144c9858d…
+core    cutover-c0b9e3f54e65 -> 9ce4b0036dbf…
+core    cutover-95e6e173     -> 9ce4b0036dbf…
+```
+
+`cutover-95e6e173` is the final product tag and is byte-identical to
+`c0b9e3f5` because the delta is docs-only. `descriptor` exited 0 and
+`scripts/environment-builder.sh descriptor` exited 0 with the final tag.
+Log: `integration-95e6e173-retag-20261125T194907Z.log` and
+`integration-95e6e173-descriptor-20261125T194916Z.log`.
+
+## 1. Prior v3 candidate image (historical)
 
 | Item | Value |
 |---|---|
-| Tag | `localhost/software-factory-environment-builder:cutover-3bac33f3` (product-consumed final tag) |
+| Tag | `localhost/software-factory-environment-builder:cutover-3bac33f3` (prior candidate; superseded by §0) |
 | Image ID | `sha256:5d48f8082ddfccf01718820b140b2165a8175b740f81800e1e63fa28b720d4c2` |
 | Entrypoint | `["/usr/local/bin/factory-environment-builder"]` |
 | User / workdir | `10001:10001` / `/cache` |
@@ -64,7 +86,7 @@ localhost/software-factory-core:cutover-4614bdc6              -> 4629d265…
 localhost/software-factory-core:cutover-3bac33f3              -> 4629d265…
 ```
 
-The product-consumed tag is the final `cutover-3bac33f3`.
+That was the product tag before the integration binding; §0 supersedes it.
 
 The Core image was also built to prove the moved policy assets and the
 pre-existing `deploy/evidence` embed still resolve:
