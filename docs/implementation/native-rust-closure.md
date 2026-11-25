@@ -1,6 +1,6 @@
 # Native Rust migration closure ledger
 
-**Status:** current migration status authority. Updated 2026-11-12.
+**Status:** current migration status authority. Updated 2026-11-25.
 This ledger separates implemented behavior from verified evidence. It does not
 replace candidate-bound test output, independent review or protected approval.
 
@@ -85,6 +85,36 @@ At the author checkpoint:
 Candidate-bound evidence lives under [docs/evidence](../evidence). None of it is
 provider coding, OS isolation certification, independent human acceptance or
 deployment authorization.
+
+## Environment builder Rust cutover (2026-11-25, author-run)
+
+The builder image now executes the Rust
+`/usr/local/bin/factory-environment-builder` binary. The Python `entrypoint.py`
+and `environment_builder/` package were removed from the tracked tree; policy
+JSON assets live under `deploy/environment-builder/policy/`. The image is built
+by `deploy/environment-builder/Containerfile` with a discarded Rust 1.90.0
+build stage.
+
+Author-run evidence at branch `factory/builder-cutover-20261125` (base
+`7e29fe62`):
+
+- image `localhost/software-factory-environment-builder:cutover-7e29fe62`,
+  ID `sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886`;
+- Rust and former-Python `descriptor`/`self-test` outputs were byte-identical
+  under the same `FACTORY_ENVIRONMENT_BUILDER_*` environment;
+- `scripts/environment-builder.sh descriptor` passed with the new image;
+- Rust `environment_builder::` tests (72), affected planning suites (47),
+  parity tests (10) and remaining host-script tests (11) passed;
+- the image has the Rust entrypoint at `/usr/local/bin`, no
+  `/opt/factory-environment-builder` package and no importable
+  `environment_builder` module.
+
+Limits: real Nix `resolve`/`build`/`check` in the new image, Compose
+builder-bundle export/import and a full environment run are `NOT_TESTED`; the
+continuous in-process disk sampler is not ported (post-command and phase-boundary
+checks remain); and no independent review, Quality Gate, PR, merge or deployment
+is claimed. See [environment-builder.md](../engineering/environment-builder.md)
+§7.
 
 ## Managed live acceptance (2026-10-26)
 

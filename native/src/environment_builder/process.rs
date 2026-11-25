@@ -1,7 +1,7 @@
 //! Bounded child-process capture shared by the builder helpers.
 //!
-//! Port of `_run_bounded_capture` / `_read_capped` from
-//! `deploy/environment-builder/environment_builder/nix.py`. Both streams are
+//! Port of `_run_bounded_capture` / `_read_capped` from the retired Python
+//! builder's `nix.py`. Both streams are
 //! drained concurrently, stdout keeps a head (a truncated data document can
 //! never be mistaken for a complete one), and stderr keeps a head and tail so a
 //! late authoritative error line survives a noisy warning stream.

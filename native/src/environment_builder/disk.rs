@@ -1,6 +1,6 @@
 //! Runtime disk accounting and overflow cleanup for the builder.
 //!
-//! Port of `deploy/environment-builder/environment_builder/disk.py` and
+//! Port of the retired Python builder's `disk.py` and
 //! `scripts/environment-builder-disk-policy.py`. The bound is a post-hoc
 //! `du -skc` measurement (`exact=false`), never an exact filesystem quota. An
 //! incomplete scan fails closed: a lower bound is never treated as success.

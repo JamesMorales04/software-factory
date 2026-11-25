@@ -1,7 +1,7 @@
 //! Package and executable metadata for the environment builder.
 //!
-//! Port of the package-metadata and command-availability portions of
-//! `deploy/environment-builder/environment_builder/cli.py`. The Nix expression
+//! Port of the package-metadata and command-availability portions of the
+//! retired Python builder's `cli.py`. The Nix expression
 //! reads exact metadata from the plan's pinned nixpkgs; names and attributes are
 //! JSON data and are never interpolated as Nix source.
 

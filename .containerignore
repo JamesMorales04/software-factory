@@ -16,3 +16,6 @@ native/tests
 master.key
 *.token
 evidence/
+# Core embeds this pinned source proof at compile time.
+!deploy/evidence/
+!deploy/evidence/**

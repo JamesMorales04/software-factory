@@ -1228,7 +1228,7 @@ impl App {
                 "--change",
                 policy_label.as_str(),
                 "--change",
-                "ENTRYPOINT [\"/opt/factory-environment-builder/entrypoint.py\"]",
+                "ENTRYPOINT [\"/usr/local/bin/factory-environment-builder\"]",
                 "--change",
                 "WORKDIR /cache",
                 "--change",

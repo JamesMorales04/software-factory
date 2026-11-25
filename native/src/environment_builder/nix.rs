@@ -1,7 +1,7 @@
 //! Nix/devenv execution helpers for the environment builder.
 //!
-//! Behavior-preserving port of
-//! `deploy/environment-builder/environment_builder/nix.py`. The builder runs
+//! Behavior-preserving port of the retired Python builder's `nix.py`. The
+//! builder runs
 //! offline for build/check, uses a narrow child environment and records bounded,
 //! redacted logs. A container is not isolation certification.
 

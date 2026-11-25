@@ -5,6 +5,11 @@ Core interface `e9be02c`. The exact SHA is the commit containing this record.
 **Security:** `TRUSTED_LOCAL`. Not isolation certification. No paid inference
 was used.
 
+**Historical note:** this record used the former Python entrypoint, retired on
+2026-11-25 when the Rust `factory-environment-builder` became the image
+entrypoint. The results remain provenance for that implementation, not current
+runtime behavior.
+
 This record separates what actually ran from what did not. The positive
 environment build used the final `deploy/environment-builder/Containerfile`
 image under the unique WP1-B tag

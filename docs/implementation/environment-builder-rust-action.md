@@ -1,21 +1,83 @@
 # Environment builder Rust migration — Action and first slice
 
-**Status:** first functional Rust slice authored 2026-11-24. The Python builder
-is still the authoritative container entrypoint. Nothing here is acceptance,
-independent verification, cutover or a completed migration.
-**Owner authorization:** the Product Owner directed implementation to start now;
-no additional approval is required to port existing behavior inside this scope.
+**Status:** cutover applied 2026-11-25. The Rust `factory-environment-builder`
+is the builder image entrypoint; the Python `entrypoint.py` and
+`environment_builder/` package were removed from the tracked tree. Sections 1–7
+preserve the first-slice record and are historical where they say Python remains
+authoritative. This is implementer evidence, not acceptance, independent
+verification or Quality Gate approval.
+**Owner authorization:** the Product Owner directed the port and, on
+2026-11-25, authorized the image entrypoint cutover, real wrapper/image parity
+and removal of the legacy Python implementation.
 **Candidate:** the exact code SHA is delivered in the handoff prompt. Review
 must bind to that exact SHA (independent reviewer assigned by Root, not the
 author); this document cannot embed its own commit identity.
 **Security:** `TRUSTED_LOCAL`. The builder is not isolation certification.
 
-## 1. Scope and non-negotiable boundaries
+## 0. Cutover applied (2026-11-25)
+
+Changes in the cutover delivery:
+
+- `deploy/environment-builder/Containerfile` builds
+  `factory-native --bin factory-environment-builder` with the pinned Rust 1.90.0
+  toolchain in a discarded `rust-build` stage and installs the binary at
+  `/usr/local/bin/factory-environment-builder`; that path is the image
+  `ENTRYPOINT`.
+- The policy JSON assets moved from
+  `deploy/environment-builder/environment_builder/` to
+  `deploy/environment-builder/policy/`; all `include_str!` users, `deploy/Containerfile`
+  and `deploy/Containerfile.core` follow the new path.
+- `deploy/environment-builder/entrypoint.py`, the Python
+  `environment_builder/` package and the Python builder tests were deleted.
+  `native/fixtures/environment-builder/generate.py` was deleted; the generated
+  fixtures are frozen golden files. The host-script tests `test_paths.py`,
+  `test_wrapper.py` and `test_disk.py` remain.
+- `scripts/environment-builder-real-*-smoke.sh` now invoke the Rust binary
+  instead of the deleted Python entrypoint. The Python-era
+  `scripts/environment-check-reproduce.sh` was removed because it imported the
+  removed package; its historical result remains provenance.
+- The runtime broker's environment-builder `podman import` entrypoint now
+  points at `/usr/local/bin/factory-environment-builder`.
+- The Core image build was revalidated because it compiles the same moved policy
+  assets: `.containerignore` now re-includes `deploy/evidence` (needed by
+  `native/src/bin/core.rs`) and `deploy/Containerfile.core` copies it.
+
+Author-run evidence:
+
+| Check | Result |
+|---|---|
+| `descriptor` Rust vs former Python reference, same environment | byte-identical JSON, `READY` |
+| `self-test` Rust vs former Python reference, same environment | byte-identical JSON, `nixVersion=2.28.3`, `devenvVersion=1.11.2` |
+| `scripts/environment-builder.sh descriptor` with the new image | PASS |
+| Rust `environment_builder::` tests | 72 passed |
+| Affected planning suites (`license_policy`, `license_decision`, `identity_facts`) | 47 passed |
+| `native/tests/environment_builder_parity.rs` | 10 passed |
+| Remaining host-script tests | 11 passed |
+| Image inspect / negative import | binary entrypoint present; no `/opt/factory-environment-builder` and no importable Python package |
+
+Image: `localhost/software-factory-environment-builder:cutover-7e29fe62`,
+image ID `sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886`.
+
+Limits:
+
+- Real Nix/devenv `resolve`, `build`, `fetch` and `check` in the new image were
+  **NOT_TESTED**; the last real Nix build/check evidence used the Python
+  entrypoint.
+- The Compose builder-bundle export, broker `podman import` and a full
+  environment run were **NOT_TESTED**; the entrypoint change is compile-checked
+  only.
+- The continuous in-process disk sampler is not ported. The Rust builder checks
+  disk after each bounded command and at phase boundaries; a single long
+  command can exceed the bound between samples.
+- No independent review, Quality Gate, PR, merge or deployment is claimed.
+
+## 1. Scope and non-negotiable boundaries (historical first slice)
 
 This action ports the existing Python environment builder to Rust **without
 reinterpreting behavior**. The source of truth for behavior is, in order:
 
-1. `deploy/environment-builder/environment_builder/*.py` and its tests;
+1. (Historical reference, now retired) `deploy/environment-builder/environment_builder/*.py`
+   and its tests;
 2. `scripts/environment-builder*.sh`/`*.py`;
 3. `docs/contracts/environment-plan.md` and the typed
    `native/src/planning/environment.rs` values;
@@ -29,9 +91,11 @@ Rules:
 - Core remains the authority for `EnvironmentPlan`, `EnvironmentSpec`,
   authorization, licences, budgets and acceptance. The builder never grants
   authority.
-- Do not delete the Python implementation, change the image entrypoint or
-  change Compose until Rust behavior parity is proven and independently
-  reviewed. The Rust binary is isolated; it is not a second permanent runtime.
+- (Historical first-slice constraint, superseded by the Owner-authorized
+  2026-11-25 cutover.) Do not delete the Python implementation, change the image
+  entrypoint or change Compose until Rust behavior parity is proven and
+  independently reviewed. The Rust binary is isolated; it is not a second
+  permanent runtime.
 - Do not touch `core.rs`, the database/environment persistence code, the
   existing worktree 98 branch, the contract versions or the frozen spec.
 - No host-only runtime dependency, host socket, host network, privileged
@@ -41,8 +105,10 @@ Rules:
 
 ## 2. Command and protocol inventory
 
-The Python CLI is `deploy/environment-builder/environment_builder/cli.py`; the
-image entrypoint is `entrypoint.py`; the host wrapper is
+The former Python CLI was
+`deploy/environment-builder/environment_builder/cli.py` with `entrypoint.py`;
+both are retired. The current image entrypoint is
+`/usr/local/bin/factory-environment-builder`; the host wrapper remains
 `scripts/environment-builder.sh`.
 
 | Command | Python behavior | Rust first-slice status | Notes |
@@ -50,7 +116,7 @@ image entrypoint is `entrypoint.py`; the host wrapper is
 | `descriptor` | Read image/digest/platform/policy env; `READY` only with image and digest | **IMPLEMENTED** | Exact wire shape preserved; unit + Python golden fixture |
 | `self-test` | Descriptor + `nix --version` + `devenv --version` | **IMPLEMENTED** | Deterministic shape; real tool probe requires the builder image (`NOT_TESTED` here) |
 | `resolve` | Lock and realize a generated environment | **IMPLEMENTED (source)** | Real Nix lock/realize execution is `NOT_TESTED` outside the builder image |
-| `build` / `fetch` | Validate, fetch/build, emit receipt/SBOM/closure | **IMPLEMENTED (source)** | Python remains the image entrypoint until the wrapper cutover |
+| `build` / `fetch` | Validate, fetch/build, emit receipt/SBOM/closure | **IMPLEMENTED (source)** | Rust is the image entrypoint since the 2026-11-25 cutover |
 | `check` | Re-realize and execute one `SpecCheck` | **IMPLEMENTED (source)** | Real execution is `NOT_TESTED` outside the builder image |
 | Wrapper `descriptor/build/fetch/check` | Rootless Podman wrapper, path/network/disk policy | **NOT_PORTED in Rust** | Shell wrapper remains unchanged |
 | Request envelope | Read JSON, schema version, workspace/run directory | **IMPLEMENTED** | `spec`/`plan` remain JSON until the validation slice |
@@ -65,11 +131,11 @@ image entrypoint is `entrypoint.py`; the host wrapper is
 
 ## 3. Path, module and fixture matrix
 
-| Concern | Python source | Rust path | Status |
+| Concern | Former Python source (retired) | Rust path | Status |
 |---|---|---|---|
 | Module root | `environment_builder/__init__.py` | `native/src/environment_builder/mod.rs` | Implemented |
 | CLI/descriptor/self-test | `cli.py` | `native/src/environment_builder/cli.rs`, `request.rs` | Implemented (descriptor/self-test only) |
-| Binary | `entrypoint.py` | `native/src/bin/environment_builder.rs` | Registered as `factory-environment-builder`; not in Compose |
+| Binary | `entrypoint.py` (retired) | `native/src/bin/environment_builder.rs` | Installed as image entrypoint `/usr/local/bin/factory-environment-builder` since 2026-11-25 |
 | Request parsing | `cli.py` | `environment_builder/request.rs` | Implemented |
 | Deterministic helpers | `util.py` | `environment_builder/util.rs` | Implemented |
 | Path policy | `scripts/environment-builder-path-policy.py` | `environment_builder/path.rs` | Implemented |
@@ -80,8 +146,8 @@ image entrypoint is `entrypoint.py`; the host wrapper is
 | Nix/devenv runner | `nix.py` | `environment_builder/nix.rs` | Implemented (source port; real execution `NOT_TESTED`) |
 | SBOM | `sbom.py` | `environment_builder/sbom.rs` | Implemented (source port; unique `bom-ref` contract) |
 | Licence policy/decisions | `license_*.py` | `environment_builder/policy.rs` (delegates to Core policy) | Implemented (source port) |
-| Golden fixtures | — | `native/fixtures/environment-builder/` | Generated from Python by `generate.py` |
-| Parity tests | `deploy/environment-builder/tests/` | `native/tests/environment_builder_parity.rs` + module tests | Development evidence, not independent acceptance |
+| Golden fixtures | — | `native/fixtures/environment-builder/` | Frozen Python-generated golden files; `generate.py` removed |
+| Parity tests | Former Python builder tests (retired) | `native/tests/environment_builder_parity.rs` + module tests | Development evidence, not independent acceptance |
 
 ## 4. Crate evaluation (SBOM and licence slices)
 
@@ -196,9 +262,10 @@ identity instead of a narrow suffix:
   `cycloneDxDocumentSha256` in `sbom-digest.json`/`builder-evidence.json` does
   change, as expected; it is recorded but not compared.
 
-Evidence: `native/fixtures/environment-builder/sbom.succeeded.json` regenerated
-by `native/fixtures/environment-builder/generate.py` changes exactly one line
-for the documented pair; Python 174 tests and the Rust `environment_builder::sbom`
+Evidence: `native/fixtures/environment-builder/sbom.succeeded.json` was
+regenerated (at the time) by `native/fixtures/environment-builder/generate.py`
+and changed exactly one line for the documented pair; the generator is now
+removed and the fixture is frozen. Python 174 tests and the Rust `environment_builder::sbom`
 plus parity suites pass with an isolated target. Known limits: the
 `duplicate_bom_refs` helper only inspects top-level `components` (CycloneDX
 uniqueness is document-wide), and byte-exact document binding to the receipt is
@@ -231,7 +298,9 @@ Deliberately not implemented in this slice:
 - `policy.py` validation, Nix/devenv execution, SBOM generation and licence
   decisions.
 - The background disk monitor used by the Nix runner.
-- The host wrapper in Rust and any Compose/image entrypoint change.
+- (Historical first slice) The host wrapper in Rust and any Compose/image
+  entrypoint change. The 2026-11-25 cutover changed the image entrypoint with
+  Owner authorization; the host wrapper remains shell.
 
 ## 6. Exact risks
 
@@ -245,9 +314,9 @@ Deliberately not implemented in this slice:
 | SBOM/licence crate divergence | Contract drift or a policy bypass | Crate adoption gated on fixture parity; policy stays in Factory code |
 | Python/Rust behavior drift | Two builders disagree during migration | Golden fixtures from Python; cutover only after full parity and independent review |
 | Host compiler run is not evidence | False acceptance | The host run below is labelled development-only; Compose and reviewer evidence are still required |
-| Accidental second runtime | Compose ambiguity | The binary is only registered in Cargo; the image entrypoint and Compose are unchanged |
+| Accidental second runtime | Compose ambiguity | First slice kept the Python entrypoint; the 2026-11-25 cutover makes the Rust binary the single image entrypoint |
 
-## 7. Verification status
+## 7. Verification status (historical first slice)
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -255,7 +324,7 @@ Deliberately not implemented in this slice:
 | Unit/parity tests (host, first run) | **43 passed, 3 failed assertions** | Failures were test-expectation mistakes (du column order, stderr limit, disk limit); fixed after the run |
 | Unit/parity tests after fixes | **NOT_TESTED** | Next run must use the existing Compose dev service, after the heavy window |
 | Compose dev build/test | **NOT_TESTED** | Heavy window occupied by suite 98 at the time of this slice |
-| Real Nix/devenv build | **NOT_TESTED** | Out of this slice; Python builder remains authoritative |
+| Real Nix/devenv build | **NOT_TESTED** | Out of the first slice and not re-run in the 2026-11-25 cutover |
 | RO89 review findings | **CODE_FIXED, NOT_TESTED** | Recursive sorted JSON with exact-byte descriptor/receipt/hash tests; bounded reader shutdown with a child-holds-pipe test; Core constants used as the single source |
 | Independent review | **PENDING exact SHA** | Root-assigned reviewer; author PASS is not review |
 | Cutover / Python removal | **NOT_CHANGED** | Blocked on full parity + review |
@@ -372,14 +441,17 @@ Prepared properties:
 
 ## 10. Handoff
 
+**Historical first-slice handoff:** the paragraphs below describe the state
+before the 2026-11-25 cutover. Current status is §0.
+
 **Ported commands:** `descriptor`, `self-test` (Rust CLI), plus request/path/
 disk/receipt helpers.
 
-**Pending commands:** `resolve`, `build`, `fetch`, `check`; the shell wrapper;
+**Pending at that time:** `resolve`, `build`, `fetch`, `check`; the shell wrapper;
 policy validation; Nix/devenv execution; SBOM; licence decision/policy;
 resolution; background disk monitor; wrapper cleanup parity.
 
-**Recommended next slice order:**
+**Recommended next slice order (historical):**
 
 1. `policy.py` request/spec/plan validation and exact blocker parity.
 2. `nix.py` bounded execution, environment and workspace preparation.
@@ -390,5 +462,6 @@ resolution; background disk monitor; wrapper cleanup parity.
    independently reviewed equivalence.
 
 **Review note:** deliver the exact candidate SHA and this document to the
-Root-assigned independent reviewer. No merge, cutover or Python removal before
-that exact SHA is reviewed.
+Root-assigned independent reviewer. The Owner authorized the 2026-11-25
+cutover; independent review, the Quality Gate, merge and deployment remain
+separate and are not claimed.

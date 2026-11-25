@@ -34,7 +34,7 @@ Request `fc7e7311-c49e-4c7a-abd9-49c501cb1c09`, lead `2504f484…`.
   observed `067f8c…` is evidence of a candidate spec, **not** a frozen
   EnvironmentSpec row.
 - **Evidence snapshot**: the exact shared asset
-  `deploy/environment-builder/environment_builder/versioned_source_evidence.json`
+  `deploy/environment-builder/policy/versioned_source_evidence.json`
   (revision `versioned-source-evidence-2026-11-20-v2`) with the raw
   `frkd`/`j151` ATerm, source flat/NAR/cache and licence-evidence hashes from
   `uat-ed-source-0fa4990e`.

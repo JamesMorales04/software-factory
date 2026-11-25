@@ -2,8 +2,8 @@
 # Real committed Devenv profile resolution smoke for the environment builder.
 #
 # This is a development harness, not acceptance evidence. It uses the existing
-# builder image/store, mounts the working-tree builder code, creates a real
-# Devenv lock, resolves the committed profile and audits its closure.
+# builder image/store and its Rust entrypoint, creates a real Devenv lock,
+# resolves the committed profile and audits its closure.
 # `--privileged` is only the host namespace workaround for Nix sandboxing.
 set -euo pipefail
 
@@ -128,12 +128,11 @@ chmod 0777 "$TMP/cache/run"
 podman run --rm --privileged --security-opt label=disable --entrypoint /bin/sh \
   -v "$TMP/cache:/cache:Z" \
   -v "$TMP/src:/inputs/workspace:Z" \
-  -v "$ROOT/deploy/environment-builder:/opt/factory-environment-builder:ro,Z" \
   -e FACTORY_ENVIRONMENT_BUILDER_IMAGE="$IMAGE" \
   -e FACTORY_ENVIRONMENT_BUILDER_DIGEST="$DIGEST" \
   -e FACTORY_ENVIRONMENT_BUILDER_PLATFORM=x86_64-linux \
   -e FACTORY_ENVIRONMENT_BUILDER_SHARED_STORE=1 \
-  "$IMAGE" -c 'rm -rf /tmp/warm && mkdir -p /tmp/warm && cp /inputs/workspace/* /tmp/warm/ && cd /tmp/warm && devenv shell -- true && /home/factory/.nix-profile/bin/python3 /opt/factory-environment-builder/entrypoint.py resolve --request /cache/request.json --workspace /inputs/workspace --output /cache/run'
+  "$IMAGE" -c 'rm -rf /tmp/warm && mkdir -p /tmp/warm && cp /inputs/workspace/* /tmp/warm/ && cd /tmp/warm && devenv shell -- true && /usr/local/bin/factory-environment-builder resolve --request /cache/request.json --workspace /inputs/workspace --output /cache/run'
 
 podman run --rm --entrypoint /bin/sh -v "$TMP/cache:/cache:Z" "$IMAGE" \
   -c 'cat /cache/run/resolution.json' > "$TMP/resolution.json"

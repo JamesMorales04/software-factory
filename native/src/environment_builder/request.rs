@@ -1,8 +1,8 @@
 //! Builder request parsing, descriptor and tool-version probes.
 //!
-//! Port of the request/descriptor/self-test portion of
-//! `deploy/environment-builder/environment_builder/cli.py`. Spec and plan
-//! validation remains a later slice; the request keeps them as JSON so this
+//! Port of the request/descriptor/self-test portion of the retired Python
+//! builder's `cli.py`. Spec and plan validation remains a later slice; the
+//! request keeps them as JSON so this
 //! slice does not invent a second authority or silently narrow the contract.
 
 use std::io::Read;

@@ -1,9 +1,9 @@
 # Software Factory Nix/devenv environment builder.
 #
 # One generic builder compiles any project EnvironmentSpec. It contains Nix,
-# devenv, Node 22, npm, Rust, Python (for this entrypoint), Chromium/Playwright
-# and common system tools. It is NOT a per-language catalog: the frozen plan
-# decides which tools the project environment exposes.
+# devenv, Node 22, npm, Rust (also used to build this image's entrypoint),
+# Python, Chromium/Playwright and common system tools. It is NOT a per-language
+# catalog: the frozen plan decides which tools the project environment exposes.
 #
 # Security: TRUSTED_LOCAL. Generated Nix/devenv files are untrusted input. The
 # host wrapper must run this image non-root with --network none for the build
@@ -12,8 +12,9 @@
 
 ARG NIX_IMAGE=docker.io/nixos/nix:2.28.3@sha256:d078d7153763895fce17c5fbbdeb86fcfcac414ca0ba875d413c1df57be19931
 ARG NIXPKGS_REV=ac62194c3917d5f474c1a844b6fd6da2db95077d
+ARG RUST_VERSION=1.90.0
 
-FROM ${NIX_IMAGE}
+FROM ${NIX_IMAGE} AS base
 
 ARG NIXPKGS_REV
 ARG DEVENV_VERSION=1.11.2
@@ -38,7 +39,7 @@ ENV HOME=/home/factory \
 
 # Generic, pinned toolchain. Node/Rust versions a project actually uses come
 # from its frozen devenv/flake inputs; these are warm-cache defaults and the
-# entrypoint/runtime itself. Every package is fetched from cache.nixos.org.
+# runtime itself. Every package is fetched from cache.nixos.org.
 RUN nix profile install --profile /home/factory/.nix-profile \
       github:NixOS/nixpkgs/${NIXPKGS_REV}#devenv \
       github:NixOS/nixpkgs/${NIXPKGS_REV}#nodejs_22 \
@@ -102,13 +103,58 @@ RUN cd /opt/factory-browser \
     && test -d /opt/factory-browser/node_modules/playwright-core
 
 ENV FACTORY_PLAYWRIGHT_CORE=/opt/factory-browser/node_modules/playwright-core \
-    CHROMIUM_EXE=/home/factory/.nix-profile/bin/chromium \
-    PYTHONDONTWRITEBYTECODE=1
+    CHROMIUM_EXE=/home/factory/.nix-profile/bin/chromium
 
-COPY --chown=10001:10001 deploy/environment-builder /opt/factory-environment-builder
-RUN chmod 0755 /opt/factory-environment-builder/entrypoint.py
+# Build the Rust entrypoint inside the same NixOS substrate so the binary links
+# against the image's own glibc and store paths. The official Rust 1.90.0
+# toolchain is pinned; the workspace `rustc` from nixpkgs is older than the
+# edition/let-chain requirements. Cargo downloads are build-time only and the
+# whole build tree is discarded from the final stage.
+FROM base AS rust-build
+
+ARG NIXPKGS_REV
+ARG RUST_VERSION
+
+USER root
+WORKDIR /build
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    SQLX_OFFLINE=true \
+    PATH=/opt/cargo/bin:/opt/rustup-profile/bin:/home/factory/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# NixOS has no FHS loader, so the upstream rustup-init binary cannot run here.
+# Install the nixpkgs-patched rustup wrapper and let it fetch the exact pinned
+# toolchain; the toolchain is a build-time dependency and is discarded below.
+RUN nix profile install --profile /opt/rustup-profile \
+      github:NixOS/nixpkgs/${NIXPKGS_REV}#rustup \
+    && rustup toolchain install "${RUST_VERSION}" --profile minimal \
+    && rustc --version \
+    && cargo --version
+
+COPY Cargo.toml Cargo.lock ./
+COPY vendor vendor
+COPY factory-cli/Cargo.toml factory-cli/Cargo.toml
+COPY factory-cli/src factory-cli/src
+COPY native/Cargo.toml native/Cargo.toml
+COPY native/src native/src
+COPY native/fixtures native/fixtures
+COPY deploy/environment-builder/policy deploy/environment-builder/policy
+COPY xtask/Cargo.toml xtask/Cargo.toml
+COPY xtask/src xtask/src
+COPY migrations migrations
+COPY .sqlx .sqlx
+
+RUN cargo build --locked --release -p factory-native \
+      --bin factory-environment-builder \
+    && install -d -m 0755 /usr/local/bin \
+    && install -m 0755 target/release/factory-environment-builder /usr/local/bin/factory-environment-builder \
+    && rm -rf /build /opt/cargo /opt/rustup /opt/rustup-profile
+
+FROM base
+
+COPY --from=rust-build /usr/local/bin/factory-environment-builder /usr/local/bin/factory-environment-builder
 
 VOLUME ["/cache"]
 WORKDIR /cache
-ENTRYPOINT ["/opt/factory-environment-builder/entrypoint.py"]
+ENTRYPOINT ["/usr/local/bin/factory-environment-builder"]
 STOPSIGNAL SIGTERM

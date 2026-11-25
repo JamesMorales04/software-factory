@@ -14,9 +14,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const CATALOG_JSON: &str =
-    include_str!("../../../deploy/environment-builder/environment_builder/license_catalog.json");
+    include_str!("../../../deploy/environment-builder/policy/license_catalog.json");
 const PROFILE_JSON: &str =
-    include_str!("../../../deploy/environment-builder/environment_builder/license_profile.json");
+    include_str!("../../../deploy/environment-builder/policy/license_profile.json");
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

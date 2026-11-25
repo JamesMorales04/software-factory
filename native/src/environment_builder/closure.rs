@@ -1,9 +1,9 @@
 //! Realised-closure licence metadata and reviewed identities.
 //!
-//! Port of the reviewed-identity and closure-metadata portions of
-//! `deploy/environment-builder/environment_builder/cli.py`. The builder only
-//! transports evidence; `policy::validate_closure_licenses` remains the gate and
-//! Core's `planning::license_policy` remains the evaluator.
+//! Port of the reviewed-identity and closure-metadata portions of the retired
+//! Python builder's `cli.py`. The builder only transports evidence;
+//! `policy::validate_closure_licenses` remains the gate and Core's
+//! `planning::license_policy` remains the evaluator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -244,9 +244,8 @@ struct ReviewedOriginIdentity {
     source_origin: Value,
 }
 
-const SOURCE_ORIGINS_JSON: &str = include_str!(
-    "../../../deploy/environment-builder/environment_builder/source_license_origins.json"
-);
+const SOURCE_ORIGINS_JSON: &str =
+    include_str!("../../../deploy/environment-builder/policy/source_license_origins.json");
 
 type ReviewedOriginMap = BTreeMap<(String, String, String), ReviewedOriginIdentity>;
 

@@ -1,8 +1,7 @@
 //! Command-line entrypoint for the Rust environment builder.
 //!
 //! Implemented: `descriptor`, `self-test`, `resolve`, `build`, `fetch`, `check`.
-//! The Python entrypoint remains authoritative in the builder image until
-//! independent compile/Compose parity evidence and review are complete.
+//! This binary is the builder image entrypoint since the 2026-11-25 cutover.
 
 use std::process::ExitCode;
 

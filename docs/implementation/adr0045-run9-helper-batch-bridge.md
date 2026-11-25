@@ -1,6 +1,8 @@
 # ADR-0045 bridge — exact approved helper batch (R2, builder-only)
 
-**Status:** FROZEN CANDIDATE for Root review. No integration into the E2E checkout,
+**Status:** historical frozen candidate for Root review. The Python builder
+paths below are provenance from before the 2026-11-25 Rust entrypoint cutover;
+they are not live implementation paths. No integration into the E2E checkout,
 no image build, no Run9. Base: `fc1375028b29483a1299ab891a743806a326f10b`
 (tree `4d5346d81130ce03eecd39a65bcccdceac96c6ba`), branch
 `factory/adr0045-run9-bridge`.

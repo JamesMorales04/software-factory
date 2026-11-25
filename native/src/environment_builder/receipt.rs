@@ -1,7 +1,7 @@
 //! Environment build receipt and sandbox attestation.
 //!
-//! Port of `deploy/environment-builder/environment_builder/receipt.py`. The
-//! attestation observes only what is visible inside the builder container; it
+//! Port of the retired Python builder's `receipt.py`. The attestation observes
+//! only what is visible inside the builder container; it
 //! is defense in depth, not provenance. The broker still performs the
 //! authoritative named-volume inspection on the product path.
 

@@ -4,6 +4,11 @@
 acceptance and does not claim a full Nix/devenv check. No paid Factory inference
 was used.
 
+**Historical note:** this record used the former Python builder implementation
+and `scripts/environment-check-reproduce.sh`, both retired on 2026-11-25. The
+reproduction script was removed because it imported the deleted package; the
+results remain provenance, not current runtime behavior.
+
 **Branch:** `fix/live-check-reliability`, base `fdb8ab7`. The exact candidate is
 the commit containing this record.
 

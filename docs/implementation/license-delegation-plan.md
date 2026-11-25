@@ -38,7 +38,7 @@ change is part of this plan.
   `NEEDS_EVIDENCE`/`ACCEPT`/`DENY` vocabulary and the non-authorizing dictum.
   The dictum is activated only through the new Core record, never as a grant.
 - `VersionedSourceEvidence` and the shared
-  `deploy/environment-builder/environment_builder/versioned_source_evidence.json`
+  `deploy/environment-builder/policy/versioned_source_evidence.json`
   candidate: exact pin/output/source/NAR/licence-evidence/output evidence for
   the bootstrap `ed` identity.
 - The existing catalogue/profile evaluator and the minimal
@@ -111,7 +111,7 @@ place.
   spends zero model calls and creates zero reservations; the producer's tests
   assert the 0/1 call boundary with a fake dispatcher.
 - The source proof has one canonical representation shared with the builder:
-  `deploy/environment-builder/environment_builder/source_evidence_proof_vector.json`.
+  `deploy/environment-builder/policy/source_evidence_proof_vector.json`.
   It carries the real output-drv `inputDrvs`, the output/source ATerm digests
   bound to the shared identity evidence, and the derived SRI/Nix-base32/
   fingerprint/CA values. Core and the builder hash the same sorted compact JSON
@@ -122,7 +122,7 @@ place.
   same vector, so a drift fails both suites.
 - A failed-realisation `resolutionKey` uses the same canonical JSON plus LF. Its
   shared vector is
-  `deploy/environment-builder/environment_builder/resolution_observation_vector.json`.
+  `deploy/environment-builder/policy/resolution_observation_vector.json`.
 - Execution receives the existing builder `licenseDecisions` overlay, never a
   second approval path. Core re-verifies the persisted decision with
   `verify_license_decision_overlay` against the exact current project, plan,
@@ -165,11 +165,11 @@ This is a delegated exact decision, not a static manual per-licence approval.
 - `native/src/db/`: delegation/decision records, migration, audit/revocation.
 - `native/src/bin/core.rs`: the delegation/decision/audit endpoints and the
   private Lead actor handler.
-- `deploy/environment-builder/environment_builder/policy.py`,
-  `cli.py`: load the shared asset, attach the exact evidence for matching
-  closure paths, reject mismatch/missing/tamper, include the SBOM/closure
-  entries.
-- `deploy/environment-builder/environment_builder/versioned_source_evidence.json`:
+- `native/src/environment_builder/policy.rs` and
+  `native/src/environment_builder/commands.rs`: load the shared asset, attach
+  the exact evidence for matching closure paths, reject
+  mismatch/missing/tamper, include the SBOM/closure entries.
+- `deploy/environment-builder/policy/versioned_source_evidence.json`:
   the exact candidate data.
 - `native/src/planning/lead_classification.rs`: activate the dictum only through
   the Core record; keep model output non-authorizing.

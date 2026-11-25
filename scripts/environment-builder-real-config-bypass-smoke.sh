@@ -151,14 +151,13 @@ for case in merged alias computed; do
   chmod 0777 "$TMP/cache/run-$case"
   set +e
   output="$(podman run --rm --privileged --security-opt label=disable \
-    --entrypoint /home/factory/.nix-profile/bin/python3 \
+    --entrypoint /usr/local/bin/factory-environment-builder \
     -v "$TMP/cache:/cache:Z" \
     -v "$TMP/src-$case:/inputs/workspace:Z" \
-    -v "$ROOT/deploy/environment-builder:/opt/factory-environment-builder:ro,Z" \
     -e FACTORY_ENVIRONMENT_BUILDER_IMAGE="$IMAGE" \
     -e FACTORY_ENVIRONMENT_BUILDER_DIGEST="$DIGEST" \
     -e FACTORY_ENVIRONMENT_BUILDER_PLATFORM=x86_64-linux \
-    "$IMAGE" /opt/factory-environment-builder/entrypoint.py resolve \
+    "$IMAGE" resolve \
     --request "/cache/$case.json" \
     --workspace /inputs/workspace \
     --output "/cache/run-$case" 2>&1)"

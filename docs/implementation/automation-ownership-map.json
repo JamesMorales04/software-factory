@@ -315,16 +315,16 @@
     },
     {
       "id": "environment-check-reproduce",
-      "paths": ["scripts/environment-check-reproduce.sh"],
-      "status": "ACTIVE-MANUAL",
-      "responsibility": "Environment builder reproduction evidence",
-      "callers": ["docs/implementation/environment-runtime-broker.md:407", "docs/evidence/environment-check-staging-2026-11-11/README.md:45-62"],
-      "resources": "Podman volumes, builder image, internal environment_builder.nix",
-      "cleanup": "trap cleanup",
-      "target": "DO NOT TOUCH (forbidden builder ownership)",
+      "paths": [],
+      "status": "RETIRED",
+      "responsibility": "Retired 2026-11-25 with the Python builder cutover; the harness imported the removed Python package. The Rust real-Podman staging test is the current substitute.",
+      "callers": ["docs/evidence/environment-check-staging-2026-11-11/README.md:45-62 (historical)"],
+      "resources": "None",
+      "cleanup": "None",
+      "target": "No remaining implementation",
       "firstAction": "None",
-      "blockers": ["forbidden component"],
-      "forbiddenComponent": true
+      "blockers": [],
+      "forbiddenComponent": false
     },
     {
       "id": "compose-smoke-scripts",

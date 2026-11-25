@@ -394,15 +394,13 @@ before any assignment.
 - `cargo test -p factory-native --bin factory-verifier` — 11 passed.
 - `cargo test -p factory-native --bin factory-runtime-broker` — 75 passed.
 - `cargo test -p factory-native --bin factory-supervisor` — 14 passed.
-- Builder diagnostic suite: from `deploy/environment-builder`,
-  `python3 -m unittest tests.test_builder` — 88/88 passed in the canonical
-  builder image. The full directory
-  (`PYTHONPATH=deploy/environment-builder python3 -m unittest discover -s
-  deploy/environment-builder/tests` from the repository root) discovers 113
-  tests; six pre-existing layout-dependent tests (`test_paths`,
-  `test_disk_budget`, `test_wrapper`) fail in the read-only evidence checkout
-  and are identical on the parent. The older 87-test discovery line was a
-  historical checkpoint.
+- Builder diagnostic suite (historical): the former Python `tests.test_builder`
+  suite (88 tests) and the 113-test discovery are retired with the 2026-11-25
+  Python builder cutover. Current deterministic coverage is the Rust
+  `environment_builder::` suite plus `native/tests/environment_builder_parity.rs`;
+  the remaining host-script tests `test_paths`, `test_wrapper` and `test_disk`
+  are 11 tests. The real-Nix smoke commands below now invoke the Rust binary;
+  their recorded results are Python-era provenance.
 - `scripts/environment-builder-real-resolve-smoke.sh` — real Nix resolution
   against the pinned nixpkgs passed: `real-nix-resolve: PASS packages=1
   closure=24`.

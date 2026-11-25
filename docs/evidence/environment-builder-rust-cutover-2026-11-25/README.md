@@ -1,0 +1,133 @@
+# Environment builder Rust entrypoint cutover — 2026-11-25
+
+**Status:** implementer evidence under `TRUSTED_LOCAL`. This is not independent
+acceptance, Quality Gate approval, PR/merge or deployment evidence. It records
+the exact cutover from the former Python entrypoint to the Rust
+`factory-environment-builder` binary.
+
+**Base:** branch `factory/builder-cutover-20261125` at
+`7e29fe62d552b26c3ac94797bfd0d309dd1f1e42` (base tree
+`9cace21f6f7ac7efdb84a465d93294779f611359`). The commit containing this record
+is the candidate.
+**Owner authorization:** the Product Owner authorized the cutover, wrapper/image
+parity and build.
+**Security:** the builder runs `TRUSTED_LOCAL`; a container is not isolation
+certification and no isolation is claimed.
+
+## 1. Image
+
+| Item | Value |
+|---|---|
+| Tag | `localhost/software-factory-environment-builder:cutover-7e29fe62` |
+| Image ID | `sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886` |
+| Entrypoint | `["/usr/local/bin/factory-environment-builder"]` |
+| User / workdir | `10001:10001` / `/cache` |
+| Build | `podman build -f deploy/environment-builder/Containerfile -t <tag> .` (exit 0) |
+
+The `rust-build` stage uses the nixpkgs-patched Rustup wrapper (the upstream
+`rustup-init` binary cannot execute on NixOS because there is no FHS loader) and
+installs Rust 1.90.0. The toolchain and Cargo tree are discarded from the final
+stage.
+
+The Core image was also built to prove the moved policy assets and the
+pre-existing `deploy/evidence` embed still resolve:
+`localhost/software-factory-core:cutover-7e29fe62`, ID
+`sha256:00c61d6b0d32a82e77396e5f33966daa28e4fac1c2c8267f47e9f8ab53dda4fe`
+(exit 0). This required re-including `deploy/evidence` in `.containerignore`
+and copying it in `deploy/Containerfile.core`; without it the base tree could
+not build `factory-core` because `native/src/bin/core.rs` embeds
+`deploy/evidence/ed-1.21.1-source-proof.json`.
+
+## 2. Real descriptor/self-test parity
+
+The Rust entrypoint and the former Python reference were run in the same image
+with identical environment:
+
+```text
+FACTORY_ENVIRONMENT_BUILDER_IMAGE=localhost/software-factory-environment-builder:cutover-7e29fe62
+FACTORY_ENVIRONMENT_BUILDER_DIGEST=sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886
+FACTORY_ENVIRONMENT_BUILDER_PLATFORM=x86_64-linux
+FACTORY_ENVIRONMENT_BUILDER_POLICY_REVISION=nix-devenv-environment-v1
+FACTORY_ENVIRONMENT_NIX_VERSION=2.28.3
+FACTORY_ENVIRONMENT_DEVENV_VERSION=1.11.2
+```
+
+The Python reference was mounted read-only at `/ref` and invoked with
+`--entrypoint python3 <image> /ref/entrypoint.py <command>`.
+
+`descriptor` (both commands exited 0; byte-identical):
+
+```json
+{"digest": "sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886", "image": "localhost/software-factory-environment-builder:cutover-7e29fe62", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}
+```
+
+`self-test` (both commands exited 0; byte-identical):
+
+```json
+{"builderPolicyRevision": "nix-devenv-environment-v1", "descriptor": {"digest": "sha256:3f864f65829fdf63bc304918529ae542371236db55b18fe1a257686966110886", "image": "localhost/software-factory-environment-builder:cutover-7e29fe62", "platform": "x86_64-linux", "policyRevision": "nix-devenv-environment-v1", "status": "READY"}, "devenvVersion": "1.11.2", "nixVersion": "2.28.3", "schemaVersion": 1}
+```
+
+Normalized JSON diffs are empty (`0` bytes for both `descriptor.diff` and
+`self-test.diff`). The host wrapper
+`scripts/environment-builder.sh descriptor` also exited 0 with
+`FACTORY_ENVIRONMENT_BUILDER_IMAGE` and `FACTORY_ENVIRONMENT_BUILDER_DIGEST`
+set to the values above.
+
+Raw outputs and diffs:
+`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-parity-20261125T180841Z/`.
+
+## 3. Deterministic checks
+
+Run in the container-native dev image, isolated target `/target/cutover`, under
+`flock /tmp/sf-cargo-window.lock`:
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | passed |
+| `cargo test --locked -p factory-native --lib environment_builder::` | 72 passed |
+| `cargo test --locked -p factory-native --lib planning::license_policy` | 11 passed |
+| `cargo test --locked -p factory-native --lib planning::license_decision` | 21 passed |
+| `cargo test --locked -p factory-native --lib planning::identity_facts` | 15 passed |
+| `cargo test --locked -p factory-native --test environment_builder_parity` | 10 passed |
+| `cargo check --locked -p factory-native --bin factory-runtime-broker` | passed |
+| `python3 -m unittest test_wrapper.py test_paths.py test_disk.py` | 11 passed |
+
+The broker compile check covers the updated environment-builder `podman import`
+entrypoint. No Compose stack, provider or paid inference was used.
+
+Logs:
+`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-cargo-20261125T174823Z.log`
+and
+`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-host-tests-20261125T180923Z.log`.
+
+## 4. Negative retirement evidence
+
+- `podman image inspect` reports
+  `entrypoint=["/usr/local/bin/factory-environment-builder"]`.
+- The image contains `/usr/local/bin/factory-environment-builder` and no
+  `/opt/factory-environment-builder` directory.
+- `python3 -c 'import environment_builder'` inside the image exits 1 with
+  `ModuleNotFoundError`.
+- `podman run <image> descriptor` exits 0 with the ready descriptor.
+- Repository grep found no live reference to
+  `deploy/environment-builder/environment_builder/` or
+  `deploy/environment-builder/entrypoint.py`; historical evidence records and
+  the retired generation notes are explicitly marked as provenance.
+
+Log:
+`/home/james/.local/share/software-factory/identity-facts-evidence-20261119/round-20261125-deepseek/builder-cutover-negative-20261125T181249Z/negative.txt`.
+
+## 5. Limits
+
+- Real Nix/devenv `resolve`, `build`, `fetch` and `check` in the new image were
+  **NOT_TESTED**. The last real Nix build/check evidence used the Python
+  entrypoint.
+- Compose builder-bundle export, broker `podman import` and a full environment
+  run were **NOT_TESTED**; the entrypoint change is compile-checked.
+- The continuous in-process disk sampler from the Python builder is not ported.
+  The Rust builder measures after each bounded command and at phase boundaries;
+  a single long command can exceed the bound between samples. The wrapper's
+  pre/post checks still fail the phase closed.
+- The Python parity reference lived only in `/tmp/opencode` and is not tracked.
+- Independent verification, Quality Gate, PR, merge and deployment remain
+  separate and are not claimed.
