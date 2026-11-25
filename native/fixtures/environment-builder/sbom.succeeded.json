@@ -102,7 +102,7 @@
       "version": "22.20.0"
     },
     {
-      "bom-ref": "pkg:nodejs@22.20.0",
+      "bom-ref": "pkg:nodejs@22.20.0#excluded",
       "licenses": [
         {
           "license": {

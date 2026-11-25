@@ -258,15 +258,15 @@ fn sbom_matches_the_python_golden_exactly() {
 }
 
 #[test]
-fn sbom_golden_exposes_the_inherited_duplicate_bom_ref() {
-    // CycloneDX 1.5 requires unique bom-ref values. The Python builder emits the
-    // selected package and its transitive closure entry with the same
-    // pkg:<name>@<version>. This test records the inherited defect; it does not
-    // make the duplicate acceptable and does not change the frozen output.
+fn sbom_golden_has_unique_bom_refs() {
+    // CycloneDX 1.5 requires unique bom-ref values. This golden covers the
+    // documented selected/closure pair; the role and duplicate-store-path cases
+    // are covered by `sbom::tests::bom_refs_are_disambiguated_deterministically`.
     let golden = fixture("sbom.succeeded.json");
-    assert_eq!(
-        duplicate_bom_refs(&golden),
-        vec!["pkg:nodejs@22.20.0".to_owned()]
+    assert!(
+        duplicate_bom_refs(&golden).is_empty(),
+        "duplicate bom-ref values: {:?}",
+        duplicate_bom_refs(&golden)
     );
 }
 

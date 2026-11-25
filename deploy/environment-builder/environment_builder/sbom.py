@@ -79,9 +79,15 @@ def _component(
     version_constraint: str = "",
     purl: str | None = None,
 ) -> dict[str, Any]:
+    bom_ref = f"pkg:{name}@{version}"
+    if scope == "excluded":
+        # CycloneDX 1.5 requires unique bom-ref values. A selected package can
+        # also appear as a transitive closure entry; the scope-qualified suffix
+        # keeps both components addressable without changing their purl.
+        bom_ref = f"{bom_ref}#excluded"
     component: dict[str, Any] = {
         "type": "library",
-        "bom-ref": f"pkg:{name}@{version}",
+        "bom-ref": bom_ref,
         "name": name,
         "version": version,
         "scope": scope,
@@ -107,6 +113,43 @@ def _component(
     if sha256:
         component["hashes"] = [{"alg": "SHA-256", "content": sha256}]
     return component
+
+
+def _disambiguate_bom_refs(components: list[dict[str, Any]]) -> None:
+    """Make every ``bom-ref`` unique without changing the readable first value.
+
+    CycloneDX 1.5 requires unique ``bom-ref`` values. The same
+    ``(name, version, scope)`` can legitimately appear more than once: one
+    package declared both as a package and as a browser, or two store paths
+    sharing a name/version. The first member of each group in canonical order
+    keeps its stable ref; later members receive a deterministic fragment
+    suffix, so the objects also stop being byte-identical.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for component in components:
+        groups.setdefault(str(component["bom-ref"]), []).append(component)
+    # Reserve every natural base before assigning suffixes. Otherwise a
+    # component whose natural base already looks like a generated suffix
+    # (`pkg:a@1#2`) would collide with the value generated for another one.
+    used = set(groups)
+    for base in sorted(groups):
+        members = groups[base]
+        if len(members) < 2:
+            continue
+        members.sort(
+            key=lambda component: canonical_json(
+                {key: value for key, value in component.items() if key != "bom-ref"}
+            )
+        )
+        for component in members[1:]:
+            number = 2
+            while True:
+                candidate = f"{base}-{number}" if "#" in base else f"{base}#{number}"
+                if candidate not in used:
+                    break
+                number += 1
+            component["bom-ref"] = candidate
+            used.add(candidate)
 
 
 def build_sbom(
@@ -218,6 +261,7 @@ def build_sbom(
             )
         )
     # Stable identity and ordering keep the SBOM reproducible for the same spec.
+    _disambiguate_bom_refs(components)
     components.sort(key=lambda component: (component["name"], component["version"], component["bom-ref"]))
     serial = uuid.uuid5(uuid.NAMESPACE_URL, f"software-factory:environment:{spec.get('specSha256')}")
     sbom = {

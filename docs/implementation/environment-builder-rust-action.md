@@ -49,19 +49,19 @@ image entrypoint is `entrypoint.py`; the host wrapper is
 |---|---|---|---|
 | `descriptor` | Read image/digest/platform/policy env; `READY` only with image and digest | **IMPLEMENTED** | Exact wire shape preserved; unit + Python golden fixture |
 | `self-test` | Descriptor + `nix --version` + `devenv --version` | **IMPLEMENTED** | Deterministic shape; real tool probe requires the builder image (`NOT_TESTED` here) |
-| `resolve` | Lock and realize a generated environment | **NOT_PORTED** | Fails closed with `ENVIRONMENT_BUILDER_UNAVAILABLE` |
-| `build` / `fetch` | Validate, fetch/build, emit receipt/SBOM/closure | **NOT_PORTED** | Fails closed; Python remains the image entrypoint |
-| `check` | Re-realize and execute one `SpecCheck` | **NOT_PORTED** | Fails closed |
+| `resolve` | Lock and realize a generated environment | **IMPLEMENTED (source)** | Real Nix lock/realize execution is `NOT_TESTED` outside the builder image |
+| `build` / `fetch` | Validate, fetch/build, emit receipt/SBOM/closure | **IMPLEMENTED (source)** | Python remains the image entrypoint until the wrapper cutover |
+| `check` | Re-realize and execute one `SpecCheck` | **IMPLEMENTED (source)** | Real execution is `NOT_TESTED` outside the builder image |
 | Wrapper `descriptor/build/fetch/check` | Rootless Podman wrapper, path/network/disk policy | **NOT_PORTED in Rust** | Shell wrapper remains unchanged |
 | Request envelope | Read JSON, schema version, workspace/run directory | **IMPLEMENTED** | `spec`/`plan` remain JSON until the validation slice |
 | Path policy | `environment-builder-path-policy.py` | **IMPLEMENTED helper** | Cache base/cache/child/workspace parity tests |
 | Disk accounting | `disk.py` `du -skc` parse/budget | **IMPLEMENTED helper** | Incomplete scan fails closed; runtime sampler deferred |
 | Disk cleanup | `environment-builder-disk-policy.py` | **IMPLEMENTED helper** | Purge success artifacts and write typed failure |
 | Receipt/attestation | `receipt.py` | **IMPLEMENTED** | Mount/cgroup/route observation and typed receipt |
-| Policy validation | `policy.py` | **NOT_PORTED** | Next slice; Core/frozen rules remain authoritative |
-| Nix execution | `nix.py` | **NOT_PORTED** | Runner slice |
-| SBOM | `sbom.py` | **NOT_PORTED** | Next slice with crate evaluation below |
-| Licence decision/policy | `license_decision.py`, `license_policy.py` | **NOT_PORTED** | Factory policy remains the only authority |
+| Policy validation | `policy.py` | **IMPLEMENTED (source)** | Unit/parity covered; Core/frozen rules remain authoritative |
+| Nix execution | `nix.py` | **IMPLEMENTED (source)** | Bounded runner; real Nix execution `NOT_TESTED` |
+| SBOM | `sbom.py` | **IMPLEMENTED (source)** | Unique `bom-ref` contract; parity fixtures generated from Python |
+| Licence decision/policy | `license_decision.py`, `license_policy.py` | **IMPLEMENTED (source)** | Factory policy remains the only authority |
 
 ## 3. Path, module and fixture matrix
 
@@ -76,10 +76,10 @@ image entrypoint is `entrypoint.py`; the host wrapper is
 | Disk policy | `disk.py`, `scripts/environment-builder-disk-policy.py` | `environment_builder/disk.rs` | Implemented accounting/cleanup; monitor deferred |
 | Receipt/attestation | `receipt.py` | `environment_builder/receipt.rs` | Implemented |
 | Process capture | `nix.py` bounded readers | `environment_builder/process.rs` | Implemented helper |
-| Policy validation | `policy.py` | — | Not ported |
-| Nix/devenv runner | `nix.py` | — | Not ported |
-| SBOM | `sbom.py` | — | Not ported |
-| Licence policy/decisions | `license_*.py` | — | Not ported |
+| Policy validation | `policy.py` | `environment_builder/policy.rs` | Implemented (source port) |
+| Nix/devenv runner | `nix.py` | `environment_builder/nix.rs` | Implemented (source port; real execution `NOT_TESTED`) |
+| SBOM | `sbom.py` | `environment_builder/sbom.rs` | Implemented (source port; unique `bom-ref` contract) |
+| Licence policy/decisions | `license_*.py` | `environment_builder/policy.rs` (delegates to Core policy) | Implemented (source port) |
 | Golden fixtures | — | `native/fixtures/environment-builder/` | Generated from Python by `generate.py` |
 | Parity tests | `deploy/environment-builder/tests/` | `native/tests/environment_builder_parity.rs` + module tests | Development evidence, not independent acceptance |
 
@@ -159,17 +159,51 @@ transitive closure entry with the same `bom-ref`:
 components[?].bom-ref == "pkg:nodejs@22.20.0"   # required and excluded
 ```
 
-CycloneDX 1.5 requires `bom-ref` to be unique. This is an inherited defect, not
-something parity makes valid. Reproduction:
-`native/tests/environment_builder_parity.rs::sbom_golden_exposes_the_inherited_duplicate_bom_ref`
-and `sbom::duplicate_bom_refs` over `sbom.succeeded.json`.
+CycloneDX 1.5 requires `bom-ref` to be unique. This was an inherited defect, not
+something parity made valid. The original narrow proposal was to keep the
+selected component `pkg:<name>@<version>` and give the transitive closure
+component a scope-qualified ref `pkg:<name>@<version>#excluded`. Independent
+review showed that this only fixed the selected/closure pair, so the applied
+contract below generalises it. Current reproduction of the fixed contract:
+`native/tests/environment_builder_parity.rs::sbom_golden_has_unique_bom_refs`,
+`sbom::tests::bom_refs_are_disambiguated_deterministically`,
+`sbom::tests::bom_refs_avoid_natural_suffix_collisions`,
+`sbom::tests::build_sbom_disambiguates_required_and_closure_collisions`, and
+`sbom::duplicate_bom_refs`.
 
-Proposed contract change (not applied; needs review/approval): keep the selected
-component `pkg:<name>@<version>` and give the transitive closure component a
-stable, scope-qualified ref such as `pkg:<name>@<version>#excluded`. Update
-Python `sbom.py`, Rust `sbom.rs`, `sbom.succeeded.json`, the SBOM digest and any
-receipt binding atomically. Do not silently change the fixture or call the
-duplicate acceptable before that decision.
+**Applied 2026-11-25 (coordinator round, pending independent review):** the
+contract above is now implemented in both builders with a total, deterministic
+identity instead of a narrow suffix:
+
+- The base ref is `pkg:<name>@<version>` for `required` components and
+  `pkg:<name>@<version>#excluded` for `excluded` ones.
+- After all components are built, `_disambiguate_bom_refs` / `disambiguate_bom_refs`
+  group them by base ref. Every natural base is reserved before any suffix is
+  assigned, so a component whose natural base already looks like a generated
+  suffix (`pkg:a@1#2`) cannot collide with one. When a base repeats, the first
+  member in canonical order (canonical JSON without `bom-ref`) keeps it and
+  later members receive the first free fragment suffix: `#2`, `#3`, … for
+  required bases, `#excluded-2`, `#excluded-3`, … for excluded bases. This
+  covers the selected/closure pair, one package declared both as package and
+  browser, two or more store paths with the same name/version, and makes
+  identical objects differ by `bom-ref`.
+- No `purl` is emitted by either builder for these components: the Python
+  `_component(purl=...)` parameter is never passed by `build_sbom`, and Rust has
+  no such field. `bom-ref` is therefore opaque, not a purl; consumers that
+  parsed it as a purl were already outside the contract.
+- `spec.sbomSha256` is the canonical hash of `licenseInventory.entries`, not of
+  the CycloneDX document, so the frozen binding is unchanged. The informational
+  `cycloneDxDocumentSha256` in `sbom-digest.json`/`builder-evidence.json` does
+  change, as expected; it is recorded but not compared.
+
+Evidence: `native/fixtures/environment-builder/sbom.succeeded.json` regenerated
+by `native/fixtures/environment-builder/generate.py` changes exactly one line
+for the documented pair; Python 174 tests and the Rust `environment_builder::sbom`
+plus parity suites pass with an isolated target. Known limits: the
+`duplicate_bom_refs` helper only inspects top-level `components` (CycloneDX
+uniqueness is document-wide), and byte-exact document binding to the receipt is
+not implemented. This is a source decision with unit/parity evidence, not
+Quality Gate approval.
 
 ## 5. First-slice implementation
 
