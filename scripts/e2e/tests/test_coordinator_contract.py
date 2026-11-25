@@ -1,10 +1,11 @@
 """Cutover safety for the canonical Compose E2E coordinator.
 
 The authoritative coordinator is the Python stage runner, reached in
-development through `cargo xtask e2e scenario`. The former shell wrapper is
-retired. This test executes only the runner's listing/help paths; it does not
-start Compose, Podman, a browser, a provider or a model, and it does not build
-Rust.
+development through `cargo xtask e2e scenario`. `scripts/compose-e2e.sh` is
+retained as a thin compatibility shim that delegates to that runner. This test
+executes only the runner's listing/help paths through both entrypoints; it does
+not start Compose, Podman, a browser, a provider or a model, and it does not
+build Rust.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNNER = ROOT / "scripts" / "e2e" / "scenario.py"
-RETIRED_WRAPPER = ROOT / "scripts" / "compose-e2e.sh"
+WRAPPER = ROOT / "scripts" / "compose-e2e.sh"
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -37,11 +38,11 @@ def require_files(*paths: Path) -> None:
 
 
 class ComposeCoordinatorContractTests(unittest.TestCase):
-    """The Python runner is authoritative; the shell wrapper is retired."""
+    """The Python runner is authoritative; the shell wrapper only delegates."""
 
     @classmethod
     def setUpClass(cls) -> None:
-        require_files(RUNNER)
+        require_files(RUNNER, WRAPPER)
 
     def test_positive_cli_and_help_are_nonempty_and_known(self) -> None:
         listed = run(sys.executable, str(RUNNER), "--list")
@@ -57,11 +58,18 @@ class ComposeCoordinatorContractTests(unittest.TestCase):
         self.assertIn("usage:", helped.stdout)
         self.assertIn("--list", helped.stdout)
 
-    def test_retired_wrapper_and_missing_runner_fail_closed(self) -> None:
-        self.assertFalse(
-            RETIRED_WRAPPER.exists(),
-            "the compatibility wrapper must not return; use the canonical runner",
-        )
+    def test_wrapper_is_a_delegating_compatibility_shim(self) -> None:
+        for flag in ("--list", "--help"):
+            direct = run(sys.executable, str(RUNNER), flag)
+            wrapped = run("bash", str(WRAPPER), flag)
+            self.assertEqual(wrapped.returncode, direct.returncode, wrapped.stderr)
+            self.assertEqual(
+                wrapped.stdout,
+                direct.stdout,
+                f"wrapper {flag} output differs from the canonical runner",
+            )
+
+    def test_missing_runner_fails_closed(self) -> None:
         with self.assertRaisesRegex(AssertionError, "missing coordinator entrypoint"):
             require_files(RUNNER, ROOT / "scripts" / "e2e" / "missing-scenario.py")
 

@@ -376,7 +376,7 @@ starts paid inference:
 
 ```sh
 FACTORY_E2E_KEEP=1 PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
-  cargo xtask e2e scenario
+  python3 scripts/e2e/scenario.py
 ```
 
 `FACTORY_E2E_KEEP=1` leaves the dedicated `software-factory-e2e` stack running.
@@ -410,6 +410,7 @@ local test harness and is not part of normal onboarding.
 Tear down the kept stack with:
 
 ```sh
+FACTORY_E2E_RUN_DIR=<run-root> \
 podman compose -p software-factory-e2e -f compose.yaml -f compose.e2e.yaml down -v
 ```
 

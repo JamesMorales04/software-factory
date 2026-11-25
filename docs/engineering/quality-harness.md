@@ -26,8 +26,8 @@ python3 scripts/e2e/scenario.py --provider cassette \
 The canonical developer command is `cargo xtask e2e scenario -- <args>`. The
 host-only Compose CI lane invokes the same authoritative Python runner directly
 as `python3 scripts/e2e/scenario.py` because that workflow does not install a
-Rust toolchain. The former `scripts/compose-e2e.sh` compatibility wrapper is
-retired; there is no second scenario implementation.
+Rust toolchain. The `scripts/compose-e2e.sh` compatibility wrapper is retained
+as a thin delegating shim; there is no second scenario implementation.
 
 `--provider fixture` is the default and uses the deterministic local model
 fixture. `--provider cassette` validates a provider cassette and mounts it as

@@ -47,6 +47,7 @@ const STAGES: &[(&str, &str)] = &[
 ];
 
 const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.e2e.yaml"];
+const DEFAULT_RUN_ROOT: &str = "/var/tmp/factory-e2e";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Options {
@@ -316,6 +317,42 @@ fn validate_owned_run(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+fn e2e_run_root() -> PathBuf {
+    env::var_os("FACTORY_E2E_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_RUN_ROOT))
+}
+
+fn validate_run_root(run_dir: &Path, root: &Path) -> Result<(), String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve E2E run root {}: {error}", root.display()))?;
+    let canonical_run = run_dir.canonicalize().map_err(|error| {
+        format!(
+            "cannot resolve run directory {} before deletion: {error}",
+            run_dir.display()
+        )
+    })?;
+    if canonical_run == canonical_root || !canonical_run.starts_with(&canonical_root) {
+        return Err(format!(
+            "refusing to remove a run directory outside the E2E run root: {} (root {})",
+            canonical_run.display(),
+            canonical_root.display()
+        ));
+    }
+    Ok(())
+}
+
+fn reject_root_identity(euid: u32) -> Result<(), String> {
+    if euid == 0 {
+        return Err(
+            "refusing bootstrap as root: the code channel must be owned by the invoking non-root developer user"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn host_identity() -> (u32, u32) {
     unsafe { (libc::geteuid(), libc::getegid()) }
 }
@@ -432,6 +469,7 @@ fn up(options: &Options) -> Result<(), String> {
 fn down(options: &Options) -> Result<(), String> {
     validate_dev_identity()?;
     validate_owned_run(options)?;
+    validate_run_root(&options.run_dir, &e2e_run_root())?;
     let status = compose(options, &["down", "-v", "--remove-orphans"])
         .status()
         .map_err(|error| format!("cannot stop Compose: {error}"))?;
@@ -439,7 +477,12 @@ fn down(options: &Options) -> Result<(), String> {
         return Err("Compose down failed".into());
     }
     verify_project_empty(options)?;
-    let _ = fs::remove_dir_all(&options.run_dir);
+    fs::remove_dir_all(&options.run_dir).map_err(|error| {
+        format!(
+            "cannot remove owned run directory {}: {error}",
+            options.run_dir.display()
+        )
+    })?;
     println!("factory-e2e: stack stopped project={}", options.project);
     Ok(())
 }
@@ -502,6 +545,7 @@ fn verify_project_empty(options: &Options) -> Result<(), String> {
 
 fn restart_core(options: &Options) -> Result<(), String> {
     validate_dev_identity()?;
+    validate_owned_run(options)?;
     let status = compose(options, &["restart", "core"])
         .status()
         .map_err(|error| format!("cannot restart Core: {error}"))?;
@@ -514,7 +558,8 @@ fn restart_core(options: &Options) -> Result<(), String> {
 }
 
 fn bootstrap_code(options: &Options) -> Result<(), String> {
-    validate_dev_identity()?;
+    let (uid, _gid) = validate_dev_identity()?;
+    reject_root_identity(uid)?;
     validate_owned_run(options)?;
     let output = compose(
         options,
@@ -675,5 +720,34 @@ mod tests {
         port_prefix.port = 1909;
         assert!(validate_owned_run(&port_prefix).is_err());
         let _ = fs::remove_dir_all(run_dir);
+    }
+
+    #[test]
+    fn down_refuses_run_directories_outside_the_e2e_root() {
+        let root = env::temp_dir().join(format!(
+            "factory-e2e-root-{}-{}",
+            std::process::id(),
+            timestamp()
+        ));
+        fs::create_dir_all(root.join("owned")).unwrap();
+        assert!(validate_run_root(&root.join("owned"), &root).is_ok());
+        assert!(validate_run_root(&root, &root).is_err());
+        let outside = parse_options(&[
+            "--project".into(),
+            "factory-e2e-test".into(),
+            "--port".into(),
+            "19091".into(),
+            "--run-dir".into(),
+            "/tmp".into(),
+        ])
+        .unwrap();
+        assert!(validate_run_root(&outside.run_dir, &root).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bootstrap_refuses_root_identity() {
+        assert!(reject_root_identity(0).is_err());
+        assert!(reject_root_identity(1000).is_ok());
     }
 }

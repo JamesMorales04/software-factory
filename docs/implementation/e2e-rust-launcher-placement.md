@@ -126,11 +126,11 @@ logged or passed through argv. `factory-e2e-core enroll --code-file` confines
 the path to the owned `<run-dir>/bootstrap-code`, rejects symlinks/foreign
 owners/non-0600/oversized files, opens with `O_NOFOLLOW`, and unlinks only the
 opened inode after a successful bootstrap verification via the owned parent
-directory fd. The file is left in place on POST failure for controlled retry. Source tests
-cover symlink rejection, wrong mode, outside path and inode-bound unlink; they
-are not executed until the Cargo lane is free. No new secret mount, service or
-authority is introduced. `start` remains the host `up` lifecycle with partial
-readiness parity.
+directory fd. The file is left in place on POST failure for controlled retry.
+Source tests cover symlink rejection, wrong mode, outside path and inode-bound
+unlink; they execute in the Cargo lane (22 coordinator tests at `91731187`). No
+new secret mount, service or authority is introduced. `start` remains the host
+`up` lifecycle with partial readiness parity.
 
 Test-support admission calls fail unless
 the process is explicitly identified as fixture mode through
@@ -143,11 +143,10 @@ guard. Freeze/delegate also require fixture mode and
 freeze requires `project_id`, `project_base_commit` and
 `project_config_hash` before network. Delegate expiry is RFC3339 with
 microseconds. Timeout errors are reported as `TIMEOUT`, not generic `failed`;
-state-write mock coverage is still pending. Source HTTP mock tests cover success, authorization header, 401 code-only
+state-write mock coverage is green. Source HTTP mock tests cover success, authorization header, 401 code-only
 errors, oversized/chunked response rejection, token-before-network, redirect
 non-follow, timeout, discriminating import state-write and PUT-failure
-immutability; they are **source only, not executed**. Failure-path mock coverage
-is written but remains unverified until the Cargo lane is free.
+immutability; they execute with the coordinator test binary.
 
 The runtime service mounts the repository and target read-only, runs as the
 explicit non-root dev UID/GID and has no arbitrary host mount. The host
@@ -207,23 +206,24 @@ Cargo/free-lane build of the artifact.
 
 ## Container test evidence
 
-At source `6d34ea8e`:
+At source `91731187` (tree `e082caba`), compiled and unit-tested in the
+canonical dev container with `CARGO_TARGET_DIR=/target/automation`:
 
-- `cargo test -p xtask --bin factory-e2e --locked`: 4 passed; fmt/clippy PASS.
-- `cargo test -p factory-native --bin factory-e2e-core --locked`: 3 passed;
-  fmt/clippy PASS.
-- `factory-e2e list` / `--help`: PASS.
+- `cargo test -p xtask --bin factory-e2e --locked`: **5 passed**; fmt/clippy PASS.
+- `cargo test -p factory-native --features test-support --bin factory-e2e-core
+  --locked`: **22 passed**; fmt/clippy PASS.
+- Status: `COMPILED_NOT_HOST_EXECUTED`.
 
-Logs are under `/tmp/opencode/unit-test-plan/rust-e2e/`. No host bootstrap was
-executed. Host execution remains pending Reviewer70.
+Logs are in the round evidence directory
+(`automation-gates-isolated-91731187-20261125T160205Z.log`). No host bootstrap
+was executed. Host execution remains pending Reviewer70.
 
-The subsequent `plan` and `cassette` Rust additions and reviewer fixes are a
-**checkpoint**, not compiled evidence: another Cargo job was active in a
-different worktree, so this round did not launch a competing build. Files:
-`xtask/src/bin/factory-e2e.rs` and `native/src/bin/e2e_coordinator.rs`.
-Compile and container tests are the first action when the shared Cargo lane is
-free. `podman compose config --profile e2e-core` passed without starting a
-container.
+The post-review repair commit adds fixture-mode guards for
+`enroll`/`settings`/`intake`/`assess`/`approve`, run-root containment before
+`down -v`, root bootstrap refusal and receipt-to-candidate commit binding in
+the shadow gate. It re-runs the same gate set; counts are unchanged unless the
+new evidence log states otherwise. `podman compose config` without
+`FACTORY_E2E_RUN_DIR` fails fast by design; the UAT scripts now export it.
 
 ## Open H requirement
 

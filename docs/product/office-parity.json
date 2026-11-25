@@ -302,7 +302,6 @@
         "native/src/project_import.rs",
         "native/src/github.rs",
         "native/src/db/projects.rs",
-        "scripts/e2e/scenario.py",
         "scripts/compose-product-browser-uat.mjs",
         "office/src/views/Home.styles.test.ts",
         "office/e2e-browser/office-home-visual-polish.mjs",
@@ -663,7 +662,6 @@
         "unauthorized"
       ],
       "acceptance": [
-        "scripts/e2e/scenario.py",
         "scripts/compose-onboarding-smoke.mjs",
         "scripts/compose-provider-smoke.mjs"
       ],

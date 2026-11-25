@@ -788,6 +788,7 @@ async fn enroll_stage(
     code_file: &Path,
     timeout: Duration,
 ) -> Result<(), String> {
+    require_fixture_mode()?;
     #[cfg(not(unix))]
     {
         let _ = (state_path, common, code_file, timeout);
@@ -916,6 +917,7 @@ async fn settings_stage(
     common: &Common,
     timeout: Duration,
 ) -> Result<(), String> {
+    require_fixture_mode()?;
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
@@ -1016,6 +1018,7 @@ async fn settings_stage(
 }
 
 async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    require_fixture_mode()?;
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
@@ -1088,6 +1091,7 @@ async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
 }
 
 async fn assess_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
+    require_fixture_mode()?;
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let intake_id = path_id(&state_string(&state, "intake_id")?)?;
@@ -1120,6 +1124,7 @@ async fn approve_stage(
     common: &Common,
     timeout: Duration,
 ) -> Result<(), String> {
+    require_fixture_mode()?;
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let intake_id = path_id(&state_string(&state, "intake_id")?)?;
@@ -1220,6 +1225,11 @@ async fn gate_stage(state_path: &Path, common: &Common, timeout: Duration) -> Re
         })
         .ok_or_else(|| "candidate disappeared".to_string())?;
     let candidate_commit = state_string(candidate, "commit_sha")?;
+    let verifier_commit = state_string(verifier, "candidate_commit_sha")?;
+    let reviewer_commit = state_string(reviewer, "candidate_commit_sha")?;
+    if verifier_commit != candidate_commit || reviewer_commit != candidate_commit {
+        return Err("independent receipts are not bound to the exact candidate commit".into());
+    }
     let diff = api
         .get(&format!(
             "/campaigns/{campaign_id}/candidates/{candidate_id}/diff"
@@ -1256,6 +1266,8 @@ async fn gate_stage(state_path: &Path, common: &Common, timeout: Duration) -> Re
         ("candidate_id", Value::String(candidate_id)),
         ("candidate_commit", Value::String(candidate_commit)),
         ("gate_outcome", Value::String("ACCEPTED".into())),
+        ("verifier_candidate_commit", Value::String(verifier_commit)),
+        ("reviewer_candidate_commit", Value::String(reviewer_commit)),
         (
             "verifier_receipt_id",
             verifier
