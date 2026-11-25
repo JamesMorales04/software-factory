@@ -122,7 +122,7 @@ where
 /// turns a non-zero partial-success counter into an export error.
 #[derive(Debug)]
 struct PartialSuccessGuard {
-    inner: reqwest_013::Client,
+    inner: reqwest_rmcp::Client,
 }
 
 impl HttpClient for PartialSuccessGuard {
@@ -390,10 +390,10 @@ impl Exporter {
         let mut exporter = LogExporter::builder()
             .with_http()
             .with_http_client(PartialSuccessGuard {
-                inner: reqwest_013::Client::builder()
+                inner: reqwest_rmcp::Client::builder()
                     .timeout(config.timeout)
                     .no_proxy()
-                    .redirect(reqwest_013::redirect::Policy::none())
+                    .redirect(reqwest_rmcp::redirect::Policy::none())
                     .build()
                     .map_err(|_| ConfigError::Exporter)?,
             })
@@ -798,10 +798,10 @@ mod tests {
     async fn guard_sends_to_a_local_collector() {
         let (endpoint, _capture, server) = mock_collector().await;
         let guard = PartialSuccessGuard {
-            inner: reqwest_013::Client::builder()
+            inner: reqwest_rmcp::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .no_proxy()
-                .redirect(reqwest_013::redirect::Policy::none())
+                .redirect(reqwest_rmcp::redirect::Policy::none())
                 .build()
                 .unwrap(),
         };

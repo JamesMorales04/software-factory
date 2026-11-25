@@ -5,33 +5,29 @@
 //! and audit records. MCP servers are never connected directly to a Worker,
 //! Reviewer or Verifier.
 //!
-//! This first slice is deliberately local and dependency-light: HTTP MCP
-//! (Context7/GitHub read-only) and stdio MCP (Playwright) are supported, but a
-//! gateway is disabled unless an explicit configuration is supplied. It does
-//! not grant authority, budgets, acceptance or merge rights.
+//! This slice supports HTTP MCP (Context7/GitHub read-only) and stdio MCP
+//! (Playwright) through one narrow adapter over the official `rmcp` SDK, but a
+//! gateway is disabled unless an explicit configuration is supplied. The SDK
+//! provides transport, JSON-RPC framing, session binding and cancellation; it
+//! never selects tools, grants roles or decides that a call is allowed. The
+//! gateway does not grant authority, budgets, acceptance or merge rights.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    process::Stdio,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-    time::timeout,
+
+use crate::mcp_client::{
+    HttpMcpClient, HttpMcpConfig, MAX_MCP_RESPONSE_BYTES, McpClientError, StdioMcpClient,
 };
 
 const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_RESPONSE_BYTES: usize = MAX_MCP_RESPONSE_BYTES;
 /// Hard ceiling for a per-tool call deadline, independent of configuration.
 const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_AUDIT_RECORDS: usize = 256;
@@ -647,7 +643,7 @@ impl RateLimiter {
 }
 
 enum McpClient {
-    Http(HttpMcpClient),
+    Http(Box<HttpMcpClient>),
     Stdio(Box<StdioMcpClient>),
 }
 
@@ -659,487 +655,28 @@ impl McpClient {
         timeout_secs: u64,
         max_response_bytes: usize,
     ) -> Result<Value, GatewayError> {
+        let timeout = Duration::from_secs(timeout_secs.min(MAX_TIMEOUT_SECS));
+        let max_response_bytes = max_response_bytes.min(MAX_RESPONSE_BYTES);
         match self {
-            Self::Http(client) => {
-                client
-                    .call_tool(tool, arguments, timeout_secs, max_response_bytes)
-                    .await
-            }
-            Self::Stdio(client) => {
-                client
-                    .call_tool(tool, arguments, timeout_secs, max_response_bytes)
-                    .await
-            }
-        }
-    }
-}
-
-struct HttpMcpClient {
-    client: reqwest::Client,
-    endpoint: String,
-    auth: Option<String>,
-    session: Mutex<Option<String>>,
-    next_id: AtomicU64,
-}
-
-impl HttpMcpClient {
-    fn new(endpoint: String, auth: Option<String>) -> Result<Self, GatewayError> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| GatewayError::Config(error.to_string()))?;
-        Ok(Self {
-            client,
-            endpoint,
-            auth,
-            session: Mutex::new(None),
-            next_id: AtomicU64::new(1),
-        })
-    }
-
-    async fn post(
-        &self,
-        body: &Value,
-        session: Option<&str>,
-        expected_id: Option<u64>,
-        max_response_bytes: usize,
-    ) -> Result<(Value, Option<String>), GatewayError> {
-        let max_response_bytes = max_response_bytes.min(MAX_RESPONSE_BYTES);
-        let mut request = self
-            .client
-            .post(&self.endpoint)
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header("MCP-Protocol-Version", "2025-03-26")
-            .json(body);
-        if let Some(auth) = &self.auth {
-            request = request.bearer_auth(auth);
-        }
-        if let Some(session) = session.filter(|session| !session.is_empty()) {
-            request = request.header("Mcp-Session-Id", session);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| GatewayError::Transport(error.to_string()))?;
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        let session_id = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let mut bytes = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| GatewayError::Transport(error.to_string()))?;
-            if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
-                return Err(GatewayError::ResponseTooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        if !status.is_success() {
-            return Err(GatewayError::Transport(format!(
-                "MCP returned HTTP {status}"
-            )));
-        }
-        if bytes.is_empty() {
-            return Ok((Value::Null, session_id));
-        }
-        let values = if content_type.contains("text/event-stream") {
-            parse_sse_messages(&bytes)?
-        } else {
-            vec![
-                serde_json::from_slice(&bytes)
-                    .map_err(|error| GatewayError::InvalidResponse(error.to_string()))?,
-            ]
-        };
-        if let Some(expected) = expected_id {
-            let value = values
-                .into_iter()
-                .find(|value| value.get("id").and_then(Value::as_u64) == Some(expected))
-                .ok_or_else(|| {
-                    GatewayError::InvalidResponse(
-                        "MCP response did not contain the expected JSON-RPC id".into(),
-                    )
-                })?;
-            if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-                return Err(GatewayError::InvalidResponse(
-                    "MCP response is not JSON-RPC 2.0".into(),
-                ));
-            }
-            Ok((value, session_id))
-        } else {
-            Ok((values.into_iter().next().unwrap_or(Value::Null), session_id))
-        }
-    }
-
-    async fn initialize(&self) -> Result<String, GatewayError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (response, session) = self
-            .post(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-03-26",
-                        "capabilities": {},
-                        "clientInfo": {"name": "software-factory-tool-gateway", "version": "0.1.0"}
-                    }
-                }),
-                None,
-                Some(id),
-                MAX_RESPONSE_BYTES,
-            )
-            .await?;
-        if response
-            .get("result")
-            .and_then(|result| result.get("protocolVersion"))
-            .is_none()
-        {
-            return Err(GatewayError::InvalidResponse(
-                "MCP initialize returned no protocol version".into(),
-            ));
-        }
-        let session = session.unwrap_or_default();
-        {
-            *self
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.clone());
-        }
-        let notification = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {}
-        });
-        self.post(&notification, Some(&session), None, MAX_RESPONSE_BYTES)
-            .await?;
-        Ok(session)
-    }
-
-    async fn call_tool(
-        &self,
-        tool: &str,
-        arguments: Value,
-        timeout_secs: u64,
-        max_response_bytes: usize,
-    ) -> Result<Value, GatewayError> {
-        let operation = async {
-            let session = self
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            let session = match session {
-                Some(session) => session,
-                None => self.initialize().await?,
-            };
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let body = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "tools/call",
-                "params": {"name": tool, "arguments": arguments}
-            });
-            self.post(&body, Some(&session), Some(id), max_response_bytes)
+            Self::Http(client) => client
+                .call_tool(tool, arguments, timeout, max_response_bytes)
                 .await
-        };
-        let (response, _) = timeout(Duration::from_secs(timeout_secs), operation)
-            .await
-            .map_err(|_| GatewayError::Transport("MCP call timed out".into()))??;
-        let result = response
-            .get("result")
-            .cloned()
-            .ok_or_else(|| GatewayError::InvalidResponse("MCP returned no result".into()))?;
-        let bytes = serde_json::to_vec(&result)
-            .map_err(|error| GatewayError::InvalidResponse(error.to_string()))?;
-        if bytes.len() > max_response_bytes {
-            return Err(GatewayError::ResponseTooLarge);
-        }
-        Ok(result)
-    }
-}
-
-fn parse_sse_messages(bytes: &[u8]) -> Result<Vec<Value>, GatewayError> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| GatewayError::InvalidResponse(error.to_string()))?;
-    let mut values = Vec::new();
-    for chunk in text.split("\n\n") {
-        let data = chunk
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !data.is_empty()
-            && let Ok(value) = serde_json::from_str::<Value>(&data)
-        {
-            values.push(value);
-        }
-    }
-    if values.is_empty() {
-        return Err(GatewayError::InvalidResponse(
-            "MCP SSE response contained no JSON-RPC message".into(),
-        ));
-    }
-    Ok(values)
-}
-
-struct StdioProcess {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    initialized: bool,
-}
-
-impl Drop for StdioProcess {
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-    }
-}
-
-impl StdioProcess {
-    fn spawn(command: &[String], env: &BTreeMap<String, String>) -> Result<Self, GatewayError> {
-        let (program, arguments) = command
-            .split_first()
-            .ok_or_else(|| GatewayError::Config("stdio MCP command is empty".into()))?;
-        let mut process = Command::new(program);
-        process
-            .args(arguments)
-            .env_clear()
-            .envs(env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = process
-            .spawn()
-            .map_err(|error| GatewayError::Transport(error.to_string()))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| GatewayError::Transport("stdio MCP stdin is unavailable".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| GatewayError::Transport("stdio MCP stdout is unavailable".into()))?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            initialized: false,
-        })
-    }
-
-    async fn send(&mut self, value: &Value) -> Result<(), GatewayError> {
-        let line = serde_json::to_string(value)
-            .map_err(|error| GatewayError::InvalidArguments(error.to_string()))?;
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|error| GatewayError::Transport(error.to_string()))?;
-        self.stdin
-            .write_all(b"\n")
-            .await
-            .map_err(|error| GatewayError::Transport(error.to_string()))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|error| GatewayError::Transport(error.to_string()))
-    }
-
-    async fn read_response(
-        &mut self,
-        expected_id: u64,
-        timeout_secs: u64,
-        max_response_bytes: usize,
-    ) -> Result<Value, GatewayError> {
-        for _ in 0..64 {
-            let read = timeout(
-                Duration::from_secs(timeout_secs),
-                self.read_limited_line(max_response_bytes),
-            )
-            .await
-            .map_err(|_| GatewayError::Transport("stdio MCP read timed out".into()))?;
-            let line = read?;
-            let value: Value = serde_json::from_str(&line)
-                .map_err(|error| GatewayError::InvalidResponse(error.to_string()))?;
-            if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-                return Err(GatewayError::InvalidResponse(
-                    "stdio MCP response is not JSON-RPC 2.0".into(),
-                ));
-            }
-            match value.get("id").and_then(Value::as_u64) {
-                Some(id) if id == expected_id => return Ok(value),
-                Some(_) => {
-                    return Err(GatewayError::InvalidResponse(
-                        "stdio MCP response id does not match the request".into(),
-                    ));
-                }
-                None => continue,
-            }
-        }
-        Err(GatewayError::InvalidResponse(
-            "stdio MCP sent no matching JSON-RPC response".into(),
-        ))
-    }
-
-    async fn read_limited_line(
-        &mut self,
-        max_response_bytes: usize,
-    ) -> Result<String, GatewayError> {
-        let max_response_bytes = max_response_bytes.min(MAX_RESPONSE_BYTES);
-        let mut line = Vec::new();
-        loop {
-            let available = self
-                .stdout
-                .fill_buf()
+                .map_err(gateway_error),
+            Self::Stdio(client) => client
+                .call_tool(tool, arguments, timeout, max_response_bytes)
                 .await
-                .map_err(|error| GatewayError::Transport(error.to_string()))?;
-            if available.is_empty() {
-                return Err(GatewayError::Transport("stdio MCP closed stdout".into()));
-            }
-            if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
-                if line.len().saturating_add(position) > max_response_bytes {
-                    return Err(GatewayError::ResponseTooLarge);
-                }
-                line.extend_from_slice(&available[..position]);
-                self.stdout.consume(position + 1);
-                break;
-            }
-            if line.len().saturating_add(available.len()) > max_response_bytes {
-                return Err(GatewayError::ResponseTooLarge);
-            }
-            line.extend_from_slice(available);
-            let length = available.len();
-            self.stdout.consume(length);
+                .map_err(gateway_error),
         }
-        String::from_utf8(line).map_err(|error| GatewayError::InvalidResponse(error.to_string()))
-    }
-
-    async fn initialize(&mut self, next_id: &AtomicU64) -> Result<(), GatewayError> {
-        if self.initialized {
-            return Ok(());
-        }
-        let id = next_id.fetch_add(1, Ordering::Relaxed);
-        self.send(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "software-factory-tool-gateway", "version": "0.1.0"}
-            }
-        }))
-        .await?;
-        let response = self
-            .read_response(id, DEFAULT_TIMEOUT_SECS, MAX_RESPONSE_BYTES)
-            .await?;
-        if response
-            .get("result")
-            .and_then(|result| result.get("protocolVersion"))
-            .is_none()
-        {
-            return Err(GatewayError::InvalidResponse(
-                "stdio MCP initialize returned no protocol version".into(),
-            ));
-        }
-        self.send(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {}
-        }))
-        .await?;
-        self.initialized = true;
-        Ok(())
     }
 }
 
-struct StdioMcpClient {
-    command: Vec<String>,
-    env: BTreeMap<String, String>,
-    process: tokio::sync::Mutex<Option<StdioProcess>>,
-    next_id: AtomicU64,
-}
-
-impl StdioMcpClient {
-    fn new(command: Vec<String>, env: BTreeMap<String, String>) -> Self {
-        Self {
-            command,
-            env,
-            process: tokio::sync::Mutex::new(None),
-            next_id: AtomicU64::new(1),
-        }
-    }
-
-    async fn call_tool(
-        &self,
-        tool: &str,
-        arguments: Value,
-        timeout_secs: u64,
-        max_response_bytes: usize,
-    ) -> Result<Value, GatewayError> {
-        let mut guard = self.process.lock().await;
-        if guard.is_none() {
-            *guard = Some(StdioProcess::spawn(&self.command, &self.env)?);
-        }
-        let process = guard
-            .as_mut()
-            .ok_or_else(|| GatewayError::Transport("stdio MCP process is unavailable".into()))?;
-        let operation = async {
-            process.initialize(&self.next_id).await?;
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            process
-                .send(&json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "tools/call",
-                    "params": {"name": tool, "arguments": arguments}
-                }))
-                .await?;
-            process
-                .read_response(id, timeout_secs, max_response_bytes)
-                .await
-        };
-        let outcome = timeout(
-            Duration::from_secs(timeout_secs.saturating_add(1)),
-            operation,
-        )
-        .await;
-        let response = match outcome {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => {
-                *guard = None;
-                return Err(error);
-            }
-            Err(_) => {
-                *guard = None;
-                return Err(GatewayError::Transport(
-                    "stdio MCP call exceeded its deadline".into(),
-                ));
-            }
-        };
-        let result = response
-            .get("result")
-            .cloned()
-            .ok_or_else(|| GatewayError::InvalidResponse("stdio MCP returned no result".into()))?;
-        let bytes = serde_json::to_vec(&result)
-            .map_err(|error| GatewayError::InvalidResponse(error.to_string()))?;
-        if bytes.len() > max_response_bytes {
-            return Err(GatewayError::ResponseTooLarge);
-        }
-        Ok(result)
+fn gateway_error(error: McpClientError) -> GatewayError {
+    match error {
+        McpClientError::Config(message) => GatewayError::Config(message),
+        McpClientError::InvalidArguments(message) => GatewayError::InvalidArguments(message),
+        McpClientError::Transport(message) => GatewayError::Transport(message),
+        McpClientError::ResponseTooLarge => GatewayError::ResponseTooLarge,
+        McpClientError::Protocol(message) => GatewayError::InvalidResponse(message),
     }
 }
 
@@ -1174,21 +711,33 @@ impl ToolGateway {
                     id,
                     endpoint,
                     bearer_env,
-                    ..
+                    allow_loopback_http,
                 } => {
                     let auth = bearer_env
                         .as_ref()
                         .and_then(|variable| std::env::var(variable).ok())
                         .filter(|value| !value.trim().is_empty());
-                    (
-                        id.clone(),
-                        McpClient::Http(HttpMcpClient::new(endpoint.clone(), auth)?),
-                    )
+                    let client = HttpMcpClient::new(HttpMcpConfig {
+                        endpoint: endpoint.clone(),
+                        bearer: auth,
+                        allow_loopback_http: *allow_loopback_http,
+                        max_response_bytes: MAX_RESPONSE_BYTES,
+                        request_timeout: Duration::from_secs(60),
+                        client_name: "software-factory-tool-gateway",
+                    })
+                    .map_err(gateway_error)?;
+                    (id.clone(), McpClient::Http(Box::new(client)))
                 }
-                GatewayServerConfig::Stdio { id, command, env } => (
-                    id.clone(),
-                    McpClient::Stdio(Box::new(StdioMcpClient::new(command.clone(), env.clone()))),
-                ),
+                GatewayServerConfig::Stdio { id, command, env } => {
+                    let client = StdioMcpClient::new(
+                        command.clone(),
+                        env.clone(),
+                        MAX_RESPONSE_BYTES,
+                        "software-factory-tool-gateway",
+                    )
+                    .map_err(gateway_error)?;
+                    (id.clone(), McpClient::Stdio(Box::new(client)))
+                }
             };
             clients.insert(id, client);
         }
@@ -1468,6 +1017,7 @@ fn validate_arguments(arguments: &Value) -> Result<(), GatewayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn test_gateway() -> ToolGateway {
         let mut config = GatewayConfig::example();
@@ -1553,7 +1103,7 @@ mod tests {
                 return Json(json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": {"protocolVersion": "2025-03-26"}
+                    "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
                 }));
             }
             if body.get("method").and_then(Value::as_str) == Some("tools/call") {
@@ -1613,7 +1163,7 @@ mod tests {
                 return Json(json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": {"protocolVersion": "2025-03-26"}
+                    "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
                 }));
             }
             Json(json!({
@@ -1674,7 +1224,7 @@ mod tests {
                 return Json(json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": {"protocolVersion": "2025-03-26"}
+                    "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
                 }));
             }
             Json(json!({
@@ -1731,7 +1281,7 @@ mod tests {
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": {"protocolVersion": "2025-03-26"}
+                "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
             }))
         }
 
@@ -1773,6 +1323,149 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_timeout_cancels_the_in_flight_request_and_reconnects() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            response::{IntoResponse, Response},
+            routing::post,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        #[derive(Clone)]
+        struct Probe {
+            started: Arc<Notify>,
+            cancelled: Arc<Notify>,
+            initializations: Arc<AtomicU32>,
+            calls: Arc<AtomicU32>,
+        }
+
+        struct CancelOnDrop(Arc<Notify>);
+
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+
+        async fn handler(State(probe): State<Probe>, Json(body): Json<Value>) -> Response {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match body.get("method").and_then(Value::as_str) {
+                Some("initialize") => {
+                    probe.initializations.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
+                    }))
+                    .into_response()
+                }
+                Some("tools/call") => {
+                    if probe.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // The first call never answers; the client deadline has
+                        // to cancel it. Dropping this handler future is the
+                        // server-side cancellation signal.
+                        let _cancelled = CancelOnDrop(probe.cancelled.clone());
+                        probe.started.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"content": [{"type": "text", "text": "after-cancel"}]}
+                    }))
+                    .into_response()
+                }
+                Some(method) if method.starts_with("notifications/") => {
+                    axum::http::StatusCode::ACCEPTED.into_response()
+                }
+                _ => Json(json!({"jsonrpc": "2.0", "id": id, "result": {}})).into_response(),
+            }
+        }
+
+        let probe = Probe {
+            started: Arc::new(Notify::new()),
+            cancelled: Arc::new(Notify::new()),
+            initializations: Arc::new(AtomicU32::new(0)),
+            calls: Arc::new(AtomicU32::new(0)),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server_probe = probe.clone();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/mcp", post(handler))
+                    .with_state(server_probe),
+            )
+            .await
+            .expect("fake MCP server");
+        });
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Http {
+            id: "context7".into(),
+            endpoint: format!("http://{address}/mcp"),
+            bearer_env: None,
+            allow_loopback_http: true,
+        }];
+        config.tools = vec![tool(
+            "context7.query-docs",
+            "context7",
+            "query-docs",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        config.tools[0].timeout_secs = 1;
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+
+        let timed_out = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await;
+        assert!(matches!(
+            timed_out,
+            Err(GatewayError::Transport(message)) if message.contains("timed out")
+        ));
+        // `Notify` keeps a permit, so these waits still observe events that were
+        // signalled before the await.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), probe.started.notified())
+                .await
+                .is_ok(),
+            "the fake server never received the tool call"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), probe.cancelled.notified())
+                .await
+                .is_ok(),
+            "the in-flight HTTP request was not cancelled after the client timeout"
+        );
+
+        // A timed-out call resets the session, so the next call handshakes again
+        // instead of reusing a wedged one.
+        let outcome = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await
+            .expect("call after a cancelled one");
+        assert_eq!(outcome.content["content"][0]["text"], "after-cancel");
+        assert_eq!(probe.initializations.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn stdio_transport_initializes_and_calls_a_tool() {
         let script = r#"
 import json, sys
@@ -1780,7 +1473,7 @@ for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
     if method == "initialize":
-        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}}}), flush=True)
     elif method == "tools/call":
         print(json.dumps({"jsonrpc":"2.0","method":"notifications/progress","params":{}}), flush=True)
         print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"content":[{"type":"text","text":"stdio-ok"}]}}), flush=True)
@@ -1965,7 +1658,7 @@ import json, os, sys
 for line in sys.stdin:
     request = json.loads(line)
     if request.get("method") == "initialize":
-        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}}}), flush=True)
     elif request.get("method") == "tools/call":
         print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"content":[{"type":"text","text":str(os.environ.get("PATH"))}]}}), flush=True)
 "#;
@@ -2001,7 +1694,7 @@ import json, sys
 for line in sys.stdin:
     request = json.loads(line)
     if request.get("method") == "initialize":
-        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}}}), flush=True)
     elif request.get("method") == "tools/call":
         print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"content":[{"type":"text","text":"x"*300000}]}}), flush=True)
 "#;
@@ -2035,14 +1728,13 @@ for line in sys.stdin:
     #[tokio::test]
     async fn http_rejects_a_mismatched_json_rpc_id() {
         use axum::{Json, Router, routing::post};
-
         async fn handler(Json(body): Json<Value>) -> Json<Value> {
             let method = body.get("method").and_then(Value::as_str);
             if method == Some("initialize") {
                 return Json(json!({
                     "jsonrpc": "2.0",
                     "id": body.get("id").cloned().unwrap_or(Value::Null),
-                    "result": {"protocolVersion": "2025-03-26"}
+                    "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
                 }));
             }
             Json(json!({
@@ -2075,17 +1767,319 @@ for line in sys.stdin:
             &[GatewayRole::Implementer],
             true,
         )];
+        config.tools[0].timeout_secs = 1;
         let gateway = ToolGateway::from_config(config).expect("gateway");
-        assert!(matches!(
-            gateway
-                .call(
-                    GatewayRole::Implementer,
-                    "context7.query-docs",
-                    json!({"query": "react"})
+        // The SDK correlates responses by JSON-RPC id. A response carrying a
+        // different id is never dispatched as this call's result: the call fails
+        // closed (bounded wait) instead of accepting foreign content.
+        let result = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await;
+        assert!(
+            matches!(&result, Err(GatewayError::Transport(message)) if message.contains("timed out"))
+                || matches!(&result, Err(GatewayError::InvalidResponse(_))),
+            "a foreign JSON-RPC id must not be accepted: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_streamable_sse_response_is_parsed() {
+        use axum::{Router, response::IntoResponse, routing::post};
+
+        async fn handler(body: String) -> impl IntoResponse {
+            let value: Value = serde_json::from_str(&body).unwrap();
+            let id = value.get("id").cloned().unwrap_or(Value::Null);
+            if value.get("method").and_then(Value::as_str) == Some("notifications/initialized") {
+                return (
+                    axum::http::StatusCode::ACCEPTED,
+                    [("content-type", "application/json")],
+                    String::new(),
                 )
-                .await,
-            Err(GatewayError::InvalidResponse(_))
-        ));
+                    .into_response();
+            }
+            let result = if value.get("method").and_then(Value::as_str) == Some("initialize") {
+                json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}})
+            } else {
+                json!({"content":[{"type":"text","text":"sse-ok"}]})
+            };
+            let message = json!({"jsonrpc":"2.0","id":id,"result":result});
+            (
+                axum::http::StatusCode::OK,
+                [("content-type", "text/event-stream")],
+                format!(": keepalive\n\nevent: message\ndata: {message}\n\n"),
+            )
+                .into_response()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(handler)))
+                .await
+                .expect("fake MCP server");
+        });
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Http {
+            id: "context7".into(),
+            endpoint: format!("http://{address}/mcp"),
+            bearer_env: None,
+            allow_loopback_http: true,
+        }];
+        config.tools = vec![tool(
+            "context7.query-docs",
+            "context7",
+            "query-docs",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+        let outcome = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react hooks"}),
+            )
+            .await
+            .expect("streamable SSE call");
+        assert_eq!(outcome.content["content"][0]["text"], "sse-ok");
+    }
+
+    #[tokio::test]
+    async fn http_malformed_response_fails_closed() {
+        use axum::{Router, routing::post};
+
+        async fn handler() -> &'static str {
+            "not json"
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(handler)))
+                .await
+                .expect("fake MCP server");
+        });
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Http {
+            id: "context7".into(),
+            endpoint: format!("http://{address}/mcp"),
+            bearer_env: None,
+            allow_loopback_http: true,
+        }];
+        config.tools = vec![tool(
+            "context7.query-docs",
+            "context7",
+            "query-docs",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        config.tools[0].timeout_secs = 2;
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+        let result = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await;
+        assert!(
+            matches!(
+                &result,
+                Err(GatewayError::Transport(_)) | Err(GatewayError::InvalidResponse(_))
+            ),
+            "malformed MCP response must fail closed: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_oversized_sse_event_fails_closed() {
+        use axum::{Router, response::IntoResponse, routing::post};
+
+        async fn handler(body: String) -> impl IntoResponse {
+            let value: Value = serde_json::from_str(&body).unwrap();
+            let id = value.get("id").cloned().unwrap_or(Value::Null);
+            if value.get("method").and_then(Value::as_str) == Some("notifications/initialized") {
+                return (
+                    axum::http::StatusCode::ACCEPTED,
+                    [("content-type", "application/json")],
+                    String::new(),
+                )
+                    .into_response();
+            }
+            let result = if value.get("method").and_then(Value::as_str) == Some("initialize") {
+                json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}})
+            } else {
+                json!({"content":[{"type":"text","text":"x".repeat(MAX_RESPONSE_BYTES + 1024)}]})
+            };
+            let message = json!({"jsonrpc":"2.0","id":id,"result":result});
+            (
+                axum::http::StatusCode::OK,
+                [("content-type", "text/event-stream")],
+                format!("event: message\ndata: {message}\n\n"),
+            )
+                .into_response()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(handler)))
+                .await
+                .expect("fake MCP server");
+        });
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Http {
+            id: "context7".into(),
+            endpoint: format!("http://{address}/mcp"),
+            bearer_env: None,
+            allow_loopback_http: true,
+        }];
+        config.tools = vec![tool(
+            "context7.query-docs",
+            "context7",
+            "query-docs",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        config.tools[0].timeout_secs = 2;
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+        let result = gateway
+            .call(
+                GatewayRole::Implementer,
+                "context7.query-docs",
+                json!({"query": "react"}),
+            )
+            .await;
+        assert!(
+            matches!(
+                &result,
+                Err(GatewayError::Transport(_)) | Err(GatewayError::ResponseTooLarge)
+            ),
+            "an SSE event over the transport ceiling must fail closed: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stdio_malformed_line_fails_closed() {
+        let script = "print('not json', flush=True)\n";
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Stdio {
+            id: "playwright".into(),
+            command: vec!["python3".into(), "-u".into(), "-c".into(), script.into()],
+            env: BTreeMap::new(),
+        }];
+        config.tools = vec![tool(
+            "playwright.browser_snapshot",
+            "playwright",
+            "browser_snapshot",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        config.tools[0].timeout_secs = 2;
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+        let result = gateway
+            .call(
+                GatewayRole::Implementer,
+                "playwright.browser_snapshot",
+                json!({}),
+            )
+            .await;
+        assert!(
+            matches!(
+                &result,
+                Err(GatewayError::Transport(_)) | Err(GatewayError::InvalidResponse(_))
+            ),
+            "malformed stdio MCP line must fail closed: {result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_timeout_resets_and_kills_the_child() {
+        let script = r#"
+import json, os, sys
+with open(os.environ["PID_FILE"], "w") as handle:
+    handle.write(str(os.getpid()))
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("method") == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":request.get("id"),"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}}}), flush=True)
+"#;
+        let pid_file =
+            std::env::temp_dir().join(format!("factory-mcp-child-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let mut env = BTreeMap::new();
+        env.insert(
+            "PID_FILE".to_string(),
+            pid_file.to_string_lossy().into_owned(),
+        );
+        let mut config = GatewayConfig::example();
+        config.servers = vec![GatewayServerConfig::Stdio {
+            id: "playwright".into(),
+            command: vec!["python3".into(), "-u".into(), "-c".into(), script.into()],
+            env,
+        }];
+        config.tools = vec![tool(
+            "playwright.browser_snapshot",
+            "playwright",
+            "browser_snapshot",
+            &[GatewayRole::Implementer],
+            true,
+        )];
+        config.tools[0].timeout_secs = 1;
+        let gateway = ToolGateway::from_config(config).expect("gateway");
+        let result = gateway
+            .call(
+                GatewayRole::Implementer,
+                "playwright.browser_snapshot",
+                json!({}),
+            )
+            .await;
+        assert!(
+            matches!(&result, Err(GatewayError::Transport(message)) if message.contains("timed out")),
+            "a hung stdio call must time out: {result:?}"
+        );
+        let pid = wait_for_pid(&pid_file).await;
+        drop(gateway);
+        assert!(
+            wait_until_gone(pid).await,
+            "the timed-out MCP child process {pid} must be killed"
+        );
+        let _ = std::fs::remove_file(&pid_file);
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_pid(path: &std::path::Path) -> u32 {
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("MCP child did not record its pid");
+    }
+
+    #[cfg(unix)]
+    async fn wait_until_gone(pid: u32) -> bool {
+        for _ in 0..200 {
+            if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
     }
 
     #[test]

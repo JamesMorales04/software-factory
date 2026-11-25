@@ -1,16 +1,31 @@
-//! Incremental, bounded-memory parser for the Server-Sent Events wire format.
+//! OpenCode SSE event framing and identity envelope.
 //!
-//! This parses framing only. It does not provide reconnect behavior or imply
-//! that the event stream is a durable log.
+//! Framing (line endings, multi-line `data`, comments, `id`, `retry` and the
+//! bounded payload limit) is delegated to the `sse-core` state machine. This
+//! module keeps the incremental push API and the OpenCode-specific session
+//! identity checks; it does not provide reconnect behavior or imply that the
+//! event stream is a durable log.
 
+use std::num::NonZeroUsize;
+
+use bytes::BytesMut;
 use serde_json::Value;
+use sse_core::{MessageEvent, PayloadTooLargeError, SseDecoder, SseEvent as DecodedSse};
+
 use std::fmt;
 
-/// One complete SSE event. Events without a `data` field are not dispatched.
+/// One complete SSE event. An event with no `data:` field is not dispatched
+/// (SSE 9.2.6 dispatch rule). A present but empty `data:` field still dispatches
+/// an event whose payload is empty; the parser does not filter it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
+    /// Effective SSE event type (`message` when the field is absent).
     pub event: Option<String>,
     pub data: String,
+    /// The SSE `Last-Event-ID` after this event. The value is sticky, as the
+    /// SSE standard requires: an event without an `id:` field keeps the last
+    /// one. Callers that need "this event carried a new id" compare it with the
+    /// previous frame.
     pub id: Option<String>,
 }
 
@@ -19,7 +34,6 @@ pub enum SseError {
     RecordTooLarge {
         limit: usize,
     },
-    InvalidUtf8,
     InvalidEventJson,
     MissingEventType,
     InvalidEventProperties,
@@ -40,7 +54,6 @@ impl fmt::Display for SseError {
             Self::RecordTooLarge { limit } => {
                 write!(f, "SSE record exceeds configured limit of {limit} bytes")
             }
-            Self::InvalidUtf8 => f.write_str("SSE field is not valid UTF-8"),
             Self::InvalidEventJson => f.write_str("OpenCode SSE data is not JSON"),
             Self::MissingEventType => f.write_str("OpenCode SSE event has no type"),
             Self::InvalidEventProperties => {
@@ -132,105 +145,53 @@ impl OpenCodeEvent {
     }
 }
 
-/// Incrementally parses SSE bytes. `max_record_bytes` bounds the current line
-/// and accumulated fields for a single event; emitted events are returned to
-/// the caller and are not retained by this parser.
+/// Incrementally parses SSE bytes with a bounded per-event payload.
+///
+/// `max_record_bytes` bounds the accumulated `data`, `event` and `id` values of
+/// one event; emitted events are returned to the caller and are not retained by
+/// this parser. An oversized event fails closed with
+/// [`SseError::RecordTooLarge`] instead of being truncated.
 pub struct SseParser {
-    max_record_bytes: usize,
-    line: Vec<u8>,
-    record_bytes: usize,
-    event: Option<String>,
-    data: Vec<String>,
-    id: Option<String>,
-    skip_lf: bool,
+    limit: usize,
+    decoder: SseDecoder,
+    buffer: BytesMut,
 }
 
 impl SseParser {
     pub fn new(max_record_bytes: usize) -> Self {
+        let limit = max_record_bytes.max(1);
         Self {
-            max_record_bytes,
-            line: Vec::new(),
-            record_bytes: 0,
-            event: None,
-            data: Vec::new(),
-            id: None,
-            skip_lf: false,
+            limit,
+            decoder: SseDecoder::with_limit(NonZeroUsize::new(limit).expect("limit is non-zero")),
+            buffer: BytesMut::new(),
         }
     }
 
     /// Feed an arbitrary byte chunk and return all events completed in it.
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, SseError> {
+        self.buffer.extend_from_slice(chunk);
         let mut emitted = Vec::new();
-        for &byte in chunk {
-            if self.skip_lf {
-                self.skip_lf = false;
-                if byte == b'\n' {
-                    continue;
+        loop {
+            match self.decoder.next(&mut self.buffer) {
+                None => break,
+                Some(Ok(DecodedSse::Retry(_))) => {}
+                Some(Ok(DecodedSse::Message(message))) => {
+                    emitted.push(convert(message));
                 }
-            }
-            match byte {
-                b'\r' => {
-                    self.finish_line(&mut emitted)?;
-                    self.skip_lf = true;
-                }
-                b'\n' => self.finish_line(&mut emitted)?,
-                _ => {
-                    if self.line.len() >= self.max_record_bytes {
-                        return Err(SseError::RecordTooLarge {
-                            limit: self.max_record_bytes,
-                        });
-                    }
-                    self.line.push(byte);
+                Some(Err(PayloadTooLargeError)) => {
+                    return Err(SseError::RecordTooLarge { limit: self.limit });
                 }
             }
         }
         Ok(emitted)
     }
+}
 
-    fn finish_line(&mut self, emitted: &mut Vec<SseEvent>) -> Result<(), SseError> {
-        if self.line.is_empty() {
-            if !self.data.is_empty() {
-                emitted.push(SseEvent {
-                    event: self.event.take(),
-                    data: self.data.join("\n"),
-                    id: self.id.take(),
-                });
-            } else {
-                self.event = None;
-                self.id = None;
-            }
-            self.data.clear();
-            self.record_bytes = 0;
-            return Ok(());
-        }
-
-        self.record_bytes = self
-            .record_bytes
-            .saturating_add(self.line.len().saturating_add(1));
-        if self.record_bytes > self.max_record_bytes {
-            return Err(SseError::RecordTooLarge {
-                limit: self.max_record_bytes,
-            });
-        }
-        let line_bytes = std::mem::take(&mut self.line);
-        let line = std::str::from_utf8(&line_bytes).map_err(|_| SseError::InvalidUtf8)?;
-        if line.starts_with(':') {
-            return Ok(());
-        }
-
-        let (field, value) = match line.split_once(':') {
-            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
-            None => (line, ""),
-        };
-        match field {
-            "event" => self.event = Some(value.to_owned()),
-            // The SSE standard ignores IDs containing NUL.
-            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
-            "data" => self.data.push(value.to_owned()),
-            // Retry and extension fields are intentionally not interpreted.
-            _ => {}
-        }
-        Ok(())
+fn convert(message: MessageEvent) -> SseEvent {
+    SseEvent {
+        event: Some(message.event.into_owned()),
+        data: message.data,
+        id: message.last_event_id.map(|id| id.to_string()),
     }
 }
 
@@ -269,16 +230,30 @@ mod tests {
             events,
             vec![
                 SseEvent {
-                    event: None,
+                    event: Some("message".into()),
                     data: "one".into(),
                     id: Some("a".into())
                 },
                 SseEvent {
-                    event: None,
+                    event: Some("message".into()),
                     data: "two".into(),
                     id: Some("b".into())
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn sticky_id_is_inherited_by_a_frame_without_its_own_id() {
+        let mut parser = SseParser::new(128);
+        let events = parser.push(b"data: a\nid: 1\n\ndata: b\n\n").unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id.as_deref(), Some("1"));
+        assert_eq!(events[1].data, "b");
+        assert_eq!(
+            events[1].id.as_deref(),
+            Some("1"),
+            "a frame without its own id inherits the previous id"
         );
     }
 
@@ -302,9 +277,56 @@ mod tests {
 
     #[test]
     fn rejects_oversized_records_with_explicit_limit() {
-        let mut parser = SseParser::new(8);
-        let error = parser.push(b"data: 12345\n").unwrap_err();
-        assert_eq!(error, SseError::RecordTooLarge { limit: 8 });
+        let mut parser = SseParser::new(4);
+        let error = parser.push(b"data: 12345\n\n").unwrap_err();
+        assert_eq!(error, SseError::RecordTooLarge { limit: 4 });
+    }
+
+    #[test]
+    fn ignores_unknown_fields_and_retry_only_events() {
+        let mut parser = SseParser::new(128);
+        let events = parser
+            .push(b"x-extension: value\nretry: 100\n\ndata: real\n\n")
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![SseEvent {
+                event: Some("message".into()),
+                data: "real".into(),
+                id: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn event_without_a_data_field_is_not_dispatched() {
+        let mut parser = SseParser::new(128);
+        assert!(parser.push(b"event: ping\nid: 7\n\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_data_still_dispatches_the_empty_payload() {
+        let mut parser = SseParser::new(128);
+        let events = parser.push(b"data:\n\n").unwrap();
+        assert_eq!(
+            events,
+            vec![SseEvent {
+                event: Some("message".into()),
+                data: String::new(),
+                id: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_data_is_bounded_and_never_becomes_a_valid_envelope() {
+        let mut parser = SseParser::new(128);
+        let frames = parser.push(b"data: \xff\xfe\n\n").unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            OpenCodeEvent::parse(&frames[0].data),
+            Err(SseError::InvalidEventJson)
+        );
     }
 
     #[test]

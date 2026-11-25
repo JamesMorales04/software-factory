@@ -343,11 +343,11 @@ impl StageSignalSink {
     }
 }
 
-fn http_client(timeout: Duration) -> Result<reqwest_013::Client, String> {
-    reqwest_013::Client::builder()
+fn http_client(timeout: Duration) -> Result<reqwest_rmcp::Client, String> {
+    reqwest_rmcp::Client::builder()
         .timeout(timeout)
         .no_proxy()
-        .redirect(reqwest_013::redirect::Policy::none())
+        .redirect(reqwest_rmcp::redirect::Policy::none())
         .build()
         .map_err(|_| "OTLP signal HTTP client could not be initialized".to_owned())
 }
