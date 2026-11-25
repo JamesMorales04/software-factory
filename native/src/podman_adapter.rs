@@ -292,16 +292,27 @@ impl EngineApi for PodmanEngine {
     }
 }
 
-/// Accept only `major.minor` digits reported by the server before using the
-/// value in a fixed libpod path.
+/// Accept only a bounded `major.minor` reported by the server before using the
+/// value in a fixed libpod path. Each part is limited to four digits and parsed
+/// as `u16`; the major component must stay in the Docker API's single-digit
+/// range.
 fn valid_api_version(value: &str) -> bool {
     let mut parts = value.split('.');
-    let valid_part = |part: Option<&str>| {
-        part.is_some_and(|part| {
-            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
-        })
+    let (Some(major), Some(minor)) = (
+        parse_api_version_part(parts.next()),
+        parse_api_version_part(parts.next()),
+    ) else {
+        return false;
     };
-    valid_part(parts.next()) && valid_part(parts.next()) && parts.next().is_none()
+    parts.next().is_none() && (1..=9).contains(&major) && minor <= 999
+}
+
+fn parse_api_version_part(part: Option<&str>) -> Option<u16> {
+    let part = part?;
+    if part.is_empty() || part.len() > 4 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
 }
 
 /// Image references are interpolated into the inspect path by the client;
@@ -734,7 +745,7 @@ mod tests {
     /// asserted without an engine or network.
     async fn serve_api(
         listener: tokio::net::UnixListener,
-        responses: Vec<(u16, &'static str)>,
+        responses: Vec<(u16, Vec<u8>)>,
     ) -> tokio::task::JoinHandle<Vec<String>> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -766,12 +777,12 @@ mod tests {
                     _ => "Internal Server Error",
                 };
                 let reply = format!(
-                    "HTTP/1.1 {} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     response.0,
                     response.1.len(),
-                    response.1
                 );
                 let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.write_all(&response.1).await;
                 let _ = stream.shutdown().await;
             }
             seen
@@ -788,14 +799,14 @@ mod tests {
             vec![
                 (
                     200,
-                    r#"{"Name":"vol-a","Driver":"local","Mountpoint":"/tmp/vol-a","Labels":{},"Options":{},"Scope":"local"}"#,
+                    r#"{"Name":"vol-a","Driver":"local","Mountpoint":"/tmp/vol-a","Labels":{},"Options":{},"Scope":"local"}"#.into(),
                 ),
-                (404, r#"{"message":"no such volume"}"#),
-                (200, "{}"),
-                (404, r#"{"message":"no such container"}"#),
-                (200, "{}"),
-                (404, r#"{"message":"no such image"}"#),
-                (500, r#"{"message":"boom"}"#),
+                (404, r#"{"message":"no such volume"}"#.into()),
+                (200, "{}".into()),
+                (404, r#"{"message":"no such container"}"#.into()),
+                (200, "{}".into()),
+                (404, r#"{"message":"no such image"}"#.into()),
+                (500, r#"{"message":"boom"}"#.into()),
             ],
         )
         .await;
@@ -848,7 +859,7 @@ mod tests {
             fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
             let server = serve_api(
                 listener,
-                vec![(200, r#"{"ApiVersion":"1.40"}"#), (200, body)],
+                vec![(200, r#"{"ApiVersion":"1.40"}"#.into()), (200, body.into())],
             )
             .await;
 
@@ -869,12 +880,118 @@ mod tests {
         }
     }
 
+    #[test]
+    fn api_version_parts_are_bounded() {
+        for valid in ["1.40", "4.999", "1.0"] {
+            assert!(valid_api_version(valid), "{valid} must be accepted");
+        }
+        for invalid in [
+            "", ".", "1.", ".40", "1.40.0", "0.0", "10.0", "1.1000", "12345.1", "1.12345", "1.-1",
+            "1.4a",
+        ] {
+            assert!(!valid_api_version(invalid), "{invalid} must be rejected");
+        }
+        assert!(!valid_api_version(&format!("1.{}", "9".repeat(100))));
+        assert!(!valid_api_version(&format!("{}.1", "1".repeat(100))));
+    }
+
+    #[tokio::test]
+    async fn libpod_info_rejects_non_success_status() {
+        for status in [302u16, 500] {
+            let (root, socket) = api_root("libpod-status");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
+            let server = serve_api(
+                listener,
+                vec![
+                    (200, r#"{"ApiVersion":"1.40"}"#.into()),
+                    (status, r#"{"host":{"security":{"rootless":false}}}"#.into()),
+                ],
+            )
+            .await;
+            let endpoint = discover(&env(&root)).unwrap();
+            let engine = PodmanEngine::connect(&endpoint).unwrap();
+            assert!(matches!(
+                engine.info().await,
+                Err(PodmanDiscoveryError::Api(_))
+            ));
+            let seen = server.await.unwrap();
+            assert_eq!(seen[1], "GET /v1.40/libpod/info HTTP/1.1");
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[tokio::test]
+    async fn libpod_info_rejects_oversized_body() {
+        let body = format!(r#"{{"padding":"{}"}}"#, "x".repeat(MAX_INFO_BYTES)).into_bytes();
+        assert!(body.len() > MAX_INFO_BYTES);
+        let (root, socket) = api_root("libpod-large");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
+        let server = serve_api(
+            listener,
+            vec![(200, r#"{"ApiVersion":"1.40"}"#.into()), (200, body)],
+        )
+        .await;
+        let endpoint = discover(&env(&root)).unwrap();
+        let engine = PodmanEngine::connect(&endpoint).unwrap();
+        assert!(matches!(
+            engine.info().await,
+            Err(PodmanDiscoveryError::Api(_))
+        ));
+        let _ = server.await;
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn libpod_info_times_out_when_endpoint_never_responds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (root, socket) = api_root("libpod-hang");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+            {
+                let mut chunk = [0u8; 1024];
+                let _ = stream.read(&mut chunk).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"ApiVersion\":\"1.40\"}",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+            {
+                let mut chunk = [0u8; 1024];
+                let _ = stream.read(&mut chunk).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                drop(stream);
+            }
+        });
+
+        let endpoint = discover(&env(&root)).unwrap();
+        let engine = PodmanEngine::connect(&endpoint).unwrap();
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            engine.info().await,
+            Err(PodmanDiscoveryError::Api(_))
+        ));
+        assert!(started.elapsed() >= API_TIMEOUT);
+
+        server.abort();
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn non_existence_404_is_a_typed_error() {
         let (root, socket) = api_root("version-404");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
-        let server = serve_api(listener, vec![(404, r#"{"message":"not found"}"#)]).await;
+        let server = serve_api(listener, vec![(404, r#"{"message":"not found"}"#.into())]).await;
 
         let endpoint = discover(&env(&root)).unwrap();
         let engine = PodmanEngine::connect(&endpoint).unwrap();
