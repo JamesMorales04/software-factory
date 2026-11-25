@@ -50,6 +50,7 @@ chmod 755 "$MODEL_DIR"
 COMPOSE=(podman compose -p "$PROJECT" -f compose.yaml -f compose.e2e.yaml)
 export COMPOSE_PROJECT_NAME="$PROJECT"
 export FACTORY_PORT="$PORT"
+export FACTORY_E2E_RUN_DIR="$RUN_ROOT"
 export FACTORY_E2E_GIT_DIR="$GIT_DIR/server"
 export FACTORY_E2E_MODEL_DIR="$MODEL_DIR"
 export PODMAN_COMPOSE_PROVIDER="$PROVIDER"

@@ -8,6 +8,7 @@ assertions or coverage thresholds were changed.
 **Worktree:** `/home/james/.paseo/worktrees/3morifl5/factory-unit-test-plan-12f42093`.
 **Machine-readable inventory:** [unit-test-inventory.json](unit-test-inventory.json).
 **Automation ownership map:** [automation-ownership-map.json](automation-ownership-map.json).
+**Measured timings (current light window):** [unit-test-timings.csv](unit-test-timings.csv).
 
 ## 1. Purpose and scope
 
@@ -27,11 +28,13 @@ a named substitute and a separate removal gate.
 
 ## 2. Method and evidence limits
 
-This cut is **static analysis plus one host-only, two-test coordinator check**.
-No Rust/Office/Playwright/Compose/browser suite or build was executed. There
-are therefore no current per-suite timings in this document. Historical
-measurements are cited only as provenance and are not claims about this base;
-the host-only coordinator run is explicitly not container accreditation.
+This cut began as **static analysis plus one host-only, two-test coordinator
+check**. The Rust E2E lane was subsequently compiled and unit-tested in the
+canonical dev container at source `b1a29c1b` (7 host-bootstrap + 23 coordinator
+tests, fmt/clippy green, isolated `CARGO_TARGET_DIR`). No Office/Playwright/
+Compose/browser suite or full-workspace build was executed for this document.
+Historical measurements are cited only as provenance and are not claims about
+this base; host execution and container accreditation are not claimed.
 
 The inventory uses exact paths and, where useful, exact test names/lines. It is
 deliberately clustered: listing all 1,650 Rust annotations would be noise. The
@@ -454,6 +457,14 @@ keep protocol mocks where they are the contract. This is a P2 activity.
 **Action:** `MOVE` to unique temp roots/ports, add cleanup, and replace
 wall-clock sleeps with injected clocks or explicit barriers where the contract
 allows. Keep the real-process tests where the process boundary is the point.
+
+**First isolation refactor applied:** `test_harness_environment_optin.py` now
+uses a per-test `TemporaryDirectory`, an ephemeral loopback port and a
+subprocess-local temp root instead of `/tmp/factory-harness-optin-test` and
+port 12345. The five assertions are unchanged. Canonical Compose evidence at
+source `1a6cc94e`, opt-in test blob `b7d901eb`: 5 tests PASS, exit `0`, down
+exit `0`, project resources empty. Log/metadata:
+`/tmp/opencode/unit-test-plan/cutover-1a6cc94e/`.
 
 ## 8. Office findings
 
@@ -921,8 +932,10 @@ The readable map is summarized below; exact callers/resources are in
 |---|---|---|
 | `scripts/e2e/*.py` (`scenario`, `common`, `compose_intake`, `real_recovery`, `cassette`) | Active E2E coordination/test harness; already reachable via `cargo xtask e2e scenario` | Keep Python for stage logic/fixtures; keep assertions independent; do not port wholesale to Rust |
 | `scripts/e2e/tests/*.py` | Independent test assertions | Keep; consolidate helpers, never move assertions into xtask only |
+| `xtask/src/bin/factory-e2e.rs` | Host trusted bootstrap artifact, built in dev container | LEVEL B; only `up`/`down`/`restart-core`/read-only `status`; no socket, no product dependency; host run after Reviewer70 |
+| `native/src/bin/e2e_coordinator.rs` | In-Compose Rust HTTP/readiness/JSON coordinator | Runs inside Compose; no Podman/Compose client or socket; Python oracles stay independent |
 | `scripts/fixtures/*` | Model/cassette fixtures | Keep; contract-test them |
-| `scripts/compose-e2e.sh` | Thin compatibility wrapper around `scripts/e2e/scenario.py` | Consolidate callers on `cargo xtask e2e scenario`; retire wrapper only after docs/callers and coverage are verified |
+| `scripts/compose-e2e.sh` | **RETAINED** compatibility shim; delegates to the Python runner | Keep; canonical developer command is `cargo xtask e2e scenario`; host CI calls `python3 scripts/e2e/scenario.py` directly |
 | `scripts/quality-wave12-acceptance.sh` | Cross-tool manual acceptance/evidence harness | Candidate for an xtask evidence command or archive; do not port before measurement and owner decision |
 | `scripts/compose-oneprompt-uat.sh`, `compose-browser-uat.sh`, `developer-preview-uat.sh` | Manual Compose/browser UAT coordination | Candidate for existing/new xtask E2E command after a Root window; keep product/browser assertions in their own harness |
 | `scripts/ci/*.sh` | CI entrypoints/canonical lanes | Keep; CI owns invocation |
@@ -961,56 +974,127 @@ The readable map is summarized below; exact callers/resources are in
   `scripts/environment-check-reproduce.sh` and `scripts/identity-facts-*` are
   outside this programme (forbidden builder/Podman ownership).
 
-**First action (implemented):** `scripts/compose-e2e.sh` is a one-line
-compatibility wrapper around `scripts/e2e/scenario.py`, and
-`cargo xtask e2e scenario` already forwards the same arguments. I added
-`scripts/e2e/tests/test_coordinator_contract.py` with two focal checks:
+**First action (cutover implemented):** the Shell compatibility shim
+`scripts/compose-e2e.sh` is **retained**; it only execs the authoritative
+Python coordinator `scripts/e2e/scenario.py`. Developers use
+`cargo xtask e2e scenario`, and the host-only Compose CI lane calls the Python
+runner directly. There is no second scenario implementation.
 
-1. positive `--list`/`--help`: exit 0, non-empty output, known stages/usage,
-   wrapper and runner equivalent;
-2. missing authoritative runner: fail closed with `AssertionError`, never
-   `SkipTest`.
+`scripts/e2e/tests/test_coordinator_contract.py` now has three cutover checks:
 
-Canonical light run: **PASS** at source `048c082f`, tree `bc995f73`, test blob
-`be84ff8b`, image `software-factory-dev:local`
-(`43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`).
-Project `factory-unit-test-plan-meta-048c082f`; exit `0`; 2 tests in `0.308 s`;
-down exit `0`; current project containers/networks/volumes empty. Log:
-`/tmp/opencode/unit-test-plan/canonical-048c082f/run.log`, SHA-256
-`7a1b0b627c47b7a51dd863a65a21b04de89671c12de1db4e3c803e3ecbaec877`.
-Full command/metadata: `/tmp/opencode/unit-test-plan/canonical-048c082f/run-meta.txt`.
-A docs-only follow-up may change the commit SHA, but it does not change the
-test blob. No Cargo build, image build, host network or full suite was part of
-the run.
+1. positive canonical runner `--list`/`--help`: exit 0, non-empty output,
+   known stages/usage;
+2. the retained wrapper delegates to the runner with identical `--list` and
+   `--help` output and exit codes;
+3. a missing authoritative runner raises `AssertionError`, never `SkipTest`.
 
-**Cutover remains phased because the wrapper is a gate input:**
+Canonical Compose evidence at source `1a6cc94e`, tree `dc68e93b`, coordinator
+test blob `299eaaf4`, opt-in test blob `b7d901eb`, image
+`software-factory-dev:local`
+(`43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`):
+project `factory-unit-test-plan-cutover-1a6cc94e`, exit `0`; 2 coordinator
+tests in `0.437 s` and 5 opt-in tests in `0.187 s`; down exit `0`; project
+containers/networks/volumes empty. Log:
+`/tmp/opencode/unit-test-plan/cutover-1a6cc94e/run.log`, SHA-256
+`1115f2f1d2a911112450fa04671897a468d368ce58c8cb59e3c8249b12deb5b0`.
 
-1. `office-parity.json:305` (CAP-011) and `capabilities.yaml:2211` (CAP-045)
-   are existence-validated by `check-office-parity.py:142-144` and
-   `architecture_check.rs:427-441`.
-2. `.github/scripts/check-pr-architecture-impact.py:509` contains the literal
-   wrapper command, asserted by
-   `.github/scripts/test_check_pr_architecture_impact.py:70,114`.
-3. `.github/workflows/compose-e2e.yml:19-28` installs only Podman; repointing
-   it to `cargo xtask` would add a Rust toolchain to that lane.
+The earlier `048c082f` run covered wrapper/runner equivalence under the earlier
+wrapper-retention state. It remains historical provenance for that earlier
+blob; it is not evidence for this base. The current contract test restores the
+equivalence check against the retained shim.
 
-Therefore:
+**Cutover applied:**
 
-1. keep the wrapper and the Python runner authoritative;
-2. keep the new equivalence test in the canonical Python lane;
-3. update documentation to name `cargo xtask e2e scenario` as canonical;
-4. retire the wrapper only in an owner-approved change that atomically updates
-   the two parity/registry paths, the architecture-impact fixture and its test,
-   and the Compose CI workflow;
-5. never move the independent scenario assertions into xtask.
+1. `office-parity.json` (CAP-011, CAP-045) and `capabilities.yaml:2211`
+   reference `scripts/e2e/scenario.py` only as deterministic fixture/runtime
+   acceptance. It never executes a browser, so it is not listed as Office
+   browser acceptance; the browser lanes remain the `*.mjs` smoke scripts and
+   Office component tests.
+2. `.github/scripts/check-pr-architecture-impact.py` and its test now use a
+   containerized `podman compose ... cargo xtask check` example instead of the
+   removed wrapper.
+3. `.github/workflows/compose-e2e.yml` calls `python3 scripts/e2e/scenario.py`
+   directly; that host lane installs no Rust toolchain.
+4. Current docs and `AGENTS.md` name `cargo xtask e2e scenario` as canonical.
+5. Python stage assertions and independent tests are unchanged.
+6. The coordinator contract test now enforces wrapper delegation equivalence
+   and runner fail-closed behavior.
 
-This is coordination consolidation, not a test migration. Retirement is
-`BLOCKED` until the gate/toolchain cutover above is authorized.
+This is coordination consolidation, not a test migration; no protected
+assertion or quality-policy rule was weakened.
+
+### 14.2 Rust launcher first slice (LEVEL B)
+
+Implemented two separated artifacts:
+
+- **Host bootstrap:** `xtask/src/bin/factory-e2e.rs` (binary `factory-e2e`),
+  built in the development container. It owns exactly the existing host
+  Podman/Compose lifecycle: `up`, `down`, `restart-core` and read-only
+  `status`, with unique project/port/run-root ownership and scoped cleanup.
+  No Podman socket is mounted into a container, no privileged coordinator or
+  second engine is added, and it is not a product dependency.
+- **In-Compose coordinator:** `native/src/bin/e2e_coordinator.rs` (binary
+  `factory-e2e-core`), running on the Compose control network. It owns
+  readiness, dotted JSON-path lookup, typed expected-value checks and bounded
+  waits. It has no Podman/Compose client and no socket.
+
+Placement assessment: [e2e-rust-launcher-placement.md](e2e-rust-launcher-placement.md).
+Host execution is optional development convenience and remains
+`PENDING_REVIEW70`; the Python stage assertions remain independent oracles.
+Container evidence at source `b1a29c1b` (tree `cd59780a`):
+
+- host bootstrap `factory-e2e`: 7 Rust tests PASS, fmt/clippy PASS;
+- in-Compose `factory-e2e-core`: 23 Rust tests PASS, fmt/clippy PASS;
+- CLI `list`/`help` PASS.
+
+Compiled coordination checkpoint at source `b1a29c1b` (tree `cd59780a`) with
+`CARGO_TARGET_DIR=/target/automation`; status `COMPILED_NOT_HOST_EXECUTED`:
+
+- `factory-e2e plan --from STAGE --to STAGE` for inclusive stage planning;
+- shadow Rust stage bodies (not canonical): `prepare`, `import`, `settings`,
+  `intake`, `assess`, `approve`, `gate`, `restart`, `summary`; Python remains
+  canonical until atomic parity/cutover;
+- shadow `summary` is diagnostic only and never Quality Gate acceptance;
+- `factory-e2e-core cassette --path FILE` for provider-cassette shape,
+  Python-compatible canonical hashing, secret redaction and byte bounds;
+- `e2e-core` one-shot Compose profile on `factory-control`, read-only,
+  `cap_drop: ALL`, no-new-privileges, no socket, running the built artifact;
+  `podman compose config --profile e2e-core` PASS;
+- host bootstrap has no arbitrary `run`/oracle command, validates ownership
+  before `down -v`, and sets the required Git/model directories for `up`;
+- in-Compose HTTP uses an allowlisted host, redirects disabled, bounded wait
+  with transient retry.
+
+No Python bridge is used. Python stage bodies and independent oracles remain
+authoritative until cutover evidence. No product dependency on `xtask` was
+introduced.
+
+Repair checkpoint `0d0b6e1f` addresses reviewer AUT-F1…F11 in source: missing
+`optional_flag`, one-shot Compose service, removal of arbitrary host `run`,
+ownership check before `down -v`, Git/model directory provisioning, post-down
+empty verification, Python-compatible cassette hashing, bounded retry, host
+allowlist/redirect-off, cassette byte bounds and negative tests.
+
+The later checkpoint `ba3dedff` adds shadow Rust `prepare`/`summary` stage
+bodies and addresses addendum R1–R7: exact typed ownership lines with prefix
+tests, read-only repo/target mounts plus non-root user and a shared scoped run
+root, Python-canonical stage ownership until atomic cutover, summary as
+`PARTIAL`/`DIAGNOSTIC_ONLY_NOT_QUALITY_GATE`, missing `dirty` as non-clean,
+`--profile e2e-core` docs, Python float exponent hashing, and no
+compile/service/cleanup claim.
+
+These checkpoints are **compiled and unit-tested** at `b1a29c1b` with an
+isolated target; they are **not host-executed and not container-validated as a
+journey**. Do not treat them as PASS or acceptance. The post-review repair
+commit adds fixture guards, run-root containment on every destructive/lifecycle
+path, receipt-to-candidate commit binding (with a mock gate/summary test), and
+root refusal on every lifecycle command.
 
 ## 15. Open questions for Root and Reviewer70
 
-- Is any external caller relying on `scripts/compose-e2e.sh` as a stable
-  interface? If yes, the wrapper is a published contract and stays.
+- Are any out-of-repo callers still invoking the retained
+  `scripts/compose-e2e.sh` shim? In-repo callers use the canonical runner or
+  the delegating shim.
 - Which manual browser harnesses are still required for evidence? Which are
   dead/unwired?
 - What measurement window is authorized for the Rust/Office/Python suites?
@@ -1021,14 +1105,21 @@ This is coordination consolidation, not a test migration. Retirement is
 
 - Static inventory commands: `rg`, `find`, `wc`, `git blame`/`git log`, all
   read-only.
-- One canonical Compose dev-image run of exactly the two coordinator tests:
-  source `048c082f`, tree `bc995f73`, test blob `be84ff8b`, image ID
+- Canonical Compose dev-image run at source `1a6cc94e`, tree `dc68e93b`,
+  coordinator blob `299eaaf4`, opt-in blob `b7d901eb`, image ID
   `43cebaa1770f687c7b25edf457db0e0a54207ff04112a28b1e8fb1325ce69bdc`,
-  exit `0`, 2 tests `0.308 s`, down exit `0`, current project resources empty.
-  Log/metadata under `/tmp/opencode/unit-test-plan/canonical-048c082f/`.
-- No Rust/Office/browser/full-suite/build execution.
-- Historical durations are read from existing evidence and are not attributed
-  to this head.
+  project `factory-unit-test-plan-cutover-1a6cc94e`, exit `0`; 2 coordinator
+  tests `0.437 s`; 5 opt-in tests `0.187 s`; down exit `0`; project
+  containers/networks/volumes empty. Log/metadata under
+  `/tmp/opencode/unit-test-plan/cutover-1a6cc94e/`.
+- Historical `048c082f` canonical run (pre-cutover wrapper equivalence) is
+  retained only as provenance; it is not evidence for the retirement.
+- Rust launcher slice at source `6d34ea8e`: host bootstrap 4 tests PASS and
+  in-Compose coordinator 3 tests PASS; both fmt/clippy PASS; CLI list/help
+  PASS. Logs under `/tmp/opencode/unit-test-plan/rust-e2e/`.
+- Host bootstrap execution is **not** claimed; it remains pending Reviewer70.
+- No Office/browser/full-suite execution. Historical durations are read from
+  existing evidence and are not attributed to this head.
 - Base tree: `12f42093`.
 - Candidate doc SHA/tree recorded in the handoff; a docs-only follow-up does
   not change the tested blob.

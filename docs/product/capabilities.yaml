@@ -2208,7 +2208,7 @@ capabilities:
     - factory
     - native/src/bin/runtime_broker.rs
     test:
-    - scripts/compose-e2e.sh
+    - scripts/e2e/scenario.py
     - scripts/compose-office-smoke.mjs
     - scripts/compose-onboarding-smoke.mjs
   acceptance:
