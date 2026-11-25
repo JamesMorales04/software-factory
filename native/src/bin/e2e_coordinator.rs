@@ -184,7 +184,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             let expected = flag(&args[1..], "--expect")?;
             let limit = deadline(&args[1..], 120)?;
             let interval = Duration::from_millis(parse_u64_flag(&args[1..], "--interval-ms", 250)?);
-            let mut last_error = None;
+            let mut last_error;
             loop {
                 match get_json(&common).await {
                     Ok(value) => {
@@ -870,7 +870,7 @@ async fn delegate_stage(
     timeout: Duration,
 ) -> Result<(), String> {
     require_fixture_mode()?;
-    let mut state = read_json(state_path)?;
+    let state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
     let expires = delegate_expiry();
@@ -1359,7 +1359,7 @@ fn prepare_stage(run_dir: &Path, cassette: Option<&str>) -> Result<(), String> {
         model_dir.clone(),
         run_dir.join("tmp"),
     ] {
-        fs::create_dir_all(directory)
+        fs::create_dir_all(&directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
     }
     if let Some(path) = cassette {
@@ -1438,7 +1438,7 @@ fn summary_stage(state_path: &Path, artifacts: &Path) -> Result<(), String> {
         "gate_outcome",
     ];
     for key in required {
-        if !state.get(key).is_some_and(|value| !value.is_null()) {
+        if state.get(key).is_none_or(|value| value.is_null()) {
             return Err(format!("resume state is incomplete; missing {key}"));
         }
     }
@@ -1595,7 +1595,7 @@ fn validate_cassette(payload: &Value) -> Result<usize, String> {
         let turn = turn
             .as_object()
             .ok_or_else(|| format!("turn {position} must be an object"))?;
-        if serde_json::to_vec(Value::Object(turn.clone()))
+        if serde_json::to_vec(&Value::Object(turn.clone()))
             .map_or(true, |encoded| encoded.len() > MAX_TURN_BYTES)
         {
             return Err(format!("turn {position} exceeds {MAX_TURN_BYTES} bytes"));
@@ -1704,7 +1704,7 @@ fn write_python_number(value: &serde_json::Number, output: &mut String) {
 
 fn python_float(value: f64) -> String {
     let absolute = value.abs();
-    let mut encoded = if absolute != 0.0 && (absolute < 1e-4 || absolute >= 1e16) {
+    let mut encoded = if absolute != 0.0 && !(1e-4..1e16).contains(&absolute) {
         format!("{value:e}")
     } else {
         format!("{value}")
