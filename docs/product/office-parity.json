@@ -1459,7 +1459,11 @@
         "unsaved-edit-confirmation",
         "role-switch-confirmation",
         "refresh-guard",
-        "error-without-code"
+        "error-without-code",
+        "late-response-isolation",
+        "policy-draft-isolation",
+        "refresh-lock",
+        "language-draft-preservation"
       ],
       "acceptance": [
         "office/src/views/AgentRoles.test.tsx",

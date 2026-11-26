@@ -1105,6 +1105,12 @@ try {
     "probe-disabled",
     "explains why a probe is disabled",
     async () => {
+      const triageRow = page
+        .locator(".agent-roles-matrix tbody tr")
+        .filter({ has: page.getByText("Triage", { exact: true }) });
+      await triageRow
+        .getByText("Configure the route before probing.")
+        .waitFor();
       await editRole("Triage");
       const editor = page.getByTestId("agent-role-editor");
       assert.equal(
@@ -1379,22 +1385,35 @@ try {
     (violation) =>
       violation.impact === "critical" || violation.impact === "serious",
   );
+  const responsiveAxe = [];
+  for (const width of [834, 390, 320]) {
+    await page.setViewportSize({ width, height: 1100 });
+    await page.waitForTimeout(100);
+    const scan = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    responsiveAxe.push({
+      width,
+      violations: scan.violations.length,
+      blocking: scan.violations.filter(
+        (violation) =>
+          violation.impact === "critical" || violation.impact === "serious",
+      ).length,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const responsiveBlocking = responsiveAxe.reduce(
+    (total, scan) => total + scan.blocking,
+    0,
+  );
   await check(
     "axe",
-    "no serious or critical automated violations",
+    "no serious or critical automated violations at 1440/834/390/320",
     async () => {
       assert.equal(
-        blocking.length,
+        blocking.length + responsiveBlocking,
         0,
-        blocking
-          .map(
-            (violation) =>
-              `${violation.id}: ${violation.nodes
-                .slice(0, 5)
-                .map((node) => node.target.join(" "))
-                .join(", ")}`,
-          )
-          .join("; "),
+        `${blocking.length + responsiveBlocking} blocking violation(s)`,
       );
     },
   );
@@ -1439,6 +1458,7 @@ try {
       violations: axe.violations.length,
       blocking: blocking.length,
       blocking_ids: blocking.map((violation) => violation.id),
+      responsive: responsiveAxe,
     },
     screenshots,
     console_errors: consoleErrors,

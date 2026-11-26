@@ -5018,4 +5018,7 @@ export const es: Catalog = {
   "agentRoles.editor.confirmReload":
     "Recargar la revisión actual descarta los cambios sin guardar de este editor. ¿Continuar?",
   "agentRoles.editor.confirmReloadAction": "Recargar y descartar cambios",
+  "agentRoles.probe.configureRouteShort": "Configura la ruta antes de probar.",
+  "agentRoles.probe.noCapabilityShort":
+    "No hay capacidad declarada que probar.",
 };

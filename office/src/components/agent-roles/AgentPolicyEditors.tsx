@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   AgentConfigAuditEntry,
   AgentRuntimePolicy,
@@ -50,6 +50,7 @@ export function RuntimePolicyEditor({
   onReset,
   onReload,
   onRetryAudit,
+  onDirtyChange,
 }: {
   view: AgentRuntimePolicyView;
   busy: boolean;
@@ -61,14 +62,23 @@ export function RuntimePolicyEditor({
   onReset: () => void;
   onReload: () => void;
   onRetryAudit: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t, formatNumber } = useI18n();
-  const [draft, setDraft] = useState<RuntimePolicyDraft>(() =>
-    runtimeDraftFromPolicy(view.effectivePolicy),
+  const initialDraft = useMemo(
+    () => runtimeDraftFromPolicy(view.effectivePolicy),
+    [view.effectivePolicy],
   );
+  const [draft, setDraft] = useState<RuntimePolicyDraft>(initialDraft);
   const [errors, setErrors] = useState<RuntimePolicyErrors>({});
   const [confirmReset, setConfirmReset] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
 
   function focusFirstError() {
     window.requestAnimationFrame(() => {
@@ -398,6 +408,7 @@ export function SupervisorPolicyEditor({
   onReload,
   onRetryAudit,
   onEditRoute,
+  onDirtyChange,
 }: {
   view: AgentSupervisorPolicyView;
   busy: boolean;
@@ -410,17 +421,26 @@ export function SupervisorPolicyEditor({
   onReload: () => void;
   onRetryAudit: () => void;
   onEditRoute: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t, formatNumber } = useI18n();
-  const [draft, setDraft] = useState<SupervisorPolicyDraft>(() =>
-    supervisorDraftFromPolicy(view.effectivePolicy),
+  const initialDraft = useMemo(
+    () => supervisorDraftFromPolicy(view.effectivePolicy),
+    [view.effectivePolicy],
   );
+  const [draft, setDraft] = useState<SupervisorPolicyDraft>(initialDraft);
   const [errors, setErrors] = useState<SupervisorPolicyErrors>({});
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEnable, setConfirmEnable] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const id = useId();
   const effective = view.effectivePolicy;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
 
   function focusFirstError(next: SupervisorPolicyErrors) {
     window.requestAnimationFrame(() => {

@@ -16,12 +16,14 @@ export function AgentRoleMatrix({
   onSelect,
   onProbe,
   probingRole,
+  disabled,
 }: {
   roles: AgentRoleConfigView[];
   selectedRole: string | null;
   onSelect: (role: string) => void;
   onProbe: (role: AgentRoleConfigView) => void;
   probingRole: string | null;
+  disabled: boolean;
 }) {
   const { t, formatNumber } = useI18n();
 
@@ -239,13 +241,18 @@ export function AgentRoleMatrix({
                 <td className="agent-role-row-action">
                   <CellLabel>{t("agentRoles.matrix.actions")}</CellLabel>
                   <div className="row">
-                    <Button size="sm" onClick={() => onSelect(role.role)}>
+                    <Button
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() => onSelect(role.role)}
+                    >
                       {t("agentRoles.matrix.edit")}
                     </Button>
                     <Button
                       size="sm"
                       busy={probingRole === role.role}
                       disabled={
+                        disabled ||
                         probingRole !== null ||
                         role.capabilities === null ||
                         route.provider === "" ||
@@ -258,6 +265,15 @@ export function AgentRoleMatrix({
                         : t("agentRoles.probe.run")}
                     </Button>
                   </div>
+                  {(role.capabilities === null ||
+                    route.provider === "" ||
+                    route.model === "") && (
+                    <span className="agent-role-note">
+                      {route.provider === "" || route.model === ""
+                        ? t("agentRoles.probe.configureRouteShort")
+                        : t("agentRoles.probe.noCapabilityShort")}
+                    </span>
+                  )}
                 </td>
               </tr>
             );

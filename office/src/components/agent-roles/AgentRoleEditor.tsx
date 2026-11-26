@@ -54,6 +54,7 @@ export function AgentRoleEditor({
   onProbe,
   onRetryAudit,
   onDirtyChange,
+  disabled,
 }: {
   role: AgentRoleConfigView;
   capabilities: AgentModelCapabilities[];
@@ -77,6 +78,7 @@ export function AgentRoleEditor({
   onProbe: () => void;
   onRetryAudit: () => void;
   onDirtyChange: (dirty: boolean) => void;
+  disabled: boolean;
 }) {
   const { t, formatNumber } = useI18n();
   const initialDraft = useMemo(
@@ -251,7 +253,7 @@ export function AgentRoleEditor({
           <Button
             size="sm"
             onClick={() => (dirty ? setConfirmReload(true) : onReload())}
-            disabled={busy}
+            disabled={busy || disabled}
           >
             {t("agentRoles.editor.reload")}
           </Button>
@@ -264,7 +266,7 @@ export function AgentRoleEditor({
             <Button
               size="sm"
               variant="danger"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => {
                 setConfirmReload(false);
                 onReload();
@@ -274,7 +276,7 @@ export function AgentRoleEditor({
             </Button>
             <Button
               size="sm"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => setConfirmReload(false)}
             >
               {t("common.cancel")}
@@ -354,7 +356,7 @@ export function AgentRoleEditor({
         onSubmit={submit}
         noValidate
       >
-        <fieldset className="agent-role-fields">
+        <fieldset className="agent-role-fields" disabled={disabled || busy}>
           <legend>{t("agentRoles.editor.routeLegend")}</legend>
           <div className="agent-role-grid">
             <div className="ui-field">
@@ -441,7 +443,7 @@ export function AgentRoleEditor({
           </div>
         </fieldset>
 
-        <fieldset className="agent-role-fields">
+        <fieldset className="agent-role-fields" disabled={disabled || busy}>
           <legend>{t("agentRoles.editor.limitsLegend")}</legend>
           <p className="muted">{t("agentRoles.editor.limitsHelp")}</p>
           <div className="agent-role-grid">
@@ -512,7 +514,7 @@ export function AgentRoleEditor({
           </div>
         </fieldset>
 
-        <fieldset className="agent-role-fields">
+        <fieldset className="agent-role-fields" disabled={disabled || busy}>
           <legend>{t("agentRoles.editor.fallbackLegend")}</legend>
           <div className="agent-role-grid">
             <Select
@@ -612,6 +614,7 @@ export function AgentRoleEditor({
           role={role}
           capability={capability}
           busy={probe.running}
+          disabled={disabled || busy}
           result={probe.result}
           error={probe.error}
           onProbe={onProbe}
@@ -632,14 +635,14 @@ export function AgentRoleEditor({
               <Button
                 type="button"
                 variant="danger"
-                disabled={busy}
+                disabled={busy || disabled}
                 onClick={confirmDisableAndSave}
               >
                 {t("agentRoles.editor.confirmDisableAction")}
               </Button>
               <Button
                 type="button"
-                disabled={busy}
+                disabled={busy || disabled}
                 onClick={() => setConfirmDisable(false)}
               >
                 {t("common.cancel")}
@@ -649,13 +652,18 @@ export function AgentRoleEditor({
         )}
 
         <div className="row">
-          <Button type="submit" variant="primary" busy={busy} disabled={busy}>
+          <Button
+            type="submit"
+            variant="primary"
+            busy={busy}
+            disabled={busy || disabled}
+          >
             {busy ? t("agentRoles.editor.saving") : t("agentRoles.editor.save")}
           </Button>
           <Button
             type="button"
             variant="danger"
-            disabled={busy || role.isDefault}
+            disabled={busy || disabled || role.isDefault}
             onClick={() => setConfirmReset(true)}
           >
             {t("agentRoles.editor.reset")}
@@ -680,7 +688,7 @@ export function AgentRoleEditor({
             <Button
               type="button"
               variant="danger"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => {
                 setConfirmReset(false);
                 onReset();
@@ -690,7 +698,7 @@ export function AgentRoleEditor({
             </Button>
             <Button
               type="button"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => setConfirmReset(false)}
             >
               {t("common.cancel")}

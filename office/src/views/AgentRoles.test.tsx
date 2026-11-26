@@ -1,14 +1,31 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  runtimeDraftFromPolicy,
+  supervisorDraftFromPolicy,
+  validateRuntimeDraft,
+  validateSupervisorDraft,
+} from "../components/agent-roles/agentPolicyDraft";
+import {
+  roleDraftFromRoute,
+  validateAgentRoleDraft,
+} from "../components/agent-roles/agentRoleDraft";
 import type {
   AgentCapabilityProbeResult,
   AgentModelCapabilities,
   AgentRoleConfigView,
   AgentSupervisorPolicyView,
 } from "../coreApi";
-import { I18nProvider, type Locale } from "../i18n";
+import {
+  en,
+  I18nProvider,
+  interpolate,
+  LanguageSwitcher,
+  type Locale,
+  type Translate,
+} from "../i18n";
 import {
   capabilitiesFixture,
   policyAuditFixture,
@@ -104,6 +121,16 @@ function configuredSupervisorPolicy(): AgentSupervisorPolicyView {
       concurrencyLimitSource: "ROLE",
     },
   };
+}
+
+const t: Translate = (key, params) => interpolate(en[key], params);
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 function probeResult(): AgentCapabilityProbeResult {
@@ -294,6 +321,126 @@ describe("AgentRoles", () => {
     expect(
       supervisorPolicyFixture.effectivePolicy.triggers.noProgressPercent,
     ).toBe(80);
+  });
+
+  it("enforces the exact role, runtime and supervisor limit boundaries", () => {
+    const triage = rolesFixture.find((role) => role.role === "triage");
+    expect(triage).toBeDefined();
+    const base = roleDraftFromRoute(
+      (triage as AgentRoleConfigView).configuredRoute,
+    );
+    const roleErrors = (patch: Partial<typeof base>) =>
+      validateAgentRoleDraft({ ...base, ...patch }, capabilitiesFixture, t);
+    expect(
+      roleErrors({ maxInputTokens: "10000000" }).maxInputTokens,
+    ).toBeUndefined();
+    expect(
+      roleErrors({ maxInputTokens: "10000001" }).maxInputTokens,
+    ).toBeDefined();
+    expect(
+      roleErrors({ maxOutputTokens: "1000000" }).maxOutputTokens,
+    ).toBeUndefined();
+    expect(
+      roleErrors({ maxOutputTokens: "1000001" }).maxOutputTokens,
+    ).toBeDefined();
+    expect(
+      roleErrors({ timeoutSeconds: "3600" }).timeoutSeconds,
+    ).toBeUndefined();
+    expect(roleErrors({ timeoutSeconds: "3601" }).timeoutSeconds).toBeDefined();
+    expect(roleErrors({ maxRetries: "10" }).maxRetries).toBeUndefined();
+    expect(roleErrors({ maxRetries: "11" }).maxRetries).toBeDefined();
+    expect(roleErrors({ maxConcurrency: "32" }).maxConcurrency).toBeUndefined();
+    expect(roleErrors({ maxConcurrency: "33" }).maxConcurrency).toBeDefined();
+
+    const runtime = runtimeDraftFromPolicy(
+      runtimePolicyFixture.effectivePolicy,
+    );
+    expect(
+      validateRuntimeDraft({ ...runtime, maxImplementerConcurrency: "32" }, t)
+        .maxImplementerConcurrency,
+    ).toBeUndefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, maxImplementerConcurrency: "33" }, t)
+        .maxImplementerConcurrency,
+    ).toBeDefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, defaultTimeoutSeconds: "3600" }, t)
+        .defaultTimeoutSeconds,
+    ).toBeUndefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, defaultTimeoutSeconds: "3601" }, t)
+        .defaultTimeoutSeconds,
+    ).toBeDefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, defaultMaxRetries: "10" }, t)
+        .defaultMaxRetries,
+    ).toBeUndefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, defaultMaxRetries: "11" }, t)
+        .defaultMaxRetries,
+    ).toBeDefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, handoffTtlSeconds: "86400" }, t)
+        .handoffTtlSeconds,
+    ).toBeUndefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, handoffTtlSeconds: "86401" }, t)
+        .handoffTtlSeconds,
+    ).toBeDefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, noProgressThresholdPercent: "100" }, t)
+        .noProgressThresholdPercent,
+    ).toBeUndefined();
+    expect(
+      validateRuntimeDraft({ ...runtime, noProgressThresholdPercent: "101" }, t)
+        .noProgressThresholdPercent,
+    ).toBeDefined();
+
+    const supervisor = supervisorDraftFromPolicy(
+      supervisorPolicyFixture.effectivePolicy,
+    );
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, noProgressPercent: "100" },
+        supervisorPolicyFixture,
+        t,
+      ).noProgressPercent,
+    ).toBeUndefined();
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, noProgressPercent: "101" },
+        supervisorPolicyFixture,
+        t,
+      ).noProgressPercent,
+    ).toBeDefined();
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, maxInterventionsPerCampaign: "100" },
+        supervisorPolicyFixture,
+        t,
+      ).maxInterventionsPerCampaign,
+    ).toBeUndefined();
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, maxInterventionsPerCampaign: "101" },
+        supervisorPolicyFixture,
+        t,
+      ).maxInterventionsPerCampaign,
+    ).toBeDefined();
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, cooldownSeconds: "86400" },
+        supervisorPolicyFixture,
+        t,
+      ).cooldownSeconds,
+    ).toBeUndefined();
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, cooldownSeconds: "86401" },
+        supervisorPolicyFixture,
+        t,
+      ).cooldownSeconds,
+    ).toBeDefined();
   });
 
   it("edits every route field and never sends a tool pack", async () => {
@@ -519,6 +666,31 @@ describe("AgentRoles", () => {
     ).toBeDefined();
   });
 
+  it("keeps the role draft when only the language changes", async () => {
+    const user = userEvent.setup();
+    render(
+      <I18nProvider initialLocale="en">
+        <MemoryRouter initialEntries={["/settings?tab=agents&role=lead"]}>
+          <LanguageSwitcher />
+          <AgentRoles />
+        </MemoryRouter>
+      </I18nProvider>,
+    );
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.selectOptions(within(editor).getByLabelText("Thinking"), "high");
+    const calls = mocks.listAgentRoles.mock.calls.length;
+    await user.selectOptions(screen.getByLabelText("Interface language"), "es");
+    await screen.findByRole("heading", { name: "Roles de agente y políticas" });
+    expect(mocks.listAgentRoles.mock.calls.length).toBe(calls);
+    expect(
+      (
+        within(screen.getByTestId("agent-role-editor")).getByLabelText(
+          "Thinking",
+        ) as HTMLSelectElement
+      ).value,
+    ).toBe("high");
+  });
+
   it("warns before a refresh discards unsaved role edits", async () => {
     const user = userEvent.setup();
     renderAgentRoles();
@@ -535,6 +707,136 @@ describe("AgentRoles", () => {
     await waitFor(() =>
       expect(mocks.listAgentRoles.mock.calls.length).toBe(calls + 1),
     );
+  });
+
+  it("keeps a role's dirty state and audit after a late save of another role", async () => {
+    const user = userEvent.setup();
+    const save = deferred<AgentRoleConfigView>();
+    mocks.updateAgentRole.mockReturnValueOnce(save.promise);
+    mocks.agentRoleAudit.mockImplementation(async (role: string) => ({
+      audit: [
+        {
+          ...roleAuditFixture[0],
+          role,
+          detail: `${role} audit`,
+        },
+      ],
+    }));
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+
+    const leadEditor = await screen.findByTestId("agent-role-editor");
+    await user.click(
+      within(leadEditor).getByRole("button", { name: "Save revision" }),
+    );
+    await user.click(
+      within(
+        screen.getByText("Implementer").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.selectOptions(within(editor).getByLabelText("Thinking"), "high");
+    expect(
+      screen.getByText("Unsaved changes in an editor below."),
+    ).toBeDefined();
+    expect(await screen.findByText("implementer audit")).toBeDefined();
+
+    const lead = cloneRoles().find((role) => role.role === "lead");
+    expect(lead).toBeDefined();
+    await act(async () => {
+      save.resolve({ ...(lead as AgentRoleConfigView), revision: 4 });
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Unsaved changes in an editor below."),
+      ).toBeDefined(),
+    );
+    expect(screen.getByText("implementer audit")).toBeDefined();
+    expect(screen.queryByText("lead audit")).toBeNull();
+    const calls = mocks.listAgentRoles.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByText(/Refresh replaces unsaved edits/)).toBeDefined();
+    expect(mocks.listAgentRoles.mock.calls.length).toBe(calls);
+  });
+
+  it("disables the editor and matrix while a refresh is in flight", async () => {
+    const user = userEvent.setup();
+    const refresh = deferred<{ roles: AgentRoleConfigView[] }>();
+    mocks.listAgentRoles
+      .mockResolvedValueOnce({ roles: cloneRoles() })
+      .mockReturnValueOnce(refresh.promise);
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    let editor = await screen.findByTestId("agent-role-editor");
+    const input = within(editor).getByLabelText("Max input tokens");
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(
+        ((input as HTMLInputElement).closest("fieldset") as HTMLFieldSetElement)
+          .disabled,
+      ).toBe(true),
+    );
+    expect(
+      (screen.getAllByRole("button", { name: "Edit" })[0] as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      refresh.resolve({ roles: cloneRoles() });
+      await Promise.resolve();
+    });
+    editor = await screen.findByTestId("agent-role-editor");
+    await waitFor(() =>
+      expect(
+        (within(editor).getByLabelText("Max input tokens") as HTMLInputElement)
+          .disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("warns before refresh discards runtime or supervisor policy edits", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    const runtime = await screen.findByTestId("agent-runtime-policy");
+    const concurrency = within(runtime).getByLabelText(
+      "Max implementer concurrency",
+    );
+    await user.clear(concurrency);
+    await user.type(concurrency, "2");
+    const calls = mocks.listAgentRoles.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByText(/Refresh replaces unsaved edits/)).toBeDefined();
+    expect(mocks.listAgentRoles.mock.calls.length).toBe(calls);
+    await user.click(
+      screen.getByRole("button", { name: "Refresh and discard edits" }),
+    );
+    await waitFor(() =>
+      expect(mocks.listAgentRoles.mock.calls.length).toBe(calls + 1),
+    );
+    expect(
+      (
+        within(
+          await screen.findByTestId("agent-runtime-policy"),
+        ).getByLabelText("Max implementer concurrency") as HTMLInputElement
+      ).value,
+    ).toBe("1");
+
+    const supervisor = await screen.findByTestId("agent-supervisor-policy");
+    const cooldown = within(supervisor).getByLabelText("Cooldown (seconds)");
+    await user.clear(cooldown);
+    await user.type(cooldown, "301");
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByText(/Refresh replaces unsaved edits/)).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      (
+        within(screen.getByTestId("agent-supervisor-policy")).getByLabelText(
+          "Cooldown (seconds)",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("301");
   });
 
   it("shows a typed CSRF failure and recovers on retry", async () => {
@@ -754,6 +1056,58 @@ describe("AgentRoles", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText("Probe PASSED")).toBeNull();
+  });
+
+  it("keeps a single probe in flight and isolates its role result", async () => {
+    const user = userEvent.setup();
+    const running = deferred<AgentCapabilityProbeResult>();
+    mocks.probeAgentModelCapability.mockReturnValueOnce(running.promise);
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.click(
+      within(editor).getByRole("button", { name: "Run capability probe" }),
+    );
+    expect(mocks.probeAgentModelCapability).toHaveBeenCalledTimes(1);
+
+    await user.click(
+      within(
+        screen.getByText("Implementer").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    const implementer = await screen.findByTestId("agent-role-editor");
+    await user.click(
+      within(implementer).getByRole("button", {
+        name: "Run capability probe",
+      }),
+    );
+    expect(mocks.probeAgentModelCapability).toHaveBeenCalledTimes(1);
+
+    running.resolve(probeResult());
+    await waitFor(() =>
+      expect(mocks.probeAgentModelCapability).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("shows a typed probe-in-flight failure", async () => {
+    const user = userEvent.setup();
+    const { CoreApiError } = await import("../coreApi");
+    mocks.probeAgentModelCapability.mockRejectedValueOnce(
+      new CoreApiError(429, "a capability probe is already in flight", {
+        code: "AGENT_CAPABILITY_PROBE_IN_FLIGHT",
+      }),
+    );
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.click(
+      within(editor).getByRole("button", { name: "Run capability probe" }),
+    );
+    expect(
+      await screen.findByText(
+        "Probe failed: HTTP 429 (AGENT_CAPABILITY_PROBE_IN_FLIGHT) a capability probe is already in flight",
+      ),
+    ).toBeDefined();
   });
 
   it("renders and saves every runtime policy field", async () => {

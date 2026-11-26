@@ -4545,9 +4545,11 @@ export interface IssueIntakeBatchRequest {
 }
 
 /**
- * The capability probe response envelope. `probe` and `capability` are the
- * generated Rust DTOs; the authorization block is the bounded diagnostic
- * envelope Core persists for the probe. It never contains a credential.
+ * Core's probe handler returns `probe`, `capability` and a bounded diagnostic
+ * `authorization` wrapper. The ts-rs surface exports the first two DTOs but not
+ * the wrapper, so the wrapper is declared here to match
+ * `native/src/bin/core.rs` and must be replaced when codegen exports it.
+ * It never contains a credential.
  */
 interface AgentCapabilityProbeAuthorization {
   authorizationId: string;
@@ -4669,18 +4671,6 @@ export const coreApi = {
       method: "PUT",
       body: JSON.stringify({ expectedRevision, route }),
     }),
-  updateAgentRoleDefault: (
-    role: string,
-    expectedDefaultRevision: number,
-    route: AgentRoleRouteInput,
-  ) =>
-    request<AgentRoleConfigView>(
-      `/agent-roles/${encodeURIComponent(role)}/default`,
-      {
-        method: "PUT",
-        body: JSON.stringify({ expectedDefaultRevision, route }),
-      },
-    ),
   resetAgentRole: (role: string) =>
     request<AgentRoleConfigView>(
       `/agent-roles/${encodeURIComponent(role)}/reset`,
@@ -4715,14 +4705,6 @@ export const coreApi = {
       method: "PUT",
       body: JSON.stringify({ expectedRevision, policy }),
     }),
-  updateAgentRuntimePolicyDefault: (
-    expectedDefaultRevision: number,
-    policy: AgentRuntimePolicy,
-  ) =>
-    request<AgentRuntimePolicyView>("/agent-policies/runtime/default", {
-      method: "PUT",
-      body: JSON.stringify({ expectedDefaultRevision, policy }),
-    }),
   resetAgentRuntimePolicy: () =>
     request<AgentRuntimePolicyView>("/agent-policies/runtime/reset", {
       method: "POST",
@@ -4738,14 +4720,6 @@ export const coreApi = {
     request<AgentSupervisorPolicyView>("/agent-policies/supervisor", {
       method: "PUT",
       body: JSON.stringify({ expectedRevision, policy }),
-    }),
-  updateAgentSupervisorPolicyDefault: (
-    expectedDefaultRevision: number,
-    policy: AgentSupervisorPolicy,
-  ) =>
-    request<AgentSupervisorPolicyView>("/agent-policies/supervisor/default", {
-      method: "PUT",
-      body: JSON.stringify({ expectedDefaultRevision, policy }),
     }),
   resetAgentSupervisorPolicy: () =>
     request<AgentSupervisorPolicyView>("/agent-policies/supervisor/reset", {

@@ -5,7 +5,7 @@ No runtime agent session, handoff ledger, reviewer-fleet execution, Supervisor
 runtime or live provider verification is delivered by this slice.
 
 **Base candidate:** `33b814008049ed8834ec97019b5a95547293f136`.
-**Tested source candidate:** `538966e393ef6658d8c347f40efa6198505d4d71` (tree `5dba164bb8cbba9ac01043b1f624a236e391c16e`).
+**Tested source candidate:** recorded in the final evidence manifest for this branch.
 **Branch:** `factory/agent-roles-office-20261125`.
 **Supersedes nothing:** the Core foundation stays described by
 [agent-roles-s1.md](agent-roles-s1.md); this document only covers the Office
@@ -27,8 +27,9 @@ surface backed only by the Core role/policy API and the generated
   disable, reset or role switch, first-invalid-field focus, and audit;
 - capability panel with declared/verified facts, verification source/evidence
   and a bounded probe action. It states that the saved route is probed (not an
-  unsaved draft), explains why the action is disabled, and drops a result when
-  the saved provider/model changes. The probe result shows status, applied flag,
+  unsaved draft), explains why the action is disabled, keeps probe results per
+  role, prevents a second concurrent probe and drops a result when the saved
+  provider/model or capability evidence changes. The probe result shows status, applied flag,
   authorization calls/token bounds/cost, measured tokens/cost and
   `usageKnown`; no credential is rendered or stored by Office;
 - runtime-policy editor with all seven fields, revision/source and default
@@ -39,9 +40,9 @@ surface backed only by the Core role/policy API and the generated
   Supervisor role route editor;
 - role, runtime-policy and Supervisor-policy audit entries;
 - loading/refresh, empty, initial error, stale-snapshot/offline-retry, typed
-  4xx/CSRF, stale-revision reload, inline validation, unsaved-edit
-  confirmation (role switch and refresh), one-in-flight refresh and success
-  states;
+  4xx/CSRF, stale-revision reload, inline validation, per-role feedback/dirty
+  isolation, unsaved-edit confirmation (role switch, refresh or slow reload),
+  one-in-flight refresh and success states;
 - English/Spanish catalogs and desktop/tablet/narrow layouts.
 
 Role definitions, authority and tool packs stay read-only because they are
@@ -78,13 +79,14 @@ never replaces a Core response.
 ## Verification
 
 - `npm run lint:typed` — PASS
-- `npm run test` — PASS (59 files, 519 tests; 28 AgentRoles tests + 15 Settings)
+- `npm run test` — PASS (59 files, 526 tests; 35 AgentRoles tests + 15 Settings)
 - `npm run test:browser` — PASS (3 files, 4 real-Chromium component tests)
 - `npm run test:a11y` — PASS (0 axe violations on the served Office shell; the
   fixture-core Agents axe scan is the surface-specific result)
-- `npm run knip` — PASS (exit 0; existing unused-export warnings only)
+- `npm run knip` — PASS (exit 0; 43 repository-wide unused-export warnings, none from changed AgentRoles files)
 - `node e2e-browser/agent-roles-acceptance.mjs` — PASS, 24 checks, stateful
-  fixture `/core-api`, real Chromium, 1440/834/390/320 px, EN/ES, axe floor.
+  fixture `/core-api`, real Chromium, 1440/834/390/320 px, EN/ES, axe at
+  1440/834/390/320.
   Manifest: [agent-roles-office-2026-11-26/manifest.json](agent-roles-office-2026-11-26/manifest.json).
 
 The fixture follows `migrations/0089_agent_roles.sql`: every role requires tool

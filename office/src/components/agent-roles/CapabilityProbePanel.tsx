@@ -21,6 +21,7 @@ export function CapabilityProbePanel({
   role,
   capability,
   busy,
+  disabled,
   result,
   error,
   onProbe,
@@ -28,6 +29,7 @@ export function CapabilityProbePanel({
   role: AgentRoleConfigView;
   capability: AgentModelCapabilities | null;
   busy: boolean;
+  disabled: boolean;
   result: AgentCapabilityProbeResult | null;
   error: ProbeErrorView | null;
   onProbe: () => void;
@@ -60,7 +62,7 @@ export function CapabilityProbePanel({
           size="sm"
           variant="primary"
           busy={busy}
-          disabled={!canProbe || busy}
+          disabled={!canProbe || busy || disabled}
           aria-describedby={noteId}
           onClick={onProbe}
         >

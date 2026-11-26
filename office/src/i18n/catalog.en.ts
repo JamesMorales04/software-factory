@@ -4831,7 +4831,7 @@ export const en = {
     "Supervisor policy reset to the default revision.",
   "agentRoles.blockers.title": "Blockers from Core",
   "agentRoles.refreshing": "Refreshing agent configuration…",
-  "agentRoles.editor.unsaved": "Unsaved changes in the selected role editor.",
+  "agentRoles.editor.unsaved": "Unsaved changes in an editor below.",
   "agentRoles.editor.confirmRefresh":
     "Refresh replaces unsaved edits in the selected role editor. Continue?",
   "agentRoles.editor.confirmRefreshAction": "Refresh and discard edits",
@@ -4846,6 +4846,8 @@ export const en = {
   "agentRoles.editor.confirmReload":
     "Reloading the current revision discards unsaved edits in this editor. Continue?",
   "agentRoles.editor.confirmReloadAction": "Reload and discard edits",
+  "agentRoles.probe.configureRouteShort": "Configure the route before probing.",
+  "agentRoles.probe.noCapabilityShort": "No declared capability to probe.",
 } as const;
 
 export type MessageKey = keyof typeof en;

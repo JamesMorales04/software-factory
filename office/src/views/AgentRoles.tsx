@@ -134,10 +134,13 @@ export function AgentRoles() {
   const [refreshing, setRefreshing] = useState(false);
   const [roleFeedback, setRoleFeedback] =
     useState<RoleFeedback>(EMPTY_ROLE_FEEDBACK);
-  const [roleDirty, setRoleDirty] = useState(false);
+  const [dirtyRoles, setDirtyRoles] = useState<Record<string, boolean>>({});
+  const [runtimeDirty, setRuntimeDirty] = useState(false);
+  const [supervisorDirty, setSupervisorDirty] = useState(false);
   const [confirmRefresh, setConfirmRefresh] = useState(false);
   const [pendingRole, setPendingRole] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [policyReloadNonce, setPolicyReloadNonce] = useState(0);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [runtimeNotice, setRuntimeNotice] = useState<string | null>(null);
@@ -154,15 +157,38 @@ export function AgentRoles() {
     useState<PolicyAuditState>(EMPTY_AUDIT);
   const [supervisorAudit, setSupervisorAudit] =
     useState<PolicyAuditState>(EMPTY_AUDIT);
-  const [probe, setProbe] = useState<ProbeState>(EMPTY_PROBE);
+  const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const [auditRefreshToken, setAuditRefreshToken] = useState(0);
 
   const requestedRole = useRef(searchParams.get("role"));
   const refreshingRef = useRef(false);
   const selectedRoleRef = useRef<string | null>(null);
+  const initialLoadRef = useRef(false);
+
+  const setRoleDirty = useCallback((role: string, dirty: boolean) => {
+    setDirtyRoles((current) => {
+      const already = current[role] === true;
+      if (already === dirty) return current;
+      const next = { ...current };
+      if (dirty) next[role] = true;
+      else delete next[role];
+      return next;
+    });
+  }, []);
+
+  const roleDirty = selectedRole ? dirtyRoles[selectedRole] === true : false;
+  const probingRole =
+    Object.values(probes).find((entry) => entry.running)?.role ?? null;
+  const handleRoleDirtyChange = useCallback(
+    (dirty: boolean) => {
+      if (selectedRole) setRoleDirty(selectedRole, dirty);
+    },
+    [selectedRole, setRoleDirty],
+  );
 
   const loadRoleAudit = useCallback(
     async (role: string) => {
+      if (selectedRoleRef.current !== role) return;
       setRoleAudit({ role, entries: null, error: null, loading: true });
       try {
         const result = await coreApi.agentRoleAudit(role);
@@ -262,10 +288,17 @@ export function AgentRoles() {
       selectedRoleRef.current = next;
       setSelectedRole(next);
       setRoleFeedback(EMPTY_ROLE_FEEDBACK);
-      setRoleDirty(false);
+      setDirtyRoles((current) => {
+        if (next === null || !(next in current)) return current;
+        const copy = { ...current };
+        delete copy[next];
+        return copy;
+      });
+      setRuntimeDirty(false);
+      setSupervisorDirty(false);
       setConfirmRefresh(false);
       setPendingRole(null);
-      setProbe(EMPTY_PROBE);
+      setProbes({});
       setRuntimeError(null);
       setRuntimeNotice(null);
       setRuntimeStale(false);
@@ -274,6 +307,7 @@ export function AgentRoles() {
       setSupervisorStale(false);
       setAuditRefreshToken((value) => value + 1);
       setReloadNonce((value) => value + 1);
+      setPolicyReloadNonce((value) => value + 1);
       setLastLoadedAt(new Date().toISOString());
       setLoaded(true);
       setLoadError(null);
@@ -288,6 +322,8 @@ export function AgentRoles() {
   }, [t, loadRuntimeAudit, loadSupervisorAudit]);
 
   useEffect(() => {
+    if (initialLoadRef.current) return;
+    initialLoadRef.current = true;
     void load();
   }, [load]);
 
@@ -304,7 +340,6 @@ export function AgentRoles() {
       setSelectedRole(role);
       if (changing) {
         setRoleFeedback({ ...EMPTY_ROLE_FEEDBACK, role });
-        setRoleDirty(false);
         setConfirmRefresh(false);
       }
       setPendingRole(null);
@@ -346,6 +381,9 @@ export function AgentRoles() {
   }, []);
 
   const refreshRoles = useCallback(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
     try {
       const response = await coreApi.listAgentRoles();
       const sorted = sortRoles(response.roles);
@@ -361,14 +399,19 @@ export function AgentRoles() {
             : current,
         );
       }
-      setSelectedRole((current) =>
+      const current = selectedRoleRef.current;
+      const next =
         current && sorted.some((role) => role.role === current)
           ? current
-          : (sorted[0]?.role ?? null),
-      );
+          : (sorted[0]?.role ?? null);
+      selectedRoleRef.current = next;
+      setSelectedRole(next);
       setLoadError(null);
     } catch (cause) {
       setLoadError(errorText(cause, t));
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
     }
   }, [t]);
 
@@ -392,7 +435,12 @@ export function AgentRoles() {
   }
 
   function invalidateProbe(role: string) {
-    setProbe((current) => (current.role === role ? EMPTY_PROBE : current));
+    setProbes((current) => {
+      if (!(role in current)) return current;
+      const next = { ...current };
+      delete next[role];
+      return next;
+    });
   }
 
   async function saveRole(
@@ -408,7 +456,7 @@ export function AgentRoles() {
       );
       applyUpdatedRole(updated);
       invalidateProbe(updated.role);
-      setRoleDirty(false);
+      setRoleDirty(updated.role, false);
       settleRoleFeedback(updated.role, {
         busy: false,
         error: null,
@@ -417,7 +465,9 @@ export function AgentRoles() {
           revision: updated.revision,
         }),
       });
-      void loadRoleAudit(updated.role);
+      if (selectedRoleRef.current === updated.role) {
+        void loadRoleAudit(updated.role);
+      }
     } catch (cause) {
       settleRoleFeedback(view.role, {
         busy: false,
@@ -433,7 +483,7 @@ export function AgentRoles() {
       const updated = await coreApi.resetAgentRole(view.role);
       applyUpdatedRole(updated);
       invalidateProbe(updated.role);
-      setRoleDirty(false);
+      setRoleDirty(updated.role, false);
       settleRoleFeedback(updated.role, {
         busy: false,
         error: null,
@@ -442,7 +492,9 @@ export function AgentRoles() {
           revision: updated.revision,
         }),
       });
-      void loadRoleAudit(updated.role);
+      if (selectedRoleRef.current === updated.role) {
+        void loadRoleAudit(updated.role);
+      }
     } catch (cause) {
       settleRoleFeedback(view.role, {
         busy: false,
@@ -458,7 +510,7 @@ export function AgentRoles() {
       const updated = await coreApi.getAgentRole(view.role);
       applyUpdatedRole(updated);
       invalidateProbe(updated.role);
-      setRoleDirty(false);
+      setRoleDirty(updated.role, false);
       settleRoleFeedback(updated.role, {
         busy: false,
         error: null,
@@ -467,7 +519,9 @@ export function AgentRoles() {
           revision: updated.revision,
         }),
       });
-      void loadRoleAudit(updated.role);
+      if (selectedRoleRef.current === updated.role) {
+        void loadRoleAudit(updated.role);
+      }
     } catch (cause) {
       settleRoleFeedback(view.role, {
         busy: false,
@@ -477,6 +531,7 @@ export function AgentRoles() {
   }
 
   async function runProbe(view: AgentRoleConfigView) {
+    if (Object.values(probes).some((entry) => entry.running)) return;
     if (roleDirty && view.role !== selectedRoleRef.current) {
       setPendingRole(view.role);
       return;
@@ -484,24 +539,30 @@ export function AgentRoles() {
     commitRoleSelection(view.role);
     const provider = view.effectiveRoute.provider;
     const model = view.effectiveRoute.model;
-    setProbe({
-      role: view.role,
-      provider,
-      model,
-      running: true,
-      result: null,
-      error: null,
-    });
-    try {
-      const result = await coreApi.probeAgentModelCapability(provider, model);
-      setProbe({
+    setProbes((current) => ({
+      ...current,
+      [view.role]: {
         role: view.role,
         provider,
         model,
-        running: false,
-        result,
+        running: true,
+        result: null,
         error: null,
-      });
+      },
+    }));
+    try {
+      const result = await coreApi.probeAgentModelCapability(provider, model);
+      setProbes((current) => ({
+        ...current,
+        [view.role]: {
+          role: view.role,
+          provider,
+          model,
+          running: false,
+          result,
+          error: null,
+        },
+      }));
       setCapabilities((current) => {
         const next = current.filter(
           (entry) =>
@@ -514,14 +575,17 @@ export function AgentRoles() {
       });
       await refreshRoles();
     } catch (cause) {
-      setProbe({
-        role: view.role,
-        provider,
-        model,
-        running: false,
-        result: null,
-        error: probeError(cause, t),
-      });
+      setProbes((current) => ({
+        ...current,
+        [view.role]: {
+          role: view.role,
+          provider,
+          model,
+          running: false,
+          result: null,
+          error: probeError(cause, t),
+        },
+      }));
     }
   }
 
@@ -539,6 +603,7 @@ export function AgentRoles() {
       setPolicies((current) =>
         current ? { ...current, runtime: updated } : current,
       );
+      setRuntimeDirty(false);
       setRuntimeNotice(
         t("agentRoles.runtime.saved", { revision: updated.revision }),
       );
@@ -565,6 +630,7 @@ export function AgentRoles() {
       setPolicies((current) =>
         current ? { ...current, runtime: updated } : current,
       );
+      setRuntimeDirty(false);
       setRuntimeNotice(
         t("agentRoles.runtime.resetDone", { revision: updated.revision }),
       );
@@ -594,6 +660,7 @@ export function AgentRoles() {
       setPolicies((current) =>
         current ? { ...current, supervisor: updated } : current,
       );
+      setSupervisorDirty(false);
       setSupervisorNotice(
         t("agentRoles.supervisor.saved", { revision: updated.revision }),
       );
@@ -619,6 +686,7 @@ export function AgentRoles() {
       setPolicies((current) =>
         current ? { ...current, supervisor: updated } : current,
       );
+      setSupervisorDirty(false);
       setSupervisorNotice(
         t("agentRoles.supervisor.resetDone", { revision: updated.revision }),
       );
@@ -643,6 +711,9 @@ export function AgentRoles() {
       setPolicies(response);
       setRuntimeStale(false);
       setSupervisorStale(false);
+      setRuntimeDirty(false);
+      setSupervisorDirty(false);
+      setPolicyReloadNonce((value) => value + 1);
     } catch (cause) {
       const message = errorText(cause, t);
       setRuntimeError(message);
@@ -654,7 +725,8 @@ export function AgentRoles() {
   }
 
   function requestRefresh() {
-    if (roleDirty) {
+    if (probingRole !== null || refreshing) return;
+    if (roleDirty || runtimeDirty || supervisorDirty) {
       setConfirmRefresh(true);
       return;
     }
@@ -703,15 +775,17 @@ export function AgentRoles() {
     roles.find((role) => role.role === pendingRole)?.definition.displayName ??
     pendingRole ??
     "";
+  const selectedProbe = selected ? probes[selected.role] : undefined;
   const probeForSelected =
     selected !== null &&
     selected.capabilities !== null &&
-    probe.role === selected.role &&
-    probe.provider === selected.effectiveRoute.provider &&
-    probe.model === selected.effectiveRoute.model &&
-    (probe.result === null ||
-      probe.result.capability.evidenceRef === selected.capabilities.evidenceRef)
-      ? probe
+    selectedProbe !== undefined &&
+    selectedProbe.provider === selected.effectiveRoute.provider &&
+    selectedProbe.model === selected.effectiveRoute.model &&
+    (selectedProbe.result === null ||
+      selectedProbe.result.capability.evidenceRef ===
+        selected.capabilities.evidenceRef)
+      ? selectedProbe
       : EMPTY_PROBE;
   const roleAuditForSelected =
     selected !== null && roleAudit.role === selected.role
@@ -739,7 +813,7 @@ export function AgentRoles() {
               {t("agentRoles.refreshing")}
             </span>
           )}
-          {roleDirty && (
+          {(roleDirty || runtimeDirty || supervisorDirty) && (
             <span className="warning">{t("agentRoles.editor.unsaved")}</span>
           )}
           <Button
@@ -831,7 +905,8 @@ export function AgentRoles() {
               selectedRole={selected?.role ?? null}
               onSelect={requestRoleSelection}
               onProbe={(role) => void runProbe(role)}
-              probingRole={probe.running ? probe.role : null}
+              probingRole={probingRole}
+              disabled={refreshing}
             />
           </Panel>
 
@@ -860,7 +935,8 @@ export function AgentRoles() {
                 onReload={() => void reloadRole(selected)}
                 onProbe={() => void runProbe(selected)}
                 onRetryAudit={() => void loadRoleAudit(selected.role)}
-                onDirtyChange={setRoleDirty}
+                onDirtyChange={handleRoleDirtyChange}
+                disabled={refreshing}
               />
             </div>
           )}
@@ -870,7 +946,7 @@ export function AgentRoles() {
       {policies && (
         <>
           <RuntimePolicyEditor
-            key={`runtime:${policies.runtime.revision}`}
+            key={`runtime:${policies.runtime.revision}:${policyReloadNonce}`}
             view={policies.runtime}
             busy={runtimeBusy}
             saveError={runtimeError}
@@ -881,9 +957,10 @@ export function AgentRoles() {
             onReset={() => void resetRuntime()}
             onReload={() => void reloadPolicies()}
             onRetryAudit={() => void loadRuntimeAudit()}
+            onDirtyChange={setRuntimeDirty}
           />
           <SupervisorPolicyEditor
-            key={`supervisor:${policies.supervisor.revision}:${policies.supervisor.route.revision}`}
+            key={`supervisor:${policies.supervisor.revision}:${policies.supervisor.route.revision}:${policyReloadNonce}`}
             view={policies.supervisor}
             busy={supervisorBusy}
             saveError={supervisorError}
@@ -895,6 +972,7 @@ export function AgentRoles() {
             onReload={() => void reloadPolicies()}
             onRetryAudit={() => void loadSupervisorAudit()}
             onEditRoute={editSupervisorRoute}
+            onDirtyChange={setSupervisorDirty}
           />
         </>
       )}
