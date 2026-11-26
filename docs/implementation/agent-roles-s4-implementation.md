@@ -172,8 +172,9 @@ cargo test --test migration_agent_roles_s4 --features test-support
 Observed on this candidate:
 
 - 26 S4 tests passed.
-- 125 agent/database runtime tests passed.
-- The full library suite passed single-threaded: 1498 passed, 4 ignored.
+- 166 agent/database runtime tests passed.
+- The full library suite passed single-threaded after the S2b/S3 rebase:
+  1539 passed, 4 ignored.
 - 2 legacy migration upgrade tests and 1 S4 migration test passed.
 - `cargo check --all-targets` and
   `cargo clippy --all-targets --all-features --locked -- -D warnings` passed.
