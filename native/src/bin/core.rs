@@ -1279,6 +1279,43 @@ fn office_api_router(app: Arc<App>) -> Router {
             "/agent-policies/supervisor/audit",
             get(agent_supervisor_policy_audit),
         )
+        .route(
+            "/agent-tools/policy",
+            get(agent_tool_policy).put(update_agent_tool_policy),
+        )
+        .route("/agent-tools/policy/reset", post(reset_agent_tool_policy))
+        .route("/agent-tools/policy/audit", get(agent_tool_policy_audit))
+        .route(
+            "/agent-tools/catalog/sources",
+            get(agent_tool_catalog_sources).post(register_agent_tool_source),
+        )
+        .route(
+            "/agent-tools/catalog/sources/{source}/trust",
+            post(trust_agent_tool_source),
+        )
+        .route(
+            "/agent-tools/catalog",
+            get(agent_tool_catalog).post(register_agent_tool_entry),
+        )
+        .route("/agent-tools/grants", get(agent_tool_grants))
+        .route("/agent-tools/grants/{grant}", get(agent_tool_grant))
+        .route(
+            "/agent-tools/grants/{grant}/revoke",
+            post(revoke_agent_tool_grant),
+        )
+        .route("/agent-tools/requests", get(agent_tool_requests))
+        .route(
+            "/agent-tools/requests/resolve",
+            post(resolve_agent_tool_request),
+        )
+        .route(
+            "/agent-tools/owner-requests",
+            get(agent_tool_owner_requests),
+        )
+        .route(
+            "/agent-tools/owner-requests/{request}/decision",
+            post(decide_agent_tool_owner_request),
+        )
         .route("/actions", get(actions).post(create_action))
         .route("/office/overview", get(office_overview))
         .route("/office/decisions", get(office_decisions))
@@ -1722,6 +1759,43 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/agent-policies/supervisor/audit",
             get(agent_supervisor_policy_audit),
+        )
+        .route(
+            "/agent-tools/policy",
+            get(agent_tool_policy).put(update_agent_tool_policy),
+        )
+        .route("/agent-tools/policy/reset", post(reset_agent_tool_policy))
+        .route("/agent-tools/policy/audit", get(agent_tool_policy_audit))
+        .route(
+            "/agent-tools/catalog/sources",
+            get(agent_tool_catalog_sources).post(register_agent_tool_source),
+        )
+        .route(
+            "/agent-tools/catalog/sources/{source}/trust",
+            post(trust_agent_tool_source),
+        )
+        .route(
+            "/agent-tools/catalog",
+            get(agent_tool_catalog).post(register_agent_tool_entry),
+        )
+        .route("/agent-tools/grants", get(agent_tool_grants))
+        .route("/agent-tools/grants/{grant}", get(agent_tool_grant))
+        .route(
+            "/agent-tools/grants/{grant}/revoke",
+            post(revoke_agent_tool_grant),
+        )
+        .route("/agent-tools/requests", get(agent_tool_requests))
+        .route(
+            "/agent-tools/requests/resolve",
+            post(resolve_agent_tool_request),
+        )
+        .route(
+            "/agent-tools/owner-requests",
+            get(agent_tool_owner_requests),
+        )
+        .route(
+            "/agent-tools/owner-requests/{request}/decision",
+            post(decide_agent_tool_owner_request),
         )
         .route("/actions", get(actions).post(create_action))
         .route("/actions/{id}/classify", post(classify_action))
@@ -2753,7 +2827,34 @@ fn api_error(error: Error) -> Response {
             }
             _ => StatusCode::BAD_REQUEST,
         },
+        Error::AgentTool(ref error) => match error {
+            factory_native::agent_tools::AgentToolError::ToolNotInCatalog(_)
+            | factory_native::agent_tools::AgentToolError::SourceUnknown(_)
+            | factory_native::agent_tools::AgentToolError::GrantNotFound
+            | factory_native::agent_tools::AgentToolError::RequestNotFound => StatusCode::NOT_FOUND,
+            factory_native::agent_tools::AgentToolError::PolicyDisabled
+            | factory_native::agent_tools::AgentToolError::BlockedByPolicy => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            factory_native::agent_tools::AgentToolError::GrantLimitReached
+            | factory_native::agent_tools::AgentToolError::OwnerRequestDecided
+            | factory_native::agent_tools::AgentToolError::PolicyRevisionChanged
+            | factory_native::agent_tools::AgentToolError::Conflict(_) => StatusCode::CONFLICT,
+            factory_native::agent_tools::AgentToolError::Invalid(_)
+            | factory_native::agent_tools::AgentToolError::MissingToolReplanRequired
+            | factory_native::agent_tools::AgentToolError::ReplanLimitReached => {
+                StatusCode::BAD_REQUEST
+            }
+            _ => StatusCode::FORBIDDEN,
+        },
     };
+    if let Error::AgentTool(error) = &error {
+        return (
+            status,
+            Json(json!({"error": error.to_string(), "code": error.code()})),
+        )
+            .into_response();
+    }
     if let Error::AgentRole(error) = &error {
         return (
             status,
@@ -9974,6 +10075,10 @@ async fn worker_claim(
         .await
     {
         Ok(Some(mut assignment)) => {
+            // V3 assignments receive only the exact tools that survived the
+            // pack/catalog/grant intersection. Legacy V2 assignments have no
+            // persisted pack, so Core keeps the ADR-0044 role-filtered gateway
+            // catalog (still scope-filtered below) for that retained path.
             if assignment
                 .allowed_tools
                 .iter()
@@ -10001,15 +10106,11 @@ async fn worker_claim(
                 let github_scope = github_repository_scope(&grant).is_some();
                 let available =
                     gateway.tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer);
-                assignment.gateway_tools = if matches!(
-                    &assignment.execution_policy,
-                    Some(factory_native::execution_policy::FrozenExecutionPolicy::V3(
-                        _
-                    ))
-                ) {
-                    // A V3 pack is the grant. Intersect it with the live role
-                    // catalog; never replace it with the full catalog, or a
-                    // one-tool pack would silently authorize every MCP tool.
+                assignment.gateway_tools = if assignment.tool_grant_required {
+                    // The database compiler already intersected the declared
+                    // pack with the trusted catalog and ACTIVE grants. This is
+                    // the final live-gateway identity and repository-scope
+                    // gate; never replace the pack with the full catalog.
                     match restrict_gateway_tools(&assignment.gateway_tools, available, github_scope)
                     {
                         Ok(tools) => tools,
@@ -10023,6 +10124,26 @@ async fn worker_claim(
                 };
             } else {
                 assignment.gateway_tools.clear();
+            }
+            if assignment.gateway_tools.is_empty() {
+                assignment
+                    .allowed_tools
+                    .retain(|tool| tool != "gateway_call");
+            }
+            if assignment.tool_grant_required {
+                // The live gateway/GitHub-scope intersection may drop a tool
+                // that the database compiler had granted. Never hand the
+                // Worker a grant for a tool it will not receive.
+                let mut allowed = assignment
+                    .allowed_tools
+                    .iter()
+                    .filter(|tool| tool.as_str() != "gateway_call")
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>();
+                allowed.extend(assignment.gateway_tools.iter().map(|tool| tool.id.clone()));
+                assignment
+                    .tool_grants
+                    .retain(|grant| allowed.contains(&grant.tool_id));
             }
             match sign_assignment_grant(&app, &mut assignment) {
                 Ok(()) => Json(json!({
@@ -10439,6 +10560,38 @@ async fn worker_tool_gateway(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let tool_grant = match app.db.has_agent_v3_tool_pack(&grant.campaign_id).await {
+        Ok(false) => None,
+        Ok(true) => {
+            let Some(grant_id) = input.grant_id.as_deref() else {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "a V3 gateway call requires the exact Core grant",
+                        "code": "AGENT_TOOL_GRANT_REQUIRED"
+                    })),
+                )
+                    .into_response();
+            };
+            match app
+                .db
+                .authorize_agent_tool_gateway_call(
+                    &input.worker_id,
+                    &input.attempt_id,
+                    input.generation,
+                    grant_id,
+                    input.session_id.as_deref(),
+                    &input.tool,
+                    &input.arguments,
+                )
+                .await
+            {
+                Ok(authorization) => Some(authorization),
+                Err(error) => return api_error(error),
+            }
+        }
+        Err(error) => return api_error(error),
+    };
     if input.tool.starts_with("github.") {
         let denied = github_repository_scope(&grant).is_none_or(|(owner, repo)| {
             !github_arguments_match_scope(&input.arguments, &owner, &repo)
@@ -10466,6 +10619,26 @@ async fn worker_tool_gateway(
                 return api_error(error);
             }
             return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    if tool_grant
+        .as_ref()
+        .is_some_and(|authorization| authorization.requires_delivery_authorization)
+    {
+        let Some(grant_id) = input.grant_id.as_deref() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if let Err(error) = app
+            .db
+            .consume_agent_tool_grant(
+                grant_id,
+                "CORE",
+                "external-side-effect tool grant consumed before the effect; delivery authorization remains separate",
+            )
+            .await
+        {
+            tracing::error!(%error, "external side-effect grant consumption failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
     let Some(gateway) = app.tool_gateway.as_ref() else {
@@ -25690,6 +25863,323 @@ async fn agent_runtime_policy_audit(State(app): State<Arc<App>>, headers: Header
     }
 }
 
+fn agent_tool_scope(
+    query: &factory_native::agent_tools::AgentToolPolicyQuery,
+) -> factory_native::agent_tools::ToolPolicyScopeRef {
+    query
+        .campaign_id
+        .as_deref()
+        .map(factory_native::agent_tools::ToolPolicyScopeRef::campaign)
+        .unwrap_or(factory_native::agent_tools::ToolPolicyScopeRef::Deployment)
+}
+
+async fn agent_tool_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let scope = agent_tool_scope(&query);
+    match app.db.agent_tool_grant_policy_view(&scope).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_agent_tool_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolPolicyPutRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    let scope = agent_tool_scope(&query);
+    match app
+        .db
+        .update_agent_tool_grant_policy(
+            &scope,
+            input.expected_revision,
+            &input.policy,
+            &actor,
+            &input.reason,
+        )
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn reset_agent_tool_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolPolicyResetRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    let scope = agent_tool_scope(&query);
+    match app
+        .db
+        .reset_agent_tool_grant_policy(&scope, &actor, &input.reason)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_policy_audit(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let scope = agent_tool_scope(&query);
+    match app.db.agent_tool_grant_policy_audit(&scope).await {
+        Ok(audit) => Json(json!({"audit": audit})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_catalog_sources(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_tool_catalog_sources().await {
+        Ok(sources) => Json(json!({"sources": sources})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn register_agent_tool_source(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolSourceRegisterRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .register_agent_tool_source(
+            &input.source_id,
+            input.source_kind,
+            &input.display_name,
+            &input.source_uri,
+            &actor,
+            &input.reason,
+        )
+        .await
+    {
+        Ok(source) => (StatusCode::CREATED, Json(source)).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn trust_agent_tool_source(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(source): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolSourceTrustRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .trust_agent_tool_source(&source, &actor, &input.reason)
+        .await
+    {
+        Ok(source) => Json(source).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_catalog(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_tool_catalog().await {
+        Ok(entries) => Json(json!({"entries": entries})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn register_agent_tool_entry(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolEntryRegisterRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .register_agent_tool_entry(
+            &input.tool_id,
+            &input.source_id,
+            input.capability_class,
+            input.read_only,
+            input.side_effects,
+            input.schema_json,
+            input.default_scope,
+            &input.roles,
+            input.enabled,
+            &actor,
+            &input.reason,
+        )
+        .await
+    {
+        Ok(entry) => (StatusCode::CREATED, Json(entry)).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_grants(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolGrantListQuery>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app
+        .db
+        .agent_tool_grants(
+            query.campaign_id.as_deref(),
+            query.attempt_id.as_deref(),
+            query.state.as_deref(),
+            query.tool_id.as_deref(),
+        )
+        .await
+    {
+        Ok(grants) => Json(json!({"grants": grants})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_grant(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(grant): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_tool_grant(&grant).await {
+        Ok(grant) => Json(grant).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn revoke_agent_tool_grant(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(grant): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolGrantRevokeRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .revoke_agent_tool_grant(&grant, &actor, &input.reason)
+        .await
+    {
+        Ok(grant) => Json(grant).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_requests(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolRequestsQuery>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_tool_requests(&query.campaign_id).await {
+        Ok(requests) => Json(json!({"requests": requests})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn resolve_agent_tool_request(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolRequestInput>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app.db.resolve_agent_tool_request(&input, &actor).await {
+        Ok(resolution) => Json(resolution).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_tool_owner_requests(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<factory_native::agent_tools::AgentToolOwnerRequestsQuery>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app
+        .db
+        .agent_tool_owner_requests(query.state.as_deref())
+        .await
+    {
+        Ok(requests) => Json(json!({"requests": requests})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn decide_agent_tool_owner_request(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(request): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<factory_native::agent_tools::AgentToolOwnerDecisionRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .decide_agent_tool_owner_request(&request, input.approve, &actor, &input.reason)
+        .await
+    {
+        Ok(resolution) => Json(resolution).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
 async fn update_agent_supervisor_policy(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -27972,6 +28462,46 @@ mod tests {
             .unwrap();
         assert_eq!(allowed_reset.status(), StatusCode::OK);
 
+        let tool_policy_body = serde_json::json!({"reason": "CSRF check"});
+        let denied_tool_reset = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/policy/reset")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&tool_policy_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_tool_reset.status(), StatusCode::FORBIDDEN);
+
+        let allowed_tool_reset = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/policy/reset")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&tool_policy_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_tool_reset.status(), StatusCode::OK);
+
         let probe_body = serde_json::json!({
             "provider": "opencode-go",
             "model": "deepseek-v4.1-flash",
@@ -28023,6 +28553,163 @@ mod tests {
             allowed_probe["code"],
             "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED"
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn agent_tool_routes_require_auth_and_return_typed_owner_policy() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-tools-routes-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        let router = build_router(app);
+
+        let unauthenticated = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-tools/policy")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+        let policy = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-tools/policy")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(policy.status(), StatusCode::OK);
+        let policy: Value = serde_json::from_slice(
+            &axum::body::to_bytes(policy.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(policy["revision"], 1);
+        assert!(
+            policy["policy"]["autoGrantClasses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|class| class == "EXECUTE_ARBITRARY")
+        );
+        assert_eq!(
+            policy["policy"]["ownerGrantClasses"],
+            serde_json::json!(["NETWORK", "SECRETS"])
+        );
+
+        let stale_policy =
+            factory_native::agent_tools::AgentToolAcquisitionPolicy::builtin_default();
+        let stale = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-tools/policy")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "expectedRevision": 99,
+                            "policy": stale_policy,
+                            "reason": "stale write",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+        let source = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/catalog/sources")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "sourceId": "new-mcp",
+                            "sourceKind": "MCP_SERVER",
+                            "displayName": "New MCP",
+                            "sourceUri": "",
+                            "reason": "register for review",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(source.status(), StatusCode::CREATED);
+        let source: Value = serde_json::from_slice(
+            &axum::body::to_bytes(source.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(source["trusted"], false);
+
+        let missing_campaign = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/requests/resolve")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "campaignId": "missing-campaign",
+                            "role": "implementer",
+                            "toolId": "missing.tool",
+                            "reason": "need a tool",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_campaign.status(), StatusCode::NOT_FOUND);
+
+        let owner_requests = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-tools/owner-requests?state=PENDING")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_requests.status(), StatusCode::OK);
+        let grants = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-tools/grants?state=ACTIVE")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grants.status(), StatusCode::OK);
         let _ = std::fs::remove_file(path);
     }
 
@@ -29073,6 +29760,7 @@ mod tests {
             source_kind: "github".into(),
             source_url: "https://github.com/acme/widgets".into(),
             remote_origin: String::new(),
+            campaign_id: "campaign".into(),
         };
         assert_eq!(
             github_repository_scope(&grant),

@@ -280,6 +280,53 @@ Rules:
   role has a pack for every task it can receive, every cited pack is defined,
   and no role can emit a handoff without `handoff-emit`.
 
+### 6.1 Tool acquisition and temporary grants
+
+[ADR-0050](../architecture/decisions/ADR-0050-tool-acquisition-and-temporary-grants.md)
+defines how a pack tool and a missing tool become executable. A pack lists
+requested names; it is not a grant.
+
+- **Policy.** Core persists revisioned `agent_tool_grant_policy_revisions` for
+  the deployment and optional Campaign scope. The default auto-grants
+  `READ_REPOSITORY`, `WRITE_SCOPED`, `EXECUTE_FROZEN`, `EXECUTE_ARBITRARY`,
+  `MCP_READONLY`, `NEW_MCP_SERVER` and `EXTERNAL_SIDE_EFFECT`; only `NETWORK` and
+  `SECRETS` are Owner-granted. Class sets are disjoint, exhaustive and
+  explicit. `source_manifest` records whether each field is the seeded default
+  or an Owner change.
+- **Catalog.** `agent_tool_catalog_sources` and `agent_tool_catalog_entries`
+  record registered Core/adapter/MCP sources, validated schemas, class,
+  read-only/side-effect flags, roles and default scope. Registration creates an
+  untrusted source; one audited Owner action trusts it. A tool from an
+  unregistered or untrusted source never auto-grants, and the effective policy's
+  `trusted_sources` is a second gate.
+- **Grants.** Core alone issues `agent_tool_grants`, bound to Campaign,
+  operation, role, session, attempt, WorkUnit, tool, source, class, scope and
+  policy revision. They have a TTL, `ACTIVE/CONSUMED/EXPIRED/REVOKED` states,
+  immutable identity fields, a digest and append-only audit. A model cannot
+  issue, widen, extend or transfer one.
+- **Scope.** `WRITE_SCOPED` uses the exact frozen WorkGraph unit paths, bounded
+  by the project boundary; `../secret`, absolute paths and `.git` are rejected.
+  `EXECUTE_FROZEN` carries exact argv. `EXECUTE_ARBITRARY` is lease-bound,
+  without network or secrets. `NETWORK` and `SECRETS` require an approved Owner
+  request. `EXTERNAL_SIDE_EFFECT` authorizes the tool call only and never
+  replaces delivery/PR/merge authorization.
+- **Missing tool.** Core searches the trusted catalog by exact id or capability,
+  auto-grants when the class/source/role/scope permit, otherwise creates a
+  non-blocking Owner request, otherwise records `REPLAN_REQUIRED` up to
+  `max_replans_before_escalation`, then `ESCALATED`. A model only proposes the
+  need and reason; Lead/Planner replanning and escalation are Core-recorded.
+- **Compilation and validation.** One Core function intersects pack, trusted
+  catalog, ACTIVE grants and scope; the model and Worker receive only that set.
+  The Worker revalidates the exact local grant (attempt, WorkUnit, TTL,
+  path/argv) and sends the `grant_id` for gateway calls; Core revalidates it
+  against the live lease, attempt, tool and scope. A forged, expired, revoked or
+  cross-attempt grant is rejected. `gateway_call` appears only when a granted
+  gateway tool survives; the full role catalog is never substituted.
+
+There is no global tool list, no model-selected tool and no permanent grant.
+Owner UI for acquire/trust/approve/revoke is a separate delivery; until then,
+the Core APIs are the only surface.
+
 ## 7. Per-role model routes
 
 ### 7.0 Role definition versus Owner configuration
@@ -296,6 +343,14 @@ fallback. It may **not** add a tool, widen authority, change the output schema o
 change the role-definition revision. Such a request fails with
 `ROLE_DEFINITION_IMMUTABLE`. The exact role-definition revision is frozen into
 the campaign/plan and shown read-only in Office.
+
+Tool acquisition is a **third, separate record**. The effective
+`agent_tool_grant_policy_revisions` revision selects auto/owner class
+dispositions, trusted sources, TTL/replan bounds and `source_manifest`; it
+cannot change a role definition, a route, a frozen pack, an ActionSpec scope or
+an issued grant. A policy write never mints a grant. Grants are issued later per
+attempt, as described in §6.1, and a pending Owner request fails closed if the
+policy revision changed.
 
 ### 7.1 Route record
 

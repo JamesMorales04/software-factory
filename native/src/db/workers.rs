@@ -13,6 +13,7 @@ pub struct AssignedProviderGrant {
     pub source_kind: String,
     pub source_url: String,
     pub remote_origin: String,
+    pub campaign_id: String,
 }
 
 fn validate_assignment_provider_route(
@@ -223,7 +224,7 @@ impl Database {
         generation: i64,
         now_ms: i64,
     ) -> Result<(String, String), Error> {
-        let (provider, model, _, _, _, _) = self
+        let (provider, model, _, _, _, _, _) = self
             .assigned_provider_binding(worker_id, attempt_id, generation, now_ms)
             .await?;
         Ok((provider, model))
@@ -240,7 +241,7 @@ impl Database {
         generation: i64,
         now_ms: i64,
     ) -> Result<AssignedProviderGrant, Error> {
-        let (_, _, allowed_tools, source_kind, source_url, remote_origin) = self
+        let (_, _, allowed_tools, source_kind, source_url, remote_origin, campaign_id) = self
             .assigned_provider_binding(worker_id, attempt_id, generation, now_ms)
             .await?;
         Ok(AssignedProviderGrant {
@@ -249,6 +250,7 @@ impl Database {
             source_kind,
             source_url,
             remote_origin,
+            campaign_id,
         })
     }
 
@@ -258,19 +260,11 @@ impl Database {
         attempt_id: &str,
         generation: i64,
         now_ms: i64,
-    ) -> Result<(String, String, String, String, String, String), Error> {
+    ) -> Result<(String, String, String, String, String, String, String), Error> {
         if worker_id.trim().is_empty() || attempt_id.trim().is_empty() || generation <= 0 {
             return Err(Error::Invalid("provider assignment identity"));
         }
-        type ProviderBindingRow = (
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-        );
+        type ProviderBindingRow = (String, String, String, String, String, String, String);
         let row: Option<ProviderBindingRow> = sqlx::query_as::query_as(
             "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
                     COALESCE(ca.allowed_tools_json,'[]'),
@@ -312,7 +306,7 @@ impl Database {
             source_kind,
             source_url,
             remote_origin,
-            authorization_campaign,
+            campaign_id,
         )) = row
         else {
             return Err(Error::Forbidden(
@@ -322,9 +316,7 @@ impl Database {
         if provider.is_empty() || model.is_empty() {
             // V3 subscription Campaigns have no V2 provider columns; derive the
             // exact provider/model from the enabled V3 binding.
-            let campaign_id = authorization_campaign.ok_or_else(|| {
-                Error::Forbidden("provider assignment has no authorized route".into())
-            })?;
+            let campaign_id = campaign_id.clone();
             let policy = self
                 .enabled_subscription_policy_for_campaign(&campaign_id)
                 .await?
@@ -357,6 +349,7 @@ impl Database {
             source_kind,
             source_url,
             remote_origin,
+            campaign_id,
         ))
     }
 
@@ -452,6 +445,7 @@ impl Database {
     ) -> Result<WorkerAssignment, Error> {
         let mut connection = self.pool.acquire().await?;
         super::lead::validate_lead_attempt_lineage(&mut connection, attempt_id).await?;
+        drop(connection);
         let row = sqlx::query::query(
             "SELECT COALESCE(aps.action_id,c.action_id) AS action_id,
                     r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id) AS work_item_id,
@@ -712,10 +706,94 @@ impl Database {
         } else {
             None
         };
-        if has_subscription_policy {
-            let pack = v3_tool_pack.as_ref().expect("checked above");
+        let prepared_tools = if let Some(pack) = &v3_tool_pack {
             validate_v3_assignment_tools(&spec, pack)?;
-        }
+            let unit_row: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT paths_json FROM agent_campaign_work_units WHERE attempt_id=?1",
+            )
+            .bind(attempt_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some((unit_paths_json,)) = unit_row else {
+                return Err(Error::Forbidden(
+                    "AGENT_TOOL_UNIT_SCOPE_REQUIRED: a V3 assignment has no frozen WorkUnit path scope"
+                        .into(),
+                ));
+            };
+            let unit_paths: Vec<String> = serde_json::from_str(&unit_paths_json)
+                .map_err(|_| Error::Invalid("stored WorkUnit path scope"))?;
+            let session_row: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT session_id FROM agent_sessions
+                 WHERE campaign_id=?1 AND role=?2
+                 ORDER BY created_at DESC,session_id DESC LIMIT 1",
+            )
+            .bind(&campaign_id)
+            .bind(&pack.role)
+            .fetch_optional(&self.pool)
+            .await?;
+            let session_id = session_row
+                .map(|(session_id,)| session_id)
+                .unwrap_or_else(|| format!("attempt:{attempt_id}"));
+            let operation_row: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT operation_id FROM agent_campaign_facts WHERE campaign_id=?1",
+            )
+            .bind(&campaign_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let operation_id = operation_row
+                .map(|(operation_id,)| operation_id)
+                .unwrap_or_else(|| campaign_id.clone());
+            let mut requested_tools = pack
+                .allowed_tools
+                .iter()
+                .filter(|tool| tool.as_str() != "gateway_call")
+                .cloned()
+                .collect::<Vec<_>>();
+            requested_tools.extend(pack.gateway_tools.iter().map(|tool| tool.id.clone()));
+            let check_argv = spec
+                .checks
+                .iter()
+                .map(|check| check.command.clone())
+                .collect::<Vec<_>>();
+            Some(
+                self.prepare_agent_attempt_tools(&crate::db::AgentToolAttemptContext {
+                    campaign_id: &campaign_id,
+                    operation_id: &operation_id,
+                    role: &pack.role,
+                    session_id: &session_id,
+                    attempt_id,
+                    work_unit_id: Some(work_item_id.as_str()),
+                    unit_paths: &unit_paths,
+                    project_boundary: &spec.allowed_paths,
+                    check_argv: &check_argv,
+                    requested_tools: &requested_tools,
+                    requested_gateway_tools: &pack.gateway_tools,
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
+        let agent_session_id = prepared_tools
+            .as_ref()
+            .map(|prepared| prepared.session_id.clone())
+            .unwrap_or_default();
+        let (allowed_tools, gateway_tools, tool_grants, tool_grant_required) = match prepared_tools
+        {
+            Some(prepared) => (
+                prepared.compiled.allowed_tools,
+                prepared.compiled.gateway_tools,
+                prepared.compiled.grants,
+                true,
+            ),
+            None => (
+                serde_json::from_str(&allowed_tools)
+                    .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
+                Vec::new(),
+                Vec::new(),
+                false,
+            ),
+        };
         Ok(WorkerAssignment {
             lease: lease.clone(),
             campaign_id,
@@ -733,15 +811,11 @@ impl Database {
             provider_mode,
             delegation_id,
             execution_policy: Some(execution_policy),
-            allowed_tools: match &v3_tool_pack {
-                Some(pack) => pack.allowed_tools.clone(),
-                None => serde_json::from_str(&allowed_tools)
-                    .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
-            },
-            gateway_tools: v3_tool_pack
-                .as_ref()
-                .map(|pack| pack.gateway_tools.clone())
-                .unwrap_or_default(),
+            allowed_tools,
+            gateway_tools,
+            tool_grants,
+            tool_grant_required,
+            agent_session_id,
             attempt_grant: String::new(),
             skills: v3_tool_pack
                 .as_ref()

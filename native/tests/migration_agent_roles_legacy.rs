@@ -1056,3 +1056,99 @@ async fn migration_0107_creates_an_immutable_v3_tool_pack() {
     pool.close().await;
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn migration_0108_seeds_the_owner_tool_policy_and_preserves_v3_packs() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-tool-grants-migration-0108-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_, pool) = apply_through(&root, 107).await;
+    let now = "2026-11-26T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO projects(id,repository,base_commit,created_at)
+         VALUES ('project-0108','/tmp/project-0108',?1,?2)",
+    )
+    .bind("a".repeat(40))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO actions
+         (id,project_id,objective,provider,model,risk,status,objective_sha256,created_at)
+         VALUES ('action-0108','project-0108','objective','fake','model','R0','DRAFT',?1,?2)",
+    )
+    .bind("b".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO campaigns(id,action_id,status,created_at)
+         VALUES ('campaign-0108','action-0108','AUTHORIZED',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_v3_tool_packs
+         (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+          created_by,created_at)
+         VALUES ('campaign-0108','implementer','[\"write_file\"]','[]','[]',
+                 'FROZEN_ACTION_SPEC','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let (_, pool) = apply_through(&root, 108).await;
+    let (revision, auto, owner): (i64, String, String) = sqlx::query_as::query_as(
+        "SELECT revision,auto_grant_classes_json,owner_grant_classes_json
+         FROM agent_tool_grant_policy_revisions
+         WHERE scope_kind='DEPLOYMENT' AND scope_id=''",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revision, 1);
+    assert!(auto.contains("EXECUTE_ARBITRARY"));
+    assert!(auto.contains("EXTERNAL_SIDE_EFFECT"));
+    assert!(!auto.contains("NETWORK"));
+    assert_eq!(owner, "[\"NETWORK\",\"SECRETS\"]");
+    let (sources,): (i64,) =
+        sqlx::query_as::query_as("SELECT COUNT(*) FROM agent_tool_catalog_sources")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(sources >= 5);
+    let (tools,): (i64,) =
+        sqlx::query_as::query_as("SELECT COUNT(*) FROM agent_tool_catalog_entries")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(tools >= 10);
+    let (pack,): (String,) = sqlx::query_as::query_as(
+        "SELECT allowed_tools_json FROM agent_v3_tool_packs WHERE campaign_id='campaign-0108'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pack, "[\"write_file\"]");
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_tool_grant_policy_revisions SET grant_ttl_secs=1
+             WHERE scope_kind='DEPLOYMENT' AND scope_id='' AND revision=1",
+        )
+        .execute(&pool)
+        .await
+        .is_err(),
+        "policy revisions are immutable"
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}

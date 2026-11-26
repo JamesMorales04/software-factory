@@ -528,7 +528,7 @@ pub struct GatewayAuditRecord {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayToolSummary {
     pub id: String,
@@ -572,6 +572,14 @@ pub struct WorkerToolGatewayRequest {
     pub worker_id: String,
     pub attempt_id: String,
     pub generation: i64,
+    /// Exact Core grant for V3 assignments. A V3 gateway call without it is
+    /// rejected; the V2 path remains grant-free for compatibility.
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    /// Core-derived V3 role session identity. Core requires it to match the
+    /// grant's session binding.
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub tool: String,
     #[serde(default)]
     pub arguments: Value,
