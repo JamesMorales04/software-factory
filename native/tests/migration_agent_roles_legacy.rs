@@ -744,6 +744,14 @@ async fn migration_0105_creates_the_frozen_work_unit_bridge_and_immutability() {
     ] {
         assert!(indexes.iter().any(|name| name == expected), "{expected}");
     }
+    for expected in [
+        "supervision_findings_handoff_fk_insert",
+        "supervision_findings_handoff_fk_update",
+        "intervention_proposals_handoff_fk_insert",
+        "intervention_proposals_handoff_fk_update",
+    ] {
+        assert!(triggers.iter().any(|name| name == expected), "{expected}");
+    }
     let now = "2026-11-25T00:00:00Z";
     sqlx::query::query(
         "INSERT INTO projects(id,repository,base_commit,created_at,identity)

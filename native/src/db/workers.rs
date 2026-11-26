@@ -21,8 +21,10 @@ fn validate_assignment_provider_route(
     model: &str,
     provider_mode: &str,
     delegation_id: &str,
+    subscription: bool,
 ) -> Result<(), Error> {
     if execution_mode == "TRUSTED_LOCAL_PROVIDER"
+        && !subscription
         && (provider_mode.is_empty() || delegation_id.is_empty())
     {
         return Err(Error::Forbidden(
@@ -318,7 +320,8 @@ impl Database {
                     COALESCE(aps.base_commit,p.base_commit) AS base_commit,
                     COALESCE(aps.kind,'UNIT') AS kind,
                     COALESCE(aps.integration_candidates_json,'[]') AS integration_candidates,
-                    ca.execution_mode,COALESCE(ca.provider,'') AS provider,
+                    ca.execution_mode,ca.authorization_id AS authorization_id,
+                    COALESCE(ca.provider,'') AS provider,
                     COALESCE(ca.model,'') AS model,COALESCE(ca.provider_mode,'') AS provider_mode,
                     COALESCE(ca.delegation_id,'') AS delegation_id,
                     ca.schema_version AS authorization_version,
@@ -375,8 +378,35 @@ impl Database {
         let integration_candidates: String = row.try_get("integration_candidates")?;
         let integration_candidates: Vec<String> = serde_json::from_str(&integration_candidates)
             .map_err(|_| Error::Invalid("stored integration candidates"))?;
-        let execution_mode: Option<String> = row.try_get("execution_mode")?;
-        let execution_mode = execution_mode.unwrap_or_else(|| "ISOLATED".into());
+        let inference = self
+            .require_campaign_inference_envelope(&campaign_id)
+            .await?;
+        let subscription_mode = matches!(
+            inference,
+            crate::inference_ledger::CampaignInferenceRequirement::Subscription
+        );
+        let subscription_record = match self.subscription_funding_policy(&campaign_id).await {
+            Ok(record) => Some(record),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        if subscription_mode && subscription_record.is_none() {
+            return Err(Error::Forbidden(
+                "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: subscription Campaign has no V3 funding policy"
+                    .into(),
+            ));
+        }
+        if !subscription_mode && subscription_record.is_some() {
+            return Err(Error::Forbidden(
+                "AGENT_SUBSCRIPTION_MODE_MISMATCH: V3 funding exists for a non-subscription Campaign"
+                    .into(),
+            ));
+        }
+        let execution_mode: String = match row.try_get::<Option<String>, _>("execution_mode")? {
+            Some(mode) => mode,
+            None if subscription_mode => "TRUSTED_LOCAL_PROVIDER".into(),
+            None => "ISOLATED".into(),
+        };
         if !matches!(
             execution_mode.as_str(),
             "FIXTURE" | "TRUSTED_LOCAL_PROVIDER"
@@ -397,45 +427,119 @@ impl Database {
                 "unresolved provider session blocks replacement dispatch".into(),
             ));
         }
-        let provider: String = row.try_get("provider")?;
-        let model: String = row.try_get("model")?;
-        let provider_mode: String = row.try_get("provider_mode")?;
-        let delegation_id: String = row.try_get("delegation_id")?;
+        let row_provider: String = row.try_get("provider")?;
+        let row_model: String = row.try_get("model")?;
+        let row_provider_mode: String = row.try_get("provider_mode")?;
+        let row_delegation_id: String = row.try_get("delegation_id")?;
         let allowed_tools: String = row.try_get("allowed_tools")?;
         let revocation: Option<String> = row.try_get("delegation_revoked_at")?;
         let authorization_version: Option<i64> = row.try_get("authorization_version")?;
-        if authorization_version == Some(3) {
+        let authorization_id: Option<String> = row.try_get("authorization_id")?;
+        let subscription_policy = if let Some(record) = &subscription_record {
+            if !record.enabled {
+                return Err(Error::Forbidden(
+                    "AGENT_SUBSCRIPTION_ADMISSION_INACTIVE: the subscription funding policy is not ENABLED"
+                        .into(),
+                ));
+            }
+            let policy = match self
+                .enabled_subscription_policy_for_campaign(&campaign_id)
+                .await
+            {
+                Ok(Some(policy)) => policy,
+                Ok(None) => {
+                    return Err(Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: no active subscription admission validates this Campaign"
+                            .into(),
+                    ));
+                }
+                Err(Error::SubscriptionFunding(refusal)) => {
+                    return Err(Error::Forbidden(format!(
+                        "AGENT_SUBSCRIPTION_INVALID: {refusal}"
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+            if authorization_id
+                .as_deref()
+                .is_some_and(|authorized| authorized != policy.authorization_id)
+            {
+                return Err(Error::Forbidden(
+                    "AGENT_SUBSCRIPTION_AUTHORIZATION_MISMATCH: the V3 policy and Campaign authorization differ"
+                        .into(),
+                ));
+            }
+            Some(policy)
+        } else {
+            None
+        };
+        let subscription_route = subscription_policy.as_ref().and_then(|policy| {
+            let crate::execution_policy::FundingPolicy::Subscription { binding, .. } =
+                &policy.funding
+            else {
+                return None;
+            };
+            let provider = match binding.route {
+                crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go",
+                crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex",
+            };
+            Some((provider.to_string(), binding.model_id.clone()))
+        });
+        if subscription_policy.is_some() && subscription_route.is_none() {
             return Err(Error::Forbidden(
-                "AGENT_SUBSCRIPTION_ASSIGNMENT_UNSUPPORTED: V3 subscription assignment decoding is a blocking S2c-2 gap"
-                    .into(),
+                "AGENT_SUBSCRIPTION_INVALID: the V3 policy is not subscription funded".into(),
             ));
         }
-        if authorization_version != Some(2) {
-            return Err(Error::Forbidden(
-                "legacy V1 authorization is historical evidence and cannot be resumed; create a linked V2 request"
-                    .into(),
-            ));
-        }
-        let policy_json: Option<String> = row.try_get("policy_json")?;
-        let policy_json = policy_json
-            .ok_or_else(|| Error::Forbidden("V2 assignment has no frozen policy".into()))?;
-        let execution_policy = super::authorization::decode_execution_policy(&policy_json)?;
+        let (provider, model, provider_mode, delegation_id) =
+            if let Some((provider, model)) = subscription_route {
+                (provider, model, "SUBSCRIPTION".to_string(), String::new())
+            } else {
+                (
+                    row_provider,
+                    row_model,
+                    row_provider_mode,
+                    row_delegation_id,
+                )
+            };
+        let execution_policy = match subscription_policy {
+            Some(policy) => crate::execution_policy::FrozenExecutionPolicy::V3(Box::new(policy)),
+            None => {
+                if authorization_version == Some(3) {
+                    return Err(Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: V3 assignment has no active subscription policy"
+                            .into(),
+                    ));
+                }
+                if authorization_version != Some(2) {
+                    return Err(Error::Forbidden(
+                        "legacy V1 authorization is historical evidence and cannot be resumed; create a linked V2 request"
+                            .into(),
+                    ));
+                }
+                let policy_json: Option<String> = row.try_get("policy_json")?;
+                let policy_json = policy_json
+                    .ok_or_else(|| Error::Forbidden("V2 assignment has no frozen policy".into()))?;
+                let policy = super::authorization::decode_execution_policy(&policy_json)?;
+                if let Option::<String>::Some(policy_id) = row.try_get("policy_id")?
+                    && policy_id != policy.policy_id
+                {
+                    return Err(Error::Invalid("assignment policy identity mismatch"));
+                }
+                crate::execution_policy::FrozenExecutionPolicy::V2(policy)
+            }
+        };
         validate_assignment_provider_route(
             &execution_mode,
             &provider,
             &model,
             &provider_mode,
             &delegation_id,
+            subscription_mode,
         )?;
         if revocation.is_some() {
             return Err(Error::Forbidden(
                 "delegation was revoked; assignment is no longer authorized".into(),
             ));
-        }
-        if let Option::<String>::Some(policy_id) = row.try_get("policy_id")?
-            && policy_id != execution_policy.policy_id
-        {
-            return Err(Error::Invalid("assignment policy identity mismatch"));
         }
         let spec: ActionSpec = serde_json::from_str(&spec_json)
             .map_err(|_| Error::Invalid("stored ActionSpec encoding"))?;
@@ -477,9 +581,7 @@ impl Database {
             model,
             provider_mode,
             delegation_id,
-            execution_policy: Some(crate::execution_policy::FrozenExecutionPolicy::V2(
-                execution_policy,
-            )),
+            execution_policy: Some(execution_policy),
             allowed_tools: serde_json::from_str(&allowed_tools)
                 .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
             gateway_tools: Vec::new(),
@@ -538,7 +640,16 @@ impl Database {
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              WHERE a.status IN ('QUEUED','LEASED') AND c.status='AUTHORIZED'
              AND r.status IN ('QUEUED','RUNNING','REPAIR_REQUIRED')
-             AND ca.execution_mode IN ('FIXTURE','TRUSTED_LOCAL_PROVIDER')
+             AND (
+               ca.execution_mode IN ('FIXTURE','TRUSTED_LOCAL_PROVIDER')
+               OR (
+                 ca.campaign_id IS NULL
+                 AND EXISTS (
+                   SELECT 1 FROM subscription_funding_policies sfp
+                   WHERE sfp.campaign_id=c.id
+                 )
+               )
+             )
              AND (l.attempt_id IS NULL OR l.expires_at_ms<=?1)
              AND NOT EXISTS (
                SELECT 1 FROM progress_holds ph
@@ -920,7 +1031,7 @@ mod tests {
 
     #[test]
     fn fixture_assignments_do_not_require_provider_route_identity() {
-        assert!(validate_assignment_provider_route("FIXTURE", "", "", "", "").is_ok());
+        assert!(validate_assignment_provider_route("FIXTURE", "", "", "", "", false).is_ok());
     }
 
     #[test]
@@ -931,7 +1042,8 @@ mod tests {
                 "opencode",
                 "model",
                 "build",
-                ""
+                "",
+                false
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no route identity"
         ));
@@ -941,7 +1053,8 @@ mod tests {
                 "opencode",
                 "model",
                 "",
-                "delegation"
+                "delegation",
+                false
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no route identity"
         ));
@@ -951,7 +1064,8 @@ mod tests {
                 "",
                 "model",
                 "build",
-                "delegation"
+                "delegation",
+                false
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no authorized route"
         ));

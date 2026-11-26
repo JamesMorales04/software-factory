@@ -70,6 +70,65 @@ CREATE TRIGGER agent_campaign_work_units_immutable_delete
 BEFORE DELETE ON agent_campaign_work_units
 BEGIN SELECT RAISE(ABORT, 'agent work units are never deleted'); END;
 
+
+-- Deduplicate any pre-0104 duplicate handoff binding before enforcing
+-- uniqueness. The oldest row keeps the binding; later rows remain readable with
+-- a NULL binding instead of being deleted.
+DROP TRIGGER IF EXISTS supervision_findings_immutable_update;
+DROP TRIGGER IF EXISTS supervision_findings_handoff_immutable;
+DROP TRIGGER IF EXISTS intervention_proposals_handoff_immutable;
+
+UPDATE supervision_findings
+SET handoff_id=NULL
+WHERE handoff_id IS NOT NULL
+  AND rowid NOT IN (
+    SELECT MIN(rowid) FROM supervision_findings
+    WHERE handoff_id IS NOT NULL GROUP BY handoff_id
+  );
+UPDATE intervention_proposals
+SET handoff_id=NULL
+WHERE handoff_id IS NOT NULL
+  AND rowid NOT IN (
+    SELECT MIN(rowid) FROM intervention_proposals
+    WHERE handoff_id IS NOT NULL GROUP BY handoff_id
+  );
+
+CREATE TRIGGER supervision_findings_immutable_update
+BEFORE UPDATE ON supervision_findings
+BEGIN SELECT RAISE(ABORT, 'supervision findings are append-only'); END;
+CREATE TRIGGER supervision_findings_handoff_immutable
+BEFORE UPDATE ON supervision_findings
+WHEN OLD.handoff_id IS NOT NEW.handoff_id
+BEGIN SELECT RAISE(ABORT, 'supervision finding handoff identity is immutable'); END;
+CREATE TRIGGER intervention_proposals_handoff_immutable
+BEFORE UPDATE ON intervention_proposals
+WHEN OLD.handoff_id IS NOT NEW.handoff_id
+BEGIN SELECT RAISE(ABORT, 'intervention proposal handoff identity is immutable'); END;
+
+-- SQLite cannot add a foreign key without rebuilding these tables; enforce the
+-- exact handoff reference with triggers instead, including updates of the
+-- binding column.
+CREATE TRIGGER supervision_findings_handoff_fk_insert
+BEFORE INSERT ON supervision_findings
+WHEN NEW.handoff_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM agent_handoffs WHERE handoff_id=NEW.handoff_id)
+BEGIN SELECT RAISE(ABORT, 'supervision finding references an unknown handoff'); END;
+CREATE TRIGGER supervision_findings_handoff_fk_update
+BEFORE UPDATE OF handoff_id ON supervision_findings
+WHEN NEW.handoff_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM agent_handoffs WHERE handoff_id=NEW.handoff_id)
+BEGIN SELECT RAISE(ABORT, 'supervision finding references an unknown handoff'); END;
+CREATE TRIGGER intervention_proposals_handoff_fk_insert
+BEFORE INSERT ON intervention_proposals
+WHEN NEW.handoff_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM agent_handoffs WHERE handoff_id=NEW.handoff_id)
+BEGIN SELECT RAISE(ABORT, 'intervention proposal references an unknown handoff'); END;
+CREATE TRIGGER intervention_proposals_handoff_fk_update
+BEFORE UPDATE OF handoff_id ON intervention_proposals
+WHEN NEW.handoff_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM agent_handoffs WHERE handoff_id=NEW.handoff_id)
+BEGIN SELECT RAISE(ABORT, 'intervention proposal references an unknown handoff'); END;
+
 -- A durable supervisor event/assessment is bound to one handoff. Existing
 -- rows from before 0104 remain readable with a NULL binding; new assessments
 -- are unique by handoff.

@@ -4415,13 +4415,35 @@ impl Database {
         .bind(campaign_id)
         .fetch_optional(&mut *transaction)
         .await?;
-        let policy_json = policy_json
-            .ok_or_else(|| {
-                Error::Forbidden("progress checkpoint requires a V2 Campaign authorization".into())
-            })?
-            .0;
-        let policy = super::authorization::decode_execution_policy(&policy_json)?;
-        let policy_sha256 = sha256_hex(policy_json.as_bytes());
+        let (progress_policy, policy_sha256) = match policy_json {
+            Some((policy_json,)) => {
+                let policy = super::authorization::decode_execution_policy(&policy_json)?;
+                (policy.progress, sha256_hex(policy_json.as_bytes()))
+            }
+            None => {
+                // V3 subscription funding stores its policy in the dedicated
+                // table; the checkpoint still uses its frozen progress policy.
+                let row: Option<(String, String)> = sqlx::query_as::query_as(
+                    "SELECT policy_json,policy_sha256 FROM subscription_funding_policies
+                     WHERE campaign_id=?1",
+                )
+                .bind(campaign_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                let Some((policy_json, digest)) = row else {
+                    return Err(Error::Forbidden(
+                        "progress checkpoint requires a frozen V2 or V3 Campaign policy".into(),
+                    ));
+                };
+                if digest.len() != 64 || sha256_hex(policy_json.as_bytes()) != digest {
+                    return Err(Error::Invalid("stored subscription policy digest mismatch"));
+                }
+                let policy: crate::execution_policy::ExecutionPolicyV3 =
+                    serde_json::from_str(&policy_json)
+                        .map_err(|_| Error::Invalid("stored subscription policy is unsupported"))?;
+                (policy.progress, digest)
+            }
+        };
         if let Some(gate) = gate {
             // Acceptance can only cite an existing deterministic Core gate
             // decision for a candidate belonging to this Campaign. A Worker,
@@ -4509,10 +4531,10 @@ impl Database {
                 }
                 let state: ProgressSupervisorState = serde_json::from_str(&state_json)
                     .map_err(|_| Error::Invalid("stored progress state encoding"))?;
-                ProgressSupervisor::restore(policy.progress, state)
+                ProgressSupervisor::restore(progress_policy, state)
                     .map_err(|error| Error::Validation(error.to_string()))?
             }
-            None => ProgressSupervisor::new(policy.progress)
+            None => ProgressSupervisor::new(progress_policy)
                 .map_err(|error| Error::Validation(error.to_string()))?,
         };
         let mut retired_work_items: Vec<(String, &'static str)> = supervisor
@@ -4541,7 +4563,7 @@ impl Database {
         // breaker and still produces a human hold.
         let mut autonomy_diagnosis = None;
         if outcome.decision == crate::execution_policy::ContinuationDecision::Diagnose
-            && policy.progress.autonomy.enabled
+            && progress_policy.autonomy.enabled
         {
             autonomy_diagnosis = Some(format!(
                 "Progress stagnation at checkpoint {}. Re-read the frozen objective and acceptance checks, change the implementation approach, do not repeat the last failed operation, and make the next checkpoint demonstrate a new passing frozen check or a new candidate artifact.",
@@ -5056,6 +5078,8 @@ async fn validate_progress_work_item_in_tx(
          SELECT unit_id FROM lead_tasks WHERE campaign_id=?1 AND unit_id=?2
          UNION ALL
          SELECT integration_id FROM lead_integrations WHERE campaign_id=?1 AND integration_id=?2
+         UNION ALL
+         SELECT unit_id FROM agent_campaign_work_units WHERE campaign_id=?1 AND unit_id=?2
          LIMIT 1",
     )
     .bind(campaign_id)

@@ -92,6 +92,11 @@ impl Database {
                     "AGENT_WORKGRAPH_REVISION_CHANGED: materialized units belong to an older WorkGraph revision",
                 ));
             }
+            if existing[0].spec_revision != spec.as_ref().map(|spec| spec.revision) {
+                return Err(Error::Conflict(
+                    "AGENT_WORKGRAPH_SPEC_REVISION_CHANGED: materialized units belong to an older specification revision",
+                ));
+            }
             return Ok(AgentWorkGraphMaterialization {
                 campaign_id: campaign_id.into(),
                 graph_revision,
@@ -102,37 +107,56 @@ impl Database {
         }
         let campaign = self.campaign(campaign_id).await?;
         let action = self.action(&campaign.action_id).await?;
+        let subscription_mode = matches!(
+            self.require_campaign_inference_envelope(campaign_id)
+                .await?,
+            crate::inference_ledger::CampaignInferenceRequirement::Subscription
+        );
         let authorization_paths_json: Option<(String,)> = sqlx::query_as::query_as(
             "SELECT authorized_paths_json FROM campaign_authorizations WHERE campaign_id=?1",
         )
         .bind(campaign_id)
         .fetch_optional(&self.pool)
         .await?;
-        let authorization_paths: Vec<String> = authorization_paths_json
-            .map(|(json,)| serde_json::from_str(&json))
-            .transpose()
-            .map_err(|_| {
+        let authorization_paths: Vec<String> = match authorization_paths_json {
+            Some((json,)) => serde_json::from_str(&json).map_err(|_| {
                 Error::Validation("Campaign authorization paths are not valid JSON".into())
-            })?
-            .unwrap_or_default();
+            })?,
+            // A V3 subscription Campaign has no V2 campaign_authorizations row;
+            // its path authorization is the frozen ActionSpec, while the V3
+            // policy remains the funding/budget authority.
+            None if subscription_mode => action.spec.allowed_paths.clone(),
+            None => Vec::new(),
+        };
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         // Re-check under the write lock/transaction: two concurrent materialize
         // requests must reuse, not race into duplicate primary keys.
-        let existing_under_lock: Option<(i64, i64)> = sqlx::query_as::query_as(
-            "SELECT COUNT(*),COALESCE(MAX(graph_revision),0)
+        let existing_under_lock: Option<(i64, i64, Option<i64>)> = sqlx::query_as::query_as(
+            "SELECT COUNT(*),COALESCE(MAX(graph_revision),0),MAX(spec_revision)
              FROM agent_campaign_work_units WHERE campaign_id=?1",
         )
         .bind(campaign_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some((count, stored_revision)) = existing_under_lock
+        if let Some((count, stored_revision, stored_spec_revision)) = existing_under_lock
             && count > 0
         {
             if u32::try_from(stored_revision).unwrap_or(0) != graph_revision {
                 return Err(Error::Conflict(
                     "AGENT_WORKGRAPH_REVISION_CHANGED: materialized units belong to an older WorkGraph revision",
+                ));
+            }
+            let stored_spec_revision = stored_spec_revision
+                .map(|revision| {
+                    u32::try_from(revision)
+                        .map_err(|_| Error::Validation("agent work unit spec revision".into()))
+                })
+                .transpose()?;
+            if stored_spec_revision != spec.as_ref().map(|spec| spec.revision) {
+                return Err(Error::Conflict(
+                    "AGENT_WORKGRAPH_SPEC_REVISION_CHANGED: materialized units belong to an older specification revision",
                 ));
             }
             tx.commit().await?;
@@ -205,6 +229,8 @@ impl Database {
             )?;
             let mut unit_spec = action.spec.clone();
             unit_spec.allowed_paths = unit.paths.clone();
+            unit_spec.objective = unit.objective.clone();
+            unit_spec.objective_sha256 = super::sha256_hex(unit_spec.objective.as_bytes());
             if super::sha256_hex(unit_spec.objective.as_bytes()) != unit_spec.objective_sha256 {
                 return Err(Error::Validation(
                     "agent WorkGraph unit spec objective hash mismatch".into(),
@@ -647,6 +673,472 @@ mod tests {
             forbidden,
             Error::Forbidden(ref detail) if detail.contains("forbidden")
         ));
+    }
+
+    async fn bind_fixture_environment(db: &Database, campaign_id: &str) {
+        let mut tx = db.pool.begin().await.unwrap();
+        super::super::environment::bind_test_campaign_environment_in_tx(
+            &mut tx,
+            campaign_id,
+            "action-1",
+            &"a".repeat(64),
+            "environment-spec",
+            &"b".repeat(64),
+            "localhost/software-factory-dev:local",
+            "sha256:fixture",
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn seed_v3_subscription_policy(
+        db: &Database,
+        campaign_id: &str,
+        authorization_id: &str,
+    ) -> crate::execution_policy::ExecutionPolicyV3 {
+        use crate::execution_policy::{
+            ExecutionPolicyV3, FundingPolicy, OperationLimits, OwnerBillingAssumption,
+            OwnerControlledExtraUsage, ProgressPolicy, ProviderEntitlement, QuotaObservation,
+            SubscriptionAdmissionBasis, SubscriptionBinding, SubscriptionRoute,
+        };
+        let settings = db
+            .save_provider_settings(
+                &crate::db::ProviderSettingsWrite {
+                    provider: "opencode-go".into(),
+                    kind: "opencode".into(),
+                    model: "model".into(),
+                    base_url: "https://opencode.ai/inference/go/openai/v1".into(),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: "ciphertext".into(),
+                    credential_nonce: "nonce".into(),
+                    credential_fingerprint: "fingerprint".into(),
+                    enabled: true,
+                    is_default: false,
+                    max_turns: 4,
+                    max_input_tokens: 128_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1_000,
+                    output_micros_per_million: 2_000,
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        let now = Utc::now().timestamp_millis();
+        let binding = SubscriptionBinding {
+            route: SubscriptionRoute::OpenCodeGo,
+            entitlement: ProviderEntitlement::Unknown {
+                reason: "test route".into(),
+            },
+            provider_account_id: String::new(),
+            plan_id: "OWNER_CONFIRMED".into(),
+            model_id: "model".into(),
+            settings_revision: settings.revision.to_string(),
+            entitlement_verified: false,
+            no_charge_route_verified: false,
+            extra_usage_disabled: true,
+            api_key_route_disabled: true,
+            quota: QuotaObservation::Unknown {
+                observed_at_ms: now,
+                reason: "test quota".into(),
+            },
+            admission_basis: SubscriptionAdmissionBasis::OwnerConfirmedConfiguration {
+                assumption: OwnerBillingAssumption {
+                    assumption_id: "assumption-test".into(),
+                    confirmed_by: "owner".into(),
+                    confirmed_at_ms: now.saturating_sub(10),
+                    valid_until_ms: now.saturating_add(3_600_000),
+                    extra_usage: OwnerControlledExtraUsage::Disabled,
+                    statement: "Owner confirms Extra Usage is disabled for this route".into(),
+                },
+            },
+        };
+        let binding_json = serde_json::to_string(&binding).unwrap();
+        let binding_sha256 = super::super::sha256_hex(binding_json.as_bytes());
+        let policy = ExecutionPolicyV3 {
+            policy_id: format!("subscription:{authorization_id}"),
+            authorization_id: authorization_id.into(),
+            authorization_revision: 1,
+            funding: FundingPolicy::Subscription {
+                grant_id: "owner-admission:test".into(),
+                binding_sha256,
+                binding: Box::new(binding),
+            },
+            scope_sha256: "a".repeat(64),
+            progress: ProgressPolicy {
+                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
+                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
+                observation_timeout_secs: std::num::NonZeroU32::new(3_600).unwrap(),
+                autonomy: Default::default(),
+            },
+            operations: OperationLimits {
+                model_request_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+                tool_call_timeout_secs: std::num::NonZeroU32::new(600).unwrap(),
+                max_request_bytes: std::num::NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_response_bytes: std::num::NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_generation_tokens: std::num::NonZeroU32::new(32_768).unwrap(),
+                max_in_flight_operations: std::num::NonZeroU32::new(1).unwrap(),
+            },
+        };
+        let policy_json = serde_json::to_string(&policy).unwrap();
+        let digest = super::super::sha256_hex(policy_json.as_bytes());
+        let now_text = Utc::now().to_rfc3339();
+        let _write = db.write_lock.lock().await;
+        sqlx::query::query("UPDATE campaigns SET status='BLOCKED_AUTHORIZATION' WHERE id=?1")
+            .bind(campaign_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "INSERT INTO subscription_funding_policies
+             (campaign_id,authorization_id,policy_json,policy_sha256,state,reason,
+              observed_at_ms,resets_at_ms,created_at_ms,updated_at_ms)
+             VALUES (?1,?2,?3,?4,'ENABLED','test-admission',?5,NULL,?5,?5)",
+        )
+        .bind(campaign_id)
+        .bind(authorization_id)
+        .bind(&policy_json)
+        .bind(&digest)
+        .bind(now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query("UPDATE campaigns SET status='AUTHORIZED' WHERE id=?1")
+            .bind(campaign_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let _ = now_text;
+        policy
+    }
+
+    async fn setup_v3(db: &Database) {
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        setup_v3_campaign(db, "campaign-v3", "fixture-authorization", "unit-v3").await;
+    }
+
+    async fn setup_v3_campaign(
+        db: &Database,
+        campaign_id: &str,
+        authorization_id: &str,
+        unit_id: &str,
+    ) {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO campaigns(id,action_id,status,created_at)
+             VALUES (?1,'action-1','BLOCKED_AUTHORIZATION',?2)",
+        )
+        .bind(campaign_id)
+        .bind(&now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO inference_campaign_modes
+             (campaign_id,mode,classified_at_ms,evidence_sha256)
+             VALUES (?1,'SUBSCRIPTION',?2,?3)",
+        )
+        .bind(campaign_id)
+        .bind(Utc::now().timestamp_millis())
+        .bind("a".repeat(64))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        seed_v3_subscription_policy(db, campaign_id, authorization_id).await;
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id,
+            operation_id: campaign_id,
+            required_roles: &crate::agent_runtime::campaign::PREPARATION_ROLES,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap();
+        let graph = ValidatedWorkGraph {
+            units: vec![PlannedWorkUnit {
+                id: unit_id.into(),
+                title: "v3".into(),
+                objective: "v3 root".into(),
+                depends_on: Vec::new(),
+                paths: vec![format!("native/src/{unit_id}.rs")],
+                acceptance: vec!["v3".into()],
+            }],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            topological_order: vec![unit_id.into()],
+            graph_sha256: "a".repeat(64),
+        };
+        db.freeze_agent_work_graph(campaign_id, 1, &graph, "owner")
+            .await
+            .unwrap();
+        db.freeze_agent_campaign_spec(
+            campaign_id,
+            1,
+            1,
+            &FrozenSpec {
+                revision: 1,
+                summary: "v3 spec".into(),
+                requirements: Vec::new(),
+                assumptions: Vec::new(),
+                risks: Vec::new(),
+                spec_sha256: "b".repeat(64),
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        db.materialize_agent_work_graph(campaign_id, "owner")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn progress_checkpoints_accept_bridge_unit_ids() {
+        use crate::execution_policy::ProgressCheckpoint;
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-progress-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup(&db).await;
+        for unit in ["unit-a", "unit-b"] {
+            let checkpoint = ProgressCheckpoint {
+                checkpoint_id: format!("checkpoint-{unit}"),
+                work_item_id: unit.into(),
+                operation_id: format!("operation-{unit}"),
+                evidence_ids: Vec::new(),
+                outcome_sha256: "a".repeat(64),
+            };
+            db.record_progress_checkpoint("campaign-1", &checkpoint, &[], None)
+                .await
+                .unwrap();
+        }
+        let checkpoints: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT work_item_id FROM progress_checkpoints
+             WHERE campaign_id='campaign-1' ORDER BY work_item_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            checkpoints
+                .into_iter()
+                .map(|(unit,)| unit)
+                .collect::<Vec<_>>(),
+            vec!["unit-a", "unit-b"]
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn progress_checkpoint_accepts_a_v3_subscription_policy() {
+        use crate::execution_policy::ProgressCheckpoint;
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-v3-progress-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        let checkpoint = ProgressCheckpoint {
+            checkpoint_id: "checkpoint-v3".into(),
+            work_item_id: "unit-v3".into(),
+            operation_id: "operation-v3".into(),
+            evidence_ids: Vec::new(),
+            outcome_sha256: "a".repeat(64),
+        };
+        db.record_progress_checkpoint("campaign-v3", &checkpoint, &[], None)
+            .await
+            .unwrap();
+        let stored: (String,) = sqlx::query_as::query_as(
+            "SELECT policy_sha256 FROM campaign_progress_state WHERE campaign_id='campaign-v3'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let policy_json: (String,) = sqlx::query_as::query_as(
+            "SELECT policy_json FROM subscription_funding_policies WHERE campaign_id='campaign-v3'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored.0, super::super::sha256_hex(policy_json.0.as_bytes()));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn full_claim_assignment_projects_v2_authorization_environment_and_bridge_unit() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-assignment-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup(&db).await;
+        db.set_agent_campaign_inference_mode_fixture("V1")
+            .await
+            .unwrap();
+        bind_fixture_environment(&db, "campaign-1").await;
+        let assignment = db
+            .claim_assignment("worker-assignment", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the bridge attempt has a full assignment");
+        assert_eq!(assignment.work_item_id, "unit-a");
+        assert_eq!(assignment.execution_mode, "FIXTURE");
+        assert_eq!(
+            assignment.action_spec.allowed_paths,
+            vec!["native/src/a.rs".to_string()]
+        );
+        assert_eq!(assignment.action_spec.objective, "root unit");
+        assert_eq!(
+            assignment.action_spec.objective_sha256,
+            super::super::sha256_hex(b"root unit")
+        );
+        assert!(matches!(
+            assignment.execution_policy,
+            Some(crate::execution_policy::FrozenExecutionPolicy::V2(_))
+        ));
+        assert!(assignment.environment.is_some());
+        assert!(assignment.allowed_tools.is_empty());
+        assert!(assignment.gateway_tools.is_empty());
+        assert!(assignment.skills.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn claim_assignment_accepts_an_enabled_v3_subscription_policy() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-v3-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        bind_fixture_environment(&db, "campaign-v3").await;
+        let policy = db
+            .subscription_funding_policy("campaign-v3")
+            .await
+            .unwrap()
+            .policy;
+        let assignment = db
+            .claim_assignment("worker-v3", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("V3 subscription assignment");
+        assert_eq!(assignment.work_item_id, "unit-v3");
+        let Some(crate::execution_policy::FrozenExecutionPolicy::V3(assigned)) =
+            assignment.execution_policy
+        else {
+            panic!("expected a V3 assignment policy");
+        };
+        assert_eq!(assigned.policy_id, policy.policy_id);
+        assert_eq!(assigned.authorization_id, "fixture-authorization");
+        assert_eq!(assignment.lease.attempt_id, assignment.lease.attempt_id);
+        assert!(assignment.environment.is_some());
+        assert!(assignment.allowed_tools.is_empty());
+        assert!(assignment.gateway_tools.is_empty());
+        assert!(assignment.skills.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn claim_assignment_rejects_subscription_without_an_active_policy() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-v3-missing-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup(&db).await;
+        let error = db
+            .claim_assignment("worker-v3", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Forbidden(ref detail) if detail.contains("AGENT_SUBSCRIPTION_ADMISSION_REQUIRED")
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn claim_assignment_rejects_a_disabled_v3_policy() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-v3-disabled-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        sqlx::query::query(
+            "UPDATE subscription_funding_policies
+             SET state='PAUSED_QUOTA',reason='quota exhausted',resets_at_ms=NULL
+             WHERE campaign_id='campaign-v3'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let error = db
+            .claim_assignment("worker-v3", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Forbidden(ref detail) if detail.contains("AGENT_SUBSCRIPTION_ADMISSION_INACTIVE")
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn claim_assignment_rejects_inconsistent_v3_authorization() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-v3-mismatch-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        setup_v3_campaign(
+            &db,
+            "campaign-v3-bad",
+            "fixture-authorization",
+            "unit-v3-bad",
+        )
+        .await;
+        // The V3 policy is valid but its authorization identity does not match
+        // the frozen Campaign authorization identity.
+        // Advance the provider settings revision so the frozen binding no
+        // longer matches; the policy digest itself is still valid.
+        db.save_provider_settings(
+            &crate::db::ProviderSettingsWrite {
+                provider: "opencode-go".into(),
+                kind: "opencode".into(),
+                model: "model".into(),
+                base_url: "https://opencode.ai/inference/go/openai/v1".into(),
+                auth_mode: "api_key".into(),
+                credential_ciphertext: "ciphertext-2".into(),
+                credential_nonce: "nonce".into(),
+                credential_fingerprint: "fingerprint-2".into(),
+                enabled: true,
+                is_default: false,
+                max_turns: 4,
+                max_input_tokens: 128_000,
+                max_output_tokens: 32_768,
+                max_cost_micros: 500_000,
+                input_micros_per_million: 1_000,
+                output_micros_per_million: 2_000,
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        let error = db
+            .claim_assignment("worker-v3", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Forbidden(ref detail) if detail.contains("AGENT_SUBSCRIPTION_INVALID")
+        ));
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
@@ -1165,6 +1657,42 @@ mod tests {
         ));
         let units = db.agent_work_units("campaign-1").await.unwrap();
         assert_eq!(units[0].graph_revision, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn materialization_rejects_reuse_of_an_older_spec_revision() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-spec-newer-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup(&db).await;
+        db.freeze_agent_campaign_spec(
+            "campaign-1",
+            2,
+            1,
+            &FrozenSpec {
+                revision: 2,
+                summary: "newer spec".into(),
+                requirements: Vec::new(),
+                assumptions: Vec::new(),
+                risks: Vec::new(),
+                spec_sha256: "c".repeat(64),
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        let error = db
+            .materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Conflict(detail)
+                if detail.contains("AGENT_WORKGRAPH_SPEC_REVISION_CHANGED")
+        ));
         let _ = std::fs::remove_file(path);
     }
 

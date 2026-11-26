@@ -317,6 +317,13 @@ impl Database {
             "provider": "fake",
             "model": "model",
             "allowed_paths": ["native/src"],
+            "environment_required": true,
+            "environment_plan_id": "environment-plan",
+            "environment_plan_sha256": "a".repeat(64),
+            "environment_spec_id": "environment-spec",
+            "environment_spec_sha256": "b".repeat(64),
+            "environment_builder_image": "localhost/software-factory-dev:local",
+            "environment_builder_image_digest": "sha256:fixture",
             "checks": [{
                 "id": "check-1",
                 "kind": "test",
@@ -324,6 +331,8 @@ impl Database {
                 "command": ["true"],
                 "expectExit": 0,
                 "timeoutSecs": 60,
+                "environmentPlanId": "environment-plan",
+                "environmentSpecSha256": "b".repeat(64),
             }],
         });
         let action_spec_json = action_spec.to_string();
@@ -343,17 +352,65 @@ impl Database {
         .bind(&now)
         .execute(&self.pool)
         .await?;
-        // A legacy V1 authorization shape is sufficient for the Worker claim
-        // filter in the S2c bridge test; it is never used for a model call.
+        // A V2 authorization + frozen FIXTURE policy so the bridge tests can
+        // exercise the real `claim_assignment` projection without a model call.
+        let policy = crate::execution_policy::ExecutionPolicyV2 {
+            policy_id: "policy:fixture-authorization".into(),
+            authorization_id: "fixture-authorization".into(),
+            monetary_envelope_id: super::NO_BILLABLE_ENVELOPE.into(),
+            scope_sha256: "a".repeat(64),
+            progress: crate::execution_policy::ProgressPolicy {
+                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
+                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
+                observation_timeout_secs: std::num::NonZeroU32::new(3_600).unwrap(),
+                autonomy: Default::default(),
+            },
+            operations: crate::execution_policy::OperationLimits {
+                model_request_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+                tool_call_timeout_secs: std::num::NonZeroU32::new(600).unwrap(),
+                max_request_bytes: std::num::NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_response_bytes: std::num::NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_generation_tokens: std::num::NonZeroU32::new(32_768).unwrap(),
+                max_in_flight_operations: std::num::NonZeroU32::new(1).unwrap(),
+            },
+        };
+        let policy_json = super::authorization::encode_execution_policy(&policy)?;
+        let policy_sha256 = super::sha256_hex(policy_json.as_bytes());
+        sqlx::query::query(
+            "INSERT INTO execution_policies
+             (policy_id,schema_version,authorization_id,monetary_envelope_id,scope_sha256,
+              progress_policy_json,operation_limits_json,policy_json,policy_sha256,created_at)
+             VALUES (?1,2,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )
+        .bind(&policy.policy_id)
+        .bind(&policy.authorization_id)
+        .bind(&policy.monetary_envelope_id)
+        .bind(&policy.scope_sha256)
+        .bind(
+            serde_json::to_string(&policy.progress)
+                .map_err(|_| Error::Invalid("fixture progress policy encoding"))?,
+        )
+        .bind(
+            serde_json::to_string(&policy.operations)
+                .map_err(|_| Error::Invalid("fixture operation limits encoding"))?,
+        )
+        .bind(&policy_json)
+        .bind(&policy_sha256)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
         sqlx::query::query(
             "INSERT INTO campaign_authorizations
              (campaign_id,authorization_id,risk_class,execution_mode,actor,rationale,
               authorized_paths_json,max_attempts,created_at,max_sessions,max_turns,
-              max_input_tokens,max_output_tokens,max_cost_micros,deadline_secs)
+              max_input_tokens,max_output_tokens,max_cost_micros,deadline_secs,
+              allowed_tools_json,schema_version,policy_id)
              VALUES ('campaign-1','fixture-authorization','R0','FIXTURE','owner',
-                     'fixture','[\"native/src\"]',1,?1,1,1,1000,1000,0,60)",
+                     'fixture','[\"native/src\"]',NULL,?1,NULL,NULL,NULL,NULL,NULL,NULL,
+                     '[]',2,?2)",
         )
         .bind(&now)
+        .bind(&policy.policy_id)
         .execute(&self.pool)
         .await?;
         // The per-role preparation gate requires an explicit funding mode. The
@@ -2284,6 +2341,13 @@ impl Database {
             "provider": "fake",
             "model": "model",
             "allowed_paths": ["native/src"],
+            "environment_required": true,
+            "environment_plan_id": "environment-plan",
+            "environment_plan_sha256": "a".repeat(64),
+            "environment_spec_id": "environment-spec",
+            "environment_spec_sha256": "b".repeat(64),
+            "environment_builder_image": "localhost/software-factory-dev:local",
+            "environment_builder_image_digest": "sha256:fixture",
             "checks": [{
                 "id": "check-1",
                 "kind": "test",
@@ -2291,6 +2355,8 @@ impl Database {
                 "command": ["true"],
                 "expectExit": 0,
                 "timeoutSecs": 60,
+                "environmentPlanId": "environment-plan",
+                "environmentSpecSha256": "b".repeat(64),
             }],
         });
         let action_spec_json = action_spec.to_string();

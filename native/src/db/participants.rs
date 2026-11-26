@@ -535,8 +535,12 @@ impl Database {
                     ps.cleanup_receipt,ps.error,ps.created_at,ps.updated_at,
                     a.status AS attempt_status,r.id AS run_id,r.campaign_id,c.action_id,
                     ac.project_id,
-                    (SELECT lt.unit_id FROM lead_tasks lt WHERE lt.attempt_id=ps.attempt_id
-                     ORDER BY lt.sequence LIMIT 1) AS unit_id,
+                    COALESCE(
+                      (SELECT lt.unit_id FROM lead_tasks lt WHERE lt.attempt_id=ps.attempt_id
+                       ORDER BY lt.sequence LIMIT 1),
+                      (SELECT aw.unit_id FROM agent_campaign_work_units aw
+                       WHERE aw.attempt_id=ps.attempt_id LIMIT 1)
+                    ) AS unit_id,
                     cd.id AS candidate_id,cd.commit_sha,cd.tree_sha,cd.implementer_id,
                     g.outcome AS gate_outcome,g.decided_at AS gate_decided_at,
                     l.generation AS lease_generation,l.expires_at_ms,
@@ -853,8 +857,12 @@ impl Database {
                     qr.output_tokens,qr.total_tokens,qr.cost_micros,qr.usage_known,qr.received_at,
                     cd.attempt_id,cd.commit_sha,cd.tree_sha,
                     a.run_id,r.campaign_id,c.action_id,ac.project_id,
-                    (SELECT lt.unit_id FROM lead_tasks lt WHERE lt.attempt_id=cd.attempt_id
-                     ORDER BY lt.sequence LIMIT 1) AS unit_id,
+                    COALESCE(
+                      (SELECT lt.unit_id FROM lead_tasks lt WHERE lt.attempt_id=cd.attempt_id
+                       ORDER BY lt.sequence LIMIT 1),
+                      (SELECT aw.unit_id FROM agent_campaign_work_units aw
+                       WHERE aw.attempt_id=cd.attempt_id LIMIT 1)
+                    ) AS unit_id,
                     g.outcome AS gate_outcome,g.decided_at AS gate_decided_at,
                     (SELECT qr2.receipt_id FROM quality_receipts qr2
                      WHERE qr2.candidate_id=cd.id AND qr2.role='verifier') AS verifier_receipt_id,

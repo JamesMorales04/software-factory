@@ -140,9 +140,12 @@ path:
   writer lock (concurrent requests reuse one bridge), checks active funding at
   the HTTP boundary, and `POST .../prepare` materializes automatically after
   freezing. Informational/terminal preparations without a WorkGraph return
-  `materialization: null` instead of a 409. A newer frozen WorkGraph revision
-  refuses reuse of older bridge units (`AGENT_WORKGRAPH_REVISION_CHANGED`).
-  Failed units cancel transitive dependents.
+  `materialization: null` instead of a 409. A newer frozen WorkGraph or
+  specification revision refuses reuse of older bridge units
+  (`AGENT_WORKGRAPH_REVISION_CHANGED` /
+  `AGENT_WORKGRAPH_SPEC_REVISION_CHANGED`). Failed units cancel transitive
+  dependents. Each unit `ActionSpec` carries the unit objective and its
+  recomputed `objective_sha256`; only paths are narrowed.
 
 Tests: prepare → materialize → `claim_attempt` → candidate → `advance_lead_task`
 with the exact frozen paths, no old `lead_assessments`/`planning_artifacts`/
@@ -152,16 +155,25 @@ terminal/informational prepare; newer-revision refusal; transitive dependent
 cancellation; legacy cancellation/refusal; migrations 0105/0106 columns, FKs,
 unique indexes, checks and delete protection.
 
-**Blocking gaps for the real subscription path:** `claim_assignment` still
-decodes only V2 execution policy and explicitly refuses V3 subscription
-assignments with `AGENT_SUBSCRIPTION_ASSIGNMENT_UNSUPPORTED`. The HTTP
-prepare/materialize boundary checks an active subscription admission, but the
-V3 assignment projection (and its environment/MCP/skills fields) is not yet
-implemented; this must close in S2c-2 before a subscription-funded real run.
-The full `claim_assignment` projection is not exercised by the fake bridge test;
-`claim_attempt`, lineage/claim filtering, holds, check receipts and candidate
-advancement are covered. The new Implementer/Repairer role runners and reviewer
-fleets are still S4/S5. The retained intake cutover remains open.
+**V3 subscription assignment (implemented).** `claim_assignment` accepts a
+Campaign whose funding is an ENABLED V3 subscription policy in
+`subscription_funding_policies` (there is no V2 `campaign_authorizations` row for
+this shape). It revalidates the stored digest, authorization identity, binding,
+provider settings revision, Owner assumption and quota, then returns
+`FrozenExecutionPolicy::V3` without mutating authorization, budget or lease. It
+uses the subscription route/provider/model, `TRUSTED_LOCAL_PROVIDER` execution
+mode and `SUBSCRIPTION` provider mode. It rejects a missing, disabled/paused or
+inconsistent V3 policy with typed `AGENT_SUBSCRIPTION_*` errors. If no V3 policy
+exists, V2 behavior is unchanged. `record_progress_checkpoint` loads the V3
+progress policy from the same table when no V2 policy exists. Full
+`claim_assignment` tests cover V2 authorization + environment binding and V3
+subscription with environment/MCP/skill fields; a two-unit progress-checkpoint
+test covers bridge `unit_id`s. The Owner envelope remains V2 for billable
+Campaigns; V3 is the subscription funding envelope.
+
+**Still open:** the new Implementer/Repairer role runners and reviewer fleets
+are S4/S5; this bridge uses the existing Worker. The retained intake cutover and
+provider-stream liveness gaps remain.
 
 ## Implemented in this slice
 
