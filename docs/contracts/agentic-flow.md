@@ -138,10 +138,14 @@ the role's structured-output/tool-call requirements. The probe is a bounded
 diagnostic action with its own authorization (two calls, token/cost ceilings,
 expiry, actor), per-`(provider, model)` single-flight lease, append-only
 evidence, recorded usage/cost and monotonic `completed_at` application. An
-out-of-order probe remains evidence but cannot regress the applied capability. Declaration, static seeds
+out-of-order, expired, over-limit or usage-unknown probe remains evidence but
+cannot be applied. Authorization bounds/usage are immutable after consumption,
+terminal states cannot regress, and the authenticated actor must match the lease
+and authorization. Declaration, static seeds
 or historical evidence are insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails
-closed until the bounded Core-owned probe records evidence. A failed probe
-clears prior verification. Core never substitutes another route on read or
+closed until the bounded Core-owned probe records evidence. Legacy `verified_*`
+rows without an applied v2 probe and matching evidence are cleared by migration
+and read as `UNVERIFIED`. A failed applied probe clears prior verification. Core never substitutes another route on read or
 dispatch. A fallback is used only when the global runtime policy is
 `PER_ROLE_DECLARED`, the role declares a distinct available fallback, and the
 fallback provider is enabled, credentialed, advertises the model, has a

@@ -26647,7 +26647,17 @@ mod tests {
             )
             .await
             .unwrap();
-        let router = build_router(app);
+        let held_lease = app
+            .db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "operator-token",
+                120,
+            )
+            .await
+            .unwrap();
+        let router = build_router(app.clone());
 
         let capabilities = router
             .clone()
@@ -26700,6 +26710,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown["code"], "AGENT_MODEL_CAPABILITY_UNKNOWN");
+
+        let in_flight = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/model-capabilities/probe")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "opencode-go",
+                            "model": "deepseek-v4.1-flash",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(in_flight.status(), StatusCode::TOO_MANY_REQUESTS);
+        let in_flight: Value = serde_json::from_slice(
+            &axum::body::to_bytes(in_flight.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(in_flight["code"], "AGENT_CAPABILITY_PROBE_IN_FLIGHT");
+        app.db
+            .release_agent_capability_probe_lease("opencode-go", "deepseek-v4.1-flash", &held_lease)
+            .await
+            .unwrap();
 
         let no_credential = router
             .clone()
@@ -26772,7 +26814,8 @@ mod tests {
                                 "arguments": "{\"token\":\"ok\"}"
                             }
                         }]
-                    }}]
+                    }}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}
                 }))
                 .into_response();
             }
@@ -26780,7 +26823,8 @@ mod tests {
                 "choices": [{"message": {
                     "role": "assistant",
                     "content": "{\"status\":\"ok\"}"
-                }}]
+                }}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5}
             }))
             .into_response()
         }

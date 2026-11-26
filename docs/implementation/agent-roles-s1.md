@@ -7,7 +7,8 @@ authorization, candidate acceptance or delivery.
 
 **Base:** `eae7431a` (branch `factory/agent-roles-core-20261125`).
 **Migration:** `migrations/0089_agent_roles.sql`,
-`migrations/0090_agent_capability_probe_integrity.sql`.
+`migrations/0090_agent_capability_probe_integrity.sql`,
+`migrations/0091_agent_capability_probe_authorization_guards.sql`.
 **DTO surface:** `native/src/agent_roles.rs` → `office/src/generated/agentRoles.ts`.
 
 ## Architecture-review corrections (P1)
@@ -46,7 +47,7 @@ This slice incorporates the P1 review without widening S1 scope:
 - Fallback routes require declared, verified capability and enough token
   capacity; otherwise the role is not executable.
 - The DTO drift check is wired into the native Rust workflow and the quality
-  harness; a committed-codegen equality test also fails on drift.
+  harness; both regenerate and run `git diff --exit-code`.
 - No model/tool stall guard is implemented in S1. The only non-streaming bound
   is the explicit diagnostic probe timeout; runtime calls must use
   streaming-aware liveness later.
@@ -242,17 +243,44 @@ Owner action:
   retry;
 - records `usage` tokens and computed cost in the append-only
   `agent_capability_probes` evidence and consumes the authorization;
-- applies an outcome only when it is within the authorization and its
-  `completed_at` is not older than the last applied probe;
+- requires `usageKnown` for application; missing usage, expiry, exceeding
+  calls/tokens/cost or an older `completed_at` persists evidence with
+  `applied=false` and leaves the effective verification unchanged;
+- derives `verificationState` from the latest **applied** probe, while
+  `lastProbeId`/`lastProbeAt` may still name the latest evidence row;
 - sets verified flags and `evidence_ref = capability-probe:<id>` only from the
-  observed, applied result; a FAILED probe clears prior verification;
+  observed, applied result; a FAILED applied probe clears prior verification;
 - keeps probe evidence indefinitely (no deletion path) and exposes only the
   latest 100 rows.
 
-Migration `0090` adds the authorization, lease, usage/applied fields, the
-append-only probe triggers and the status/flag/digest checks. If a durable
-development database applied the earlier `0089` candidate, recreate it before
-running the new candidate; no production or retained database has been claimed.
+S1 enforces single-flight, not a cooldown or quota. Sequential repetition is an
+explicit Owner action and every repetition is durable evidence; a future
+rate/abuse policy may add a cooldown without weakening single-flight.
+
+Authorization identity, bounds, state and consumed usage are guarded:
+authorizations are not deletable, terminal states cannot regress to `ISSUED`,
+and calls/tokens/cost/evidence cannot be mutated after consumption. The
+authenticated `actor` must match both the lease and the authorization before an
+outcome is consumed. Legacy `verified_*` rows without an `applied=1` probe whose
+`capability-probe:<id>` matches `verification_applied_at` read as `UNVERIFIED`
+and are cleared by `0091`.
+
+Migrations `0090` and `0091` add the authorization, lease, usage/applied fields,
+append-only probe and authorization guards, and the status/flag/digest checks.
+`0091` also clears any legacy `verified_*` flags that are not backed by an
+`applied=1` probe whose `capability-probe:<id>` evidence matches
+`verification_applied_at`; legacy evidence is provenance, never verification.
+A database that applied the pre-288d0128 rewritten `0089` must be recreated
+because its checksum is no longer the committed one. A database on the
+`288d0128`/`b680771b` path uses `0091` and does not need a recreate. No
+production or retained database has been claimed.
+
+The probe response returns the issued `authorization` envelope and the probe
+receipt. The `AgentCapabilityProbeView` is the authoritative receipt: it carries
+`authorizationId`, `calls`, input/output tokens, cost, `usageKnown` and
+`applied`. The authorization's terminal state and consumed usage are persisted
+in `agent_capability_probe_authorizations`; no separate response contract is
+claimed for them.
 
 The real credentialed probe against OpenCode Go is **NOT_TESTED** until the
 Owner executes it. The test suite proves the path with a local fake upstream and
@@ -414,6 +442,7 @@ The database and typed API are ready for those lanes.
 - `cargo test --lib agent_capability_probe`
 - `cargo test --lib agent_handoff`
 - `cargo test --lib db::agent_roles`
+- `cargo test --test migration_agent_roles_legacy`
 - `cargo test --features test-support --bin factory-core agent_role`
 - `cargo test --features test-support --bin factory-core agent_capability_probe`
 - `scripts/ci/check-agent-roles-generated.sh`

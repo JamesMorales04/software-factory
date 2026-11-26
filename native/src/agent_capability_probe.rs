@@ -426,6 +426,7 @@ mod tests {
         structured_ok: bool,
         tools_ok: bool,
         delay_ms: u64,
+        include_usage: bool,
     }
 
     async fn chat(
@@ -439,6 +440,11 @@ mod tests {
         }
         if body.get("tools").is_some() {
             if state.tools_ok {
+                let usage = if state.include_usage {
+                    json!({"prompt_tokens": 10, "completion_tokens": 5})
+                } else {
+                    Value::Null
+                };
                 return axum::Json(json!({
                     "choices": [{"message": {
                         "role": "assistant",
@@ -452,7 +458,7 @@ mod tests {
                             }
                         }]
                     }}],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    "usage": usage
                 }))
                 .into_response();
             }
@@ -462,12 +468,17 @@ mod tests {
             .into_response();
         }
         if state.structured_ok {
+            let usage = if state.include_usage {
+                json!({"prompt_tokens": 10, "completion_tokens": 5})
+            } else {
+                Value::Null
+            };
             axum::Json(json!({
                 "choices": [{"message": {
                     "role": "assistant",
                     "content": "{\"status\":\"ok\"}"
                 }}],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                "usage": usage
             }))
             .into_response()
         } else {
@@ -482,10 +493,23 @@ mod tests {
         upstream_with_delay(structured_ok, tools_ok, 0).await
     }
 
+    async fn upstream_without_usage() -> (String, Arc<Mutex<usize>>) {
+        upstream_inner(true, true, 0, false).await
+    }
+
     async fn upstream_with_delay(
         structured_ok: bool,
         tools_ok: bool,
         delay_ms: u64,
+    ) -> (String, Arc<Mutex<usize>>) {
+        upstream_inner(structured_ok, tools_ok, delay_ms, true).await
+    }
+
+    async fn upstream_inner(
+        structured_ok: bool,
+        tools_ok: bool,
+        delay_ms: u64,
+        include_usage: bool,
     ) -> (String, Arc<Mutex<usize>>) {
         let calls = Arc::new(Mutex::new(0));
         let app = axum::Router::new()
@@ -495,6 +519,7 @@ mod tests {
                 structured_ok,
                 tools_ok,
                 delay_ms,
+                include_usage,
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -548,6 +573,17 @@ mod tests {
         assert_eq!(failed.status, AgentCapabilityProbeStatus::Failed);
         assert!(!failed.structured_output_passed);
         assert!(!failed.tool_calls_passed);
+    }
+
+    #[tokio::test]
+    async fn an_upstream_without_usage_cannot_support_application() {
+        let (url, _) = upstream_without_usage().await;
+        let outcome = run_capability_probe(&config(url)).await.unwrap();
+        assert_eq!(outcome.status, AgentCapabilityProbeStatus::Passed);
+        assert!(!outcome.usage_known);
+        assert_eq!(outcome.input_tokens, 0);
+        assert_eq!(outcome.output_tokens, 0);
+        assert_eq!(outcome.cost_micros, 0);
     }
 
     #[tokio::test]
