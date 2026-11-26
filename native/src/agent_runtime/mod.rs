@@ -54,6 +54,9 @@ use supervisor::{
 };
 
 pub const ROLE_DEFINITION_REVISION: u32 = 1;
+/// Core-owned protected paths that are never writable by a role, regardless of
+/// a project or Campaign scope. A project may add more; it cannot remove these.
+pub const CORE_FORBIDDEN_PATHS: &[&str] = &[".github/workflows", ".github/actions", "deploy"];
 pub const MAX_OBJECTIVE_CHARS: usize = 8_000;
 pub const MAX_PROVIDER_PROMPT_BYTES: usize = 512 * 1024;
 

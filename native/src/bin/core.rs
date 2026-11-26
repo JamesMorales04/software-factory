@@ -872,7 +872,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::info!(?summary, "agent runtime reconciled at startup");
             }
         }
-        Err(error) => tracing::warn!(%error, "agent runtime startup reconciliation failed"),
+        Err(error) => {
+            return Err(format!("agent runtime startup reconciliation failed: {error}").into());
+        }
     }
     let skill_refresh_config =
         factory_native::planning::skill_refresh::SkillRefreshConfig::from_env()?;
@@ -9257,20 +9259,18 @@ async fn cancel_campaign(
             }
         }
     };
+    // Cancel the per-role runtime first and atomically. If it cannot cancel
+    // handoffs/sessions/leases, the Campaign remains authorized and the caller
+    // receives a typed error instead of a false success.
+    if let Err(error) = app
+        .db
+        .cancel_agent_campaign_runtime(&id, "operator", &reason)
+        .await
+    {
+        return api_error(error);
+    }
     match app.db.cancel_campaign(&id, "operator", &reason).await {
-        Ok(campaign) => {
-            // The retained Campaign lifecycle is authoritative; the per-role
-            // runtime is cancelled in the same Core operation so no handoff,
-            // session or write lease survives a cancelled Campaign.
-            if let Err(error) = app
-                .db
-                .cancel_agent_campaign_runtime(&id, "operator", &reason)
-                .await
-            {
-                tracing::warn!(%error, campaign_id = %id, "agent runtime cancellation was not recorded");
-            }
-            Json(campaign).into_response()
-        }
+        Ok(campaign) => Json(campaign).into_response(),
         Err(error) => api_error(error),
     }
 }
@@ -9303,21 +9303,32 @@ async fn campaign_agent_runtime(
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
-    let facts = app.db.agent_campaign_facts(&id).await.ok();
-    let state = app.db.agent_campaign_runtime_state(&id).await.ok();
-    let sessions = app
-        .db
-        .agent_campaign_sessions(&id)
-        .await
-        .unwrap_or_default();
-    let leases = app.db.agent_campaign_leases(&id).await.unwrap_or_default();
-    let handoff_count = app
-        .db
-        .agent_campaign_handoffs(&id)
-        .await
-        .map(|handoffs| u32::try_from(handoffs.len()).unwrap_or(u32::MAX))
-        .unwrap_or(0);
-    let role_usage = app.db.role_usage(&id).await.unwrap_or_default();
+    let facts = match app.db.agent_campaign_facts(&id).await {
+        Ok(facts) => Some(facts),
+        Err(Error::NotFound) => None,
+        Err(error) => return api_error(error),
+    };
+    let state = match app.db.agent_campaign_runtime_state(&id).await {
+        Ok(state) => Some(state),
+        Err(Error::NotFound) => None,
+        Err(error) => return api_error(error),
+    };
+    let sessions = match app.db.agent_campaign_sessions(&id).await {
+        Ok(sessions) => sessions,
+        Err(error) => return api_error(error),
+    };
+    let leases = match app.db.agent_campaign_leases(&id).await {
+        Ok(leases) => leases,
+        Err(error) => return api_error(error),
+    };
+    let handoff_count = match app.db.agent_open_handoff_count(&id).await {
+        Ok(count) => count,
+        Err(error) => return api_error(error),
+    };
+    let role_usage = match app.db.role_usage(&id).await {
+        Ok(usage) => usage,
+        Err(error) => return api_error(error),
+    };
     let scheduler_policy = match app.db.agent_scheduler_policy().await {
         Ok(policy) => policy,
         Err(error) => return api_error(error),
@@ -9332,7 +9343,7 @@ async fn campaign_agent_runtime(
         sessions: sessions.iter().map(AgentSessionDto::from).collect(),
         leases: leases.iter().map(AgentLeaseDto::from).collect(),
         scheduler_policy: AgentSchedulerPolicyDto::from(&scheduler_policy),
-        handoff_count,
+        open_handoff_count: handoff_count,
         role_usage: role_usage.iter().map(AgentRoleUsageDto::from).collect(),
     })
     .into_response()
@@ -9351,6 +9362,10 @@ async fn prepare_campaign_agent_roles(
         Ok(campaign) => campaign,
         Err(error) => return api_error(error),
     };
+    // Gate before resolving intake context, freezing facts or calling a model.
+    if let Err(error) = app.db.ensure_agent_campaign_preparable(&id).await {
+        return api_error(error);
+    }
     let lead_request = match app.db.lead_requests().await {
         Ok(requests) => requests
             .into_iter()
@@ -9371,6 +9386,33 @@ async fn prepare_campaign_agent_roles(
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
+    // Subscription-funded Campaigns have no monetary envelope, but they still
+    // require a live admission; a missing admission fails closed before any
+    // model call.
+    match app.db.require_campaign_inference_envelope(&id).await {
+        Ok(factory_native::inference_ledger::CampaignInferenceRequirement::Subscription) => {
+            match app
+                .db
+                .active_subscription_admission_for_request(&record.id)
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": "the Campaign has no active subscription admission for paid per-role inference",
+                            "code": "AGENT_INFERENCE_AUTHORIZATION_REQUIRED",
+                        })),
+                    )
+                        .into_response();
+                }
+                Err(error) => return api_error(error),
+            }
+        }
+        Ok(_) => {}
+        Err(error) => return api_error(error),
+    }
     let context = match agentic_triage_context(&app, &record).await {
         Ok(context) => context,
         Err(error) => return api_error(error),
@@ -9381,12 +9423,19 @@ async fn prepare_campaign_agent_roles(
         Ok(policy) => policy,
         Err(error) => return api_error(error),
     };
+    let supervisor_policy = match app.db.agent_supervisor_policy_view().await {
+        Ok(policy) => policy,
+        Err(error) => return api_error(error),
+    };
+    let roles = factory_native::agent_runtime::campaign::preparation_roles(
+        &supervisor_policy.effective_policy,
+    );
     let topology = match app
         .db
         .freeze_agent_campaign_topology(factory_native::db::FreezeAgentCampaign {
             campaign_id: &id,
             operation_id: &id,
-            required_roles: &factory_native::agent_runtime::campaign::PREPARATION_ROLES,
+            required_roles: &roles,
             strict: true,
             actor: &principal_id,
             max_output_bytes: scheduler.max_handoff_bytes,
@@ -9446,18 +9495,20 @@ async fn prepare_campaign_agent_roles(
     // A real stage transition is the supervisor's event. It is event-driven,
     // bounded and read-only; a disabled/missing supervisor route records
     // nothing rather than inventing a call.
-    let evidence = app
-        .db
-        .agent_runtime_events(&id)
-        .await
-        .ok()
-        .and_then(|events| events.into_iter().last())
-        .map(|event| factory_native::agent_handoff::EvidenceRef {
-            r#ref: event.event_id,
-            sha256: factory_native::device_session::sha256_hex(&event.detail_json),
-        });
+    let evidence = match app.db.agent_runtime_events(&id).await {
+        Ok(events) => {
+            events
+                .into_iter()
+                .last()
+                .map(|event| factory_native::agent_handoff::EvidenceRef {
+                    r#ref: event.event_id,
+                    sha256: factory_native::device_session::sha256_hex(&event.detail_json),
+                })
+        }
+        Err(error) => return api_error(error),
+    };
     let supervision = match evidence {
-        Some(evidence) => factory_native::agent_runtime::campaign::supervise_campaign_event(
+        Some(evidence) => match factory_native::agent_runtime::campaign::supervise_campaign_event(
             &app.db,
             &provider,
             &id,
@@ -9468,7 +9519,10 @@ async fn prepare_campaign_agent_roles(
             &principal_id,
         )
         .await
-        .unwrap_or(None),
+        {
+            Ok(supervision) => supervision,
+            Err(error) => return agent_campaign_api_error(error),
+        },
         None => None,
     };
     Json(json!({
@@ -9615,11 +9669,24 @@ struct AgentSupervisionDecisionRequest {
 async fn decide_campaign_agent_supervision(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath((id, proposal_id)): AxumPath<(String, String)>,
     Json(input): Json<AgentSupervisionDecisionRequest>,
 ) -> Response {
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // The shared operator bearer token is not the Owner principal. A final
+    // proposal decision requires an authenticated browser/device session.
+    if session.is_none() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "a final supervision decision requires an authenticated Owner device session",
+                "code": "SUPERVISOR_OWNER_SESSION_REQUIRED",
+            })),
+        )
+            .into_response();
     }
     match app.db.agent_proposal_campaign(&proposal_id).await {
         Ok(campaign_id) if campaign_id == id => {}
@@ -11078,6 +11145,30 @@ async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) {
                     missing_roles = ?topology.missing_roles,
                     "per-role Campaign facts frozen; some role routes are not configured"
                 );
+            }
+            // Freeze the deterministic routing facts at the real start /
+            // authorization boundary, not only when prepare is called.
+            if let Ok(record) = app.db.intake_request_for_campaign(campaign_id).await {
+                match agentic_triage_context(app, &record).await {
+                    Ok(context) => {
+                        let mut snapshot =
+                            factory_native::agent_runtime::routing::RoutingSnapshot::new(
+                                campaign_id,
+                                campaign_id,
+                            );
+                        snapshot.assurance = context.triage.assurance;
+                        if let Err(error) = app
+                            .db
+                            .record_agent_routing_facts(campaign_id, &context.signals, &snapshot)
+                            .await
+                        {
+                            tracing::warn!(%error, campaign_id, "routing facts were not frozen at start");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, campaign_id, "routing context was unavailable at start");
+                    }
+                }
             }
         }
         Err(error) => {
@@ -44256,7 +44347,7 @@ mod tests {
         assert_eq!(status["schedulerPolicy"]["revision"], 1);
         assert_eq!(status["schedulerPolicy"]["source"], "SEEDED_DEFAULT");
         assert_eq!(status["schedulerPolicy"]["maxOpenHandoffs"], 32);
-        assert_eq!(status["handoffCount"], 0);
+        assert_eq!(status["openHandoffCount"], 0);
 
         let handoffs = router
             .clone()
@@ -44300,6 +44391,7 @@ mod tests {
         assert_eq!(supervision["proposals"].as_array().unwrap().len(), 0);
 
         let missing = router
+            .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
@@ -44311,6 +44403,169 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        app.db
+            .set_agent_campaign_status_fixture("BLOCKED_AUTHORIZATION")
+            .await
+            .unwrap();
+        let blocked = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/campaigns/campaign-1/agent-runtime/prepare")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+        app.db
+            .set_agent_campaign_status_fixture("AUTHORIZED")
+            .await
+            .unwrap();
+        app.db
+            .set_agent_campaign_inference_mode_fixture("V2")
+            .await
+            .unwrap();
+        let no_envelope = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/campaigns/campaign-1/agent-runtime/prepare")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_envelope.status(), StatusCode::FORBIDDEN);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn supervision_owner_decision_requires_a_device_session_and_csrf() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-supervision-owner-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        app.db
+            .seed_agent_supervisor_policy_fixture(
+                &factory_native::agent_roles::AgentSupervisorPolicy {
+                    enabled: true,
+                    triggers: factory_native::agent_roles::AgentSupervisorTriggers {
+                        stage_transition: true,
+                        failed_attempts_threshold: Some(2),
+                        repair_threshold: Some(2),
+                        no_progress_percent: Some(70),
+                        no_progress_diagnose_after_checkpoints: 2,
+                        reviewer_blocked: true,
+                        risk_change: true,
+                        budget_warning_percent: 80,
+                        spec_ambiguity: true,
+                        provider_failure_threshold: Some(3),
+                        owner_message: true,
+                    },
+                    max_interventions_per_campaign: 3,
+                    intervention_mode:
+                        factory_native::agent_roles::SupervisorInterventionMode::ProposalOnly,
+                    cooldown_seconds: 0,
+                    escalate_to_owner: true,
+                },
+            )
+            .await
+            .unwrap();
+        let policy = app.db.agent_supervisor_policy_view().await.unwrap();
+        let roles =
+            factory_native::agent_runtime::campaign::preparation_roles(&policy.effective_policy);
+        app.db
+            .freeze_agent_campaign_topology(factory_native::db::FreezeAgentCampaign {
+                campaign_id: "campaign-1",
+                operation_id: "campaign-1",
+                required_roles: &roles,
+                strict: true,
+                actor: "owner",
+                max_output_bytes: 65_536,
+            })
+            .await
+            .unwrap();
+        let proposal_id = app
+            .db
+            .seed_agent_supervision_proposal_fixture()
+            .await
+            .unwrap();
+        let session_token = "c".repeat(32);
+        let csrf_token = "d".repeat(32);
+        let now = chrono::Utc::now().timestamp_millis();
+        app.db
+            .create_device_session(factory_native::db::NewDeviceSession {
+                id: "supervision-owner-session",
+                name: "Supervision owner test",
+                session_token_sha256: &factory_native::device_session::sha256_hex(&session_token),
+                csrf_token_sha256: &factory_native::device_session::sha256_hex(&csrf_token),
+                now_ms: now,
+                expires_at_ms: now + 3_600_000,
+                created_by: "owner-bootstrap",
+            })
+            .await
+            .unwrap();
+        let router = build_router(app);
+        let cookie = format!("factory_session={session_token}; factory_csrf={csrf_token}");
+        let body = serde_json::json!({"reason": "owner decision"});
+        let uri = format!("/campaigns/campaign-1/agent-supervision/{proposal_id}/decision");
+
+        let bearer_only = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_only.status(), StatusCode::FORBIDDEN);
+
+        let no_csrf = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+
+        let owner = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner.status(), StatusCode::OK);
         let _ = std::fs::remove_file(path);
     }
 

@@ -12,10 +12,14 @@
 //! Manager outputs are `MODEL` proposals validated by Core. No role output
 //! grants authority.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::agent_handoff::{EvidenceRef, HandoffState, HandoffTask};
+use crate::agent_roles::AgentSupervisorPolicy;
 use crate::agentic::{ChangeRoute, RequestKind, TriageSignals};
 use crate::db::{
     AgentCampaignFactsView, AgentSession, Database, FreezeAgentCampaign, FrozenAgentTopology,
@@ -35,6 +39,36 @@ use super::{
 /// Roles this slice requires before it may prepare a Campaign. Implementer,
 /// Repairer, reviewer fleets, Explorer and Librarian are later slices (S3-S5).
 pub const PREPARATION_ROLES: [&str; 4] = ["lead", "triage", "planner", "spec_manager"];
+
+/// Per-Campaign preparation lock. Two Core requests for one Campaign must not
+/// both execute the paid runners; the second waits, then observes the frozen
+/// graph/spec and replays. This is an in-process lock; Core is the single
+/// scheduler process and the durable replay check remains the final fence.
+static PREPARATION_LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn preparation_lock(campaign_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let locks = PREPARATION_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        locks
+            .entry(campaign_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+/// The exact roles the freeze/activation must staff. The Supervisor is added
+/// only when its policy is enabled; a disabled Supervisor is an explicit,
+/// visible state and the stage event is not dispatched to a missing session.
+pub fn preparation_roles(policy: &AgentSupervisorPolicy) -> Vec<&'static str> {
+    let mut roles = PREPARATION_ROLES.to_vec();
+    if policy.enabled {
+        roles.push("supervisor");
+    }
+    roles
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentCampaignError {
@@ -104,11 +138,13 @@ pub async fn freeze_campaign_from_core(
     actor: &str,
 ) -> Result<FrozenAgentTopology, AgentCampaignError> {
     let policy = database.agent_scheduler_policy().await?;
+    let supervisor = database.agent_supervisor_policy_view().await?;
+    let roles = preparation_roles(&supervisor.effective_policy);
     Ok(database
         .freeze_agent_campaign_topology(FreezeAgentCampaign {
             campaign_id,
             operation_id: campaign_id,
-            required_roles: &PREPARATION_ROLES,
+            required_roles: &roles,
             strict: false,
             actor,
             max_output_bytes: policy.max_handoff_bytes,
@@ -129,6 +165,11 @@ pub async fn prepare_campaign_roles<P: AgentProvider>(
             "preparation requires a Core actor and objective".into(),
         ));
     }
+    let lock = preparation_lock(config.campaign_id);
+    let _guard = lock.lock().await;
+    database
+        .ensure_agent_campaign_preparable(config.campaign_id)
+        .await?;
     let facts = database
         .agent_campaign_facts(config.campaign_id)
         .await
@@ -232,6 +273,7 @@ async fn prepare_with_facts<P: AgentProvider>(
         provider,
         &lead_route,
         lead_session,
+        &facts.project_id,
         &snapshot,
     )
     .await?;
@@ -350,6 +392,7 @@ async fn prepare_with_facts<P: AgentProvider>(
                 provider,
                 &lead_route,
                 lead_session,
+                &facts.project_id,
                 &snapshot,
             )
             .await?;
@@ -430,6 +473,21 @@ async fn prepare_with_facts<P: AgentProvider>(
                 config.actor,
             )
             .await?;
+        database
+            .record_agent_runtime_event(
+                &campaign_id,
+                &operation_id,
+                "CAMPAIGN_PREPARED",
+                serde_json::json!({
+                    "stage": "IMPLEMENTATION",
+                    "workGraphRevision": graph_revision,
+                    "specRevision": serde_json::Value::Null,
+                    "specSha256": serde_json::Value::Null,
+                    "handoffIds": handoff_ids,
+                }),
+                config.actor,
+            )
+            .await?;
         return Ok(CampaignPreparation {
             campaign_id,
             operation_id,
@@ -468,6 +526,7 @@ async fn prepare_with_facts<P: AgentProvider>(
             provider,
             &lead_route,
             lead_session,
+            &facts.project_id,
             &snapshot,
         )
         .await?;
@@ -579,6 +638,21 @@ async fn prepare_with_facts<P: AgentProvider>(
             config.actor,
         )
         .await?;
+    database
+        .record_agent_runtime_event(
+            &campaign_id,
+            &operation_id,
+            "CAMPAIGN_PREPARED",
+            serde_json::json!({
+                "stage": "IMPLEMENTATION",
+                "workGraphRevision": graph_revision,
+                "specRevision": spec_record.revision,
+                "specSha256": spec_record.spec_sha256,
+                "handoffIds": handoff_ids,
+            }),
+            config.actor,
+        )
+        .await?;
     Ok(CampaignPreparation {
         campaign_id,
         operation_id,
@@ -640,9 +714,10 @@ async fn lead_decision<P: AgentProvider>(
     provider: &P,
     route: &ExecutableAgentRoute,
     session: &AgentSession,
+    project_id: &str,
     snapshot: &RoutingSnapshot,
 ) -> Result<RoutingDecision, AgentCampaignError> {
-    let context = AgentCallContext::new(session, None, &snapshot.campaign_id);
+    let context = AgentCallContext::new(session, None, project_id);
     let run = runtime
         .run_lead(route, &context, provider, snapshot)
         .await?;
@@ -879,7 +954,10 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
         .iter()
         .find(|session| session.role == "supervisor" && session.state == "ACTIVE")
     else {
-        return Ok(None);
+        return Err(AgentCampaignError::RolesNotConfigured(
+            "the supervisor policy is enabled but the Campaign has no active supervisor session"
+                .into(),
+        ));
     };
     let lead_session = require_active_session(&sessions, "lead")?;
     let mut event = SupervisorEvent::new(request.trigger);
@@ -975,10 +1053,13 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
         "supervisor output passed identity, evidence and policy validation",
     )
     .await?;
-    complete_handoff(database, &handoff_id, "supervision completed").await?;
+    // Persist the finding/proposal before completing the handoff. A failed
+    // assessment leaves the handoff RUNNING for reconciliation and never a
+    // COMPLETED supervisor handoff without a durable finding.
     database
         .record_supervisor_assessment(&event, &run.output, actor, Utc::now())
         .await?;
+    complete_handoff(database, &handoff_id, "supervision completed").await?;
     let mut outcome = CampaignSupervisionOutcome {
         handoff_id,
         finding_id: run.output.finding.finding_id.clone(),
@@ -1258,6 +1339,7 @@ mod tests {
         let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
         assert_eq!(facts.route_revisions.len(), 16);
         assert_eq!(facts.tool_pack_revisions.len(), 16);
+        assert!(!facts.forbidden_paths.is_empty());
         assert!(facts.runtime_policy_revision > 0);
         assert_eq!(
             db.agent_campaign_runtime_state("campaign-1")
@@ -1408,13 +1490,21 @@ mod tests {
         )
         .await
         .unwrap();
+        let validated = triage_envelope(&db, &topology, "validated-expiry").await;
+        db.admit_agent_handoff(&validated, Utc::now(), "core")
+            .await
+            .unwrap();
         let summary = db
             .reconcile_agent_runtime(chrono::Utc::now() + chrono::Duration::hours(1))
             .await
             .unwrap();
-        assert!(summary.expired_handoffs >= 1);
+        assert!(summary.expired_handoffs >= 2);
         let handoff = db.agent_handoff(&handoff_id).await.unwrap();
         assert_eq!(handoff.state, HandoffState::Expired);
+        assert_eq!(
+            db.agent_handoff(&validated.handoff_id).await.unwrap().state,
+            HandoffState::Expired
+        );
         let events = db.agent_runtime_events("campaign-1").await.unwrap();
         assert!(events.iter().any(|event| {
             event.kind == "AMBIGUOUS_DISPATCH_EXPIRED"
@@ -1565,6 +1655,331 @@ mod tests {
             AgentCampaignError::Topology(ref detail) if detail.contains("ROLE_ROUTE_STALE")
         ));
         assert!(provider.calls().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn preparation_requires_an_authorized_campaign_and_inference_authorization() {
+        let (path, db) = fixture("factory-agent-campaign-gate").await;
+        ready_campaign(&db).await;
+        let provider = provider();
+        let config = CampaignPreparationConfig {
+            campaign_id: "campaign-1",
+            objective: "change one bounded module",
+            triage_signals: triage_signals(),
+            spec_required: true,
+            actor: "owner",
+        };
+        for status in ["BLOCKED_AUTHORIZATION", "CANCELLED"] {
+            db.set_agent_campaign_status_fixture(status).await.unwrap();
+            let error = prepare_campaign_roles(&db, &provider, &config)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    AgentCampaignError::Database(crate::db::Error::Forbidden(ref detail))
+                        if detail.contains("AGENT_CAMPAIGN_NOT_AUTHORIZED")
+                ),
+                "{status}: {error}"
+            );
+            assert!(provider.calls().is_empty());
+        }
+        db.set_agent_campaign_status_fixture("AUTHORIZED")
+            .await
+            .unwrap();
+        db.set_agent_campaign_inference_mode_fixture("V2")
+            .await
+            .unwrap();
+        let error = prepare_campaign_roles(&db, &provider, &config)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                AgentCampaignError::Database(crate::db::Error::Forbidden(ref detail))
+                    if detail.contains("AGENT_INFERENCE_AUTHORIZATION_REQUIRED")
+            ),
+            "{error}"
+        );
+        assert!(provider.calls().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn lead_misattribution_uses_the_frozen_project_id() {
+        let (path, db) = fixture("factory-agent-campaign-lead-project").await;
+        let topology = ready_campaign(&db).await;
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        let lead = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "lead")
+            .unwrap();
+        let lead_route = frozen_route_for(&db, &facts, "lead").await.unwrap();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-lead",
+            "lead-model",
+            serde_json::to_string(&RoutingDecision::route(
+                &RoutingSnapshot::new("campaign-1", "campaign-1"),
+                "triage",
+                HandoffTask::Triage,
+                "ambiguous classification",
+                50,
+            ))
+            .unwrap(),
+        );
+        let runtime = AgentRuntime::new(db.clone());
+        let mut snapshot = RoutingSnapshot::new("campaign-1", "campaign-1");
+        snapshot.triage_ambiguous = true;
+        lead_decision(
+            &db,
+            &runtime,
+            &provider,
+            &lead_route,
+            lead,
+            &facts.project_id,
+            &snapshot,
+        )
+        .await
+        .unwrap();
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].project_id, "project-1");
+        assert_eq!(calls[0].campaign_id, "campaign-1");
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn supervisor_output(
+        session_id: &str,
+        finding_id: &str,
+        proposal_id: &str,
+    ) -> crate::agent_runtime::supervisor::SupervisorModelOutput {
+        let evidence = vec![crate::agent_runtime::supervisor::SupervisionEvidence {
+            r#ref: "runtime-event-1".into(),
+            sha256: "a".repeat(64),
+        }];
+        crate::agent_runtime::supervisor::SupervisorModelOutput {
+            finding: crate::agent_runtime::supervisor::SupervisionFinding {
+                schema: crate::agent_runtime::supervisor::SUPERVISION_FINDING_SCHEMA.into(),
+                finding_id: finding_id.into(),
+                campaign_id: "campaign-1".into(),
+                operation_id: "campaign-1".into(),
+                supervisor_session_id: session_id.into(),
+                trigger: SupervisionTrigger::StageTransition,
+                category: crate::agent_runtime::supervisor::SupervisionCategory::Direction,
+                severity: crate::agent_runtime::supervisor::SupervisionSeverity::Info,
+                summary: "the Campaign advanced".into(),
+                evidence_refs: evidence.clone(),
+                observed_metrics: serde_json::json!({"stage": "IMPLEMENTATION"}),
+                hypothesis: "no intervention is required".into(),
+                confidence: 80,
+                proposed_intervention_id: Some(proposal_id.into()),
+                created_at: Utc::now().to_rfc3339(),
+            },
+            proposal: Some(crate::agent_runtime::supervisor::InterventionProposal {
+                schema: crate::agent_runtime::supervisor::INTERVENTION_PROPOSAL_SCHEMA.into(),
+                proposal_id: proposal_id.into(),
+                finding_id: finding_id.into(),
+                decision: crate::agent_runtime::supervisor::InterventionDecision::Pause,
+                target_role: "lead".into(),
+                reason: "pause new dispatch".into(),
+                expected_effect: "preserve state".into(),
+                risk: RiskClass::R1,
+                requires_owner: false,
+                evidence_refs: evidence,
+                expires_at: (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
+                idempotency_key: format!("{proposal_id}-key"),
+                created_at: Utc::now().to_rfc3339(),
+            }),
+        }
+    }
+
+    async fn enable_supervisor_policy(db: &Database, max_interventions: u32) {
+        db.seed_agent_supervisor_policy_fixture(&crate::agent_roles::AgentSupervisorPolicy {
+            enabled: true,
+            triggers: crate::agent_roles::AgentSupervisorTriggers {
+                stage_transition: true,
+                failed_attempts_threshold: Some(2),
+                repair_threshold: Some(2),
+                no_progress_percent: Some(70),
+                no_progress_diagnose_after_checkpoints: 2,
+                reviewer_blocked: true,
+                risk_change: true,
+                budget_warning_percent: 80,
+                spec_ambiguity: true,
+                provider_failure_threshold: Some(3),
+                owner_message: true,
+            },
+            max_interventions_per_campaign: max_interventions,
+            intervention_mode: crate::agent_roles::SupervisorInterventionMode::ProposalOnly,
+            cooldown_seconds: 0,
+            escalate_to_owner: true,
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn enabled_supervisor_policy_staffs_a_supervisor_session() {
+        let (path, db) = fixture("factory-agent-campaign-supervisor-staff").await;
+        enable_supervisor_policy(&db, 3).await;
+        let policy = db.agent_supervisor_policy_view().await.unwrap();
+        let roles = preparation_roles(&policy.effective_policy);
+        assert!(roles.contains(&"supervisor"));
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &roles,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap();
+        assert!(
+            db.agent_campaign_sessions("campaign-1")
+                .await
+                .unwrap()
+                .iter()
+                .any(|session| session.role == "supervisor" && session.state == "ACTIVE")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_failed_supervisor_assessment_leaves_the_handoff_incomplete() {
+        let (path, db) = fixture("factory-agent-campaign-supervisor-failure").await;
+        enable_supervisor_policy(&db, 1).await;
+        let policy = db.agent_supervisor_policy_view().await.unwrap();
+        let roles = preparation_roles(&policy.effective_policy);
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &roles,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap();
+        let supervisor = db
+            .agent_campaign_sessions("campaign-1")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.role == "supervisor")
+            .unwrap();
+        let mut first_event = SupervisorEvent::new(SupervisionTrigger::StageTransition);
+        first_event.campaign_id = "campaign-1".into();
+        first_event.operation_id = "campaign-1".into();
+        first_event.supervisor_session_id = supervisor.session_id.clone();
+        first_event.dedupe_key = "seed-intervention".into();
+        db.record_supervisor_assessment(
+            &first_event,
+            &supervisor_output(&supervisor.session_id, "finding-seed", "proposal-seed"),
+            "owner",
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-supervisor",
+            "supervisor-model",
+            serde_json::to_string(&supervisor_output(
+                &supervisor.session_id,
+                "finding-second",
+                "proposal-second",
+            ))
+            .unwrap(),
+        );
+        let error = supervise_campaign_event(
+            &db,
+            &provider,
+            "campaign-1",
+            CampaignSupervisionRequest::stage_transition(
+                "stage:failure",
+                vec![EvidenceRef {
+                    r#ref: "runtime-event-1".into(),
+                    sha256: "a".repeat(64),
+                }],
+            ),
+            "owner",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            AgentCampaignError::Database(crate::db::Error::Forbidden(ref detail))
+                if detail.contains("intervention")
+        ));
+        let handoff = db
+            .agent_campaign_handoffs("campaign-1")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|handoff| handoff.envelope.task == HandoffTask::Supervise)
+            .unwrap();
+        assert_ne!(handoff.state, HandoffState::Completed);
+        let records = db.agent_campaign_supervision("campaign-1").await.unwrap();
+        assert_eq!(records.findings.len(), 1, "no second finding was recorded");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn concurrent_preparation_runs_one_paid_path_and_one_replay() {
+        let (path, db) = fixture("factory-agent-campaign-concurrent").await;
+        ready_campaign(&db).await;
+        let provider = provider();
+        let config = CampaignPreparationConfig {
+            campaign_id: "campaign-1",
+            objective: "change one bounded module",
+            triage_signals: triage_signals(),
+            spec_required: true,
+            actor: "owner",
+        };
+        let (left, right) = tokio::join!(
+            prepare_campaign_roles(&db, &provider, &config),
+            prepare_campaign_roles(&db, &provider, &config)
+        );
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert_ne!(left.replayed, right.replayed);
+        assert_eq!(provider.calls().len(), 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn delegated_preparation_records_the_prepared_event_without_a_spec() {
+        let (path, db) = fixture("factory-agent-campaign-delegated").await;
+        ready_campaign(&db).await;
+        let provider = FakeAgentProvider::new()
+            .respond("fake-triage", "triage-model", triage_json())
+            .respond("fake-planner", "planner-model", graph_json());
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: false,
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(preparation.spec_revision, None);
+        assert!(db.agent_campaign_spec("campaign-1").await.is_err());
+        assert!(
+            db.agent_runtime_events("campaign-1")
+                .await
+                .unwrap()
+                .iter()
+                .any(|event| event.kind == "CAMPAIGN_PREPARED")
+        );
+        assert_eq!(provider.calls().len(), 2);
         let _ = std::fs::remove_file(path);
     }
 

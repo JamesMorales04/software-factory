@@ -29,6 +29,11 @@ ALTER TABLE agent_campaign_facts
 ALTER TABLE agent_supervision_events
   ADD COLUMN event_json TEXT NOT NULL DEFAULT '{}';
 
+-- Project-configured protected paths are merged with a Core baseline when the
+-- Campaign facts are frozen. Existing rows default to an empty list.
+ALTER TABLE project_configs
+  ADD COLUMN forbidden_paths_json TEXT NOT NULL DEFAULT '[]';
+
 -- One exact frozen specification revision per Campaign. It is Core-owned and
 -- immutable; the frozen WorkGraph remains in agent_frozen_work_graphs.
 CREATE TABLE IF NOT EXISTS agent_campaign_specs (
@@ -138,3 +143,18 @@ VALUES
 
 CREATE INDEX IF NOT EXISTS agent_campaign_specs_graph_idx
   ON agent_campaign_specs(campaign_id, graph_revision);
+
+-- Policy revisions and supervisor events are immutable durable records.
+CREATE TRIGGER IF NOT EXISTS agent_scheduler_policy_revisions_immutable_update
+BEFORE UPDATE ON agent_scheduler_policy_revisions
+BEGIN SELECT RAISE(ABORT, 'agent scheduler policy revisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS agent_scheduler_policy_revisions_immutable_delete
+BEFORE DELETE ON agent_scheduler_policy_revisions
+BEGIN SELECT RAISE(ABORT, 'agent scheduler policy revisions are never deleted'); END;
+
+CREATE TRIGGER IF NOT EXISTS agent_supervision_events_immutable_update
+BEFORE UPDATE ON agent_supervision_events
+BEGIN SELECT RAISE(ABORT, 'agent supervision events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS agent_supervision_events_immutable_delete
+BEFORE DELETE ON agent_supervision_events
+BEGIN SELECT RAISE(ABORT, 'agent supervision events are append-only'); END;

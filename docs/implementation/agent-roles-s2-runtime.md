@@ -57,12 +57,28 @@ Implemented in this slice:
   DISPATCHED/ACCEPTED/RUNNING handoffs without retry, fails unconfirmed STARTING
   sessions, idles sessions with no assigned handoff after the persisted idle
   timeout, and expires stale proposals.
-- **Supervisor event wiring.** A stage transition from the preparation endpoint
-  is recorded as a durable bounded `SupervisorEvent`, run through the
-  Supervisor's own session/route/handoff, persisted as a finding/proposal, and
-  Core applies only the policy-permitted disposition. Under
+- **Supervisor event wiring.** An enabled supervisor policy adds the supervisor
+  session to the real freeze/activation set. A stage transition is recorded as
+  a durable bounded `SupervisorEvent`, run through the Supervisor's own
+  session/route/handoff, persisted as a finding/proposal, and Core applies only
+  the policy-permitted disposition. The assessment is recorded **before** the
+  handoff is completed; a failed assessment leaves it RUNNING for
+  reconciliation and never a COMPLETED handoff without a finding. Under
   `PROPOSAL_ONLY`, the automatic Core decision is `OWNER_REQUIRED`; the Lead
-  cannot decide, and the Owner can complete the recoverable follow-up.
+  cannot decide, and a final decision requires an authenticated device session
+  (the shared operator bearer is not the Owner principal) plus CSRF.
+- **Review repairs.** Preparation is gated by exact `AUTHORIZED` Campaign state
+  and live inference funding (active envelope or subscription admission) before
+  any context freeze or model call. The Lead ledger uses the frozen
+  `project_id`. Cancellation is one atomic transaction and the HTTP handler
+  returns a typed error instead of a false success. `max_open_handoffs`,
+  handoff/lease expiry, and the active target session are revalidated at claim
+  time. Startup reconciliation is fail-closed and expires VALIDATED handoffs and
+  releases terminal-handoff leases. Scheduler policy revisions and supervision
+  events are immutable. Project forbidden paths are loaded and merged with a
+  Core baseline. A per-Campaign preparation lock makes a concurrent prepare one
+  paid path plus one replay. Handoff detail JSON is bounded to 16 KiB per field
+  with an explicit truncation flag.
 
 Exact S2b gaps (not claimed):
 
@@ -270,8 +286,10 @@ Quality Gate acceptance, a real provider run or Office acceptance.
 
 ```sh
 cargo test --lib --features test-support agent_runtime::campaign
+cargo test --lib --features test-support db::agent_runtime
 cargo test --test migration_agent_roles_legacy --features test-support
 cargo test --features test-support --bin factory-core agent_runtime_routes_require_auth
+cargo test --features test-support --bin factory-core supervision_owner_decision
 cargo test --features test-support --bin factory-core campaign
 cargo test --features test-support --bin factory-core lead_
 cargo test --features test-support --bin factory-core agent_role
@@ -279,17 +297,20 @@ cargo test --features test-support --bin factory-core agent_role
 
 The S2b tests cover: deterministic Triage → Lead → Planner → Spec preparation
 with three distinct fake models and no Lead model call; frozen route/policy
-revisions and active per-role sessions; replay with no second model call; a
-stale route revision rejected before any call; an unconfigured route failing
-closed; scheduler claim and persisted `max_open_handoffs`; cancellation fencing
-sessions/leases; ambiguous-dispatch reconciliation without retry; unconfirmed
-STARTING session failure; stage-transition supervision with an owner-only
-`PROPOSAL_ONLY` proposal and a rejected Lead decision; migration 0103's seeded
-scheduler policy; and authenticated Core read routes.
+revisions and active per-role sessions; replay with no second model call;
+concurrent prepare producing one paid path and one replay; a stale route
+revision, a non-AUTHORIZED Campaign, and missing inference authorization all
+rejected before any call; the frozen `project_id` in the Lead ledger; scheduler
+claim, handoff/lease/session validation and persisted `max_open_handoffs`;
+atomic campaign and single-handoff cancellation fencing sessions/leases;
+ambiguous/validated dispatch reconciliation without retry; unconfirmed STARTING
+session failure; enabled supervisor staffing; stage-transition supervision with
+an owner-only `PROPOSAL_ONLY` proposal and a rejected Lead decision; a failed
+assessment leaving no COMPLETED handoff; owner-session/CSRF enforcement;
+migration 0103 columns, constraints and immutability triggers; bounded detail
+JSON; and authenticated Core read routes.
 
-Full library suite: 1483 passed, 4 ignored. Core binary suite: 154 passed with
-one environment-only Unix-socket path failure under the long workspace
-`TMPDIR`; the same test passes with the default `/tmp`.
+Full library suite: 1492 passed, 4 ignored. Core binary suite: 156 passed.
 
 
 ## Not implemented / exact gaps

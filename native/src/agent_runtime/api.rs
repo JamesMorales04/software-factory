@@ -110,24 +110,52 @@ impl From<&AgentHandoffReceiptView> for AgentHandoffReceiptDto {
 pub struct AgentHandoffDetailDto {
     pub handoff: AgentHandoffSummaryDto,
     pub inputs_json: String,
+    pub inputs_truncated: bool,
     pub constraints_json: String,
+    pub constraints_truncated: bool,
     pub evidence_refs_json: String,
+    pub evidence_refs_truncated: bool,
     pub context_manifest_json: String,
+    pub context_manifest_truncated: bool,
     pub receipts: Vec<AgentHandoffReceiptDto>,
+}
+
+/// Detail JSON is bounded for the browser. The durable envelope remains
+/// complete; the projection never exposes an unbounded prompt-sized body.
+const MAX_DETAIL_JSON_BYTES: usize = 16 * 1024;
+
+fn bounded_detail_json(value: &impl Serialize, empty: &str) -> (String, bool) {
+    let encoded = serde_json::to_string(value).unwrap_or_else(|_| empty.into());
+    if encoded.len() <= MAX_DETAIL_JSON_BYTES {
+        return (encoded, false);
+    }
+    let mut end = MAX_DETAIL_JSON_BYTES;
+    while end > 0 && !encoded.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{}…[truncated]", &encoded[..end]), true)
 }
 
 impl AgentHandoffDetailDto {
     pub fn new(record: &AgentHandoffRecord, receipts: Vec<AgentHandoffReceiptView>) -> Self {
         let envelope = &record.envelope;
+        let (inputs_json, inputs_truncated) = bounded_detail_json(&envelope.inputs, "{}");
+        let (constraints_json, constraints_truncated) =
+            bounded_detail_json(&envelope.constraints, "{}");
+        let (evidence_refs_json, evidence_refs_truncated) =
+            bounded_detail_json(&envelope.evidence_refs, "[]");
+        let (context_manifest_json, context_manifest_truncated) =
+            bounded_detail_json(&envelope.context_manifest, "{}");
         Self {
             handoff: AgentHandoffSummaryDto::from_record(record),
-            inputs_json: serde_json::to_string(&envelope.inputs).unwrap_or_else(|_| "{}".into()),
-            constraints_json: serde_json::to_string(&envelope.constraints)
-                .unwrap_or_else(|_| "{}".into()),
-            evidence_refs_json: serde_json::to_string(&envelope.evidence_refs)
-                .unwrap_or_else(|_| "[]".into()),
-            context_manifest_json: serde_json::to_string(&envelope.context_manifest)
-                .unwrap_or_else(|_| "{}".into()),
+            inputs_json,
+            inputs_truncated,
+            constraints_json,
+            constraints_truncated,
+            evidence_refs_json,
+            evidence_refs_truncated,
+            context_manifest_json,
+            context_manifest_truncated,
             receipts: receipts.iter().map(Into::into).collect(),
         }
     }
@@ -387,7 +415,7 @@ pub struct AgentRuntimeStatusDto {
     pub sessions: Vec<AgentSessionDto>,
     pub leases: Vec<AgentLeaseDto>,
     pub scheduler_policy: AgentSchedulerPolicyDto,
-    pub handoff_count: u32,
+    pub open_handoff_count: u32,
     pub role_usage: Vec<AgentRoleUsageDto>,
 }
 
@@ -620,6 +648,18 @@ mod bindings {
     use super::*;
     use std::path::{Path, PathBuf};
     use ts_rs::{Config, TS};
+
+    #[test]
+    fn handoff_detail_json_is_bounded_and_marked() {
+        let large = "x".repeat(MAX_DETAIL_JSON_BYTES + 128);
+        let (value, truncated) = bounded_detail_json(&large, "");
+        assert!(truncated);
+        assert!(value.len() <= MAX_DETAIL_JSON_BYTES + 32);
+        assert!(value.ends_with("[truncated]"));
+        let (small, truncated) = bounded_detail_json(&serde_json::json!({"a": 1}), "{}");
+        assert!(!truncated);
+        assert_eq!(small, "{\"a\":1}");
+    }
 
     #[test]
     fn export_agent_runtime_bindings() {

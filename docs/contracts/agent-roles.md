@@ -1168,9 +1168,12 @@ Rules:
 
 ### 13.1 Proposed Core API
 
-These endpoints are **proposed** and do not exist at this candidate. Exact
-paths may change during implementation; the contract requires the capability,
-authorization and projection semantics.
+These are the target stable endpoints. The S2b internal Core API implements the
+equivalent prepare/read/replay/cancel/supervision operations under
+`/campaigns/{id}/agent-runtime`, `/campaigns/{id}/agent-handoffs` and
+`/campaigns/{id}/agent-supervision`; no Office surface consumes them yet. Exact
+paths may still change; the contract requires the capability, authorization and
+projection semantics.
 
 | Method | Path | Purpose |
 |---|---|---|
