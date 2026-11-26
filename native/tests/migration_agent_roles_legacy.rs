@@ -986,6 +986,42 @@ async fn migration_0107_creates_an_immutable_v3_tool_pack() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_v3_tool_packs
+         (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+          created_by,created_at)
+         VALUES ('campaign-0107','repairer','[\"write_file\"]','[]','[]',
+                 'OWNER_CONFIGURED','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let roles: Vec<(String,)> = sqlx::query_as::query_as(
+        "SELECT role FROM agent_v3_tool_packs WHERE campaign_id='campaign-0107' ORDER BY role",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        roles,
+        vec![("implementer".to_string(),), ("repairer".to_string(),)],
+        "one Campaign must hold both an implementer and a repairer pack"
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_v3_tool_packs
+             (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+              created_by,created_at)
+             VALUES ('campaign-0107','implementer','[\"write_file\"]','[]','[]',
+                     'OWNER_CONFIGURED','owner',?1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err(),
+        "the (campaign,role) primary key must reject a duplicate pack"
+    );
     assert!(
         sqlx::query::query(
             "UPDATE agent_v3_tool_packs SET source='OWNER_CONFIGURED'

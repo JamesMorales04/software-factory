@@ -3335,7 +3335,12 @@ impl Database {
                 )));
             }
         }
-        for path in allowed_paths.iter().chain(forbidden_paths.iter()) {
+        for path in allowed_paths {
+            if !crate::lead::is_safe_scope_path(path) {
+                return Err(Error::Invalid("agent campaign path"));
+            }
+        }
+        for path in forbidden_paths {
             if !crate::lead::is_safe_relative_path(path) {
                 return Err(Error::Invalid("agent campaign path"));
             }

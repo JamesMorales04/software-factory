@@ -48,6 +48,11 @@ fn validate_v3_assignment_tools(
             "AGENT_V3_TOOL_PACK_INVALID: a writer assignment requires at least one tool".into(),
         ));
     }
+    if !pack.allowed_tools.iter().any(|tool| tool == "write_file") {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a V3 tool pack requires write_file".into(),
+        ));
+    }
     let mut seen = std::collections::BTreeSet::new();
     if pack.allowed_tools.iter().any(|tool| {
         !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
@@ -71,6 +76,13 @@ fn validate_v3_assignment_tools(
     {
         return Err(Error::Forbidden(
             "AGENT_V3_TOOL_PACK_INVALID: gateway_call has no centralized MCP tool".into(),
+        ));
+    }
+    if !pack.gateway_tools.is_empty()
+        && !pack.allowed_tools.iter().any(|tool| tool == "gateway_call")
+    {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: gateway tools require gateway_call".into(),
         ));
     }
     if pack

@@ -724,12 +724,12 @@ impl HandoffEnvelope {
         {
             return Err(HandoffError::SchemaUnsupported);
         }
-        for path in self
-            .constraints
-            .allowed_paths
-            .iter()
-            .chain(self.constraints.forbidden_paths.iter())
-        {
+        for path in &self.constraints.allowed_paths {
+            if !crate::lead::is_safe_scope_path(path) {
+                return Err(HandoffError::ScopeViolation);
+            }
+        }
+        for path in &self.constraints.forbidden_paths {
             if !crate::lead::is_safe_relative_path(path) {
                 return Err(HandoffError::ScopeViolation);
             }

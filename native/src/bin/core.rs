@@ -1431,6 +1431,10 @@ fn office_api_router(app: Arc<App>) -> Router {
             post(materialize_campaign_agent_work_graph),
         )
         .route(
+            "/campaigns/{id}/agent-runtime/tool-pack",
+            post(configure_campaign_agent_tool_pack),
+        )
+        .route(
             "/campaigns/{id}/agent-handoffs",
             get(campaign_agent_handoffs),
         )
@@ -1870,6 +1874,10 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/campaigns/{id}/agent-runtime/materialize",
             post(materialize_campaign_agent_work_graph),
+        )
+        .route(
+            "/campaigns/{id}/agent-runtime/tool-pack",
+            post(configure_campaign_agent_tool_pack),
         )
         .route(
             "/campaigns/{id}/agent-handoffs",
@@ -9543,6 +9551,51 @@ async fn prepare_campaign_agent_roles(
     .into_response()
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentV3ToolPackRequest {
+    role: String,
+    allowed_tools: Vec<String>,
+    gateway_tools: Vec<factory_native::tool_gateway::GatewayToolSummary>,
+    skills: Vec<factory_native::db::AssignmentSkill>,
+}
+
+async fn configure_campaign_agent_tool_pack(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AgentV3ToolPackRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(error) = app.db.campaign(&id).await {
+        return api_error(error);
+    }
+    if let Err(error) = ensure_campaign_funding_active(&app, &id).await {
+        return api_error(error);
+    }
+    let (principal_id, _) =
+        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match app
+        .db
+        .record_agent_v3_tool_pack(factory_native::db::AgentV3ToolPackWrite {
+            campaign_id: &id,
+            role: &input.role,
+            allowed_tools: &input.allowed_tools,
+            gateway_tools: &input.gateway_tools,
+            skills: &input.skills,
+            source: "OWNER_CONFIGURED",
+            actor: &principal_id,
+        })
+        .await
+    {
+        Ok(pack) => Json(pack).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
 async fn materialize_campaign_agent_work_graph(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -9878,11 +9931,26 @@ async fn worker_claim(
                     Err(error) => return api_error(error),
                 };
                 let github_scope = github_repository_scope(&grant).is_some();
-                assignment.gateway_tools = gateway
-                    .tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer)
-                    .into_iter()
-                    .filter(|tool| !tool.id.starts_with("github.") || github_scope)
-                    .collect();
+                let available =
+                    gateway.tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer);
+                assignment.gateway_tools = if matches!(
+                    &assignment.execution_policy,
+                    Some(factory_native::execution_policy::FrozenExecutionPolicy::V3(
+                        _
+                    ))
+                ) {
+                    // A V3 pack is the grant. Intersect it with the live role
+                    // catalog; never replace it with the full catalog, or a
+                    // one-tool pack would silently authorize every MCP tool.
+                    restrict_gateway_tools(&assignment.gateway_tools, available, github_scope)
+                } else {
+                    available
+                        .into_iter()
+                        .filter(|tool| !tool.id.starts_with("github.") || github_scope)
+                        .collect()
+                };
+            } else {
+                assignment.gateway_tools.clear();
             }
             match sign_assignment_grant(&app, &mut assignment) {
                 Ok(()) => Json(json!({
@@ -9919,6 +9987,22 @@ fn sign_assignment_grant(app: &App, assignment: &mut WorkerAssignment) -> Result
     assignment.attempt_grant = factory_native::attempt_grant::sign(&app.attempt_grant_key, &claims)
         .map_err(|_| Error::Invalid("Attempt grant signing failed"))?;
     Ok(())
+}
+
+fn restrict_gateway_tools(
+    declared: &[factory_native::tool_gateway::GatewayToolSummary],
+    available: Vec<factory_native::tool_gateway::GatewayToolSummary>,
+    github_scope: bool,
+) -> Vec<factory_native::tool_gateway::GatewayToolSummary> {
+    let declared = declared
+        .iter()
+        .map(|tool| tool.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    available
+        .into_iter()
+        .filter(|tool| declared.contains(tool.id.as_str()))
+        .filter(|tool| !tool.id.starts_with("github.") || github_scope)
+        .collect()
 }
 
 async fn worker_heartbeat(
@@ -25601,6 +25685,41 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
     use serde_json::Value;
+
+    #[test]
+    fn v3_gateway_tools_are_intersected_with_the_declared_pack() {
+        let tool = |id: &str, server: &str| factory_native::tool_gateway::GatewayToolSummary {
+            id: id.into(),
+            server: server.into(),
+            read_only: true,
+            hint: "{}".into(),
+        };
+        let available = vec![
+            tool("context7.query-docs", "context7"),
+            tool("github.get-file", "github"),
+        ];
+        let restricted = restrict_gateway_tools(
+            &[tool("context7.query-docs", "context7")],
+            available.clone(),
+            true,
+        );
+        assert_eq!(restricted.len(), 1);
+        assert_eq!(restricted[0].id, "context7.query-docs");
+        assert!(
+            restrict_gateway_tools(
+                &[tool("context7.resolve-library-id", "context7")],
+                available.clone(),
+                true
+            )
+            .is_empty(),
+            "a declared tool absent from the catalog must never be replaced by the catalog"
+        );
+        assert!(
+            restrict_gateway_tools(&[tool("github.get-file", "github")], available, false)
+                .is_empty(),
+            "a GitHub tool must still require repository scope"
+        );
+    }
 
     #[test]
     fn stack_selection_prompt_states_the_rationale_bound() {

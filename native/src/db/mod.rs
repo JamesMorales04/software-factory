@@ -1132,7 +1132,9 @@ pub use agent_runtime::{
     NewAgentLease, NewAgentRepairPacket, NewAgentSession, NewRoleUsage, NewRoleUsageOwned,
     RoleVerdict,
 };
-pub use agent_workgraph::{AgentV3ToolPack, AgentWorkGraphMaterialization, AgentWorkUnitRecord};
+pub use agent_workgraph::{
+    AgentV3ToolPack, AgentV3ToolPackWrite, AgentWorkGraphMaterialization, AgentWorkUnitRecord,
+};
 mod authorization;
 pub use authorization::{
     CampaignAuthorizationRecord, NO_BILLABLE_ENVELOPE, NewCampaignAuthorization,
