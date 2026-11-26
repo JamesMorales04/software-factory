@@ -49,6 +49,10 @@ The fixture banner is visible in every screenshot.
 - axe WCAG 2.2 A/AA automated scan: 0 violations (0 serious/critical);
 - no unexpected console, page or HTTP failures.
 
+The per-option matrix is in
+[`agent-roles-office-2026-11-26/matrix.md`](agent-roles-office-2026-11-26/matrix.md);
+rows marked `NOT_TESTED` are not claimed.
+
 Screenshots: `agent-roles-1440.png`, `agent-roles-390.png`,
 `agent-roles-320.png`, `agent-roles-es-1440.png`,
 `agent-roles-probe-1440.png`.
