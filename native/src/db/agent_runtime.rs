@@ -2109,19 +2109,22 @@ impl Database {
         &self,
         campaign_id: &str,
         reviewer_session_id: &str,
+        reviewer_identity_id: &str,
         reviewer_principal_id: &str,
     ) -> Result<Option<String>, Error> {
         let row: Option<(String, String, String)> = sqlx::query_as::query_as(
-            "SELECT lease_id,role,session_id
-             FROM agent_leases
-             WHERE campaign_id=?1 AND state='ACTIVE'
-               AND (session_id=?2 OR principal_id=?3)
-             ORDER BY lease_id
+            "SELECT l.lease_id,l.role,l.session_id
+             FROM agent_leases l
+             LEFT JOIN agent_sessions s ON s.session_id=l.session_id
+             WHERE l.campaign_id=?1 AND l.state='ACTIVE'
+               AND (l.session_id=?2 OR l.principal_id=?3 OR s.identity_id=?4)
+             ORDER BY l.lease_id
              LIMIT 1",
         )
         .bind(campaign_id)
         .bind(reviewer_session_id)
         .bind(reviewer_principal_id)
+        .bind(reviewer_identity_id)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(lease_id, role, session_id)| {
@@ -3805,6 +3808,40 @@ impl Database {
             detail: row.try_get("detail")?,
             created_at: row.try_get("created_at")?,
         })
+    }
+
+    pub async fn role_verdict_with_output(
+        &self,
+        handoff_id: &str,
+    ) -> Result<(RoleVerdict, String), Error> {
+        let row = sqlx::query::query(
+            "SELECT verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
+                    validation,detail,created_at
+             FROM role_verdicts WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let output_json: String = row.try_get("output_json")?;
+        let output_sha256: String = row.try_get("output_sha256")?;
+        if super::sha256_hex(output_json.as_bytes()) != output_sha256 {
+            return Err(Error::Conflict("role verdict output digest mismatch"));
+        }
+        Ok((
+            RoleVerdict {
+                verdict_id: row.try_get("verdict_id")?,
+                handoff_id: row.try_get("handoff_id")?,
+                role: row.try_get("role")?,
+                session_id: row.try_get("session_id")?,
+                schema: row.try_get("schema")?,
+                output_sha256,
+                validation: row.try_get("validation")?,
+                detail: row.try_get("detail")?,
+                created_at: row.try_get("created_at")?,
+            },
+            output_json,
+        ))
     }
 
     /// Persist one finding and optional proposal only after the current policy

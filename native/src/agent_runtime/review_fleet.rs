@@ -49,6 +49,9 @@ pub const REVIEW_FLEET_POLICY_REVISION: u32 = 1;
 pub const MAX_REVIEW_FINDINGS: usize = 32;
 pub const MAX_REVIEW_MESSAGE_CHARS: usize = 2_000;
 pub const MAX_REVIEW_RECEIPT_BYTES: usize = 65_536;
+pub const MAX_REVIEW_BUNDLE_BYTES: usize = 384 * 1024;
+pub const MAX_REVIEW_BUNDLE_FIELD_CHARS: usize = 128 * 1024;
+pub const MAX_REVIEW_BUNDLE_EVIDENCE: usize = 32;
 pub const MAX_REVIEW_IDENTIFIER_CHARS: usize = 128;
 
 #[derive(Debug, Error)]
@@ -166,6 +169,131 @@ pub struct ReviewEvidenceRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewBundleEvidence {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub sha256: String,
+    pub executed: bool,
+    pub content: String,
+}
+
+/// The exact read-only bundle a reviewer must see before it can produce a
+/// receipt: candidate identity, diff, specification, WorkGraph and evidence.
+/// Core loads it through [`ReviewBundleSource`]; the runtime never invents it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewBundle {
+    pub candidate_sha: String,
+    pub candidate_tree_sha: String,
+    pub spec_revision: u32,
+    pub work_graph_revision: u32,
+    pub diff: String,
+    pub spec: String,
+    pub work_graph: String,
+    pub evidence: Vec<ReviewBundleEvidence>,
+}
+
+impl ReviewBundle {
+    pub fn validate(&self, target: &ReviewTarget) -> Result<(), ReviewFleetError> {
+        target.validate()?;
+        if self.candidate_sha != target.candidate_sha
+            || self.spec_revision != target.spec_revision
+            || self.work_graph_revision != target.work_graph_revision
+        {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_BUNDLE_TARGET_MISMATCH",
+                detail: "the review bundle target does not match the frozen fleet target".into(),
+            });
+        }
+        if !is_git_object_id(&self.candidate_tree_sha) {
+            return Err(review_bundle_invalid(
+                "candidateTreeSha must be a 40-character lowercase Git object id",
+            ));
+        }
+        for (field, value) in [
+            ("diff", self.diff.as_str()),
+            ("spec", self.spec.as_str()),
+            ("workGraph", self.work_graph.as_str()),
+        ] {
+            if value.trim().is_empty() || value.chars().count() > MAX_REVIEW_BUNDLE_FIELD_CHARS {
+                return Err(review_bundle_invalid(format!(
+                    "{field} is empty or exceeds its bound"
+                )));
+            }
+        }
+        if self.evidence.is_empty() || self.evidence.len() > MAX_REVIEW_BUNDLE_EVIDENCE {
+            return Err(review_bundle_invalid(
+                "the review bundle requires bounded non-empty evidence",
+            ));
+        }
+        let mut refs = BTreeSet::new();
+        let mut executed = false;
+        for evidence in &self.evidence {
+            validate_identifier("bundleEvidenceRef", &evidence.reference)?;
+            if !is_sha256(&evidence.sha256) {
+                return Err(review_bundle_invalid(
+                    "bundle evidence sha256 must be 64 lowercase hex characters",
+                ));
+            }
+            if evidence.content.trim().is_empty()
+                || evidence.content.chars().count() > MAX_REVIEW_BUNDLE_FIELD_CHARS
+            {
+                return Err(review_bundle_invalid(
+                    "bundle evidence content is empty or exceeds its bound",
+                ));
+            }
+            if !refs.insert((evidence.reference.as_str(), evidence.sha256.as_str())) {
+                return Err(review_bundle_invalid(
+                    "bundle evidence references must be unique",
+                ));
+            }
+            executed |= evidence.executed;
+        }
+        if !executed {
+            return Err(review_bundle_invalid(
+                "the review bundle requires at least one executed evidence item",
+            ));
+        }
+        let encoded = serde_json::to_vec(self)
+            .map_err(|_| review_bundle_invalid("the review bundle is not encodable"))?;
+        if encoded.len() > MAX_REVIEW_BUNDLE_BYTES {
+            return Err(review_bundle_invalid(
+                "the review bundle exceeds its byte bound",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn sha256(&self) -> String {
+        let value = serde_json::to_value(self).expect("review bundle is serializable");
+        let canonical = crate::agent_handoff::canonical_json(&value);
+        sha256_hex(canonical.as_bytes())
+    }
+
+    pub fn evidence_refs(&self) -> Vec<ReviewEvidenceRef> {
+        self.evidence
+            .iter()
+            .map(|evidence| ReviewEvidenceRef {
+                reference: evidence.reference.clone(),
+                sha256: evidence.sha256.clone(),
+            })
+            .collect()
+    }
+
+    pub fn executed_evidence_refs(&self) -> Vec<ReviewEvidenceRef> {
+        self.evidence
+            .iter()
+            .filter(|evidence| evidence.executed)
+            .map(|evidence| ReviewEvidenceRef {
+                reference: evidence.reference.clone(),
+                sha256: evidence.sha256.clone(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReviewFinding {
     pub id: String,
     pub severity: ReviewSeverity,
@@ -190,8 +318,10 @@ pub struct ReviewReceipt {
     pub candidate_sha: String,
     pub spec_revision: u32,
     pub work_graph_revision: u32,
+    pub bundle_sha256: String,
     pub result: ReviewResult,
     pub evidence: ReviewEvidence,
+    pub evidence_refs: Vec<ReviewEvidenceRef>,
     pub findings: Vec<ReviewFinding>,
 }
 
@@ -215,6 +345,21 @@ impl ReviewReceipt {
             work_graph_revision: self.work_graph_revision,
         }
         .validate()?;
+        if !is_sha256(&self.bundle_sha256) {
+            return Err(receipt_invalid(
+                "bundleSha256 must be 64 lowercase hex characters",
+            ));
+        }
+        if self.evidence_refs.is_empty() || self.evidence_refs.len() > MAX_REVIEW_BUNDLE_EVIDENCE {
+            return Err(receipt_invalid(
+                "a review receipt requires bounded non-empty evidence references",
+            ));
+        }
+        let mut receipt_evidence = BTreeSet::new();
+        for reference in &self.evidence_refs {
+            validate_evidence_ref("evidenceRef", reference)?;
+            receipt_evidence.insert((reference.reference.as_str(), reference.sha256.as_str()));
+        }
         if self.findings.len() > MAX_REVIEW_FINDINGS {
             return Err(receipt_invalid(
                 "the review finding count exceeds its bound",
@@ -230,6 +375,11 @@ impl ReviewReceipt {
                     "every finding requires a bounded, non-empty message",
                 ));
             }
+            if crate::environment_builder::util::redact(&finding.message) != finding.message {
+                return Err(receipt_invalid(
+                    "a finding message contains a secret-shaped value",
+                ));
+            }
             if !ids.insert(finding.id.as_str()) {
                 return Err(receipt_invalid("review finding ids must be unique"));
             }
@@ -239,10 +389,12 @@ impl ReviewReceipt {
                 ));
             }
             for reference in &finding.evidence_refs {
-                validate_identifier("findingEvidenceRef", &reference.reference)?;
-                if !is_sha256(&reference.sha256) {
+                validate_evidence_ref("findingEvidenceRef", reference)?;
+                if !receipt_evidence
+                    .contains(&(reference.reference.as_str(), reference.sha256.as_str()))
+                {
                     return Err(receipt_invalid(
-                        "finding evidence sha256 must be 64 lowercase hex characters",
+                        "a finding evidence reference is not in the receipt evidence list",
                     ));
                 }
             }
@@ -298,9 +450,9 @@ impl FrozenReviewFleetPlan {
             .map_err(ReviewFleetError::FleetInvalid)?;
         let floor = self.required_floor();
         floor.validate().map_err(ReviewFleetError::FleetInvalid)?;
-        if self.policy_revision == 0 {
+        if self.policy_revision != REVIEW_FLEET_POLICY_REVISION {
             return Err(ReviewFleetError::FleetInvalid(
-                "the review fleet policy revision must be positive".into(),
+                "the review fleet policy revision is not the current code-owned revision".into(),
             ));
         }
         if self.plan.required_count() > FROZEN_REVIEWER_ROLES.len() {
@@ -334,6 +486,7 @@ pub struct ReviewAuthor {
     pub identity_id: String,
     pub principal_id: String,
     pub session_id: String,
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,6 +521,8 @@ pub struct ReviewFleet {
     pub campaign_id: String,
     pub operation_id: String,
     pub target: ReviewTarget,
+    pub lane: PlanningLane,
+    pub assurance: crate::agentic::Assurance,
     pub plan: ReviewerPlan,
     pub required_floor: ReviewerPlan,
     pub policy_revision: u32,
@@ -385,23 +540,35 @@ impl ReviewFleet {
     pub fn validate(&self) -> Result<(), ReviewFleetError> {
         if self.campaign_id.trim().is_empty()
             || self.operation_id.trim().is_empty()
-            || self.policy_revision == 0
+            || self.policy_revision != REVIEW_FLEET_POLICY_REVISION
         {
             return Err(ReviewFleetError::FleetInvalid(
-                "the review fleet identity or policy revision is incomplete".into(),
+                "the review fleet identity or policy revision is incomplete or stale".into(),
             ));
         }
         self.target.validate()?;
         self.plan
             .validate()
             .map_err(ReviewFleetError::FleetInvalid)?;
-        self.required_floor
-            .validate()
-            .map_err(ReviewFleetError::FleetInvalid)?;
-        for role in &self.required_floor.required {
+        let floor = required_reviewers(self.lane, self.assurance);
+        floor.validate().map_err(ReviewFleetError::FleetInvalid)?;
+        if self.required_floor != floor {
+            return Err(ReviewFleetError::FleetInvalid(
+                "the stored review fleet floor is not the frozen lane/assurance floor".into(),
+            ));
+        }
+        for role in &floor.required {
             if !self.plan.required.contains(role) {
                 return Err(ReviewFleetError::IndependenceRequired(format!(
                     "the plan omits required reviewer role {role:?}"
+                )));
+            }
+        }
+        for author in self.authors.all() {
+            if matches!(author.state.as_str(), "FAILED" | "CANCELLED" | "EXPIRED") {
+                return Err(ReviewFleetError::IndependenceRequired(format!(
+                    "the {} author session is not usable for review",
+                    author.role
                 )));
             }
         }
@@ -439,6 +606,7 @@ impl ReviewFleet {
                 ));
             }
             if member.route.role != member.execution_role
+                || member.route.definition.role != member.execution_role
                 || !member.route.definition.is_reviewer
                 || !member.route.definition.read_only
                 || member.route.definition.writes_artifacts
@@ -479,6 +647,18 @@ impl ReviewFleet {
 pub struct ReviewerRun {
     pub receipt: ReviewReceipt,
     pub route: RouteEvidence,
+}
+
+/// Core-owned read-only port for the frozen review bundle. The runtime never
+/// reads the repository, specification or WorkGraph itself and never invents a
+/// bundle: if this port cannot return one, the reviewer fails closed before a
+/// provider call.
+pub trait ReviewBundleSource {
+    fn load_review_bundle(
+        &self,
+        target: &ReviewTarget,
+        handoff: &HandoffEnvelope,
+    ) -> impl std::future::Future<Output = Result<ReviewBundle, ReviewFleetError>> + Send;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,6 +711,179 @@ pub fn decode_review_receipt(raw: &[u8]) -> Result<ReviewReceipt, ReviewFleetErr
 
 pub fn validate_receipt_shape(output_json: &str) -> Result<ReviewReceipt, ReviewFleetError> {
     decode_review_receipt(output_json.as_bytes())
+}
+
+fn review_bundle_binding(
+    envelope: &HandoffEnvelope,
+) -> Result<(String, BTreeSet<(String, String)>), ReviewFleetError> {
+    let bundle_sha256 = envelope
+        .inputs
+        .get("reviewBundleSha256")
+        .and_then(Value::as_str)
+        .filter(|value| is_sha256(value))
+        .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_UNAVAILABLE",
+            detail: "the handoff has no frozen review bundle digest".into(),
+        })?;
+    let executed = envelope
+        .inputs
+        .get("reviewExecutedEvidenceRefs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_UNAVAILABLE",
+            detail: "the handoff has no executed review evidence list".into(),
+        })?;
+    if executed.is_empty() {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_UNAVAILABLE",
+            detail: "the handoff has no executed review evidence".into(),
+        });
+    }
+    let handoff_evidence = envelope
+        .evidence_refs
+        .iter()
+        .map(|reference| (reference.r#ref.as_str(), reference.sha256.as_str()))
+        .collect::<BTreeSet<_>>();
+    let mut executed_refs = BTreeSet::new();
+    for value in executed {
+        let reference = value.get("ref").and_then(Value::as_str).ok_or_else(|| {
+            ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_BUNDLE_UNAVAILABLE",
+                detail: "an executed review evidence reference has no ref".into(),
+            }
+        })?;
+        let sha256 = value.get("sha256").and_then(Value::as_str).ok_or_else(|| {
+            ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_BUNDLE_UNAVAILABLE",
+                detail: "an executed review evidence reference has no sha256".into(),
+            }
+        })?;
+        if !is_sha256(sha256) || !handoff_evidence.contains(&(reference, sha256)) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_BUNDLE_UNAVAILABLE",
+                detail: "an executed review evidence reference is not in the handoff".into(),
+            });
+        }
+        executed_refs.insert((reference.to_owned(), sha256.to_owned()));
+    }
+    Ok((bundle_sha256.to_owned(), executed_refs))
+}
+
+fn validate_receipt_evidence(
+    receipt: &ReviewReceipt,
+    envelope: &HandoffEnvelope,
+) -> Result<(), ReviewFleetError> {
+    let (bundle_sha256, executed_refs) = review_bundle_binding(envelope)?;
+    if receipt.bundle_sha256 != bundle_sha256 {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_MISMATCH",
+            detail: "the receipt bundle digest does not match the frozen handoff".into(),
+        });
+    }
+    let handoff_evidence = envelope
+        .evidence_refs
+        .iter()
+        .map(|reference| (reference.r#ref.as_str(), reference.sha256.as_str()))
+        .collect::<BTreeSet<_>>();
+    for reference in &receipt.evidence_refs {
+        if !handoff_evidence.contains(&(reference.reference.as_str(), reference.sha256.as_str())) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+                detail: format!(
+                    "receipt evidence {} is not in the frozen handoff evidence ledger",
+                    reference.reference
+                ),
+            });
+        }
+    }
+    for finding in &receipt.findings {
+        for reference in &finding.evidence_refs {
+            if !handoff_evidence
+                .contains(&(reference.reference.as_str(), reference.sha256.as_str()))
+            {
+                return Err(ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+                    detail: format!(
+                        "finding evidence {} is not in the frozen handoff evidence ledger",
+                        reference.reference
+                    ),
+                });
+            }
+        }
+    }
+    if receipt.result == ReviewResult::Pass
+        && !receipt.evidence_refs.iter().any(|reference| {
+            executed_refs.contains(&(reference.reference.clone(), reference.sha256.clone()))
+        })
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+            detail: "a PASS review requires at least one executed evidence reference".into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_bundle_against_handoff(
+    bundle: &ReviewBundle,
+    envelope: &HandoffEnvelope,
+) -> Result<(), ReviewFleetError> {
+    bundle.validate(&ReviewTarget::from_handoff(envelope)?)?;
+    let (expected_sha256, executed_refs) = review_bundle_binding(envelope)?;
+    if bundle.sha256() != expected_sha256 {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_MISMATCH",
+            detail: "the review bundle does not match the frozen handoff digest".into(),
+        });
+    }
+    let bundle_refs = bundle
+        .evidence
+        .iter()
+        .map(|evidence| {
+            (
+                evidence.reference.as_str(),
+                evidence.sha256.as_str(),
+                evidence.executed,
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    for reference in &envelope.evidence_refs {
+        if !bundle_refs.iter().any(|(bundle_ref, sha256, _)| {
+            *bundle_ref == reference.r#ref.as_str() && *sha256 == reference.sha256.as_str()
+        }) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_BUNDLE_MISMATCH",
+                detail: "the review bundle omits handoff evidence".into(),
+            });
+        }
+    }
+    for (reference, sha256) in &executed_refs {
+        if !bundle_refs
+            .iter()
+            .any(|(bundle_ref, bundle_sha, executed)| {
+                *bundle_ref == reference.as_str() && *bundle_sha == sha256.as_str() && *executed
+            })
+        {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_BUNDLE_MISMATCH",
+                detail: "the review bundle does not mark executed evidence".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn session_route_matches(
+    session: &AgentSession,
+    view: &AgentRoleConfigView,
+    route: &ExecutableAgentRoute,
+) -> bool {
+    session.role_definition_revision == crate::agent_runtime::ROLE_DEFINITION_REVISION
+        && session.route_revision == route.route_revision
+        && session.tool_pack == route.route.tool_pack.as_str()
+        && session.provider == route.route.provider
+        && session.model == route.route.model
+        && view.revision == route.route_revision
 }
 
 /// Validate a receipt against the exact frozen handoff, independent of the
@@ -632,6 +985,7 @@ pub async fn validate_receipt_for_handoff(
             detail: "the receipt WorkGraph revision does not match the frozen handoff".into(),
         });
     }
+    validate_receipt_evidence(&receipt, envelope)?;
     let view = database.agent_role_view(&session.role).await?;
     if !view.definition.is_reviewer
         || !view.definition.read_only
@@ -640,6 +994,13 @@ pub async fn validate_receipt_for_handoff(
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: "the reviewer session role is not a read-only reviewer".into(),
+        });
+    }
+    let route = ExecutableAgentRoute::from_view(&view, &session.role)?;
+    if !session_route_matches(session, &view, &route) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROUTE_MISMATCH",
+            detail: "the reviewer session does not use the verified effective route".into(),
         });
     }
     if let Some(detail) = database
@@ -660,6 +1021,7 @@ pub async fn validate_receipt_for_handoff(
         .agent_review_active_lease(
             &envelope.campaign_id,
             &session.session_id,
+            &session.identity_id,
             &session.principal_id,
         )
         .await?
@@ -773,13 +1135,7 @@ impl AgentRuntime {
                     other => ReviewFleetError::Database(other),
                 })?;
             let route = executable_reviewer_route(&view, execution_role)?;
-            if session.provider != route.route.provider
-                || session.model != route.route.model
-                || session.route_revision != route.route_revision
-                || session.tool_pack != route.route.tool_pack.as_str()
-                || session.role_definition_revision
-                    != crate::agent_runtime::ROLE_DEFINITION_REVISION
-            {
+            if !session_route_matches(&session, &view, &route) {
                 return Err(ReviewFleetError::IndependenceRequired(format!(
                     "reviewer role {role:?} session does not use the verified effective route"
                 )));
@@ -797,6 +1153,8 @@ impl AgentRuntime {
             campaign_id: campaign_id.into(),
             operation_id: operation_id.into(),
             target: target.clone(),
+            lane: frozen.lane,
+            assurance: frozen.assurance,
             plan: frozen.plan.clone(),
             required_floor: frozen.required_floor(),
             policy_revision: frozen.policy_revision,
@@ -823,9 +1181,10 @@ impl AgentRuntime {
         if session.role != role
             || session.campaign_id != campaign_id
             || session.operation_id != operation_id
+            || matches!(session.state.as_str(), "FAILED" | "CANCELLED" | "EXPIRED")
         {
             return Err(ReviewFleetError::IndependenceRequired(format!(
-                "the {role} author session is not the frozen {role} identity"
+                "the {role} author session is not a usable frozen {role} identity"
             )));
         }
         let principal = self
@@ -847,15 +1206,20 @@ impl AgentRuntime {
             identity_id: session.identity_id,
             principal_id: session.principal_id,
             session_id: session.session_id,
+            state: session.state,
         })
     }
 
-    pub async fn run_reviewer<P: crate::agent_runtime::provider::AgentProvider>(
+    pub async fn run_reviewer<
+        P: crate::agent_runtime::provider::AgentProvider,
+        S: ReviewBundleSource,
+    >(
         &self,
         fleet: &ReviewFleet,
         member: &ReviewFleetMember,
         context: &AgentCallContext,
         provider: &P,
+        bundle_source: &S,
     ) -> Result<ReviewerRun, ReviewFleetError> {
         fleet.validate()?;
         if fleet.member(member.reviewer_role) != Some(member) {
@@ -881,8 +1245,13 @@ impl AgentRuntime {
             &member.execution_role,
             HandoffTask::Review,
         )?;
+        let bundle = bundle_source
+            .load_review_bundle(&fleet.target, &handoff.envelope)
+            .await?;
+        validate_bundle_against_handoff(&bundle, &handoff.envelope)?;
         let schema = review_receipt_schema();
-        let prompt = review_prompt(member, fleet, &handoff, &schema);
+        let prompt = review_prompt(member, fleet, &handoff, &bundle, &schema);
+        let max_output_tokens = review_max_output_tokens(member, &handoff)?;
         let response = self
             .call_provider(
                 &member.route,
@@ -890,6 +1259,7 @@ impl AgentRuntime {
                 provider,
                 &prompt,
                 REVIEW_RECEIPT_SCHEMA,
+                max_output_tokens,
             )
             .await?;
         let receipt = match decode_review_receipt(response.content.as_bytes()) {
@@ -906,7 +1276,7 @@ impl AgentRuntime {
                 return Err(error);
             }
         };
-        if let Err(error) = validate_receipt_against_fleet(&receipt, fleet, member) {
+        if let Err(error) = validate_receipt_against_fleet(&receipt, fleet, member, &handoff) {
             self.record_usage(
                 &member.route,
                 context,
@@ -940,7 +1310,7 @@ impl AgentRuntime {
         }
         let handoff = self.database.agent_handoff(handoff_id).await?;
         validate_handoff_for_fleet(&handoff, fleet, member)?;
-        validate_receipt_against_fleet(receipt, fleet, member)?;
+        validate_receipt_against_fleet(receipt, fleet, member, &handoff)?;
         let output_json =
             serde_json::to_string(receipt).map_err(|error| ReviewFleetError::ReceiptRejected {
                 code: "REVIEW_RECEIPT_INVALID",
@@ -981,7 +1351,12 @@ async fn ensure_reviewer_independence(
         });
     }
     if let Some(detail) = database
-        .agent_review_active_lease(&fleet.campaign_id, &member.session_id, &member.principal_id)
+        .agent_review_active_lease(
+            &fleet.campaign_id,
+            &member.session_id,
+            &member.identity_id,
+            &member.principal_id,
+        )
         .await?
     {
         return Err(ReviewFleetError::ReceiptRejected {
@@ -1059,15 +1434,51 @@ fn validate_handoff_for_fleet(
             detail: "the handoff WorkGraph revision does not match the frozen target".into(),
         });
     }
+    let expected_pack = tool_pack_revision(
+        &member.execution_role,
+        member.route.route.tool_pack,
+        member.route.route_revision,
+    );
+    if envelope.constraints.tool_pack_revision != expected_pack
+        || !envelope.constraints.read_only
+        || !member.route.definition.read_only
+        || envelope.lease_id.is_some()
+        || envelope.lease_generation.is_some()
+        || envelope.constraints.max_output_bytes == 0
+        || envelope.constraints.max_output_bytes
+            > member.route.route.max_output_tokens.saturating_mul(4)
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_HANDOFF_SCOPE_INVALID",
+            detail: "the review handoff tool pack, read-only or output bound is invalid".into(),
+        });
+    }
     Ok(())
+}
+
+fn review_max_output_tokens(
+    member: &ReviewFleetMember,
+    handoff: &AgentHandoffRecord,
+) -> Result<u32, ReviewFleetError> {
+    let by_bytes = handoff.envelope.constraints.max_output_bytes / 4;
+    let tokens = member.route.route.max_output_tokens.min(by_bytes);
+    if tokens == 0 {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_HANDOFF_SCOPE_INVALID",
+            detail: "the review handoff output bound is too small".into(),
+        });
+    }
+    Ok(tokens)
 }
 
 fn validate_receipt_against_fleet(
     receipt: &ReviewReceipt,
     fleet: &ReviewFleet,
     member: &ReviewFleetMember,
+    handoff: &AgentHandoffRecord,
 ) -> Result<(), ReviewFleetError> {
     receipt.validate()?;
+    validate_receipt_evidence(receipt, &handoff.envelope)?;
     if receipt.campaign_id != fleet.campaign_id || receipt.operation_id != fleet.operation_id {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_NOT_ASSIGNED",
@@ -1141,15 +1552,53 @@ pub fn review_handoff(
     allowed_paths: Vec<String>,
     forbidden_paths: Vec<String>,
     max_output_bytes: u32,
-    evidence_refs: Vec<EvidenceRef>,
+    bundle: &ReviewBundle,
     ttl: Duration,
 ) -> Result<HandoffEnvelope, ReviewFleetError> {
     target.validate()?;
+    bundle.validate(target)?;
     if lead.role != "lead" {
         return Err(ReviewFleetError::FleetInvalid(
             "only the Lead may emit a review handoff".into(),
         ));
     }
+    if max_output_bytes == 0
+        || max_output_bytes > member.route.route.max_output_tokens.saturating_mul(4)
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_HANDOFF_SCOPE_INVALID",
+            detail: "the review handoff output bound exceeds the effective route".into(),
+        });
+    }
+    for path in allowed_paths.iter().chain(forbidden_paths.iter()) {
+        if !crate::lead::is_safe_relative_path(path) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_HANDOFF_SCOPE_INVALID",
+                detail: "a review handoff path is not a safe relative path".into(),
+            });
+        }
+    }
+    for allowed in &allowed_paths {
+        if forbidden_paths.iter().any(|forbidden| {
+            allowed == forbidden
+                || allowed.starts_with(&format!("{forbidden}/"))
+                || forbidden.starts_with(&format!("{allowed}/"))
+        }) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_HANDOFF_SCOPE_INVALID",
+                detail: "an allowed review path is also forbidden".into(),
+            });
+        }
+    }
+    let executed_evidence_refs = bundle.executed_evidence_refs();
+    let evidence_refs = bundle
+        .evidence
+        .iter()
+        .map(|evidence| EvidenceRef {
+            r#ref: evidence.reference.clone(),
+            sha256: evidence.sha256.clone(),
+        })
+        .collect::<Vec<_>>();
     let created_at = Utc::now();
     let expires_at = created_at
         + chrono::Duration::from_std(ttl).unwrap_or_else(|_| chrono::Duration::minutes(15));
@@ -1173,6 +1622,8 @@ pub fn review_handoff(
             "candidateSha": target.candidate_sha.clone(),
             "specRevision": target.spec_revision,
             "workGraphRevision": target.work_graph_revision,
+            "reviewBundleSha256": bundle.sha256(),
+            "reviewExecutedEvidenceRefs": executed_evidence_refs,
         }),
         constraints: HandoffConstraints {
             allowed_paths,
@@ -1209,42 +1660,78 @@ pub fn review_handoff(
     })
 }
 
-/// Aggregate one receipt per required role. Missing, duplicate, unrequired,
-/// blocking or untested roles keep `ready_for_gate` false. This result is an
-/// input to the deterministic Gate, never an acceptance decision.
-pub fn aggregate_review_receipts(
+/// Aggregate only durable VALID `role_verdicts` receipts for the exact six
+/// handoffs. Missing, duplicate, unrequired, blocking or untested roles keep
+/// `ready_for_gate` false. This result is an input to the deterministic Gate,
+/// never an acceptance decision.
+impl AgentRuntime {
+    pub async fn aggregate_persisted_review_receipts(
+        &self,
+        fleet: &ReviewFleet,
+        handoffs: &BTreeMap<ReviewerRole, String>,
+    ) -> Result<ReviewFleetAggregate, ReviewFleetError> {
+        fleet.validate()?;
+        if handoffs.len() != fleet.plan.required_count() {
+            return Err(ReviewFleetError::FleetInvalid(
+                "the review fleet handoff map does not cover every required role".into(),
+            ));
+        }
+        let mut receipts = Vec::new();
+        let mut receipt_ids = BTreeSet::new();
+        for role in &fleet.plan.required {
+            let handoff_id =
+                handoffs
+                    .get(role)
+                    .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+                        code: "REVIEW_RECEIPT_NOT_PERSISTED",
+                        detail: format!("required reviewer role {role:?} has no handoff"),
+                    })?;
+            let member = fleet.member(*role).ok_or_else(|| {
+                ReviewFleetError::IndependenceRequired(format!(
+                    "required reviewer role {role:?} has no fleet member"
+                ))
+            })?;
+            let handoff = self.database.agent_handoff(handoff_id).await?;
+            validate_handoff_for_fleet(&handoff, fleet, member)?;
+            let (verdict, output_json) =
+                match self.database.role_verdict_with_output(handoff_id).await {
+                    Ok(verdict) => verdict,
+                    Err(crate::db::Error::NotFound) => continue,
+                    Err(other) => return Err(ReviewFleetError::Database(other)),
+                };
+            if verdict.validation != "VALID"
+                || verdict.role != member.execution_role
+                || verdict.session_id != member.session_id
+                || verdict.schema != REVIEW_RECEIPT_SCHEMA
+            {
+                return Err(ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_NOT_PERSISTED",
+                    detail: format!(
+                        "reviewer role {role:?} verdict is not a matching VALID receipt"
+                    ),
+                });
+            }
+            let receipt = decode_review_receipt(output_json.as_bytes())?;
+            if !receipt_ids.insert(receipt.receipt_id.clone()) {
+                return Err(ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_DUPLICATE",
+                    detail: format!("review receipt {} is repeated", receipt.receipt_id),
+                });
+            }
+            validate_receipt_against_fleet(&receipt, fleet, member, &handoff)?;
+            receipts.push((*role, receipt));
+        }
+        Ok(aggregate_validated_receipts(fleet, &receipts))
+    }
+}
+
+fn aggregate_validated_receipts(
     fleet: &ReviewFleet,
-    receipts: &[ReviewReceipt],
-) -> Result<ReviewFleetAggregate, ReviewFleetError> {
-    fleet.validate()?;
+    receipts: &[(ReviewerRole, ReviewReceipt)],
+) -> ReviewFleetAggregate {
     let mut by_role = BTreeMap::new();
-    let mut receipt_ids = BTreeSet::new();
-    for receipt in receipts {
-        if !receipt_ids.insert(receipt.receipt_id.as_str()) {
-            return Err(ReviewFleetError::ReceiptRejected {
-                code: "REVIEW_RECEIPT_DUPLICATE",
-                detail: format!("review receipt {} is repeated", receipt.receipt_id),
-            });
-        }
-        let Some(member) = fleet.member(receipt.reviewer_role) else {
-            return Err(ReviewFleetError::ReceiptRejected {
-                code: "REVIEW_RECEIPT_ROLE_NOT_REQUIRED",
-                detail: format!(
-                    "reviewer role {:?} is not required by the frozen plan",
-                    receipt.reviewer_role
-                ),
-            });
-        };
-        validate_receipt_against_fleet(receipt, fleet, member)?;
-        if by_role.insert(receipt.reviewer_role, receipt).is_some() {
-            return Err(ReviewFleetError::ReceiptRejected {
-                code: "REVIEW_RECEIPT_DUPLICATE_ROLE",
-                detail: format!(
-                    "reviewer role {:?} has more than one receipt",
-                    receipt.reviewer_role
-                ),
-            });
-        }
+    for (role, receipt) in receipts {
+        by_role.insert(*role, receipt);
     }
     let mut present = Vec::new();
     let mut missing = Vec::new();
@@ -1276,37 +1763,46 @@ pub fn aggregate_review_receipts(
     blocking.sort();
     blocking.dedup();
     let ready_for_gate = missing.is_empty() && blocking.is_empty() && not_tested.is_empty();
-    Ok(ReviewFleetAggregate {
+    ReviewFleetAggregate {
         required_roles: fleet.plan.required.clone(),
         present_roles: present,
         missing_roles: missing,
         blocking_roles: blocking,
         not_tested_roles: not_tested,
         ready_for_gate,
-    })
+    }
 }
 
 fn review_prompt(
     member: &ReviewFleetMember,
     fleet: &ReviewFleet,
     handoff: &AgentHandoffRecord,
+    bundle: &ReviewBundle,
     schema: &Value,
 ) -> String {
     let focus = crate::review_roles::role_prompt(member.reviewer_role);
     format!(
         "{focus}\n\nExact review target: candidateSha={candidate} specRevision={spec} \
          workGraphRevision={plan} reviewerRole={role:?} reviewerSession={session} \
-         reviewerPrincipal={principal}. Handoff inputs: {inputs}. Return only one JSON object for \
-         {schema_name}. JSON Schema: {schema}. Do not include approved, authorized, accepted, \
-         merge, deploy, budget, lease or credential fields; those are forbidden. Your PASS or \
-         CHANGES_REQUESTED result is a proposal. Core owns the Quality Gate, merge and deployment \
-         and may reject this receipt.",
+         reviewerPrincipal={principal} bundleSha256={bundle_sha}.\n\n\
+         Frozen review bundle (read-only, verify every item):\nCandidate tree: {tree}\nDiff:\n{diff}\n\n\
+         Specification:\n{spec_text}\n\nWorkGraph:\n{work_graph}\n\nEvidence:\n{evidence}\n\n\
+         Handoff inputs: {inputs}. Return only one JSON object for {schema_name}. JSON Schema: \
+         {schema}. Do not include approved, authorized, accepted, merge, deploy, budget, lease or \
+         credential fields; those are forbidden. Your PASS or CHANGES_REQUESTED result is a \
+         proposal. Core owns the Quality Gate, merge and deployment and may reject this receipt.",
         candidate = fleet.target.candidate_sha,
         spec = fleet.target.spec_revision,
         plan = fleet.target.work_graph_revision,
         role = member.reviewer_role,
         session = member.session_id,
         principal = member.principal_id,
+        bundle_sha = bundle.sha256(),
+        tree = bundle.candidate_tree_sha,
+        diff = bundle.diff,
+        spec_text = bundle.spec,
+        work_graph = bundle.work_graph,
+        evidence = serde_json::to_string(&bundle.evidence).unwrap_or_else(|_| "[]".into()),
         inputs = serde_json::to_string(&handoff.envelope.inputs).unwrap_or_else(|_| "{}".into()),
         schema_name = REVIEW_RECEIPT_SCHEMA,
         schema = serde_json::to_string(schema).unwrap_or_else(|_| "{}".into()),
@@ -1388,6 +1884,33 @@ fn receipt_invalid(detail: impl Into<String>) -> ReviewFleetError {
         code: "REVIEW_RECEIPT_INVALID",
         detail: detail.into(),
     }
+}
+
+fn review_bundle_invalid(detail: impl Into<String>) -> ReviewFleetError {
+    ReviewFleetError::ReceiptRejected {
+        code: "REVIEW_BUNDLE_INVALID",
+        detail: detail.into(),
+    }
+}
+
+fn validate_evidence_ref(
+    field: &str,
+    reference: &ReviewEvidenceRef,
+) -> Result<(), ReviewFleetError> {
+    validate_identifier(field, &reference.reference)?;
+    if !is_sha256(&reference.sha256) {
+        return Err(receipt_invalid(format!(
+            "{field} sha256 must be 64 lowercase hex characters"
+        )));
+    }
+    Ok(())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1490,6 +2013,126 @@ mod tests {
         }
     }
 
+    fn evidence_ref() -> ReviewEvidenceRef {
+        ReviewEvidenceRef {
+            reference: "evidence-review-1".into(),
+            sha256: "b".repeat(64),
+        }
+    }
+
+    fn bundle_for(target: &ReviewTarget) -> ReviewBundle {
+        ReviewBundle {
+            candidate_sha: target.candidate_sha.clone(),
+            candidate_tree_sha: "c".repeat(40),
+            spec_revision: target.spec_revision,
+            work_graph_revision: target.work_graph_revision,
+            diff: "diff --git a/native/src/lib.rs b/native/src/lib.rs".into(),
+            spec: "The module exposes the review-fleet operation.".into(),
+            work_graph: r#"{"units":[{"id":"unit-1","paths":["native/src/lib.rs"]}]}"#.into(),
+            evidence: vec![ReviewBundleEvidence {
+                reference: "evidence-review-1".into(),
+                sha256: "b".repeat(64),
+                executed: true,
+                content: "verifier: PASS; command=frozen-check".into(),
+            }],
+        }
+    }
+
+    struct FakeReviewBundleSource(Option<ReviewBundle>);
+
+    impl ReviewBundleSource for FakeReviewBundleSource {
+        async fn load_review_bundle(
+            &self,
+            _target: &ReviewTarget,
+            _handoff: &HandoffEnvelope,
+        ) -> Result<ReviewBundle, ReviewFleetError> {
+            self.0
+                .clone()
+                .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_BUNDLE_UNAVAILABLE",
+                    detail: "the test bundle source is empty".into(),
+                })
+        }
+    }
+
+    fn bundle_source(fleet: &ReviewFleet) -> FakeReviewBundleSource {
+        FakeReviewBundleSource(Some(bundle_for(&fleet.target)))
+    }
+
+    async fn admit_review_handoff(
+        db: &Database,
+        fleet: &ReviewFleet,
+        member: &ReviewFleetMember,
+    ) -> AgentHandoffRecord {
+        let lead = lead_session(db).await;
+        let bundle = bundle_for(&fleet.target);
+        let handoff = review_handoff(
+            &format!("handoff-{}", uuid::Uuid::new_v4()),
+            "correlation-persist",
+            &format!("key-{}", uuid::Uuid::new_v4()),
+            &lead,
+            member,
+            &fleet.target,
+            RiskClass::R1,
+            crate::agentic::Assurance::Standard,
+            vec!["native/src".into()],
+            vec!["native/secret".into()],
+            65_536,
+            &bundle,
+            Duration::from_secs(900),
+        )
+        .unwrap();
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        db.transition_agent_handoff(
+            &handoff.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched to reviewer",
+        )
+        .await
+        .unwrap();
+        db.agent_handoff(&handoff.handoff_id).await.unwrap()
+    }
+
+    async fn persist_review(
+        runtime: &AgentRuntime,
+        db: &Database,
+        fleet: &ReviewFleet,
+        member: &ReviewFleetMember,
+        result: ReviewResult,
+        findings: Vec<ReviewFinding>,
+    ) -> String {
+        let handoff = admit_review_handoff(db, fleet, member).await;
+        let context = AgentCallContext::new(
+            &db.agent_session(&member.session_id).await.unwrap(),
+            Some(handoff.envelope.handoff_id.clone()),
+            "project-1",
+        );
+        let receipt = receipt(fleet, member, result, ReviewEvidence::Executed, findings);
+        let provider = FakeAgentProvider::new().respond(
+            "fake-reviewer",
+            "reviewer-model",
+            serde_json::to_string(&receipt).unwrap(),
+        );
+        let run = runtime
+            .run_reviewer(
+                fleet,
+                member,
+                &context,
+                &provider,
+                &FakeReviewBundleSource(Some(bundle_for(&fleet.target))),
+            )
+            .await
+            .unwrap();
+        runtime
+            .record_review_receipt(fleet, member, &handoff.envelope.handoff_id, &run.receipt)
+            .await
+            .unwrap();
+        handoff.envelope.handoff_id
+    }
+
     async fn fleet(db: &Database) -> (ReviewFleet, AgentHandoffRecord, ReviewFleetMember) {
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
@@ -1513,6 +2156,7 @@ mod tests {
             .unwrap();
         let lead = lead_session(db).await;
         let member = fleet.member(ReviewerRole::Security).unwrap().clone();
+        let bundle = bundle_for(&target());
         let handoff = review_handoff(
             &format!("handoff-{}", uuid::Uuid::new_v4()),
             "correlation-review",
@@ -1525,10 +2169,7 @@ mod tests {
             vec!["native/src".into()],
             vec!["native/secret".into()],
             65_536,
-            vec![EvidenceRef {
-                r#ref: "evidence-review-1".into(),
-                sha256: "b".repeat(64),
-            }],
+            &bundle,
             Duration::from_secs(900),
         )
         .unwrap();
@@ -1554,6 +2195,7 @@ mod tests {
         evidence: ReviewEvidence,
         findings: Vec<ReviewFinding>,
     ) -> ReviewReceipt {
+        let bundle = bundle_for(&fleet.target);
         ReviewReceipt {
             schema: REVIEW_RECEIPT_SCHEMA.into(),
             receipt_id: format!("review-{}", member.reviewer_role.as_str()),
@@ -1565,8 +2207,10 @@ mod tests {
             candidate_sha: fleet.target.candidate_sha.clone(),
             spec_revision: fleet.target.spec_revision,
             work_graph_revision: fleet.target.work_graph_revision,
+            bundle_sha256: bundle.sha256(),
             result,
             evidence,
+            evidence_refs: bundle.evidence_refs(),
             findings,
         }
     }
@@ -1577,10 +2221,7 @@ mod tests {
             severity: ReviewSeverity::Blocking,
             status: FindingStatus::Open,
             message: "the required check is missing".into(),
-            evidence_refs: vec![ReviewEvidenceRef {
-                reference: "evidence-1".into(),
-                sha256: "c".repeat(64),
-            }],
+            evidence_refs: vec![evidence_ref()],
         }
     }
 
@@ -1690,6 +2331,10 @@ mod tests {
             .retain(|role| *role != ReviewerRole::Security);
         let error = reduced.validate().unwrap_err();
         assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+
+        let mut stale = plan();
+        stale.policy_revision = REVIEW_FLEET_POLICY_REVISION + 1;
+        assert_eq!(stale.validate().unwrap_err().code(), "REVIEW_FLEET_INVALID");
         let _ = std::fs::remove_file(path);
     }
 
@@ -1742,7 +2387,7 @@ mod tests {
             "project-1",
         );
         let error = AgentRuntime::new(db.clone())
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_LEASE_CONFLICT");
@@ -1775,7 +2420,7 @@ mod tests {
             serde_json::to_string(&wrong_role).unwrap(),
         );
         let error = runtime
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_ROLE_MISMATCH");
@@ -1794,7 +2439,7 @@ mod tests {
             serde_json::to_string(&wrong_principal).unwrap(),
         );
         let error = runtime
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_PRINCIPAL_MISMATCH");
@@ -1813,7 +2458,7 @@ mod tests {
             serde_json::to_string(&wrong_candidate).unwrap(),
         );
         let error = runtime
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_CANDIDATE_MISMATCH");
@@ -1853,7 +2498,7 @@ mod tests {
             serde_json::to_string(&value).unwrap(),
         );
         let error = runtime
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
@@ -1874,7 +2519,7 @@ mod tests {
             serde_json::to_string(&merge).unwrap(),
         );
         let error = runtime
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
@@ -1905,10 +2550,19 @@ mod tests {
             serde_json::to_string(&valid).unwrap(),
         );
         let run = runtime
-            .run_reviewer(&fleet, &member, &context, &provider)
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap();
         assert_eq!(run.receipt.reviewer_role, ReviewerRole::Security);
+        let prompt = &provider.calls()[0].user_prompt;
+        for expected in [
+            "diff --git a/native/src/lib.rs",
+            "The module exposes the review-fleet operation.",
+            "unit-1",
+            "verifier: PASS",
+        ] {
+            assert!(prompt.contains(expected), "missing bundle item {expected}");
+        }
         assert_eq!(
             db.agent_handoff(&handoff.envelope.handoff_id)
                 .await
@@ -1974,6 +2628,7 @@ mod tests {
         let runtime = AgentRuntime::new(db.clone());
         let lead = lead_session(&db).await;
         for member in &fleet.members {
+            let bundle = bundle_for(&target());
             let handoff = review_handoff(
                 &format!("handoff-{}", uuid::Uuid::new_v4()),
                 "correlation-six",
@@ -1986,10 +2641,7 @@ mod tests {
                 vec!["native/src".into()],
                 vec!["native/secret".into()],
                 65_536,
-                vec![EvidenceRef {
-                    r#ref: "evidence-six".into(),
-                    sha256: "e".repeat(64),
-                }],
+                &bundle,
                 Duration::from_secs(900),
             )
             .unwrap();
@@ -2022,7 +2674,13 @@ mod tests {
                 serde_json::to_string(&receipt).unwrap(),
             );
             let run = runtime
-                .run_reviewer(&fleet, member, &context, &provider)
+                .run_reviewer(
+                    &fleet,
+                    member,
+                    &context,
+                    &provider,
+                    &FakeReviewBundleSource(Some(bundle)),
+                )
                 .await
                 .unwrap();
             assert_eq!(provider.calls().len(), 1);
@@ -2066,20 +2724,328 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aggregation_requires_every_required_role_and_is_not_acceptance() {
+    async fn invented_evidence_and_an_empty_pass_are_rejected() {
+        let (path, db) = temp_db("factory-review-fleet-evidence").await;
+        let (fleet, handoff, member) = fleet(&db).await;
+        let runtime = AgentRuntime::new(db.clone());
+        let context = AgentCallContext::new(
+            &db.agent_session(&member.session_id).await.unwrap(),
+            Some(handoff.envelope.handoff_id.clone()),
+            "project-1",
+        );
+
+        let mut invented = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        invented.evidence_refs[0].sha256 = "d".repeat(64);
+        let provider = FakeAgentProvider::new().respond(
+            "fake-reviewer",
+            "reviewer-model",
+            serde_json::to_string(&invented).unwrap(),
+        );
+        let error = runtime
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_EVIDENCE_MISMATCH");
+
+        let mut empty = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        empty.evidence_refs.clear();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-reviewer",
+            "reviewer-model",
+            serde_json::to_string(&empty).unwrap(),
+        );
+        let error = runtime
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+        assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_bundle_fails_closed_before_a_provider_call() {
+        let (path, db) = temp_db("factory-review-fleet-bundle-missing").await;
+        let (fleet, handoff, member) = fleet(&db).await;
+        let runtime = AgentRuntime::new(db.clone());
+        let context = AgentCallContext::new(
+            &db.agent_session(&member.session_id).await.unwrap(),
+            Some(handoff.envelope.handoff_id.clone()),
+            "project-1",
+        );
+        let provider = FakeAgentProvider::new();
+        let error = runtime
+            .run_reviewer(
+                &fleet,
+                &member,
+                &context,
+                &provider,
+                &FakeReviewBundleSource(None),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_BUNDLE_UNAVAILABLE");
+        assert!(provider.calls().is_empty());
+        assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn the_handoff_output_bound_is_applied_to_the_provider_request() {
+        let (path, db) = temp_db("factory-review-fleet-output-bound").await;
+        let (fleet, _handoff, member) = fleet(&db).await;
+        let runtime = AgentRuntime::new(db.clone());
+        let bundle = bundle_for(&fleet.target);
+        let lead = lead_session(&db).await;
+        let handoff = review_handoff(
+            "handoff-output-bound",
+            "correlation-output-bound",
+            "key-output-bound",
+            &lead,
+            &member,
+            &fleet.target,
+            RiskClass::R1,
+            crate::agentic::Assurance::Standard,
+            vec!["native/src".into()],
+            vec!["native/secret".into()],
+            100,
+            &bundle,
+            Duration::from_secs(900),
+        )
+        .unwrap();
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        db.transition_agent_handoff(
+            &handoff.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched to reviewer",
+        )
+        .await
+        .unwrap();
+        let context = AgentCallContext::new(
+            &db.agent_session(&member.session_id).await.unwrap(),
+            Some(handoff.handoff_id),
+            "project-1",
+        );
+        let receipt = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        let provider = FakeAgentProvider::new().respond(
+            "fake-reviewer",
+            "reviewer-model",
+            serde_json::to_string(&receipt).unwrap(),
+        );
+        runtime
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
+            .await
+            .unwrap();
+        assert_eq!(provider.calls()[0].max_output_tokens, 25);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn handoff_scope_revalidation_rejects_tampered_tool_pack_read_only_or_bound() {
+        let (path, db) = temp_db("factory-review-fleet-scope").await;
+        let (fleet, handoff, member) = fleet(&db).await;
+        let mut tampered = handoff.clone();
+        tampered.envelope.constraints.tool_pack_revision = "wrong-pack".into();
+        assert_eq!(
+            validate_handoff_for_fleet(&tampered, &fleet, &member)
+                .unwrap_err()
+                .code(),
+            "REVIEW_HANDOFF_SCOPE_INVALID"
+        );
+        let mut tampered = handoff.clone();
+        tampered.envelope.constraints.read_only = false;
+        assert_eq!(
+            validate_handoff_for_fleet(&tampered, &fleet, &member)
+                .unwrap_err()
+                .code(),
+            "REVIEW_HANDOFF_SCOPE_INVALID"
+        );
+        let mut tampered = handoff;
+        tampered.envelope.constraints.max_output_bytes =
+            member.route.route.max_output_tokens.saturating_mul(4) + 1;
+        assert_eq!(
+            validate_handoff_for_fleet(&tampered, &fleet, &member)
+                .unwrap_err()
+                .code(),
+            "REVIEW_HANDOFF_SCOPE_INVALID"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn the_core_guard_rejects_a_reviewer_session_on_a_different_route() {
+        let (path, db) = temp_db("factory-review-fleet-core-route").await;
+        let (fleet, _handoff, member) = fleet(&db).await;
+        let wrong_session = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: &member.execution_role,
+                identity_id: &member.identity_id,
+                principal_id: &member.principal_id,
+                role_definition_revision: 1,
+                route_revision: member.route.route_revision,
+                tool_pack: "REVIEW",
+                provider: "wrong-provider",
+                model: "wrong-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let mut wrong_member = member.clone();
+        wrong_member.session_id = wrong_session.session_id.clone();
+        let bundle = bundle_for(&fleet.target);
+        let lead = lead_session(&db).await;
+        let handoff = review_handoff(
+            &format!("handoff-{}", uuid::Uuid::new_v4()),
+            "correlation-wrong-route",
+            &format!("key-{}", uuid::Uuid::new_v4()),
+            &lead,
+            &wrong_member,
+            &fleet.target,
+            RiskClass::R1,
+            crate::agentic::Assurance::Standard,
+            vec!["native/src".into()],
+            vec!["native/secret".into()],
+            65_536,
+            &bundle,
+            Duration::from_secs(900),
+        )
+        .unwrap();
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        db.transition_agent_handoff(
+            &handoff.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched to reviewer",
+        )
+        .await
+        .unwrap();
+        let receipt = receipt(
+            &fleet,
+            &wrong_member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        let output = serde_json::to_string(&receipt).unwrap();
+        let error = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                &wrong_member.execution_role,
+                &wrong_session.session_id,
+                REVIEW_RECEIPT_SCHEMA,
+                &output,
+                "VALID",
+                "",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::db::Error::Forbidden(ref detail)
+                if detail.contains("REVIEW_RECEIPT_ROUTE_MISMATCH")),
+            "{error}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_active_lease_on_another_session_of_the_same_identity_is_a_conflict() {
+        let (path, db) = temp_db("factory-review-fleet-identity-lease").await;
+        let (fleet, _handoff, member) = fleet(&db).await;
+        let another_session = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: &member.execution_role,
+                identity_id: &member.identity_id,
+                principal_id: &member.principal_id,
+                role_definition_revision: 1,
+                route_revision: member.route.route_revision,
+                tool_pack: "REVIEW",
+                provider: &member.route.route.provider,
+                model: &member.route.route.model,
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        db.create_agent_lease(crate::db::NewAgentLease {
+            campaign_id: "campaign-1",
+            operation_id: "operation-1",
+            work_unit_id: "unit-identity-lease",
+            role: &member.execution_role,
+            session_id: &another_session.session_id,
+            principal_id: &member.principal_id,
+            paths: &["native/src".into()],
+            ttl_secs: 900,
+            actor: "core",
+        })
+        .await
+        .unwrap();
+        let staffing = ReviewFleetStaffing {
+            reviewers: fleet
+                .members
+                .iter()
+                .map(|member| (member.reviewer_role, member.session_id.clone()))
+                .collect(),
+            implementer_session_id: fleet.authors.implementer.session_id.clone(),
+            planner_session_id: fleet.authors.planner.session_id.clone(),
+            spec_manager_session_id: fleet.authors.spec_manager.session_id.clone(),
+            repairer_session_id: None,
+        };
+        let error = AgentRuntime::new(db.clone())
+            .compile_review_fleet(&plan(), &target(), "campaign-1", "operation-1", &staffing)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_LEASE_CONFLICT");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn aggregation_uses_only_persisted_valid_receipts() {
         let (path, db) = temp_db("factory-review-fleet-aggregate").await;
         let (fleet, _handoff, _member) = fleet(&db).await;
-        let mut receipts = Vec::new();
+        let runtime = AgentRuntime::new(db.clone());
+        let mut handoffs = BTreeMap::new();
         for member in &fleet.members {
-            receipts.push(receipt(
+            let handoff_id = persist_review(
+                &runtime,
+                &db,
                 &fleet,
                 member,
                 ReviewResult::Pass,
-                ReviewEvidence::Executed,
                 Vec::new(),
-            ));
+            )
+            .await;
+            handoffs.insert(member.reviewer_role, handoff_id);
         }
-        let complete = aggregate_review_receipts(&fleet, &receipts).unwrap();
+        let complete = runtime
+            .aggregate_persisted_review_receipts(&fleet, &handoffs)
+            .await
+            .unwrap();
         assert!(complete.ready_for_gate);
         assert!(complete.missing_roles.is_empty());
         assert!(complete.blocking_roles.is_empty());
@@ -2090,54 +3056,71 @@ mod tests {
                 .contains("accepted")
         );
 
-        let missing = aggregate_review_receipts(&fleet, &receipts[..5]).unwrap();
-        assert!(!missing.ready_for_gate);
-        assert_eq!(missing.missing_roles.len(), 1);
-
-        let mut blocking = receipts.clone();
         let blocking_member = fleet.members[0].clone();
-        blocking[0] = receipt(
+        let blocking_handoff = persist_review(
+            &runtime,
+            &db,
             &fleet,
             &blocking_member,
             ReviewResult::ChangesRequested,
-            ReviewEvidence::Executed,
             vec![open_finding()],
-        );
-        let blocked = aggregate_review_receipts(&fleet, &blocking).unwrap();
+        )
+        .await;
+        handoffs.insert(blocking_member.reviewer_role, blocking_handoff);
+        let blocked = runtime
+            .aggregate_persisted_review_receipts(&fleet, &handoffs)
+            .await
+            .unwrap();
         assert!(!blocked.ready_for_gate);
         assert_eq!(blocked.blocking_roles, vec![blocking_member.reviewer_role]);
+        let _ = std::fs::remove_file(path);
+    }
 
-        let mut second_same_role = receipts[0].clone();
-        second_same_role.receipt_id = "review-second".into();
-        let duplicate = aggregate_review_receipts(&fleet, &[receipts[0].clone(), second_same_role])
-            .unwrap_err();
-        assert_eq!(duplicate.code(), "REVIEW_RECEIPT_DUPLICATE_ROLE");
-
-        let mut duplicate_id = receipts.clone();
-        duplicate_id[1].receipt_id = duplicate_id[0].receipt_id.clone();
-        assert_eq!(
-            aggregate_review_receipts(&fleet, &duplicate_id)
-                .unwrap_err()
-                .code(),
-            "REVIEW_RECEIPT_DUPLICATE"
-        );
-
-        let mut small = fleet.clone();
-        small.plan = required_reviewers(PlanningLane::Direct, crate::agentic::Assurance::None);
-        small.required_floor = small.plan.clone();
-        small
-            .members
-            .retain(|member| small.plan.required.contains(&member.reviewer_role));
-        let security = receipts
-            .iter()
-            .find(|receipt| receipt.reviewer_role == ReviewerRole::Security)
+    #[tokio::test]
+    async fn aggregation_fails_closed_for_a_not_persisted_receipt() {
+        let (path, db) = temp_db("factory-review-fleet-aggregate-missing").await;
+        let (fleet, _handoff, _member) = fleet(&db).await;
+        let runtime = AgentRuntime::new(db.clone());
+        let mut handoffs = BTreeMap::new();
+        for (index, member) in fleet.members.iter().enumerate() {
+            if index == 0 {
+                let handoff = admit_review_handoff(&db, &fleet, member).await;
+                handoffs.insert(member.reviewer_role, handoff.envelope.handoff_id);
+                continue;
+            }
+            let handoff_id = persist_review(
+                &runtime,
+                &db,
+                &fleet,
+                member,
+                ReviewResult::Pass,
+                Vec::new(),
+            )
+            .await;
+            handoffs.insert(member.reviewer_role, handoff_id);
+        }
+        let aggregate = runtime
+            .aggregate_persisted_review_receipts(&fleet, &handoffs)
+            .await
             .unwrap();
+        assert!(!aggregate.ready_for_gate);
         assert_eq!(
-            aggregate_review_receipts(&small, std::slice::from_ref(security))
-                .unwrap_err()
-                .code(),
-            "REVIEW_RECEIPT_ROLE_NOT_REQUIRED"
+            aggregate.missing_roles,
+            vec![fleet.members[0].reviewer_role]
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_reduced_fleet_fails_validate_outside_compile() {
+        let (path, db) = temp_db("factory-review-fleet-reduced").await;
+        let (mut fleet, _handoff, _member) = fleet(&db).await;
+        fleet
+            .plan
+            .required
+            .retain(|role| *role != ReviewerRole::Security);
+        let error = fleet.validate().unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
         let _ = std::fs::remove_file(path);
     }
 
@@ -2172,6 +3155,7 @@ mod tests {
         bad.candidate_sha = "not-a-sha".into();
         assert_eq!(bad.validate().unwrap_err().code(), "REVIEW_TARGET_INVALID");
 
+        let bundle = bundle_for(&target);
         let receipt = ReviewReceipt {
             schema: REVIEW_RECEIPT_SCHEMA.into(),
             receipt_id: "review-1".into(),
@@ -2180,11 +3164,13 @@ mod tests {
             reviewer_role: ReviewerRole::Security,
             reviewer_session_id: "session-1".into(),
             reviewer_principal_id: "principal-1".into(),
-            candidate_sha: target.candidate_sha,
+            candidate_sha: target.candidate_sha.clone(),
             spec_revision: target.spec_revision,
             work_graph_revision: target.work_graph_revision,
+            bundle_sha256: bundle.sha256(),
             result: ReviewResult::Pass,
             evidence: ReviewEvidence::Executed,
+            evidence_refs: bundle.evidence_refs(),
             findings: Vec::new(),
         };
         let valid = serde_json::to_string(&receipt).unwrap();
@@ -2206,6 +3192,19 @@ mod tests {
         }]);
         let error =
             decode_review_receipt(serde_json::to_string(&value).unwrap().as_bytes()).unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        let mut secret = receipt;
+        secret.result = ReviewResult::ChangesRequested;
+        secret.findings = vec![ReviewFinding {
+            id: "secret-finding".into(),
+            severity: ReviewSeverity::Blocking,
+            status: FindingStatus::Open,
+            message: format!("token ghp_{}", "a".repeat(30)),
+            evidence_refs: vec![evidence_ref()],
+        }];
+        let error =
+            decode_review_receipt(serde_json::to_string(&secret).unwrap().as_bytes()).unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
     }
 }
