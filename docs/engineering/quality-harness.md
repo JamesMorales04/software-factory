@@ -34,9 +34,11 @@ as a thin delegating shim; there is no second scenario implementation.
 > `diagnostics`, `cleanup`, `bind`, `provision` and the pure `recovery`
 > plan/verdict contracts. Python remains canonical; CI is unchanged. A real
 > disposable Compose project started healthy twice on the reviewed Podman
-> fix; `bind --apply` and `snapshot` passed. `restore` is blocked by rootless
-> volume-import ownership flattening; `provision --check` refused the running
-> installed source and passed against a disposable synthetic source. See
+> fix; `bind --apply` and `snapshot` passed. Restore ownership, bind
+> POST→GET, host preconditions, token handling and stop/down failure paths
+> were repaired after review; further host mutation is suspended until
+> placement approval. `provision --apply` and live recovery remain
+> unauthorized. See
 > [e2e-rust-cutover-20261125.md](../implementation/e2e-rust-cutover-20261125.md)
 > for the parity matrix, evidence and exact remaining steps. Do not delete the
 > Python runner until that matrix is green and a real stack starts healthy.
