@@ -1,10 +1,10 @@
 {
   "schema": "factory-agent-roles-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "538966e393ef6658d8c347f40efa6198505d4d71",
-  "candidate_tree": "5dba164bb8cbba9ac01043b1f624a236e391c16e",
-  "started_at": "2026-11-26T07:11:25.210Z",
-  "finished_at": "2026-11-26T07:11:40.298Z",
+  "candidate_sha": "014defb68e9961bdaed5ff5b6658206119ac65f3",
+  "candidate_tree": "1a109cd504b0a10c47e8a8b6af097aca4b01097d",
+  "started_at": "2026-11-26T07:42:51.417Z",
+  "finished_at": "2026-11-26T07:43:20.224Z",
   "route": "/settings?tab=agents",
   "viewports": [
     1440,
@@ -139,7 +139,7 @@
     },
     {
       "id": "axe",
-      "control": "no serious or critical automated violations",
+      "control": "no serious or critical automated violations at 1440/834/390/320",
       "result": "PASS"
     },
     {
@@ -153,7 +153,24 @@
     "automated_only": true,
     "violations": 0,
     "blocking": 0,
-    "blocking_ids": []
+    "blocking_ids": [],
+    "responsive": [
+      {
+        "width": 834,
+        "violations": 0,
+        "blocking": 0
+      },
+      {
+        "width": 390,
+        "violations": 0,
+        "blocking": 0
+      },
+      {
+        "width": 320,
+        "violations": 0,
+        "blocking": 0
+      }
+    ]
   },
   "screenshots": [
     "agent-roles-probe-1440.png",

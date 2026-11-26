@@ -1,6 +1,6 @@
 # Agent-role Office option matrix
 
-Candidate: `538966e393ef6658d8c347f40efa6198505d4d71` (updated after the source commit).
+Candidate: `014defb68e9961bdaed5ff5b6658206119ac65f3` (updated after the source commit).
 Environment: real Office Vite app + real Chromium; `/core-api` is a stateful
 deterministic fixture. Implementer self-test only; not independent acceptance.
 
@@ -40,11 +40,11 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-022 | Model select | models filtered by provider | C `edits every…` | PASS |
 | UI-023 | Thinking select | default/low/medium/high | C `edits every…` | PASS |
 | UI-024 | Base URL | HTTPS or loopback HTTP; malformed value rejected inline | C/B `inline-validation` | PASS |
-| UI-025 | Max input tokens | 1…10,000,000; capability context bound | C/B `inline-validation` | PASS |
-| UI-026 | Max output tokens | 1…1,000,000; model output/context bound | C `inline-validation` | PASS |
-| UI-027 | Timeout seconds | 1…3600 | C `edits every…` | PASS |
-| UI-028 | Max retries | 0…10 | C/B `csrf-recovery` | PASS |
-| UI-029 | Max concurrency | 1…32; global ceiling shown as effective | C `edits every…` | PASS |
+| UI-025 | Max input tokens | boundary 10,000,000 accepted / 10,000,001 rejected; capability context bound | C `enforces the exact…boundaries`; B `inline-validation` | PASS |
+| UI-026 | Max output tokens | boundary 1,000,000 accepted / 1,000,001 rejected; model bound | C `enforces the exact…boundaries` | PASS |
+| UI-027 | Timeout seconds | boundary 3600 accepted / 3601 rejected | C `enforces the exact…boundaries` | PASS |
+| UI-028 | Max retries | boundary 10 accepted / 11 rejected | C `enforces the exact…boundaries` | PASS |
+| UI-029 | Max concurrency | boundary 32 accepted / 33 rejected; global ceiling shown as effective | C `enforces the exact…boundaries` | PASS |
 | UI-030 | Fallback policy | fail-closed or declared route | C/B `inline-validation` | PASS |
 | UI-031 | Fallback provider/model/thinking | required, different from primary, declared capability | C `inline-validation` | PASS |
 | UI-032 | Per-field source/effective value | every field shows its `fieldSources` and effective value | C `renders…`/`edits every…` | PASS |
@@ -52,7 +52,7 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-034 | Default route values | exact default revision values, including `baseUrl`, are visible | C `shows default route values…` | PASS |
 | UI-035 | Save revision | PUT exact `expectedRevision`; no `toolPack`; success notice | B `save-route` | PASS |
 | UI-036 | Stale revision | typed 409, clear reload action, exact reload | C/B `stale-revision` | PASS |
-| UI-037 | CSRF failure | typed 403, draft preserved, retry succeeds | C/B `csrf-recovery` | PASS |
+| UI-037 | CSRF failure | bodyless 403 shown as `HTTP 403 (—)`; draft preserved; retry succeeds | C/B `csrf-recovery` | PASS |
 | UI-038 | Disable confirmation | cancel path and explicit disable path; save only after confirm | C `requires confirmation…` | PASS |
 | UI-039 | Reset confirmation | cancel path and reset path; default revision explained | C/B `reset-role` | PASS |
 | UI-040 | Role audit entries | entries load and render | C `loads and renders role audit` | PASS |
@@ -71,7 +71,9 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-053 | Probe success | status, applied flag, detail, no credential | C/B `probe-success` | PASS |
 | UI-054 | Authorization | max calls/input/output/cost, issue/expiry | C/B `probe-success` | PASS |
 | UI-055 | Measured usage | calls/input/output/cost/usageKnown/actor | C/B `probe-success` | PASS |
-| UI-056 | Probe in flight/denied/unavailable | typed status + code, no invented result | C/B `probe-failure` | PASS |
+| UI-056 | Probe credential failure | 409 with `AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED`; no invented result | C/B `probe-failure` | PASS |
+| UI-056b | Probe in flight | 429 with `AGENT_CAPABILITY_PROBE_IN_FLIGHT` | C `shows a typed probe-in-flight failure` | PASS |
+| UI-056c | Probe unavailable/unsupported transport | typed Core error path | — | NOT_TESTED |
 | UI-057 | Credential redaction | no provider credential is rendered | B content assertion | PASS |
 | UI-058 | Probe target/disabled reason | explains that the saved route is probed and why the action is disabled | C/B `probe-disabled` | PASS |
 | UI-059 | Probe result invalidation | route save clears the result; a mismatched result is not rendered | C/B `probe-stale` | PASS |
@@ -82,10 +84,10 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 |---|---|---|---|---|
 | UI-060 | Implementer concurrency | 1…32, source/revision, save | C/B `runtime-policy` | PASS |
 | UI-061 | Reviewer concurrency | 1…32, source/revision, save | C/B `runtime-policy` | PASS |
-| UI-062 | Default timeout | 1…3600, liveness-not-cap explanation | C/B `runtime-policy` | PASS |
-| UI-063 | Default retries | 0…10 | C/B `runtime-policy` | PASS |
-| UI-064 | Handoff TTL | 1…86,400 | C/B `runtime-policy` | PASS |
-| UI-065 | No-progress threshold | 1…100; cannot weaken deterministic breaker | C/B `runtime-policy` | PASS |
+| UI-062 | Default timeout | boundary 3600/3601; liveness-not-cap explanation | C `enforces the exact…boundaries`; B `runtime-policy` | PASS |
+| UI-063 | Default retries | boundary 10/11 | C `enforces the exact…boundaries` | PASS |
+| UI-064 | Handoff TTL | boundary 86,400/86,401 | C `enforces the exact…boundaries` | PASS |
+| UI-065 | No-progress threshold | boundary 100/101; cannot weaken deterministic breaker | C `enforces the exact…boundaries` | PASS |
 | UI-066 | Fallback mode | fail-closed or per-role declared | C/B `runtime-policy` | PASS |
 | UI-067 | Inline range error | invalid value rejected before Core | C/B `runtime-validation` | PASS |
 | UI-068 | Reset runtime | confirmation, default revision, audit | — | NOT_TESTED |
@@ -99,13 +101,13 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-080 | Enabled | confirmation before enable; disabled means no calls | C/B `supervisor-policy` | PASS |
 | UI-081 | Stage transition trigger | editable boolean | C/B `supervisor-policy` | PASS |
 | UI-082 | Reviewer-blocked trigger | editable boolean | C/B `supervisor-policy` | PASS |
-| UI-083 | Failed-attempts threshold | enable/disable + 1…100 | C/B `supervisor-policy` | PASS |
-| UI-084 | Repair threshold | enable/disable + 1…100 | C/B `supervisor-policy` | PASS |
-| UI-085 | No-progress percent | enable/disable + 1…100 | C/B `supervisor-policy` | PASS |
+| UI-083 | Failed-attempts threshold | enable/disable + bounded threshold | C/B `supervisor-policy` | PASS |
+| UI-084 | Repair threshold | enable/disable + bounded threshold | C/B `supervisor-policy` | PASS |
+| UI-085 | No-progress percent | boundary 100/101 | C `enforces the exact…boundaries`; B `supervisor-policy` | PASS |
 | UI-086 | Trigger-required validation | enabled with no trigger is rejected inline | C/B `supervisor-policy` | PASS |
-| UI-087 | Max interventions | 0…100; positive when enabled | C/B `supervisor-policy` | PASS |
+| UI-087 | Max interventions | boundary 100/101; positive when enabled | C `enforces the exact…boundaries`; B `supervisor-policy` | PASS |
 | UI-088 | Intervention mode | proposal-only or bounded pause | C/B `supervisor-policy` | PASS |
-| UI-089 | Cooldown | 0…86,400; positive for bounded pause | C/B `supervisor-policy` | PASS |
+| UI-089 | Cooldown | boundary 86,400/86,401; positive for bounded pause | C `enforces the exact…boundaries`; B `supervisor-policy` | PASS |
 | UI-090 | Escalate to Owner | editable boolean | C/B `supervisor-policy` | PASS |
 | UI-091 | Route executable check | enabling fails with a route blocker | C `rejects enabling…` | PASS |
 | UI-092 | Reset Supervisor | confirmation, default revision, audit | C/B `supervisor-policy` | PASS |
@@ -121,12 +123,17 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-101 | Typed 4xx/CSRF | HTTP status is shown; code appears only when Core supplies one; no invented code | C/B `csrf-recovery` | PASS |
 | UI-101b | Core error fidelity | CSRF is 403 without body/code; stale revision 409 has no code; probe credential failure is 409 with code | C/B `csrf-recovery`/`stale-revision`/`probe-failure` | PASS |
 | UI-101c | First invalid field focus | focus moves to the first field with `aria-invalid` | C `moves focus…` | PASS |
-| UI-101d | Hidden table headers | cell labels remain in the accessibility tree at ≤900 px/≤720 px | R responsive assertions | PASS |
+| UI-101d | Hidden table headers | cell labels remain accessible at ≤900/≤720 px; axe at 834/390/320 | R responsive assertions; B responsive axe | PASS |
 | UI-111 | Cross-role feedback isolation | a stale notice/error from role A is not shown on role B or after refresh | C `does not leak…`; B `cross-role-feedback` | PASS |
 | UI-112 | Code-owned role flags | all fixtures require tool calls; explorer/librarian/implementer/repairer do not require structured output | C `keeps the fixture faithful…` | PASS |
 | UI-113 | Supervisor seeded default | exact `Supervisor` name, disabled/unconfigured default route, no capability, policy no-progress 80% | C `keeps the fixture faithful…` + B `supervisor-route` | PASS |
 | UI-114 | Core error shapes | bodyless CSRF 403, code-less stale 409, probe credential 409 with code; UI invents no code | C/B `csrf-recovery`/`stale-revision`/`probe-failure` | PASS |
-| UI-115 | Reload with unsaved edits | confirmation before reloading the current revision | C `surfaces a stale revision…` | PASS |
+| UI-115 | Reload with unsaved edits | confirmation before reloading the current revision | C `surfaces a stale revision…` (now dirty + confirmReload) | PASS |
+| UI-116 | Policy drafts | refresh warns before discarding runtime/Supervisor edits; cancel preserves them | C `warns before refresh discards runtime…` | PASS |
+| UI-117 | Probe concurrency | one probe in flight; another role cannot start a second; matrix explains disabled Probe | C `keeps a single probe in flight…`; B `probe-disabled` | PASS |
+| UI-118 | Late response isolation | a late save of role A cannot clear role B's dirty flag, feedback or audit | C `keeps a role's dirty state and audit…` | PASS |
+| UI-119 | Refresh lock | the role editor and matrix are disabled while refresh is in flight | C `disables the editor and matrix…` | PASS |
+| UI-120 | Language change | changing only the locale does not reload or drop the role draft | C `keeps the role draft when only the language changes` | PASS |
 | UI-102 | Keyboard focus | Tab reaches the matrix actions with visible focus | B `keyboard-focus` | PASS |
 | UI-103 | English/Spanish | all new strings translated; layout reflows | C `Spanish`; B `spanish` | PASS |
 | UI-104 | Responsive | no page overflow at 1440/834/390/320 px | R/B `responsive` | PASS |
