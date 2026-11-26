@@ -1387,11 +1387,15 @@ pub struct SnapshotEntry {
 }
 
 pub fn snapshot_volume_may_contain_credentials(volume: &str) -> bool {
-    volume.contains("_factory-config-")
-        || volume.ends_with("_factory-data")
-        || volume.contains("_factory-provider-sessions")
-        || volume.contains("token")
-        || volume.contains("credential")
+    let lower = volume.to_ascii_lowercase();
+    lower.contains("_factory-config-")
+        || lower.ends_with("_factory-data")
+        || lower.contains("_factory-provider-sessions")
+        || lower.contains("codex-home")
+        || lower.contains("identity")
+        || lower.contains("auth")
+        || lower.contains("token")
+        || lower.contains("credential")
 }
 
 fn parse_tar_octal(field: &[u8], label: &str) -> Result<u64> {
@@ -1874,6 +1878,13 @@ mod tests {
         assert!(snapshot_volume_may_contain_credentials(
             "p_factory-provider-sessions"
         ));
+        assert!(snapshot_volume_may_contain_credentials(
+            "p_factory-codex-home"
+        ));
+        assert!(snapshot_volume_may_contain_credentials("p_codex-home"));
+        assert!(snapshot_volume_may_contain_credentials(
+            "p_operator-identity"
+        ));
         assert!(!snapshot_volume_may_contain_credentials(
             "p_factory-reviewer-security-state"
         ));
@@ -1974,6 +1985,65 @@ mod tests {
         let kept = Host::new(&kept_config, &runner).cleanup().unwrap();
         assert_eq!(kept["status"], "KEPT");
         assert_eq!(kept["snapshots"], "KEPT");
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn diagnostics_redact_authorization_token_and_bearer_values() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        struct DiagnosticRunner;
+        impl CommandRunner for DiagnosticRunner {
+            fn run(&self, request: &RunRequest) -> Result<CommandOutput> {
+                let joined = request.args.join(" ");
+                let (stdout, stderr) = if joined.contains("logs") {
+                    (
+                        "Bearer log-secret\n".to_string(),
+                        "Authorization: Bearer err-secret\n".to_string(),
+                    )
+                } else if joined.contains("volume ls") {
+                    ("token=volume-secret\n".to_string(), String::new())
+                } else if joined.contains("--format") && joined.contains("ps") {
+                    ("project_core_1\n".to_string(), String::new())
+                } else if joined.starts_with("ps") {
+                    (
+                        "Authorization: Bearer ps-secret\n".to_string(),
+                        String::new(),
+                    )
+                } else {
+                    (String::new(), String::new())
+                };
+                Ok(CommandOutput {
+                    success: true,
+                    code: Some(0),
+                    stdout,
+                    stderr,
+                    timed_out: false,
+                })
+            }
+        }
+        let config = config("diagnostics-redaction");
+        let host = Host::new(&config, &DiagnosticRunner);
+        host.collect_diagnostics().unwrap();
+        let directory = config.artifacts_dir.join("diagnostics");
+        for name in ["podman-ps.txt", "podman-volumes.txt", "logs-core.txt"] {
+            let path = directory.join(name);
+            assert!(path.is_file(), "missing diagnostic {name}");
+            let body = fs::read_to_string(&path).unwrap();
+            for secret in ["ps-secret", "volume-secret", "log-secret", "err-secret"] {
+                assert!(!body.contains(secret), "{name} leaked {secret}");
+            }
+            assert!(
+                body.contains("[REDACTED]"),
+                "{name} missing redaction marker"
+            );
+            let mode = fs::metadata(directory.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{name} mode");
+        }
         let _ = fs::remove_dir_all(config.root);
     }
 

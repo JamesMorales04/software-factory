@@ -843,6 +843,13 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
             ],
             "provision source volume quiescence",
         )?;
+        if running.timed_out || !running.success {
+            return Err(format!(
+                "cannot verify source volume {volume} quiescence: podman ps failed \
+                 (code={:?}, timed_out={})",
+                running.code, running.timed_out
+            ));
+        }
         if !running.stdout.trim().is_empty() {
             return Err(format!(
                 "source volume {volume} is mounted by running container(s): {}; stop them so the \
@@ -1116,6 +1123,49 @@ mod tests {
 
     fn joined(calls: &[RunRequest]) -> Vec<String> {
         calls.iter().map(|call| call.args.join(" ")).collect()
+    }
+
+    #[test]
+    fn quiescence_probe_failure_aborts_before_source_check() {
+        struct QuiescenceFailRunner {
+            calls: Mutex<Vec<String>>,
+            timed_out: bool,
+        }
+        impl CommandRunner for QuiescenceFailRunner {
+            fn run(&self, request: &RunRequest) -> Result<CommandOutput> {
+                let joined = request.args.join(" ");
+                self.calls.lock().unwrap().push(joined.clone());
+                if joined.contains("ps") && joined.contains("volume=") {
+                    return Ok(CommandOutput {
+                        success: false,
+                        code: Some(125),
+                        stdout: String::new(),
+                        stderr: "ps failed".into(),
+                        timed_out: self.timed_out,
+                    });
+                }
+                Ok(CommandOutput {
+                    success: true,
+                    code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            }
+        }
+        for timed_out in [false, true] {
+            let options = options("quiescence");
+            let runner = QuiescenceFailRunner {
+                calls: Mutex::new(Vec::new()),
+                timed_out,
+            };
+            let error = run(&options, &runner).unwrap_err();
+            assert!(error.contains("cannot verify source volume"), "{error}");
+            let calls = runner.calls.lock().unwrap().clone();
+            assert!(!calls.iter().any(|call| call.contains("SOURCE_CHECK_BEGIN")));
+            assert!(!calls.iter().any(|call| call.contains("/src-data")));
+            let _ = fs::remove_dir_all(options.root);
+        }
     }
 
     #[test]

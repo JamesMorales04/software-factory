@@ -148,9 +148,12 @@ pub fn redact_text(value: &str) -> String {
     )
     .expect("static redaction regex");
     let bearer = Regex::new(r"(?i)\bbearer\s+\S+").expect("static bearer redaction regex");
-    let redacted = assignment.replace_all(value, "$1=[REDACTED]");
-    bearer
-        .replace_all(&redacted, "Bearer [REDACTED]")
+    // Redact the bearer value before the key=value pass: otherwise
+    // `Authorization: Bearer <secret>` would only redact the word `Bearer` and
+    // leave the actual token behind.
+    let redacted = bearer.replace_all(value, "Bearer [REDACTED]");
+    assignment
+        .replace_all(&redacted, "$1=[REDACTED]")
         .to_string()
 }
 

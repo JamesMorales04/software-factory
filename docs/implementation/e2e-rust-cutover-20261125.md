@@ -25,7 +25,7 @@ is included.
 | Area | Rust owner | Parity reference | Tests | Status |
 |---|---|---|---|---|
 | `start` | `factory-e2e start` | `compose_intake.start` + `common.wait_*` | ownership-before-down, root/run-root checks, one-shot/readiness, durable failure capture | **PASS** (including `--restore`) |
-| `common` | `init-run/prepare/snapshot/restore/manifest/diagnostics/cleanup` | `common.py` | marker JSON+legacy, state truthiness, confinement, snapshot index/symlink, null-volume parsing, stop/down failure, manifest PASS/PARTIAL, default `scenariosRan`, credential classification, tar extraction | **PASS** |
+| `common` | `init-run/prepare/snapshot/restore/manifest/diagnostics/cleanup` | `common.py` | marker JSON+legacy, state truthiness, confinement, snapshot index/symlink, null-volume parsing, stop/down failure, manifest PASS/PARTIAL, default `scenariosRan`, credential classification including codex-home/auth volumes, tar extraction | **PASS** |
 | `recovery` | `recovery plan/classify/checks` | `real_recovery.plan_document`, `classify_*`, barriers, authorization/environment binding, contract checks | live Python verdict + evidence equality for six cases | **IMPLEMENTED (pure)**; `execute` **BLOCKED** |
 | `bind` | `bind --plan/--apply` | `real-recovery-bind.py`, `real_recovery_profile.py` | plan parity, token file type/owner/size, fake HTTP apply, POST then GET detail, real Core apply | **PASS** (POST→GET) |
 | `provision` | `provision --check/--apply` | `real-recovery-provision.sh` | fake sequence, synthetic check, ack required, token create_new/O_NOFOLLOW/0600 | **check PASS**; apply **NOT_TESTED** |
@@ -58,7 +58,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 
 ## Tests
 
-- `cargo test -p xtask --bin factory-e2e --locked` — **71 passed**
+- `cargo test -p xtask --bin factory-e2e --locked` — **73 passed**
 - `cargo clippy -p xtask --all-targets --locked -- -D warnings` — **PASS**
 - `cargo fmt --all -- --check` — **PASS**
 - Python harness — **308 passed, 11 skipped**

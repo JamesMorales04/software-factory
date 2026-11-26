@@ -215,7 +215,7 @@
       "cutoverRule": "No stage changes owner by documentation. Python remains canonical until Rust stage runs the same Core-authenticated operations with independent tests and the Python stage is retired atomically."
     },
     "tests": {
-      "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 71 passed; fmt/clippy PASS",
+      "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 73 passed; fmt/clippy PASS",
       "hostBootstrapLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-green-evidence.log",
       "inComposeCoordinator": "cargo test -p factory-native --features test-support --bin factory-e2e-core: 23 passed",
       "inComposeCoordinatorLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-green-evidence.log",
