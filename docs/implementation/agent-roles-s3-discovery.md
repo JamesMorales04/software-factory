@@ -87,9 +87,13 @@ Core validates after strict schema decode:
 - observed/inferred claims cite a known evidence id; `UNKNOWN` claims do not
   present evidence as fact;
 - output bytes do not exceed the handoff `maxOutputBytes`;
-- source/claim/summary/unknown text and the prefetched repository content are
-  scanned for credential material before they enter the prompt or an accepted
-  pack.
+- evidence ids, paths, source/claim/summary/unknown text and the prefetched
+  repository content are scanned for credential material before they enter the
+  prompt or an accepted pack;
+- when the handoff allow-set is empty, Core loads the frozen campaign scope and
+  applies the union of the handoff and campaign forbidden paths; admission
+  rejects an empty allow-set that does not materialize the frozen forbidden
+  paths.
 
 ### `factory.knowledge_pack.v1`
 
@@ -106,9 +110,17 @@ Core validates after strict schema decode:
 - `license` is recorded (not empty/`unknown`/`none`);
 - `fetchedAt`/`lastVerifiedAt` are RFC 3339 and not in the future;
   `reviewAfter` is after `lastVerifiedAt`;
-- URLs are bounded HTTPS URLs without userinfo or loopback/private hosts;
+- URLs are parsed with `url::Url`; the scheme must be HTTPS, and userinfo,
+  invalid/zero ports, `localhost.`/`.localhost`, loopback, private,
+  link-local, unspecified, multicast, broadcast, IPv4-mapped and IPv6
+  unique-local/link-local addresses are rejected;
+- the port `SourceDocument` carries `fetchedAt`, `lastVerifiedAt`,
+  `reviewAfter`, `license` and content; the model must match those values
+  exactly, and a `snippet` must be a literal substring of the resolved source
+  content;
 - source text, summary, unknowns and the resolved source content are scanned
-  for credential material;
+  for credential material, including `Authorization`/`Bearer`, API-key and
+  password headers;
 - output bytes do not exceed the handoff `maxOutputBytes`.
 
 Both schemas are generated from Rust with `schemars`, closed with
@@ -126,6 +138,21 @@ recreates the immutability triggers around a single `UPDATE` that sets
 not rewrite 0094–0099. Durable output/usage records continue to use the
 existing `role_verdicts` and `role_usage` ledgers.
 
+### Verdict validation and frozen paths
+
+`validate_output_for_schema` now has explicit
+`factory.evidence_pack.v1` and `factory.knowledge_pack.v1` branches, so Core
+can record a VALID `role_verdict` and complete an `explore`/`research` handoff
+without an `unsupported role output schema` error. The verdict pass re-applies
+the strict schema, path/forbidden scope, tool-pack membership, claim/rank,
+freshness, licence, URL and secret checks; the runner remains the pass that
+re-resolves repository refs and knowledge sources through the ports.
+
+When a handoff has an empty allow-set, admission requires it to materialize the
+Core-frozen forbidden paths, and the Explorer runner also loads the campaign
+scope and applies the union of campaign and handoff forbidden paths. An empty
+allow-set therefore never means an unrestricted read.
+
 ### Decision mechanisms
 
 | Mechanism | Use |
@@ -141,6 +168,7 @@ cargo fmt --all -- --check
 cargo check --all-targets --features test-support
 cargo clippy --all-targets --features test-support -- -D warnings
 cargo test --lib agent_runtime::discovery
+cargo test --lib db::agent_runtime
 cargo test --lib
 cargo test --test migration_agent_roles_legacy
 cargo test --features test-support --bin factory-core agent_role
@@ -148,33 +176,60 @@ cargo test --features test-support --bin factory-core agent_role
 
 Results at this candidate:
 
-- 14 discovery tests pass;
-- full library suite: 1485 passed, 4 ignored;
-- migration legacy tests: 2 passed;
+- 20 discovery tests pass;
+- full library suite: 1491 passed, 4 ignored;
+- `db::agent_runtime` tests: 15 passed;
+- migration legacy tests: 3 passed;
 - Core agent-role tests: 3 passed;
 - the canonical all-targets check uses `--features test-support`; a
   default-feature `cargo check --all-targets` does not compile the pre-existing
   test-support-gated targets, so it is not a supported lane.
 
-The 14 discovery tests cover: distinct effective routes/packs/models for the
+The 20 discovery tests cover: distinct effective routes/packs/models for the
 two roles; valid packs; a route with a wider code-owned pack; unresolvable refs;
 hash and size mismatches; prohibited and out-of-scope paths without a port
 read; oversized output; a tool outside the pack; write/authority fields; a
 FAILED/UNVERIFIED capability with zero provider and port calls; handoff assigned
 to another role; unbacked/unknown claims; unresolved sources and metadata
-mismatch; unsorted ranks; missing/stale licence/freshness; secret material;
-explicit `sourceRef` reads; closed read-only schemas; and migration 0100.
+mismatch; unsorted ranks; missing/stale licence/freshness; stale sources claimed
+as new; invented snippets; secret headers, ids and content; SSRF/private/
+link-local/IPv6 URLs and invalid ports; explicit `sourceRef` reads; verdict
+validation for both schemas; empty allow-set plus frozen forbidden paths;
+closed read-only schemas; and migration 0100.
 
 These are implementer self-tests only. They are not independent verification,
 acceptance, a real provider run or Office acceptance.
+
+## Review repairs in this candidate
+
+- Replaced the ad-hoc HTTPS check with `url::Url` plus IPv4/IPv6 address
+  classification: loopback, RFC1918 private, link-local, unspecified,
+  multicast, broadcast, IPv6 unique-local/link-local, IPv4-mapped equivalents,
+  `localhost.`/`.localhost`, userinfo and invalid/zero ports are rejected.
+- Extended the credential detector to `Authorization`/`Bearer`,
+  `X-API-Key`/`API-Key`, `password`/`passwd`, `access_token` and normalized
+  variants, and applied it to evidence/source ids, `sourceRef`, paths,
+  repository content, resolved source content and output text.
+- Added `lastVerifiedAt`/`reviewAfter` to the `SourceDocument` port and require
+  exact model matches; a `snippet` must be a literal substring of the resolved
+  content. Old sources cannot be relabelled as freshly verified and snippets
+  cannot be invented.
+- Added evidence/knowledge branches to `validate_output_for_schema` for verdict
+  and `COMPLETED` recording without an unsupported-schema failure.
+- Materialized frozen forbidden paths for an empty allow-set in both admission
+  and the Explorer runner.
+- Added a migration test that asserts exactly the two discovery rows changed,
+  the other role flags are unchanged, and the 0100 immutability triggers reject
+  update/delete.
 
 ## Exact gaps / remaining wiring
 
 1. **Core production call-site.** `native/src/bin/core.rs` is unchanged. No
    campaign currently creates Explorer/Librarian sessions or emits `explore` /
    `research` handoffs, prefetches inputs, invokes these runners, records a
-   `role_verdict` or transitions the handoff to `COMPLETED`. The old path is
-   retained until parity and the S6 removal gate.
+   `role_verdict` or transitions the handoff to `COMPLETED`. The verdict
+   validator now accepts both discovery schemas, but the call site that uses it
+   is not wired. The old path is retained until parity and the S6 removal gate.
 2. **Production source ports.** `RepositoryEvidencePort` needs a Core adapter
    over the existing exact-commit `project_files::read_project_file` plus
    bounded search; `KnowledgeSourcePort` needs a Core adapter over the existing

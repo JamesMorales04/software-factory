@@ -872,6 +872,16 @@ pub fn validate_output_for_schema(
             supervisor::validate_supervision_output(policy, event, &output, Utc::now())
                 .map_err(|error| error.to_string())?;
         }
+        "factory.evidence_pack.v1" => {
+            discovery::validate_evidence_pack_for_verdict(
+                output_json,
+                allowed_paths,
+                forbidden_paths,
+            )?;
+        }
+        "factory.knowledge_pack.v1" => {
+            discovery::validate_knowledge_pack_for_verdict(output_json)?;
+        }
         other => return Err(format!("unsupported role output schema {other}")),
     }
     Ok(())
@@ -1800,7 +1810,7 @@ mod tests {
             Assurance::Standard,
             &pack,
             Vec::new(),
-            vec!["native/src/secret".into()],
+            vec!["native/src/secret".into(), "native/secret".into()],
             65_536,
             serde_json::json!({"objective": "bounded change"}),
             Vec::new(),

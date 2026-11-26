@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -245,6 +246,8 @@ pub struct SourceDocument {
     pub provenance: KnowledgeProvenance,
     pub license: String,
     pub fetched_at: String,
+    pub last_verified_at: String,
+    pub review_after: String,
     pub content: String,
     pub sha256: String,
 }
@@ -432,6 +435,7 @@ impl AgentRuntime {
                 EVIDENCE_PACK_SCHEMA,
             )
             .await?;
+        let scope = self.discovery_scope(&handoff).await?;
         let inputs: ExplorerInputs = parse_inputs(&handoff.envelope.inputs)?;
         let objective = bounded_required("objective", &inputs.objective, MAX_TEXT_CHARS)?;
         if inputs.paths.len() > MAX_PREFETCH_FILES {
@@ -448,7 +452,7 @@ impl AgentRuntime {
         let mut bundle = ExplorerBundle::default();
         let mut prefetched_bytes = 0usize;
         for path in &inputs.paths {
-            ensure_path_in_scope(path, &handoff)?;
+            scope.ensure_path(path)?;
             let file = port
                 .read_file(RepositoryReadRequest {
                     path: path.clone(),
@@ -473,7 +477,7 @@ impl AgentRuntime {
             let hits = port
                 .search(RepositorySearchRequest {
                     query: query.to_owned(),
-                    path_prefix: narrowest_allowed_prefix(&handoff),
+                    path_prefix: scope.narrowest_prefix(),
                     limit: 8,
                 })
                 .await
@@ -484,7 +488,7 @@ impl AgentRuntime {
                 ));
             }
             for hit in hits {
-                ensure_path_in_scope(&hit.path, &handoff)?;
+                scope.ensure_path(&hit.path)?;
                 if !is_sha256(&hit.sha256) {
                     return Err(DiscoveryError::Port(
                         "the repository search returned an invalid SHA-256".into(),
@@ -517,7 +521,7 @@ impl AgentRuntime {
                 }
             };
         if let Err(error) = self
-            .validate_explorer_output(context, &handoff, pack, &output, port)
+            .validate_explorer_output(context, &scope, pack, &output, port)
             .await
         {
             self.record_usage(route, context, "explore", "OUTPUT_REJECTED", &response)
@@ -605,7 +609,7 @@ impl AgentRuntime {
         } else {
             let mut sources = Vec::with_capacity(inputs.source_refs.len());
             for source_ref in &inputs.source_refs {
-                let source_ref = bounded_required("sourceRef", source_ref, 256)?;
+                let source_ref = bounded_identifier("sourceRef", source_ref, 256)?;
                 sources.push(
                     port.read_source(source_ref.to_owned())
                         .await
@@ -710,10 +714,22 @@ impl AgentRuntime {
         Ok(handoff)
     }
 
+    async fn discovery_scope(
+        &self,
+        handoff: &AgentHandoffRecord,
+    ) -> Result<DiscoveryScope, DiscoveryError> {
+        let (allowed, forbidden) = self
+            .database()
+            .agent_campaign_path_scope(&handoff.envelope.campaign_id)
+            .await
+            .map_err(AgentRuntimeError::from)?;
+        Ok(DiscoveryScope::from_handoff(handoff, allowed, forbidden))
+    }
+
     async fn validate_explorer_output<E: RepositoryEvidencePort>(
         &self,
         context: &AgentCallContext,
-        handoff: &AgentHandoffRecord,
+        scope: &DiscoveryScope,
         pack: &DiscoveryToolPack,
         output: &EvidencePackOutput,
         port: &E,
@@ -725,57 +741,8 @@ impl AgentRuntime {
         {
             return Err(DiscoveryError::OutputIdentity);
         }
-        bounded_required("summary", &output.summary, MAX_TEXT_CHARS)?;
-        if output.evidence.len() > MAX_EVIDENCE_ITEMS {
-            return Err(DiscoveryError::OutputInvalid {
-                schema: EVIDENCE_PACK_SCHEMA,
-                detail: "too many evidence items".into(),
-            });
-        }
-        if output.claims.len() > MAX_EVIDENCE_CLAIMS {
-            return Err(DiscoveryError::OutputInvalid {
-                schema: EVIDENCE_PACK_SCHEMA,
-                detail: "too many claims".into(),
-            });
-        }
-        if output.unknowns.len() > MAX_EVIDENCE_UNKNOWNS {
-            return Err(DiscoveryError::OutputInvalid {
-                schema: EVIDENCE_PACK_SCHEMA,
-                detail: "too many unknowns".into(),
-            });
-        }
-        validate_requested_tools(&output.requested_tools, pack)?;
-        for unknown in &output.unknowns {
-            bounded_required("unknown", unknown, MAX_TEXT_CHARS)?;
-            if contains_secret_material(unknown) {
-                return Err(DiscoveryError::SecretMaterial);
-            }
-        }
-
-        let mut evidence_ids = BTreeSet::new();
-        let mut evidence_key = BTreeSet::new();
+        validate_evidence_structure(output, scope, pack)?;
         for item in &output.evidence {
-            bounded_identifier("evidence.id", &item.id, 64)?;
-            if !evidence_ids.insert(item.id.as_str()) {
-                return Err(DiscoveryError::OutputInvalid {
-                    schema: EVIDENCE_PACK_SCHEMA,
-                    detail: format!("duplicate evidence id {}", item.id),
-                });
-            }
-            ensure_path_in_scope(&item.path, handoff)?;
-            if !is_sha256(&item.sha256) {
-                return Err(DiscoveryError::EvidenceHashMismatch(item.path.clone()));
-            }
-            let key = (
-                item.path.as_str(),
-                item.lines.map(|lines| (lines.start, lines.end)),
-            );
-            if !evidence_key.insert(key) {
-                return Err(DiscoveryError::OutputInvalid {
-                    schema: EVIDENCE_PACK_SCHEMA,
-                    detail: format!("duplicate evidence item {}", item.path),
-                });
-            }
             let file = port
                 .read_file(RepositoryReadRequest {
                     path: item.path.clone(),
@@ -809,44 +776,6 @@ impl AgentRuntime {
                 return Err(DiscoveryError::SecretMaterial);
             }
         }
-
-        let mut claim_ids = BTreeSet::new();
-        for claim in &output.claims {
-            bounded_identifier("claim.id", &claim.id, 64)?;
-            if !claim_ids.insert(claim.id.as_str()) {
-                return Err(DiscoveryError::ClaimInvalid(format!(
-                    "duplicate claim id {}",
-                    claim.id
-                )));
-            }
-            bounded_required("claim.statement", &claim.statement, MAX_TEXT_CHARS)?;
-            if claim.kind != EvidenceClaimKind::Unknown && claim.evidence.is_empty() {
-                return Err(DiscoveryError::ClaimInvalid(format!(
-                    "claim {} is not backed by evidence",
-                    claim.id
-                )));
-            }
-            if claim.kind == EvidenceClaimKind::Unknown && !claim.evidence.is_empty() {
-                return Err(DiscoveryError::ClaimInvalid(format!(
-                    "unknown claim {} must not cite evidence as fact",
-                    claim.id
-                )));
-            }
-            for reference in &claim.evidence {
-                if !evidence_ids.contains(reference.as_str()) {
-                    return Err(DiscoveryError::ClaimInvalid(format!(
-                        "claim {} cites unknown evidence {}",
-                        claim.id, reference
-                    )));
-                }
-            }
-            if contains_secret_material(&claim.statement) {
-                return Err(DiscoveryError::SecretMaterial);
-            }
-        }
-        if contains_secret_material(&output.summary) {
-            return Err(DiscoveryError::SecretMaterial);
-        }
         Ok(())
     }
 
@@ -866,79 +795,16 @@ impl AgentRuntime {
         {
             return Err(DiscoveryError::OutputIdentity);
         }
-        bounded_required("summary", &output.summary, MAX_TEXT_CHARS)?;
-        validate_requested_tools(&output.requested_tools, pack)?;
-        if output.unknowns.len() > MAX_EVIDENCE_UNKNOWNS {
-            return Err(DiscoveryError::OutputInvalid {
-                schema: KNOWLEDGE_PACK_SCHEMA,
-                detail: "too many unknowns".into(),
-            });
-        }
-        for unknown in &output.unknowns {
-            bounded_required("unknown", unknown, MAX_TEXT_CHARS)?;
-            if contains_secret_material(unknown) {
-                return Err(DiscoveryError::SecretMaterial);
-            }
-        }
-        if output.sources.is_empty() || output.sources.len() > MAX_KNOWLEDGE_SOURCES {
-            return Err(DiscoveryError::SourceMetadataInvalid(
-                "the knowledge pack must contain 1..=32 sources".into(),
-            ));
-        }
+        validate_knowledge_structure(output, pack)?;
         let now = Utc::now();
         let bundle_refs = bundle
             .sources
             .iter()
             .map(|source| source.source_ref.as_str())
             .collect::<BTreeSet<_>>();
-        let mut source_ids = BTreeSet::new();
-        let mut source_refs = BTreeSet::new();
-        for (index, source) in output.sources.iter().enumerate() {
-            if source.rank != (index as u32) + 1 {
-                return Err(DiscoveryError::SourceRankInvalid);
-            }
-            bounded_identifier("source.id", &source.id, 64)?;
-            if !source_ids.insert(source.id.as_str()) {
-                return Err(DiscoveryError::SourceMetadataInvalid(format!(
-                    "duplicate source id {}",
-                    source.id
-                )));
-            }
-            if !source_refs.insert(source.source_ref.as_str()) {
-                return Err(DiscoveryError::SourceMetadataInvalid(format!(
-                    "duplicate sourceRef {}",
-                    source.source_ref
-                )));
-            }
+        for source in &output.sources {
             if !bundle_refs.contains(source.source_ref.as_str()) {
                 return Err(DiscoveryError::SourceUnresolved(source.source_ref.clone()));
-            }
-            bounded_required("source.title", &source.title, 500)?;
-            bounded_required("source.publisher", &source.publisher, 200)?;
-            bounded_required("source.license", &source.license, MAX_LICENSE_CHARS)?;
-            bounded_required("source.snippet", &source.snippet, MAX_SNIPPET_CHARS)?;
-            if source.license.eq_ignore_ascii_case("unknown")
-                || source.license.eq_ignore_ascii_case("none")
-            {
-                return Err(DiscoveryError::SourceMetadataInvalid(
-                    "the source licence is not recorded".into(),
-                ));
-            }
-            if !is_https_url(&source.url) {
-                return Err(DiscoveryError::SourceMetadataInvalid(
-                    "the source URL is not a bounded HTTPS URL".into(),
-                ));
-            }
-            for value in [
-                &source.title,
-                &source.url,
-                &source.publisher,
-                &source.license,
-                &source.snippet,
-            ] {
-                if contains_secret_material(value) {
-                    return Err(DiscoveryError::SecretMaterial);
-                }
             }
             let document = port
                 .read_source(source.source_ref.clone())
@@ -952,7 +818,10 @@ impl AgentRuntime {
                 || source.provenance != document.provenance
                 || source.license != document.license
                 || source.fetched_at != document.fetched_at
+                || source.last_verified_at != document.last_verified_at
+                || source.review_after != document.review_after
                 || source.sha256 != document.sha256
+                || !document.content.contains(&source.snippet)
             {
                 return Err(DiscoveryError::SourceMismatch(source.id.clone()));
             }
@@ -964,9 +833,6 @@ impl AgentRuntime {
                 )));
             }
             validate_freshness(source, now)?;
-        }
-        if contains_secret_material(&output.summary) {
-            return Err(DiscoveryError::SecretMaterial);
         }
         Ok(())
     }
@@ -1015,37 +881,261 @@ fn ensure_output_bound(handoff: &AgentHandoffRecord, actual: usize) -> Result<()
     Ok(())
 }
 
-fn ensure_path_in_scope(path: &str, handoff: &AgentHandoffRecord) -> Result<(), DiscoveryError> {
-    if !is_safe_relative_path(path) {
-        return Err(DiscoveryError::PathForbidden(path.into()));
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiscoveryScope {
+    allowed: Vec<String>,
+    forbidden: Vec<String>,
+}
+
+impl DiscoveryScope {
+    fn from_paths(allowed: &[String], forbidden: &[String]) -> Self {
+        Self {
+            allowed: allowed.to_vec(),
+            forbidden: forbidden.to_vec(),
+        }
     }
-    let constraints = &handoff.envelope.constraints;
-    if !constraints.allowed_paths.is_empty()
-        && !constraints
-            .allowed_paths
-            .iter()
-            .any(|granted| crate::lead::path_within(path, granted))
-    {
-        return Err(DiscoveryError::PathForbidden(path.into()));
+
+    fn from_handoff(
+        handoff: &AgentHandoffRecord,
+        campaign_allowed: Vec<String>,
+        campaign_forbidden: Vec<String>,
+    ) -> Self {
+        let allowed = if handoff.envelope.constraints.allowed_paths.is_empty() {
+            campaign_allowed
+        } else {
+            handoff.envelope.constraints.allowed_paths.clone()
+        };
+        let mut forbidden = campaign_forbidden;
+        for path in &handoff.envelope.constraints.forbidden_paths {
+            if !forbidden.contains(path) {
+                forbidden.push(path.clone());
+            }
+        }
+        Self { allowed, forbidden }
     }
-    if constraints.forbidden_paths.iter().any(|forbidden| {
-        path == forbidden
-            || path.starts_with(&format!("{forbidden}/"))
-            || forbidden.starts_with(&format!("{path}/"))
-    }) {
-        return Err(DiscoveryError::PathForbidden(path.into()));
+
+    fn ensure_path(&self, path: &str) -> Result<(), DiscoveryError> {
+        if !is_safe_relative_path(path) || contains_secret_material(path) {
+            return Err(DiscoveryError::PathForbidden(path.into()));
+        }
+        if !self.allowed.is_empty()
+            && !self
+                .allowed
+                .iter()
+                .any(|granted| crate::lead::path_within(path, granted))
+        {
+            return Err(DiscoveryError::PathForbidden(path.into()));
+        }
+        if self.forbidden.iter().any(|forbidden| {
+            path == forbidden
+                || path.starts_with(&format!("{forbidden}/"))
+                || forbidden.starts_with(&format!("{path}/"))
+        }) {
+            return Err(DiscoveryError::PathForbidden(path.into()));
+        }
+        Ok(())
+    }
+
+    fn narrowest_prefix(&self) -> Option<String> {
+        self.allowed.iter().max_by_key(|path| path.len()).cloned()
+    }
+}
+
+fn validate_evidence_structure(
+    output: &EvidencePackOutput,
+    scope: &DiscoveryScope,
+    pack: &DiscoveryToolPack,
+) -> Result<(), DiscoveryError> {
+    if output.schema != EVIDENCE_PACK_SCHEMA {
+        return Err(DiscoveryError::OutputInvalid {
+            schema: EVIDENCE_PACK_SCHEMA,
+            detail: "the schema literal is not factory.evidence_pack.v1".into(),
+        });
+    }
+    bounded_required("summary", &output.summary, MAX_TEXT_CHARS)?;
+    if output.evidence.len() > MAX_EVIDENCE_ITEMS {
+        return Err(DiscoveryError::OutputInvalid {
+            schema: EVIDENCE_PACK_SCHEMA,
+            detail: "too many evidence items".into(),
+        });
+    }
+    if output.claims.len() > MAX_EVIDENCE_CLAIMS {
+        return Err(DiscoveryError::OutputInvalid {
+            schema: EVIDENCE_PACK_SCHEMA,
+            detail: "too many claims".into(),
+        });
+    }
+    if output.unknowns.len() > MAX_EVIDENCE_UNKNOWNS {
+        return Err(DiscoveryError::OutputInvalid {
+            schema: EVIDENCE_PACK_SCHEMA,
+            detail: "too many unknowns".into(),
+        });
+    }
+    validate_requested_tools(&output.requested_tools, pack)?;
+    for unknown in &output.unknowns {
+        bounded_required("unknown", unknown, MAX_TEXT_CHARS)?;
+        if contains_secret_material(unknown) {
+            return Err(DiscoveryError::SecretMaterial);
+        }
+    }
+
+    let mut evidence_ids = BTreeSet::new();
+    let mut evidence_key = BTreeSet::new();
+    for item in &output.evidence {
+        bounded_identifier("evidence.id", &item.id, 64)?;
+        if !evidence_ids.insert(item.id.as_str()) {
+            return Err(DiscoveryError::OutputInvalid {
+                schema: EVIDENCE_PACK_SCHEMA,
+                detail: format!("duplicate evidence id {}", item.id),
+            });
+        }
+        scope.ensure_path(&item.path)?;
+        if !is_sha256(&item.sha256) {
+            return Err(DiscoveryError::EvidenceHashMismatch(item.path.clone()));
+        }
+        if let Some(lines) = item.lines
+            && (lines.start == 0
+                || lines.end < lines.start
+                || lines.end - lines.start + 1 > MAX_EVIDENCE_LINES)
+        {
+            return Err(DiscoveryError::LineRangeInvalid(item.id.clone()));
+        }
+        let key = (
+            item.path.as_str(),
+            item.lines.map(|lines| (lines.start, lines.end)),
+        );
+        if !evidence_key.insert(key) {
+            return Err(DiscoveryError::OutputInvalid {
+                schema: EVIDENCE_PACK_SCHEMA,
+                detail: format!("duplicate evidence item {}", item.path),
+            });
+        }
+    }
+
+    let mut claim_ids = BTreeSet::new();
+    for claim in &output.claims {
+        bounded_identifier("claim.id", &claim.id, 64)?;
+        if !claim_ids.insert(claim.id.as_str()) {
+            return Err(DiscoveryError::ClaimInvalid(format!(
+                "duplicate claim id {}",
+                claim.id
+            )));
+        }
+        bounded_required("claim.statement", &claim.statement, MAX_TEXT_CHARS)?;
+        if claim.kind != EvidenceClaimKind::Unknown && claim.evidence.is_empty() {
+            return Err(DiscoveryError::ClaimInvalid(format!(
+                "claim {} is not backed by evidence",
+                claim.id
+            )));
+        }
+        if claim.kind == EvidenceClaimKind::Unknown && !claim.evidence.is_empty() {
+            return Err(DiscoveryError::ClaimInvalid(format!(
+                "unknown claim {} must not cite evidence as fact",
+                claim.id
+            )));
+        }
+        for reference in &claim.evidence {
+            if !evidence_ids.contains(reference.as_str()) {
+                return Err(DiscoveryError::ClaimInvalid(format!(
+                    "claim {} cites unknown evidence {}",
+                    claim.id, reference
+                )));
+            }
+        }
+        if contains_secret_material(&claim.statement) {
+            return Err(DiscoveryError::SecretMaterial);
+        }
+    }
+    if contains_secret_material(&output.summary) {
+        return Err(DiscoveryError::SecretMaterial);
     }
     Ok(())
 }
 
-fn narrowest_allowed_prefix(handoff: &AgentHandoffRecord) -> Option<String> {
-    handoff
-        .envelope
-        .constraints
-        .allowed_paths
-        .iter()
-        .max_by_key(|path| path.len())
-        .cloned()
+fn validate_knowledge_structure(
+    output: &KnowledgePackOutput,
+    pack: &DiscoveryToolPack,
+) -> Result<(), DiscoveryError> {
+    if output.schema != KNOWLEDGE_PACK_SCHEMA {
+        return Err(DiscoveryError::OutputInvalid {
+            schema: KNOWLEDGE_PACK_SCHEMA,
+            detail: "the schema literal is not factory.knowledge_pack.v1".into(),
+        });
+    }
+    bounded_required("summary", &output.summary, MAX_TEXT_CHARS)?;
+    validate_requested_tools(&output.requested_tools, pack)?;
+    if output.unknowns.len() > MAX_EVIDENCE_UNKNOWNS {
+        return Err(DiscoveryError::OutputInvalid {
+            schema: KNOWLEDGE_PACK_SCHEMA,
+            detail: "too many unknowns".into(),
+        });
+    }
+    for unknown in &output.unknowns {
+        bounded_required("unknown", unknown, MAX_TEXT_CHARS)?;
+        if contains_secret_material(unknown) {
+            return Err(DiscoveryError::SecretMaterial);
+        }
+    }
+    if output.sources.is_empty() || output.sources.len() > MAX_KNOWLEDGE_SOURCES {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the knowledge pack must contain 1..=32 sources".into(),
+        ));
+    }
+    let now = Utc::now();
+    let mut source_ids = BTreeSet::new();
+    let mut source_refs = BTreeSet::new();
+    for (index, source) in output.sources.iter().enumerate() {
+        if source.rank != (index as u32) + 1 {
+            return Err(DiscoveryError::SourceRankInvalid);
+        }
+        bounded_identifier("source.id", &source.id, 64)?;
+        if !source_ids.insert(source.id.as_str()) {
+            return Err(DiscoveryError::SourceMetadataInvalid(format!(
+                "duplicate source id {}",
+                source.id
+            )));
+        }
+        bounded_identifier("sourceRef", &source.source_ref, 256)?;
+        if !source_refs.insert(source.source_ref.as_str()) {
+            return Err(DiscoveryError::SourceMetadataInvalid(format!(
+                "duplicate sourceRef {}",
+                source.source_ref
+            )));
+        }
+        bounded_required("source.title", &source.title, 500)?;
+        bounded_required("source.publisher", &source.publisher, 200)?;
+        bounded_required("source.license", &source.license, MAX_LICENSE_CHARS)?;
+        bounded_required("source.snippet", &source.snippet, MAX_SNIPPET_CHARS)?;
+        if source.license.eq_ignore_ascii_case("unknown")
+            || source.license.eq_ignore_ascii_case("none")
+        {
+            return Err(DiscoveryError::SourceMetadataInvalid(
+                "the source licence is not recorded".into(),
+            ));
+        }
+        validate_https_url(&source.url)?;
+        if !is_sha256(&source.sha256) {
+            return Err(DiscoveryError::SourceMetadataInvalid(
+                "the source SHA-256 is not 64 lowercase hex characters".into(),
+            ));
+        }
+        for value in [
+            &source.title,
+            &source.url,
+            &source.publisher,
+            &source.license,
+            &source.snippet,
+        ] {
+            if contains_secret_material(value) {
+                return Err(DiscoveryError::SecretMaterial);
+            }
+        }
+        validate_freshness(source, now)?;
+    }
+    if contains_secret_material(&output.summary) {
+        return Err(DiscoveryError::SecretMaterial);
+    }
+    Ok(())
 }
 
 fn validate_port_file(file: &RepositoryFile, requested: &str) -> Result<(), DiscoveryError> {
@@ -1089,7 +1179,7 @@ fn validate_knowledge_bundle(bundle: &KnowledgeBundle) -> Result<(), DiscoveryEr
 }
 
 fn validate_source_document(document: &SourceDocument) -> Result<(), DiscoveryError> {
-    bounded_required("sourceRef", &document.source_ref, 256)?;
+    bounded_identifier("sourceRef", &document.source_ref, 256)?;
     bounded_required("source.title", &document.title, 500)?;
     bounded_required("source.publisher", &document.publisher, 200)?;
     bounded_required("source.license", &document.license, MAX_LICENSE_CHARS)?;
@@ -1100,9 +1190,10 @@ fn validate_source_document(document: &SourceDocument) -> Result<(), DiscoveryEr
             "the source licence is not recorded".into(),
         ));
     }
-    if !is_https_url(&document.url) || !is_sha256(&document.sha256) {
+    validate_https_url(&document.url)?;
+    if !is_sha256(&document.sha256) {
         return Err(DiscoveryError::SourceMetadataInvalid(
-            "the source identity is not bounded HTTPS plus SHA-256".into(),
+            "the source SHA-256 is not 64 lowercase hex characters".into(),
         ));
     }
     if sha256_hex(document.content.as_bytes()) != document.sha256 {
@@ -1111,9 +1202,18 @@ fn validate_source_document(document: &SourceDocument) -> Result<(), DiscoveryEr
         ));
     }
     let fetched = parse_rfc3339("fetchedAt", &document.fetched_at)?;
-    if fetched > Utc::now() + chrono::Duration::minutes(5) {
+    let verified = parse_rfc3339("lastVerifiedAt", &document.last_verified_at)?;
+    let review = parse_rfc3339("reviewAfter", &document.review_after)?;
+    let now = Utc::now();
+    let skew = chrono::Duration::minutes(5);
+    if fetched > now + skew || verified > now + skew {
         return Err(DiscoveryError::SourceMetadataInvalid(
-            "the source fetchedAt is in the future".into(),
+            "the source freshness timestamp is in the future".into(),
+        ));
+    }
+    if review <= verified {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "reviewAfter must be after lastVerifiedAt".into(),
         ));
     }
     if document.content.len() > MAX_PREFETCH_BYTES {
@@ -1205,6 +1305,9 @@ fn bounded_identifier<'a>(
             "{field} contains unsupported characters"
         )));
     }
+    if contains_secret_material(value) {
+        return Err(DiscoveryError::SecretMaterial);
+    }
     Ok(value)
 }
 
@@ -1215,26 +1318,93 @@ fn is_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_https_url(value: &str) -> bool {
-    if value.len() > MAX_URL_CHARS || value.len() < 9 || !value.starts_with("https://") {
-        return false;
+fn validate_https_url(value: &str) -> Result<(), DiscoveryError> {
+    if value.len() > MAX_URL_CHARS {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL exceeds its bound".into(),
+        ));
     }
     if value
         .chars()
         .any(|character| character.is_control() || character.is_whitespace())
     {
-        return false;
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL contains control or whitespace characters".into(),
+        ));
     }
-    let authority = value["https://".len()..]
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    let host = authority.split(':').next().unwrap_or_default();
-    !authority.is_empty()
-        && !authority.contains('@')
-        && host != "localhost"
-        && !host.starts_with("127.")
-        && host != "0.0.0.0"
+    let url = url::Url::parse(value).map_err(|_| {
+        DiscoveryError::SourceMetadataInvalid("the source URL is not a valid URL".into())
+    })?;
+    if url.scheme() != "https" {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL must use HTTPS".into(),
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL must not contain userinfo".into(),
+        ));
+    }
+    if url.port() == Some(0) {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL port is invalid".into(),
+        ));
+    }
+    match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            if domain == "localhost" || domain.ends_with(".localhost") {
+                return Err(DiscoveryError::SourceMetadataInvalid(
+                    "the source URL targets localhost".into(),
+                ));
+            }
+        }
+        Some(url::Host::Ipv4(address)) => {
+            if forbidden_ipv4(address) {
+                return Err(DiscoveryError::SourceMetadataInvalid(
+                    "the source URL targets a private or special IPv4 address".into(),
+                ));
+            }
+        }
+        Some(url::Host::Ipv6(address)) => {
+            if forbidden_ipv6(address) {
+                return Err(DiscoveryError::SourceMetadataInvalid(
+                    "the source URL targets a private or special IPv6 address".into(),
+                ));
+            }
+        }
+        None => {
+            return Err(DiscoveryError::SourceMetadataInvalid(
+                "the source URL has no host".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn forbidden_ipv4(address: Ipv4Addr) -> bool {
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || address.is_broadcast()
+        || address.octets()[0] == 0
+}
+
+fn forbidden_ipv6(address: Ipv6Addr) -> bool {
+    if address.is_loopback()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || address.is_unique_local()
+        || address.is_unicast_link_local()
+    {
+        return true;
+    }
+    match address.to_ipv4_mapped() {
+        Some(mapped) => forbidden_ipv4(mapped),
+        None => false,
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1272,6 +1442,31 @@ where
         schema: schema_name,
         detail: error.to_string(),
     })
+}
+
+/// Validate one Explorer output before Core records a VALID role verdict. The
+/// runner already re-resolved every ref through the repository port; this
+/// pass re-applies the schema, scope and domain checks for the handoff's frozen
+/// path set without mutating state.
+pub fn validate_evidence_pack_for_verdict(
+    output_json: &str,
+    allowed_paths: &[String],
+    forbidden_paths: &[String],
+) -> Result<(), String> {
+    let output: EvidencePackOutput =
+        decode_strict(output_json, EVIDENCE_PACK_SCHEMA).map_err(|error| error.to_string())?;
+    let scope = DiscoveryScope::from_paths(allowed_paths, forbidden_paths);
+    validate_evidence_structure(&output, &scope, &EXPLORER_TOOL_PACK)
+        .map_err(|error| error.to_string())
+}
+
+/// Validate one Librarian output before Core records a VALID role verdict. The
+/// runner already resolved every source through the tool-gateway port; this
+/// pass re-applies the schema and deterministic domain checks.
+pub fn validate_knowledge_pack_for_verdict(output_json: &str) -> Result<(), String> {
+    let output: KnowledgePackOutput =
+        decode_strict(output_json, KNOWLEDGE_PACK_SCHEMA).map_err(|error| error.to_string())?;
+    validate_knowledge_structure(&output, &LIBRARIAN_TOOL_PACK).map_err(|error| error.to_string())
 }
 
 fn port_error(error: DiscoveryPortError) -> DiscoveryError {
@@ -1424,6 +1619,9 @@ fn contains_secret_material(value: &str) -> bool {
     if lower.contains("-----begin ") && lower.contains("private key-----") {
         return true;
     }
+    if sensitive_header(&lower) {
+        return true;
+    }
     for marker in [
         "ghp_",
         "github_pat_",
@@ -1454,6 +1652,36 @@ fn contains_secret_material(value: &str) -> bool {
         }
     }
     url_userinfo(value)
+}
+
+/// Detect credential-bearing request headers, including the common
+/// `Authorization: Bearer`, `X-API-Key:` and `password:` forms. The caller
+/// lowercases the value once; underscores, spaces and hyphens are normalized so
+/// `X-Api-Key :` and `x_api_key:` are equivalent.
+fn sensitive_header(lower: &str) -> bool {
+    if lower.contains("bearer ") {
+        return true;
+    }
+    let normalized = lower
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '_' && *character != '-')
+        .collect::<String>();
+    [
+        "authorization:",
+        "authorization=",
+        "proxyauthorization:",
+        "proxyauthorization=",
+        "xapikey:",
+        "xapikey=",
+        "apikey:",
+        "apikey=",
+        "password:",
+        "passwd:",
+        "accesstoken:",
+        "accesstoken=",
+    ]
+    .iter()
+    .any(|header| normalized.contains(header))
 }
 
 fn token_after(value: &str, marker: &str, minimum: usize) -> bool {
@@ -1850,7 +2078,6 @@ mod tests {
         .unwrap()
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn admit_handoff(
         db: &Database,
         role: &str,
@@ -1859,6 +2086,31 @@ mod tests {
         inputs: serde_json::Value,
         max_output_bytes: u32,
     ) -> String {
+        admit_handoff_with_scope(
+            db,
+            role,
+            task,
+            role_session,
+            inputs,
+            max_output_bytes,
+            vec!["native/src".into()],
+            vec!["native/secret".into()],
+        )
+        .await
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn admit_handoff_with_scope(
+        db: &Database,
+        role: &str,
+        task: HandoffTask,
+        role_session: &crate::db::AgentSession,
+        inputs: serde_json::Value,
+        max_output_bytes: u32,
+        allowed_paths: Vec<String>,
+        forbidden_paths: Vec<String>,
+    ) -> Result<String, crate::db::Error> {
         let lead = session(db, "lead", "fake-lead", "lead-model").await;
         let mut snapshot = RoutingSnapshot::new("campaign-1", "operation-1");
         snapshot.triage_present = true;
@@ -1872,8 +2124,8 @@ mod tests {
             RiskClass::R1,
             Assurance::Standard,
             &pack,
-            vec!["native/src".into()],
-            vec!["native/secret".into()],
+            allowed_paths,
+            forbidden_paths,
             max_output_bytes,
             inputs,
             vec![EvidenceRef {
@@ -1888,17 +2140,15 @@ mod tests {
         let mut envelope = routing_handoff(&decision, &context).unwrap().unwrap();
         envelope.to_session_id = Some(role_session.session_id.clone());
         db.admit_agent_handoff(&envelope, Utc::now(), "core")
-            .await
-            .unwrap();
+            .await?;
         db.transition_agent_handoff(
             &envelope.handoff_id,
             HandoffState::Dispatched,
             "core",
             "dispatched",
         )
-        .await
-        .unwrap();
-        envelope.handoff_id
+        .await?;
+        Ok(envelope.handoff_id)
     }
 
     fn explorer_inputs() -> serde_json::Value {
@@ -1949,6 +2199,9 @@ mod tests {
         license: &str,
         content: &str,
     ) -> SourceDocument {
+        let fetched_at = Utc::now() - chrono::Duration::hours(1);
+        let last_verified_at = fetched_at + chrono::Duration::minutes(30);
+        let review_after = last_verified_at + chrono::Duration::days(30);
         SourceDocument {
             source_ref: source_ref.into(),
             title: format!("Official {source_ref}"),
@@ -1956,7 +2209,9 @@ mod tests {
             publisher: "Official Publisher".into(),
             provenance: KnowledgeProvenance::OfficialDocumentation,
             license: license.into(),
-            fetched_at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+            fetched_at: fetched_at.to_rfc3339(),
+            last_verified_at: last_verified_at.to_rfc3339(),
+            review_after: review_after.to_rfc3339(),
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
         }
@@ -1979,11 +2234,11 @@ mod tests {
                     publisher: document.publisher.clone(),
                     provenance: document.provenance,
                     fetched_at: document.fetched_at.clone(),
-                    last_verified_at: (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339(),
-                    review_after: (Utc::now() + chrono::Duration::days(30)).to_rfc3339(),
+                    last_verified_at: document.last_verified_at.clone(),
+                    review_after: document.review_after.clone(),
                     license: document.license.clone(),
                     rank: (index as u32) + 1,
-                    snippet: "bounded official guidance".into(),
+                    snippet: document.content.chars().take(200).collect(),
                     sha256: document.sha256.clone(),
                     source_ref: document.source_ref.clone(),
                 })
@@ -2701,6 +2956,310 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn verdict_validation_accepts_discovery_pack_schemas() {
+        let content = "pub fn demo() {}\n";
+        let sha = sha256_hex(content.as_bytes());
+        let evidence = serde_json::to_string(&evidence_output(
+            "session-explorer",
+            "native/src/demo.rs",
+            &sha,
+            content.len() as u32,
+            1,
+        ))
+        .unwrap();
+        crate::agent_runtime::validate_output_for_schema(
+            "factory.evidence_pack.v1",
+            &evidence,
+            &["native/src".into()],
+            &["native/secret".into()],
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let forbidden = evidence.replace("native/src/demo.rs", "native/secret/demo.rs");
+        assert!(
+            crate::agent_runtime::validate_output_for_schema(
+                "factory.evidence_pack.v1",
+                &forbidden,
+                &["native/src".into()],
+                &["native/secret".into()],
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+
+        let source = source_document(
+            "ctx:demo",
+            "https://docs.example.com/demo",
+            "CC-BY-4.0",
+            "official demo documentation",
+        );
+        let knowledge =
+            serde_json::to_string(&knowledge_output("session-librarian", &[source])).unwrap();
+        crate::agent_runtime::validate_output_for_schema(
+            "factory.knowledge_pack.v1",
+            &knowledge,
+            &[],
+            &[],
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut bad: KnowledgePackOutput = serde_json::from_str(&knowledge).unwrap();
+        bad.sources[0].rank = 2;
+        let bad = serde_json::to_string(&bad).unwrap();
+        assert!(
+            crate::agent_runtime::validate_output_for_schema(
+                "factory.knowledge_pack.v1",
+                &bad,
+                &[],
+                &[],
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn source_urls_reject_ssrf_and_invalid_ports() {
+        for url in [
+            "http://docs.example.com/demo",
+            "https://192.168.1.1/demo",
+            "https://10.0.0.1/demo",
+            "https://172.16.0.1/demo",
+            "https://169.254.169.254/latest",
+            "https://[::1]/demo",
+            "https://[fd00::1]/demo",
+            "https://[fe80::1]/demo",
+            "https://localhost/demo",
+            "https://localhost./demo",
+            "https://user:pass@docs.example.com/demo",
+            "https://docs.example.com:bad/demo",
+            "https://docs.example.com:0/demo",
+        ] {
+            assert!(validate_https_url(url).is_err(), "{url} must be rejected");
+        }
+        for url in [
+            "https://docs.example.com/demo",
+            "https://docs.example.com:8443/demo",
+        ] {
+            assert!(validate_https_url(url).is_ok(), "{url} must be accepted");
+        }
+        assert!(forbidden_ipv4("127.0.0.1".parse().unwrap()));
+        assert!(forbidden_ipv4("10.0.0.1".parse().unwrap()));
+        assert!(forbidden_ipv4("169.254.169.254".parse().unwrap()));
+        assert!(forbidden_ipv6("::1".parse().unwrap()));
+        assert!(forbidden_ipv6("fd00::1".parse().unwrap()));
+        assert!(!forbidden_ipv4("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn credential_headers_and_identifiers_are_rejected() {
+        for value in [
+            "Authorization: Bearer abc",
+            "authorization: abc",
+            "Bearer abc",
+            "password: hunter2",
+            "api-key: abc",
+            "x-api-key: abc",
+            "X_API_KEY: abc",
+            "access_token: abc",
+            "sk-abcdefghijklmnopqrstuvwxyz012345",
+        ] {
+            assert!(contains_secret_material(value), "{value} must be rejected");
+        }
+        assert!(!contains_secret_material(
+            "the authorization requirement is documented"
+        ));
+        let error = bounded_identifier("evidence.id", "authorization:secret", 64).unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
+        let scope = DiscoveryScope::from_paths(&[], &["native/secret".into()]);
+        assert_eq!(
+            scope
+                .ensure_path("native/secret/key.rs")
+                .unwrap_err()
+                .code(),
+            "DISCOVERY_PATH_FORBIDDEN"
+        );
+        assert!(scope.ensure_path("native/src/demo.rs").is_ok());
+    }
+
+    #[tokio::test]
+    async fn secret_material_is_rejected_in_repository_and_source_content() {
+        let (path, db) = temp_db("factory-discovery-secret-content").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let explorer_session = session(&db, "explorer", "fake-explorer", "explorer-model").await;
+        let secret_file = "password: hunter2\n";
+        let explorer_port =
+            FakeRepositoryEvidencePort::new().with_file("native/src/demo.rs", secret_file);
+        let explorer_route = ExecutableAgentRoute::from_view(
+            &role_view("explorer", "fake-explorer", "explorer-model"),
+            "explorer",
+        )
+        .unwrap();
+        let explorer_handoff = admit_handoff(
+            &db,
+            "explorer",
+            HandoffTask::Explore,
+            &explorer_session,
+            explorer_inputs(),
+            65_536,
+        )
+        .await;
+        let provider = FakeAgentProvider::new();
+        let error = runtime
+            .run_explorer(
+                &explorer_route,
+                &AgentCallContext::new(&explorer_session, Some(explorer_handoff), "project-1"),
+                &provider,
+                &explorer_port,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
+        assert_eq!(provider.calls().len(), 0);
+
+        let librarian_session =
+            session(&db, "librarian", "fake-librarian", "librarian-model").await;
+        let secret_source = source_document(
+            "ctx:secret",
+            "https://docs.example.com/secret",
+            "CC-BY-4.0",
+            "api-key: hunter2",
+        );
+        let librarian_port = FakeKnowledgeSourcePort::new()
+            .with_source(secret_source)
+            .with_library("demo", &["ctx:secret"]);
+        let librarian_route = ExecutableAgentRoute::from_view(
+            &role_view("librarian", "fake-librarian", "librarian-model"),
+            "librarian",
+        )
+        .unwrap();
+        let librarian_handoff = admit_handoff(
+            &db,
+            "librarian",
+            HandoffTask::Research,
+            &librarian_session,
+            serde_json::json!({"library": "demo", "query": "how does demo work"}),
+            65_536,
+        )
+        .await;
+        let error = runtime
+            .run_librarian(
+                &librarian_route,
+                &AgentCallContext::new(&librarian_session, Some(librarian_handoff), "project-1"),
+                &provider,
+                &librarian_port,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
+        assert_eq!(provider.calls().len(), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn librarian_rejects_stale_source_claimed_as_new_and_invented_snippet() {
+        let (path, db) = temp_db("factory-discovery-freshness").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let session = session(&db, "librarian", "fake-librarian", "librarian-model").await;
+        let mut document = source_document(
+            "ctx:old",
+            "https://docs.example.com/old",
+            "CC-BY-4.0",
+            "official old documentation",
+        );
+        document.fetched_at = "2023-12-01T00:00:00Z".into();
+        document.last_verified_at = "2024-01-01T00:00:00Z".into();
+        document.review_after = "2024-02-01T00:00:00Z".into();
+        let port = FakeKnowledgeSourcePort::new()
+            .with_source(document.clone())
+            .with_library("demo", &["ctx:old"]);
+        let route = ExecutableAgentRoute::from_view(
+            &role_view("librarian", "fake-librarian", "librarian-model"),
+            "librarian",
+        )
+        .unwrap();
+        let handoff = admit_handoff(
+            &db,
+            "librarian",
+            HandoffTask::Research,
+            &session,
+            serde_json::json!({"library": "demo", "query": "how does demo work"}),
+            65_536,
+        )
+        .await;
+        let context = AgentCallContext::new(&session, Some(handoff), "project-1");
+
+        let mut claimed_new =
+            knowledge_output(&session.session_id, std::slice::from_ref(&document));
+        claimed_new.sources[0].last_verified_at = Utc::now().to_rfc3339();
+        claimed_new.sources[0].review_after =
+            (Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-librarian",
+            "librarian-model",
+            serde_json::to_string(&claimed_new).unwrap(),
+        );
+        let error = runtime
+            .run_librarian(&route, &context, &provider, &port)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_SOURCE_MISMATCH");
+
+        let mut invented = knowledge_output(&session.session_id, std::slice::from_ref(&document));
+        invented.sources[0].snippet = "invented guidance not in the source".into();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-librarian",
+            "librarian-model",
+            serde_json::to_string(&invented).unwrap(),
+        );
+        let error = runtime
+            .run_librarian(&route, &context, &provider, &port)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_SOURCE_MISMATCH");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn campaign_forbidden_paths_apply_with_an_empty_allow_set() {
+        let (path, db) = temp_db("factory-discovery-empty-allowed").await;
+        let session = session(&db, "explorer", "fake-explorer", "explorer-model").await;
+        let rejected = admit_handoff_with_scope(
+            &db,
+            "explorer",
+            HandoffTask::Explore,
+            &session,
+            explorer_inputs(),
+            65_536,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await;
+        assert!(matches!(
+            rejected,
+            Err(crate::db::Error::Forbidden(ref detail))
+                if detail.contains("HANDOFF_SCOPE_VIOLATION")
+        ));
         let _ = std::fs::remove_file(path);
     }
 

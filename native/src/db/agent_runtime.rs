@@ -1110,6 +1110,30 @@ impl Database {
             .transpose()
     }
 
+    /// Read the Core-frozen path scope for one Campaign. The runner uses this
+    /// to materialize frozen forbidden paths when a read-only handoff carries an
+    /// empty allow-set.
+    pub async fn agent_campaign_path_scope(
+        &self,
+        campaign_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), Error> {
+        let row: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT allowed_paths_json,forbidden_paths_json
+             FROM agent_campaign_facts WHERE campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((allowed_json, forbidden_json)) = row else {
+            return Err(Error::NotFound);
+        };
+        let allowed = serde_json::from_str(&allowed_json)
+            .map_err(|_| Error::Invalid("agent campaign allowed paths"))?;
+        let forbidden = serde_json::from_str(&forbidden_json)
+            .map_err(|_| Error::Invalid("agent campaign forbidden paths"))?;
+        Ok((allowed, forbidden))
+    }
+
     /// Freeze the Core-owned facts a handoff may echo. The caller cannot
     /// supply risk/assurance/paths at admission time.
     #[allow(clippy::too_many_arguments)]
@@ -4786,7 +4810,8 @@ mod tests {
         forbidden_handoff.handoff_id = "handoff-forbidden".into();
         forbidden_handoff.correlation_id = "correlation-forbidden".into();
         forbidden_handoff.constraints.allowed_paths = Vec::new();
-        forbidden_handoff.constraints.forbidden_paths = vec!["native/src/secret".into()];
+        forbidden_handoff.constraints.forbidden_paths =
+            vec!["native/src/secret".into(), "native/secret".into()];
         forbidden_handoff.to_session_id = Some(planner.session_id.clone());
         db.admit_agent_handoff(&forbidden_handoff, Utc::now(), "core")
             .await

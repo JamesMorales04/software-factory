@@ -1026,6 +1026,18 @@ impl HandoffEnvelope {
                 return Err(HandoffError::ScopeViolation);
             }
         }
+        if self.constraints.allowed_paths.is_empty() {
+            // A non-writing role may carry an empty allow-set. In that case the
+            // handoff must still materialize every Core-frozen forbidden path so
+            // the target cannot read a protected path through an empty scope.
+            for forbidden in &facts.forbidden_paths {
+                if !self.constraints.forbidden_paths.iter().any(|declared| {
+                    declared == forbidden || forbidden.starts_with(&format!("{declared}/"))
+                }) {
+                    return Err(HandoffError::ScopeViolation);
+                }
+            }
+        }
         if self.constraints.reviewer_role.is_some() && self.to_role != "reviewer" {
             return Err(HandoffError::ScopeViolation);
         }
