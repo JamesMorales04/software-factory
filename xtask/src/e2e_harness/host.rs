@@ -806,12 +806,10 @@ impl<'a> Host<'a> {
                 .to_string()
         })?;
         let entries = validate_snapshot_index(self.config, &index, Some(&expected))?;
-        let mut ownership = BTreeMap::new();
         for entry in &entries {
-            // Validate the archive ownership before the destructive down. A
-            // mixed-ownership archive cannot be restored by one chown, so it is
-            // refused instead of silently flattened.
-            ownership.insert(entry.name.clone(), archive_ownership(&entry.archive)?);
+            // Validate the tar before the destructive down. Mixed ownership is
+            // preserved by the --same-owner extraction below.
+            self.validate_snapshot_archive(&entry.archive)?;
         }
         for entry in &entries {
             let name = entry.name.clone();
@@ -888,34 +886,107 @@ impl<'a> Host<'a> {
                 ));
             }
             created_volumes.push(entry.name.clone());
-            let imported = self.podman_timeout(
-                &[
-                    "volume".into(),
-                    "import".into(),
-                    entry.name.clone(),
-                    entry.archive.to_string_lossy().into_owned(),
-                ],
-                "podman volume import",
-                self.config.run_timeout.unwrap_or(Duration::from_secs(600)),
-            )?;
-            if !imported.success {
-                self.rollback_restore_volumes(&created_volumes);
-                return Err(format!(
-                    "failed to import volume {}: {}",
-                    entry.name,
-                    tail(&imported.stderr, 4000)
-                ));
-            }
-            let (uid, gid) = ownership
-                .get(&entry.name)
-                .copied()
-                .ok_or_else(|| format!("missing validated ownership for {}", entry.name))?;
-            if let Err(error) = self.restore_volume_ownership(&entry.name, uid, gid) {
+            if let Err(error) = self.extract_snapshot_volume(&entry.name, &entry.archive) {
                 self.rollback_restore_volumes(&created_volumes);
                 return Err(error);
             }
         }
         Ok(index)
+    }
+
+    fn restore_tool_image(&self) -> Result<String> {
+        super::common::validate_tool_image(
+            &std::env::var("FACTORY_E2E_TOOL_IMAGE")
+                .unwrap_or_else(|_| "localhost/software-factory-dev:local".into()),
+        )
+    }
+
+    fn validate_snapshot_archive(&self, archive: &Path) -> Result<()> {
+        let image = self.restore_tool_image()?;
+        let result = self.podman_timeout(
+            &[
+                "run".into(),
+                "--rm".into(),
+                "--pull=never".into(),
+                "--network".into(),
+                "none".into(),
+                "--read-only".into(),
+                "--user".into(),
+                "0:0".into(),
+                "--cap-drop".into(),
+                "ALL".into(),
+                "--security-opt".into(),
+                "no-new-privileges".into(),
+                "--entrypoint".into(),
+                "tar".into(),
+                "-v".into(),
+                format!("{}:/restore.tar:ro", archive.display()),
+                image,
+                "-tf".into(),
+                "/restore.tar".into(),
+            ],
+            "podman restore archive check",
+            Duration::from_secs(120),
+        )?;
+        if result.timed_out || !result.success {
+            return Err(format!(
+                "snapshot archive {} is not a readable tar: {}",
+                archive.display(),
+                tail(&result.stderr, 2000)
+            ));
+        }
+        Ok(())
+    }
+
+    fn extract_snapshot_volume(&self, volume: &str, archive: &Path) -> Result<()> {
+        let image = self.restore_tool_image()?;
+        let result = self.podman_timeout(
+            &[
+                "run".into(),
+                "--rm".into(),
+                "--pull=never".into(),
+                "--network".into(),
+                "none".into(),
+                "--read-only".into(),
+                "--user".into(),
+                "0:0".into(),
+                "--cap-drop".into(),
+                "ALL".into(),
+                "--cap-add".into(),
+                "CHOWN".into(),
+                "--cap-add".into(),
+                "DAC_OVERRIDE".into(),
+                "--cap-add".into(),
+                "FOWNER".into(),
+                "--security-opt".into(),
+                "no-new-privileges".into(),
+                "--tmpfs".into(),
+                "/tmp:rw,noexec,nosuid,size=16m".into(),
+                "--entrypoint".into(),
+                "/bin/sh".into(),
+                "-v".into(),
+                format!("{volume}:/target"),
+                "-v".into(),
+                format!("{}:/restore.tar:ro", archive.display()),
+                image,
+                "-c".into(),
+                "tar --same-owner --preserve-permissions -xf /restore.tar -C /target && \
+                 { tar --compare --same-owner -f /restore.tar -C /target > /tmp/compare.out 2>&1 || \
+                 ! grep -v -e 'Mode differs' -e '^$' /tmp/compare.out | grep -q .; }"
+                    .into(),
+            ],
+            "podman restore extract",
+            self.config
+                .run_timeout
+                .unwrap_or(Duration::from_secs(600)),
+        )?;
+        if result.timed_out || !result.success {
+            return Err(format!(
+                "failed to extract snapshot into {volume}: {}",
+                tail(&result.stderr, 4000)
+            ));
+        }
+        Ok(())
     }
 
     fn rollback_restore_volumes(&self, volumes: &[String]) {
