@@ -283,6 +283,34 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.queryByText(/No decision control in APPLIED/)).toBeDefined();
   });
 
+  it("renders terminal supervision states without a decision control", async () => {
+    const base = runtimeSupervisionFixture.proposals[0];
+    mocks.getCampaignAgentSupervision.mockResolvedValue({
+      findings: runtimeSupervisionFixture.findings,
+      proposals: [
+        { ...base, proposalId: "proposal-expired", state: "EXPIRED" },
+        { ...base, proposalId: "proposal-rejected", state: "REJECTED" },
+        { ...base, proposalId: "proposal-deferred", state: "DEFERRED" },
+        {
+          ...base,
+          proposalId: "proposal-pending",
+          state: "PENDING",
+          requiresOwner: false,
+        },
+      ],
+      decisions: runtimeSupervisionFixture.decisions,
+    });
+    renderRuntime();
+    await screen.findByText("Operation supervision");
+    expect(screen.getByText("No decision control in EXPIRED")).toBeDefined();
+    expect(screen.getByText("No decision control in REJECTED")).toBeDefined();
+    expect(screen.getByText("No decision control in DEFERRED")).toBeDefined();
+    expect(
+      screen.getAllByRole("button", { name: "Record owner decision" }),
+    ).toHaveLength(1);
+    expect(screen.getByText("Policy permits Core")).toBeDefined();
+  });
+
   it("shows unmeasured usage without estimating a value", async () => {
     renderRuntime();
     await screen.findByText("Per-role usage");
