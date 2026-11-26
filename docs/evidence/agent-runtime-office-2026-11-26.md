@@ -1,9 +1,9 @@
 # Campaign agent-runtime Office evidence — 2026-11-26
 
-**Tested candidate:** `3c9ccf04ed3c0d92ce8943b07408bf36a4e47f58`
-(`fix(office): bind runtime mutations to the routed Campaign`, rebased
-onto Core `daf45385`).
-**Tested tree:** `a9612e695e272800f8978fa31502bd8c1fef5f6e`.
+**Tested candidate:** `2c677d2967f15d97b1c16f9cbec713cb0fdc9ed5`
+(`fix(office): bind runtime mutations to the routed Campaign`, with the
+scoped test-helper hardening, rebased onto Core `daf45385`).
+**Tested tree:** `3059fa9786145644dc31acf47e318f4a4be17d89`.
 The evidence commit that adds this record is a documentation-only child of the
 tested candidate.
 **Surface:** `Campaign detail → Agent runtime`
@@ -16,8 +16,8 @@ Core Campaign, a real preparation, a provider run or a Quality Gate decision.
 
 ```sh
 # From office/ in the canonical development container.
-FACTORY_CANDIDATE_SHA=3c9ccf04ed3c0d92ce8943b07408bf36a4e47f58 \
-FACTORY_CANDIDATE_TREE=a9612e695e272800f8978fa31502bd8c1fef5f6e \
+FACTORY_CANDIDATE_SHA=2c677d2967f15d97b1c16f9cbec713cb0fdc9ed5 \
+FACTORY_CANDIDATE_TREE=3059fa9786145644dc31acf47e318f4a4be17d89 \
   node e2e-browser/campaign-agent-runtime-acceptance.mjs
 ```
 
