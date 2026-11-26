@@ -2072,6 +2072,128 @@ impl Database {
         Ok((risk, assurance))
     }
 
+    /// Return the first implementer/repairer/spec_manager/planner session in the
+    /// Campaign whose session, identity or principal matches the reviewer. A
+    /// reviewer may never review its own change, specification or plan.
+    pub async fn agent_review_author_conflict(
+        &self,
+        campaign_id: &str,
+        reviewer_session_id: &str,
+        reviewer_identity_id: &str,
+        reviewer_principal_id: &str,
+    ) -> Result<Option<String>, Error> {
+        let row: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT role,session_id,identity_id
+             FROM agent_sessions
+             WHERE campaign_id=?1
+               AND role IN ('implementer','repairer','spec_manager','planner')
+               AND (session_id=?2 OR identity_id=?3 OR principal_id=?4)
+             ORDER BY role,session_id
+             LIMIT 1",
+        )
+        .bind(campaign_id)
+        .bind(reviewer_session_id)
+        .bind(reviewer_identity_id)
+        .bind(reviewer_principal_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(role, session_id, identity_id)| {
+            format!("reviewer is also {role} session {session_id} identity {identity_id}")
+        }))
+    }
+
+    /// Return the first ACTIVE write lease in the Campaign held by the reviewer
+    /// session or principal. A reviewer must stay read-only and never share a
+    /// writer lease with an implementer or repairer.
+    pub async fn agent_review_active_lease(
+        &self,
+        campaign_id: &str,
+        reviewer_session_id: &str,
+        reviewer_identity_id: &str,
+        reviewer_principal_id: &str,
+    ) -> Result<Option<String>, Error> {
+        let row: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT l.lease_id,l.role,l.session_id
+             FROM agent_leases l
+             LEFT JOIN agent_sessions s ON s.session_id=l.session_id
+             WHERE l.campaign_id=?1 AND l.state='ACTIVE'
+               AND (l.session_id=?2 OR l.principal_id=?3 OR s.identity_id=?4)
+             ORDER BY l.lease_id
+             LIMIT 1",
+        )
+        .bind(campaign_id)
+        .bind(reviewer_session_id)
+        .bind(reviewer_principal_id)
+        .bind(reviewer_identity_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(lease_id, role, session_id)| {
+            format!("lease {lease_id} for {role} session {session_id} is active")
+        }))
+    }
+
+    /// Test-support only: insert a persisted handoff envelope directly so a
+    /// test can prove the DB verdict guard revalidates the handoff independently
+    /// of the admission path. Never available in a release build.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn insert_agent_handoff_fixture(
+        &self,
+        envelope: &crate::agent_handoff::HandoffEnvelope,
+    ) -> Result<(), Error> {
+        let json = serde_json::to_string(envelope)
+            .map_err(|_| Error::Invalid("agent handoff envelope fixture"))?;
+        let risk = serde_json::to_value(envelope.constraints.risk)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or(Error::Invalid("agent handoff risk fixture"))?;
+        let assurance = serde_json::to_value(envelope.constraints.assurance)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or(Error::Invalid("agent handoff assurance fixture"))?;
+        let lease_generation = envelope
+            .lease_generation
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| Error::Invalid("agent handoff lease generation fixture"))?;
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT INTO agent_handoffs
+             (handoff_id,schema,campaign_id,operation_id,parent_handoff_id,correlation_id,
+              idempotency_key,request_digest,from_role,from_session_id,from_principal_id,
+              to_role,to_session_id,task,expected_schema,risk,assurance,lease_id,state,
+              envelope_json,revision,expires_at,created_at,updated_at,lease_generation)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
+                     ?18,'DISPATCHED',?19,?20,?21,?22,?22,?23)",
+        )
+        .bind(&envelope.handoff_id)
+        .bind(crate::agent_handoff::HANDOFF_SCHEMA)
+        .bind(&envelope.campaign_id)
+        .bind(&envelope.operation_id)
+        .bind(&envelope.parent_handoff_id)
+        .bind(&envelope.correlation_id)
+        .bind(&envelope.idempotency_key)
+        .bind(envelope.canonical_digest())
+        .bind(&envelope.from_role)
+        .bind(&envelope.from_session_id)
+        .bind(&envelope.from_principal_id)
+        .bind(&envelope.to_role)
+        .bind(&envelope.to_session_id)
+        .bind(envelope.task.as_str())
+        .bind(&envelope.expected_schema)
+        .bind(&risk)
+        .bind(&assurance)
+        .bind(&envelope.lease_id)
+        .bind(&json)
+        .bind(i64::from(envelope.revision))
+        .bind(&envelope.expires_at)
+        .bind(&envelope.created_at)
+        .bind(lease_generation)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
     /// Test-support only: seed the minimal campaign/action/project row set and
     /// frozen facts used by runtime-level tests. Production campaigns are
     /// created by the existing intake/lead path.
@@ -3582,6 +3704,18 @@ impl Database {
                 .await
                 .map_err(|detail| Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {detail}")))?;
             } else {
+                if schema == crate::agent_runtime::review_fleet::REVIEW_RECEIPT_SCHEMA {
+                    crate::agent_runtime::review_fleet::validate_receipt_for_handoff(
+                        self,
+                        &handoff,
+                        &session,
+                        output_json,
+                    )
+                    .await
+                    .map_err(|error| {
+                        Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {error}"))
+                    })?;
+                }
                 let graph_units = if schema == "factory.spec_draft.v1" {
                     let revision = handoff
                         .envelope
@@ -3736,6 +3870,40 @@ impl Database {
             detail: row.try_get("detail")?,
             created_at: row.try_get("created_at")?,
         })
+    }
+
+    pub async fn role_verdict_with_output(
+        &self,
+        handoff_id: &str,
+    ) -> Result<(RoleVerdict, String), Error> {
+        let row = sqlx::query::query(
+            "SELECT verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
+                    validation,detail,created_at
+             FROM role_verdicts WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let output_json: String = row.try_get("output_json")?;
+        let output_sha256: String = row.try_get("output_sha256")?;
+        if super::sha256_hex(output_json.as_bytes()) != output_sha256 {
+            return Err(Error::Conflict("role verdict output digest mismatch"));
+        }
+        Ok((
+            RoleVerdict {
+                verdict_id: row.try_get("verdict_id")?,
+                handoff_id: row.try_get("handoff_id")?,
+                role: row.try_get("role")?,
+                session_id: row.try_get("session_id")?,
+                schema: row.try_get("schema")?,
+                output_sha256,
+                validation: row.try_get("validation")?,
+                detail: row.try_get("detail")?,
+                created_at: row.try_get("created_at")?,
+            },
+            output_json,
+        ))
     }
 
     /// Persist one finding and optional proposal only after the current policy
@@ -7415,6 +7583,7 @@ mod tests {
         );
         review.constraints.candidate_sha = Some("a".repeat(40));
         review.constraints.work_graph_revision = Some(1);
+        review.constraints.reviewer_role = Some("FUNCTIONAL".into());
         review.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
             "reviewer_functional",
             crate::agent_roles::ToolPack::Review,

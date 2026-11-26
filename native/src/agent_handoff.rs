@@ -62,6 +62,24 @@ pub const REVIEWER_EXECUTION_ROLES: [&str; 6] = [
     "reviewer_operability",
 ];
 
+/// Exact frozen reviewer wire values. A handoff or receipt may use only these
+/// values; `semantic_reviewer` is an execution route, not a reviewer role.
+pub const FROZEN_REVIEWER_ROLES: [&str; 6] = [
+    "FUNCTIONAL",
+    "ARCHITECTURE",
+    "CODE_QUALITY",
+    "SECURITY",
+    "TESTING",
+    "OPERABILITY",
+];
+
+/// The one execution role that may carry a frozen reviewer role. This is a
+/// code-owned 1:1 mapping; a handoff cannot remap one reviewer role to another
+/// execution role.
+pub fn reviewer_execution_role(reviewer_role: &str) -> Option<&'static str> {
+    crate::planning::ReviewerRole::parse(reviewer_role).map(crate::agent_roles::reviewer_role_slug)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffTask {
@@ -701,18 +719,10 @@ impl HandoffEnvelope {
         if self.lease_generation == Some(0) {
             return Err(HandoffError::LeaseInvalid);
         }
-        if let Some(reviewer_role) = &self.constraints.reviewer_role {
-            const FROZEN: [&str; 6] = [
-                "FUNCTIONAL",
-                "ARCHITECTURE",
-                "CODE_QUALITY",
-                "SECURITY",
-                "TESTING",
-                "OPERABILITY",
-            ];
-            if !FROZEN.contains(&reviewer_role.as_str()) {
-                return Err(HandoffError::SchemaUnsupported);
-            }
+        if let Some(reviewer_role) = &self.constraints.reviewer_role
+            && !FROZEN_REVIEWER_ROLES.contains(&reviewer_role.as_str())
+        {
+            return Err(HandoffError::SchemaUnsupported);
         }
         for path in self
             .constraints
@@ -1038,11 +1048,21 @@ impl HandoffEnvelope {
                 }
             }
         }
-        if self.constraints.reviewer_role.is_some() && self.to_role != "reviewer" {
-            return Err(HandoffError::ScopeViolation);
-        }
-        if self.to_role == "reviewer" && self.constraints.reviewer_role.is_none() {
-            return Err(HandoffError::ScopeViolation);
+        match &self.constraints.reviewer_role {
+            Some(reviewer_role) => {
+                let expected_execution_role = reviewer_execution_role(reviewer_role)
+                    .ok_or(HandoffError::SchemaUnsupported)?;
+                if self.to_role != "reviewer" && self.to_role != expected_execution_role {
+                    return Err(HandoffError::ScopeViolation);
+                }
+            }
+            None => {
+                if self.to_role == "reviewer"
+                    || REVIEWER_EXECUTION_ROLES.contains(&self.to_role.as_str())
+                {
+                    return Err(HandoffError::ScopeViolation);
+                }
+            }
         }
         Ok(())
     }
@@ -1638,6 +1658,43 @@ mod tests {
             admit_handoff(&value, None, &facts(), now()),
             Err(HandoffError::SchemaInvalid(_))
         ));
+    }
+
+    #[test]
+    fn reviewer_execution_role_must_match_the_frozen_reviewer_role() {
+        let mut review = envelope(HandoffTask::Review, "reviewer_security");
+        review.constraints.reviewer_role = Some("SECURITY".into());
+        review.constraints.candidate_sha = Some("a".repeat(40));
+        review.constraints.work_graph_revision = Some(1);
+        review.to_session_id = Some("session-reviewer_security".into());
+        let mut facts = self::facts();
+        facts.to_session = Some(session("reviewer_security", "principal-reviewer"));
+        admit_handoff(&review, None, &facts, now()).unwrap();
+
+        // The same reviewer role on another execution role is a remap, not an
+        // alias. It must fail closed instead of silently changing the fleet.
+        let mut remapped = review.clone();
+        remapped.to_role = "reviewer_code_quality".into();
+        remapped.to_session_id = Some("session-reviewer_code_quality".into());
+        facts.to_session = Some(session(
+            "reviewer_code_quality",
+            "principal-reviewer-code-quality",
+        ));
+        assert_eq!(
+            admit_handoff(&remapped, None, &facts, now()),
+            Err(HandoffError::ScopeViolation)
+        );
+
+        // The canonical `reviewer` role still requires an explicit role.
+        let mut canonical = review.clone();
+        canonical.to_role = "reviewer".into();
+        canonical.constraints.reviewer_role = None;
+        canonical.to_session_id = Some("session-reviewer".into());
+        facts.to_session = Some(session("reviewer", "principal-reviewer-canonical"));
+        assert_eq!(
+            admit_handoff(&canonical, None, &facts, now()),
+            Err(HandoffError::ScopeViolation)
+        );
     }
 
     #[test]

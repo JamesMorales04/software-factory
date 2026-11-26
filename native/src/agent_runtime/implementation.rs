@@ -280,7 +280,14 @@ impl AgentRuntime {
         let schema = change_set_schema();
         let prompt = writer_prompt(role, &facts, &bundle, &schema);
         let response = self
-            .call_provider(route, context, provider, &prompt, CHANGE_SET_SCHEMA)
+            .call_provider(
+                route,
+                context,
+                provider,
+                &prompt,
+                CHANGE_SET_SCHEMA,
+                route.route.max_output_tokens,
+            )
             .await?;
         if response.provider != route.route.provider || response.model != route.route.model {
             self.record_usage(route, context, role.purpose(), "OUTPUT_REJECTED", &response)

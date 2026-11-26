@@ -504,7 +504,14 @@ impl AgentRuntime {
         let schema = schema_value::<EvidencePackOutput>();
         let prompt = explorer_prompt(&handoff, pack, objective, &bundle, &schema);
         let response = self
-            .call_provider(route, context, provider, &prompt, EVIDENCE_PACK_SCHEMA)
+            .call_provider(
+                route,
+                context,
+                provider,
+                &prompt,
+                EVIDENCE_PACK_SCHEMA,
+                route.route.max_output_tokens,
+            )
             .await?;
         if let Err(error) = ensure_output_bound(&handoff, response.content.len()) {
             self.record_usage(route, context, "explore", "OUTPUT_TOO_LARGE", &response)
@@ -627,7 +634,14 @@ impl AgentRuntime {
         let schema = schema_value::<KnowledgePackOutput>();
         let prompt = librarian_prompt(&handoff, pack, query, &bundle, &schema);
         let response = self
-            .call_provider(route, context, provider, &prompt, KNOWLEDGE_PACK_SCHEMA)
+            .call_provider(
+                route,
+                context,
+                provider,
+                &prompt,
+                KNOWLEDGE_PACK_SCHEMA,
+                route.route.max_output_tokens,
+            )
             .await?;
         if let Err(error) = ensure_output_bound(&handoff, response.content.len()) {
             self.record_usage(route, context, "research", "OUTPUT_TOO_LARGE", &response)

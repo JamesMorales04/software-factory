@@ -271,6 +271,7 @@ impl AgentRuntime {
                 provider,
                 &prompt,
                 "factory.triage_decision.v1",
+                route.route.max_output_tokens,
             )
             .await?;
         let model = match decode_agentic_triage(response.content.as_bytes()) {
@@ -330,7 +331,14 @@ impl AgentRuntime {
         let schema = work_graph_schema();
         let prompt = planner_prompt(&allowed_paths, &schema);
         let response = self
-            .call_provider(route, context, provider, &prompt, "factory.work_graph.v1")
+            .call_provider(
+                route,
+                context,
+                provider,
+                &prompt,
+                "factory.work_graph.v1",
+                route.route.max_output_tokens,
+            )
             .await?;
         let model: WorkGraphModel = match decode_work_graph(response.content.as_bytes()) {
             Ok(model) => model,
@@ -419,7 +427,14 @@ impl AgentRuntime {
         let schema = spec_draft_schema();
         let prompt = spec_prompt(&graph, revision, &schema);
         let response = self
-            .call_provider(route, context, provider, &prompt, "factory.spec_draft.v1")
+            .call_provider(
+                route,
+                context,
+                provider,
+                &prompt,
+                "factory.spec_draft.v1",
+                route.route.max_output_tokens,
+            )
             .await?;
         let model: SpecDraftModel = match decode_spec_draft(response.content.as_bytes()) {
             Ok(model) => model,
@@ -499,7 +514,14 @@ impl AgentRuntime {
             routing::RoutingPlan::ModelRequired { reason } => {
                 let prompt = lead_prompt(snapshot, &reason);
                 let response = self
-                    .call_provider(route, context, provider, &prompt, routing::ROUTING_SCHEMA)
+                    .call_provider(
+                        route,
+                        context,
+                        provider,
+                        &prompt,
+                        routing::ROUTING_SCHEMA,
+                        route.route.max_output_tokens,
+                    )
                     .await?;
                 let decision: RoutingDecision = match serde_json::from_str(&response.content) {
                     Ok(decision) => decision,
@@ -562,6 +584,7 @@ impl AgentRuntime {
                 provider,
                 &prompt,
                 supervisor::SUPERVISION_FINDING_SCHEMA,
+                route.route.max_output_tokens,
             )
             .await?;
         let output: SupervisorModelOutput = match serde_json::from_str(&response.content) {
@@ -659,10 +682,15 @@ impl AgentRuntime {
             || session.principal_id != context.principal_id
             || session.campaign_id != context.campaign_id
             || session.operation_id != context.operation_id
+            || session.role_definition_revision != ROLE_DEFINITION_REVISION
+            || session.route_revision != route.route_revision
+            || session.tool_pack != route.route.tool_pack.as_str()
+            || session.provider != route.route.provider
+            || session.model != route.route.model
         {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: route.role.clone(),
-                message: "the call context does not match the active role session".into(),
+                message: "the call context does not match the active role session and route".into(),
             });
         }
         if let Some(snapshot) = snapshot
@@ -684,11 +712,18 @@ impl AgentRuntime {
         provider: &P,
         prompt: &str,
         expected_schema: &str,
+        max_output_tokens: u32,
     ) -> Result<AgentProviderResponse, AgentRuntimeError> {
         if prompt.len() > MAX_PROVIDER_PROMPT_BYTES {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: route.role.clone(),
                 message: "the assembled prompt exceeds the context bound".into(),
+            });
+        }
+        if max_output_tokens == 0 || max_output_tokens > route.route.max_output_tokens {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: route.role.clone(),
+                message: "the requested output bound exceeds the effective route".into(),
             });
         }
         let request = AgentProviderRequest {
@@ -710,7 +745,7 @@ impl AgentRuntime {
             ),
             user_prompt: prompt.into(),
             expected_schema: expected_schema.into(),
-            max_output_tokens: route.route.max_output_tokens,
+            max_output_tokens,
         };
         provider.complete(request).await.map_err(Into::into)
     }
@@ -796,6 +831,9 @@ pub fn validate_output_for_schema(
     supervisor: Option<(&SupervisorEvent, &AgentSupervisorPolicy)>,
 ) -> Result<(), String> {
     match schema {
+        "factory.review_receipt.v1" => {
+            review_fleet::validate_receipt_shape(output_json).map_err(|error| error.to_string())?;
+        }
         "factory.triage_decision.v1" => {
             let model =
                 decode_agentic_triage(output_json.as_bytes()).map_err(|error| error.to_string())?;
@@ -2165,3 +2203,4 @@ mod tests {
 
 pub mod discovery;
 pub mod implementation;
+pub mod review_fleet;
