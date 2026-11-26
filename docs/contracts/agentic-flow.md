@@ -4,6 +4,14 @@
 agentic-flow records and the deterministic boundaries they must preserve. It
 does not claim that every role or provider is implemented.
 
+**Current implementation note — 2026-11-25:** The "Lead structured output
+bounds" section below describes the current bounded Lead calls. The
+[agent roles contract](agent-roles.md) and
+[ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
+propose replacing those calls with independent Triage, Planner and Spec Manager
+agents. Until that cutover lands, this section remains the current normative
+behavior; the new contract is the target.
+
 ## Authority
 
 Core owns identity, authority, budgets, risk, leases, candidate acceptance and

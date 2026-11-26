@@ -4,6 +4,14 @@
 **Supersedes:** none.
 **Extends:** [ADR-0016](ADR-0016-dual-mode-autonomous-engineering.md), [ADR-0025](ADR-0025-container-native-and-office-parity.md), [ADR-0033](ADR-0033-provider-agnostic-review-and-bounded-autonomy.md), [ADR-0034](ADR-0034-model-capability-telemetry-and-agent-scope.md) and [ADR-0036](ADR-0036-owner-granted-autonomous-r0-intake.md).
 
+**Partial supersession — 2026-11-25:** [ADR-0049](ADR-0049-per-role-agents-and-operation-supervision.md)
+changes the canonical role roster and the Lead/Director and Operation Manager
+definitions in decision 2, and replaces the current bounded-Lead implementation
+of Triage, Planner and Spec Manager with independent per-role agents. Decisions
+1, 4–8, the 2026-11-09 reviewer-independence amendment, and the deterministic
+composition, context, repair, spec-projection and owner-charter invariants remain
+in force. The original rationale below is preserved.
+
 ## Context
 
 The current Rust product has a single Lead assessment/proposal call, one

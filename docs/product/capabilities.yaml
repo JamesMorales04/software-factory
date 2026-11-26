@@ -313,6 +313,7 @@ milestones:
   - Dynamic participant composition and cheap operations interpreter
   - Bounded repair from the exact candidate
   - Owner charter and delegated R1-R3 autonomy
+  - Per-role agents, read-only supervisor and complete visible configuration
   capability_ids:
   - CAP-036
   - CAP-038
@@ -327,6 +328,7 @@ milestones:
   - CAP-065
   - CAP-066
   - CAP-068
+  - CAP-069
   exclusions:
   - a second orchestrator outside Core
   - model-granted authority or model-selected tools
@@ -3419,3 +3421,82 @@ capabilities:
   blockers:
   - Final backend G2-G5 review and integration are pending.
   - A new plan revision with the current catalogue/profile is required.
+
+- id: CAP-069
+  name: Per-role agents, supervisor and complete configuration
+  category: Execution
+  purpose: Give every canonical role its own identity, session, context, tool pack and model route; add a read-only operation supervisor; expose every route, limit and policy in Office with no hidden defaults
+  product_objective: Reliable configurable autonomy
+  decision_status: proposed
+  implementation_status: in_progress
+  verification:
+    deterministic: not_tested
+    live_agent: not_tested
+    uat: not_tested
+    deployment: not_tested
+    isolation: not_tested
+  owner: Core
+  dependencies:
+  - CAP-011
+  - CAP-019
+  - CAP-020
+  - CAP-036
+  - CAP-057
+  - CAP-058
+  - CAP-059
+  - CAP-060
+  - CAP-062
+  - CAP-063
+  - CAP-064
+  - CAP-066
+  target_milestone: F1-S10
+  refs:
+    adr:
+    - docs/architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md
+    contract:
+    - docs/contracts/agent-roles.md
+    source: []
+    test: []
+  acceptance:
+    deterministic: >-
+      Each canonical model-backed role has an exact identity, principal,
+      session, context, tool pack and route revision; a missing, disabled,
+      stale or capability-incompatible route fails closed before dispatch;
+      Lead output is routing-only and cannot produce a WorkGraph,
+      specification, ChangeSet or review receipt; every cross-role request is
+      a validated factory.handoff.v1 envelope with session/principal/lease/path
+      checks and idempotent replay; the Supervisor is read-only, emits only
+      CONTINUE, RETRY, REPLAN, ESCALATE, PAUSE or ABORT, and Core applies or
+      rejects every proposal under supervisor_policy; reviewer independence is
+      enforced by identity/session/principal rather than model; concurrency,
+      cancellation, crash recovery and the deterministic no-progress hard stop
+      pass positive and negative tests; Office exposes every route, thinking,
+      limit, timeout, bounded repair, concurrency, fallback, supervisor trigger,
+      intervention limit, pause mode, cooldown and no-progress value with its
+      source and exact revision, and no control bypasses Core.
+    real: >-
+      A real authorized provider campaign runs Lead, Triage, Planner, Spec
+      Manager, Implementer or Repairer, Reviewer and Supervisor in distinct
+      identities and sessions with at least two routes and one same-model
+      independent reviewer pair; the Supervisor diagnoses a seeded loop or
+      wrong-direction repair and Core applies or escalates it without granting
+      authority; a capability failure is visible and fails closed; the Office
+      journey covers the complete configuration and supervision states at
+      1440, 834 and 390 px in EN and ES; independent verification remains
+      pending until recorded on the exact candidate.
+  evidence:
+    deterministic: []
+    live_agent: []
+    uat: []
+    deployment: []
+    isolation: []
+  limitations:
+  - Documentation and the proposed contract only at this candidate. The Core lane has not merged a role registry, per-role route persistence, handoff ledger, supervisor role or Office matrix; implementation_status in_progress records the open authorized slice, not working code.
+  - The current product still exposes three model-backed roles and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
+  - The existing factory-supervisor executable remains the deterministic Integrator and is not the read-only Supervisor/Operation Manager role.
+  - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate.
+  blockers:
+  - Product Owner ratification of ADR-0049 and the agent roles contract.
+  - Core role registry, route/runtime/supervisor policy persistence, capability validation, factory.handoff.v1 ledger, role sessions and the supervisor implementation.
+  - Office role matrix, handoff ledger, supervision panel, complete configuration surface and real browser acceptance.
+  - Negative evidence that the old Lead planning/specification path, role-to-route aliases and three-role-only UI are retired at cutover.
