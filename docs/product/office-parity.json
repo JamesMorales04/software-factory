@@ -1518,7 +1518,8 @@
         "office/src/views/CampaignDetail.test.tsx",
         "office/e2e-browser/campaign-agent-runtime-acceptance.mjs",
         "docs/evidence/agent-runtime-office-2026-11-26/manifest.json",
-        "docs/evidence/agent-runtime-office-2026-11-26/matrix.md"
+        "docs/evidence/agent-runtime-office-2026-11-26/matrix.md",
+        "docs/evidence/agent-runtime-office-2026-11-26.md"
       ],
       "notes": "Implemented Office slice over the S2b Core read/prepare/handoff/supervision APIs at Core candidate 5f3bc658. The Campaign Agent runtime tab is a projection plus four authenticated mutations: prepare, handoff replay, handoff cancel and owner-only supervision decision. It uses the generated ts-rs binding office/src/generated/agentRuntime.ts; no Core state is hand-typed. Prepare is enabled only for an AUTHORIZED Campaign at INTAKE with frozen facts, no pause/hard stop and no existing handoff, after confirmation; partial preparation is not automatically retried. Replay, cancel and decision responses have no dedicated generated DTO at this candidate, so Office refreshes the typed projections instead of declaring hand-written copies. The recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, Campaign, preparation or provider call. Real-Core browser acceptance, real Campaign/prepare, live provider verification, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are read-only because they are code-owned. The existing Agents settings surface remains the route/policy editor."
     }

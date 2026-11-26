@@ -3503,6 +3503,7 @@ capabilities:
     - docs/evidence/agent-roles-office-2026-11-26/matrix.md
     - docs/evidence/agent-runtime-office-2026-11-26/manifest.json
     - docs/evidence/agent-runtime-office-2026-11-26/matrix.md
+    - docs/evidence/agent-runtime-office-2026-11-26.md
   acceptance:
     deterministic: >-
       Each canonical model-backed role has an exact provisioned service
