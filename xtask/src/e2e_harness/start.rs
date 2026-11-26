@@ -140,6 +140,8 @@ mod tests {
             github: "fake".into(),
             browser: "none".into(),
             scenario: "compose-intake".into(),
+            from_stage: "prepare".into(),
+            to_stage: "summary".into(),
             keep: false,
             no_build: true,
             operation_timeout: Duration::from_secs(5),

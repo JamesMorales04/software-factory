@@ -67,31 +67,51 @@ class RustParityTests(unittest.TestCase):
         ]
         rust = self.run_binary("bind", *args)
         self.assertEqual(rust.returncode, 0, rust.stderr)
-        expected = json.loads((FIXTURES / "bind-plan.json").read_text(encoding="utf-8"))
+        class Args:
+            compose_project = "e2e-recovery"
+            project_repository = "http://git-fixture:8080/repo.git"
+            project_id = None
+            profile_name = "Real recovery e2e-recovery"
+            provider = "opencode-go"
+            model = "deepseek-v4.1-flash"
+            idempotency_key = "real-recovery-bind"
+            git_dir = None
+            core_api = None
+            core_database = None
+            operator_token_file = None
+
+        expected = self.binding.plan_document(Args())
         self.assertEqual(json.loads(rust.stdout), expected)
 
     def test_recovery_plan_matches_python(self) -> None:
         rust = self.run_binary("recovery", "plan")
         self.assertEqual(rust.returncode, 0, rust.stderr)
-        expected = json.loads((FIXTURES / "recovery-plan.json").read_text(encoding="utf-8"))
+        expected = self.recovery.plan_document()
         self.assertEqual(json.loads(rust.stdout), expected)
 
-    def test_recovery_verdicts_match_python(self) -> None:
+    def test_recovery_verdicts_match_python_live(self) -> None:
         cases = json.loads(
             (FIXTURES / "recovery-verdicts.json").read_text(encoding="utf-8")
         )["cases"]
         with tempfile.TemporaryDirectory() as directory:
             for case in cases:
+                fields = dict(case["observation"])
+                for key in ("generation_one_receipts", "generation_two_receipts"):
+                    fields[key] = [
+                        self.recovery.CheckReceipt(**receipt)
+                        for receipt in fields.get(key, [])
+                    ]
+                observation = type("Observation", (), fields)()
+                expected = self.recovery.classify_recovery(observation).__dict__
                 path = Path(directory) / f"{case['name']}.json"
                 path.write_text(json.dumps(case["observation"]), encoding="utf-8")
                 rust = self.run_binary("recovery", "classify", "--observation", str(path))
                 self.assertEqual(rust.returncode, 0, rust.stderr)
-                observed = json.loads(rust.stdout)
-                self.assertEqual(observed["status"], case["expected"]["status"])
-                self.assertEqual(observed["reason"], case["expected"]["reason"])
+                self.assertEqual(json.loads(rust.stdout), expected)
 
     def test_manifest_fields_match_python(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        Path("/var/tmp/factory-e2e").mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="/var/tmp/factory-e2e") as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             subprocess.run(
@@ -129,7 +149,7 @@ class RustParityTests(unittest.TestCase):
                 scenario="compose-intake",
             )
             state = common.State.load_or_create(config.state_path)
-            state.save()
+            common.ensure_run_identity(config, state)
             expected = common.write_manifest(
                 config,
                 state,
@@ -153,6 +173,10 @@ class RustParityTests(unittest.TestCase):
                 str(config.artifacts_dir),
                 "--status",
                 "PARTIAL",
+                "--from",
+                "prepare",
+                "--to",
+                "gate",
                 "--started-at",
                 "2026-11-12T00:00:00Z",
                 "--scenarios-ran",
@@ -175,8 +199,38 @@ class RustParityTests(unittest.TestCase):
                 "candidate",
                 "dirty",
                 "headChanged",
+                "scenariosRan",
             ):
                 self.assertEqual(observed[field], expected[field], field)
+
+            default_rust = self.run_binary(
+                "manifest",
+                "--root",
+                str(root),
+                "--project",
+                config.project,
+                "--port",
+                str(config.port),
+                "--run-dir",
+                str(config.run_dir),
+                "--run-id",
+                "parity-run",
+                "--artifacts",
+                str(config.artifacts_dir),
+                "--status",
+                "PARTIAL",
+                "--from",
+                "prepare",
+                "--to",
+                "gate",
+                "--started-at",
+                "2026-11-12T00:00:00Z",
+            )
+            self.assertEqual(default_rust.returncode, 0, default_rust.stderr)
+            self.assertEqual(
+                json.loads(default_rust.stdout)["scenariosRan"],
+                [config.from_stage, config.to_stage],
+            )
 
     def test_bind_refuses_the_installed_project(self) -> None:
         result = self.run_binary(

@@ -27,7 +27,7 @@ const ALLOWED_HOSTS: &[&str] = &[
     "git-fixture",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiClient {
     base: Url,
     token: String,

@@ -413,22 +413,22 @@ fn bind_profile(api: &ApiClient, options: &BindOptions) -> Result<Value> {
             &options.model,
         ),
     )?;
-    if created
+    let profile_id = created
         .get("id")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .is_empty()
-    {
-        return Err("Core returned no execution profile".into());
-    }
-    let problems = profile_mismatches(&created, &options.provider, &options.model);
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Core returned no execution profile".to_string())?;
+    // The POST projection is not the executable projection. Read the profile
+    // detail idempotently and validate the same object every consumer sees.
+    let profile = api.get(&format!("/execution-profiles/{profile_id}"))?;
+    let problems = profile_mismatches(&profile, &options.provider, &options.model);
     if !problems.is_empty() {
         return Err(format!(
             "Core persisted an execution profile that differs from the canonical contract: {}",
             problems.join(", ")
         ));
     }
-    Ok(created)
+    Ok(profile)
 }
 
 fn verify_grant(
@@ -641,7 +641,24 @@ fn write_private_json(path: &Path, payload: &Value) -> Result<()> {
     fs::rename(&temporary, path).map_err(|error| {
         let _ = fs::remove_file(&temporary);
         format!("cannot replace {}: {error}", path.display())
-    })
+    })?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+        let _ = fs::remove_file(path);
+        return Err("interface output is not a regular non-empty file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.permissions().mode() & 0o777 != 0o600
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            let _ = fs::remove_file(path);
+            return Err("interface output must be owned by the invoking user and mode 0600".into());
+        }
+    }
+    Ok(())
 }
 
 fn read_token(path: Option<&Path>) -> Result<String> {
@@ -654,16 +671,22 @@ fn read_token(path: Option<&Path>) -> Result<String> {
         "an operator token is required via FACTORY_OPERATOR_TOKEN or --operator-token-file"
             .to_string()
     })?;
-    if !path.is_file() {
-        return Err("--operator-token-file does not exist".into());
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| format!("cannot stat token file: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("--operator-token-file must be a regular file, not a symlink".into());
+    }
+    if metadata.len() == 0 || metadata.len() > 4096 {
+        return Err("--operator-token-file must contain 1..=4096 bytes".into());
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata =
-            fs::metadata(path).map_err(|error| format!("cannot stat token file: {error}"))?;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err("--operator-token-file must not be group/world readable".into());
+        }
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err("--operator-token-file must be owned by the invoking user".into());
         }
     }
     let token = fs::read_to_string(path)
@@ -920,6 +943,11 @@ mod tests {
         assert_eq!(read_token(Some(&token)).unwrap(), "x".repeat(32));
         fs::write(&token, "short").unwrap();
         assert!(read_token(Some(&token)).is_err());
+        fs::write(&token, "x".repeat(32)).unwrap();
+        let link = root.join("token.link");
+        std::os::unix::fs::symlink(&token, &link).unwrap();
+        assert!(read_token(Some(&link)).is_err());
+        assert!(read_token(Some(&root)).is_err());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1055,12 +1083,14 @@ mod apply_tests {
             DEFAULT_PROVIDER,
             DEFAULT_MODEL,
         );
-        let mut projection = profile.clone();
-        projection["id"] = json!("profile-1");
-        projection["revision"] = json!(1);
-        projection["revisionId"] = json!("revision-1");
-        projection["contentHash"] = json!("c".repeat(64));
-        projection["executable"] = json!(true);
+        let mut post_projection = profile.clone();
+        post_projection["id"] = json!("profile-1");
+        let mut get_projection = profile.clone();
+        get_projection["id"] = json!("profile-1");
+        get_projection["revision"] = json!(1);
+        get_projection["revisionId"] = json!("revision-1");
+        get_projection["contentHash"] = json!("c".repeat(64));
+        get_projection["executable"] = json!(true);
         let grant = json!({
             "grant": {
                 "delegation_id": "delegation-1",
@@ -1101,7 +1131,8 @@ mod apply_tests {
                 .to_string(),
             ),
             (200, json!({"profiles": []}).to_string()),
-            (200, projection.to_string()),
+            (200, post_projection.to_string()),
+            (200, get_projection.to_string()),
             (200, grant.to_string()),
         ];
         let (url, captured, server) = server(responses);
@@ -1125,7 +1156,7 @@ mod apply_tests {
             .recv_timeout(Duration::from_secs(6))
             .expect("captured requests");
         server.join().unwrap();
-        assert_eq!(requests.len(), 6);
+        assert_eq!(requests.len(), 7);
         assert_eq!(requests[0].method, "POST");
         assert_eq!(requests[0].path, "/projects");
         assert!(requests[0].body.contains("git-fixture:8080/repo.git"));
@@ -1135,10 +1166,13 @@ mod apply_tests {
         assert_eq!(requests[3].path, "/execution-profiles");
         assert_eq!(requests[4].method, "POST");
         assert!(requests[4].body.contains("\"category\":\"BALANCED\""));
-        assert!(requests[5].path.ends_with("/execution-policy"));
-        assert!(requests[5].body.contains("\"autonomous\":false"));
+        assert!(!requests[4].body.contains("\"executable\""));
+        assert_eq!(requests[5].method, "GET");
+        assert_eq!(requests[5].path, "/execution-profiles/profile-1");
+        assert!(requests[6].path.ends_with("/execution-policy"));
+        assert!(requests[6].body.contains("\"autonomous\":false"));
         assert!(
-            requests[5]
+            requests[6]
                 .body
                 .contains("\"subscription_confirmed\":false")
         );

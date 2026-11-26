@@ -143,11 +143,15 @@ pub fn strip_control_characters(value: &Value) -> Value {
 }
 
 pub fn redact_text(value: &str) -> String {
-    let pattern = Regex::new(
+    let assignment = Regex::new(
         r"(?i)(authorization|cookie|password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+",
     )
     .expect("static redaction regex");
-    pattern.replace_all(value, "$1=[REDACTED]").to_string()
+    let bearer = Regex::new(r"(?i)\bbearer\s+\S+").expect("static bearer redaction regex");
+    let redacted = assignment.replace_all(value, "$1=[REDACTED]");
+    bearer
+        .replace_all(&redacted, "Bearer [REDACTED]")
+        .to_string()
 }
 
 pub fn redact_value(value: &Value) -> Value {
@@ -298,6 +302,8 @@ pub struct Config {
     pub github: String,
     pub browser: String,
     pub scenario: String,
+    pub from_stage: String,
+    pub to_stage: String,
     pub keep: bool,
     pub no_build: bool,
     pub operation_timeout: Duration,
@@ -681,7 +687,7 @@ pub struct CommandOutput {
     pub timed_out: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RunRequest {
     pub program: String,
     pub args: Vec<String>,
@@ -1119,6 +1125,8 @@ fn http_status(url: &str) -> Result<u16> {
         .ok_or_else(|| format!("no address for {host}:{port}"))?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
         .map_err(|error| format!("cannot connect to {address}: {error}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let path = if parsed.path().is_empty() {
         "/"
     } else {
@@ -1172,6 +1180,8 @@ mod tests {
             github: "fake".into(),
             browser: "none".into(),
             scenario: "compose-intake".into(),
+            from_stage: "prepare".into(),
+            to_stage: "summary".into(),
             keep: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
@@ -1288,6 +1298,9 @@ mod tests {
         assert!(!redacted.contains("bearer-secret"));
         assert!(!redacted.contains("hunter2"));
         assert!(redacted.contains("authorization=[REDACTED]"));
+        let bearer = redact_text("proxy says Bearer abc.def.ghi failed");
+        assert!(!bearer.contains("abc.def.ghi"));
+        assert!(bearer.contains("Bearer [REDACTED]"));
     }
 
     #[test]

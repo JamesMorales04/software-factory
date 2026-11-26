@@ -145,7 +145,9 @@ pub fn write_manifest(
             "certified": false,
         },
         "stages": stages,
-        "scenariosRan": request.scenarios_ran.unwrap_or_else(|| vec![config.scenario.clone()]),
+        "scenariosRan": request
+            .scenarios_ran
+            .unwrap_or_else(|| vec![config.from_stage.clone(), config.to_stage.clone()]),
         "state": selected_state,
         "cleanup": request.cleanup_result.cloned().unwrap_or(Value::Null),
         "error": error,
@@ -220,6 +222,8 @@ mod tests {
             github: "fake".into(),
             browser: "none".into(),
             scenario: "compose-intake".into(),
+            from_stage: "prepare".into(),
+            to_stage: "summary".into(),
             keep: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),

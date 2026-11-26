@@ -33,6 +33,7 @@ pub struct ProvisionOptions {
     pub source_config_volume: String,
     pub tool_image: String,
     pub apply: bool,
+    pub acknowledge_credential_copy: bool,
     pub tool_user: String,
 }
 
@@ -40,10 +41,12 @@ impl ProvisionOptions {
     pub fn from_env(args: &[String]) -> Result<Self> {
         let mut apply = false;
         let mut check = false;
+        let mut acknowledge_credential_copy = false;
         for argument in args {
             match argument.as_str() {
                 "--apply" => apply = true,
                 "--check" => check = true,
+                "--acknowledge-credential-copy" => acknowledge_credential_copy = true,
                 other => return Err(format!("unknown option: {other:?}")),
             }
         }
@@ -68,6 +71,7 @@ impl ProvisionOptions {
             tool_image: std::env::var("FACTORY_RECOVERY_TOOL_IMAGE")
                 .unwrap_or_else(|_| "localhost/software-factory-dev:local".into()),
             apply,
+            acknowledge_credential_copy,
             tool_user: TOOL_USER.into(),
         })
     }
@@ -487,20 +491,47 @@ fn write_operator_token(host: &ProvisionHost<'_>, core: &str, path: &Path) -> Re
         return Err("destination operator token is empty".into());
     }
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("cannot create operator token file: {error}"))?;
+    let mut file = options.open(path).map_err(|error| {
+        format!(
+            "cannot create operator token file securely (create_new, O_NOFOLLOW, 0600): {error}"
+        )
+    })?;
     use std::io::Write;
-    file.write_all(token.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|error| format!("cannot write operator token file: {error}"))?;
-    set_mode(path, 0o600)?;
+    let written = file
+        .write_all(token.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(error) = written {
+        let _ = fs::remove_file(path);
+        return Err(format!("cannot write operator token file: {error}"));
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot stat operator token file: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+        let _ = fs::remove_file(path);
+        return Err("operator token file is not a regular non-empty file".into());
+    }
+    if metadata.len() > 4096 {
+        let _ = fs::remove_file(path);
+        return Err("operator token file exceeds 4096 bytes".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.permissions().mode() & 0o777 != 0o600
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            let _ = fs::remove_file(path);
+            return Err(
+                "operator token file must be owned by the invoking user and mode 0600".into(),
+            );
+        }
+    }
     Ok(())
 }
 
@@ -519,6 +550,13 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
                 options.root.display()
             ));
         }
+    }
+    if options.apply && !options.acknowledge_credential_copy {
+        return Err(
+            "refusing --apply without --acknowledge-credential-copy: the command copies the \
+             encrypted provider row and master.key into a disposable project"
+                .into(),
+        );
     }
     for volume in [&options.source_data_volume, &options.source_config_volume] {
         let result = host.podman(
@@ -568,6 +606,10 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
                 "project": options.project,
                 "dataVolume": format!("{}_factory-data", options.project),
                 "configVolume": format!("{}_factory-config-core", options.project),
+                "sourceDataVolume": options.source_data_volume,
+                "sourceConfigVolume": options.source_config_volume,
+                "toolImage": options.tool_image,
+                "sourcePreflight": "PASS",
                 "copy": format!("provider_settings({PROVIDER}) one row + master.key (0600, opaque)"),
                 "note": "read-only source mounts; no host copy; no product identity copied",
             }))
@@ -794,6 +836,7 @@ mod tests {
             source_config_volume: "software-factory_factory-config-core".into(),
             tool_image: "localhost/software-factory-dev:local".into(),
             apply: true,
+            acknowledge_credential_copy: true,
             tool_user: TOOL_USER.into(),
         }
     }
@@ -854,6 +897,31 @@ mod tests {
         assert!(stop < row);
         assert!(row < stack);
         assert!(!calls.iter().any(|call| call.contains("up -d init core")));
+        let _ = fs::remove_dir_all(options.root);
+    }
+
+    #[test]
+    fn apply_requires_explicit_credential_copy_acknowledgement() {
+        let mut options = options("no-ack");
+        options.acknowledge_credential_copy = false;
+        let runner = FakeRunner::default();
+        let error = run(&options, &runner).unwrap_err();
+        assert!(error.contains("--acknowledge-credential-copy"), "{error}");
+        assert!(runner.calls.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(options.root);
+    }
+
+    #[test]
+    fn operator_token_file_is_created_new_and_never_overwritten() {
+        let options = options("token-no-overwrite");
+        let runner = FakeRunner::default();
+        let host = ProvisionHost::new(&options, &runner);
+        let path = options.run_root.join("operator.token");
+        fs::create_dir_all(&options.run_root).unwrap();
+        fs::write(&path, "KEEP").unwrap();
+        let error = write_operator_token(&host, "core", &path).unwrap_err();
+        assert!(error.contains("create_new"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "KEEP");
         let _ = fs::remove_dir_all(options.root);
     }
 

@@ -240,7 +240,7 @@ impl<'a> Host<'a> {
         }
         let mut args = vec!["exec".to_string(), container];
         args.extend(arguments.iter().cloned());
-        let result = self.podman(&args, "podman exec")?;
+        let result = self.podman_timeout(&args, "podman exec", self.config.operation_timeout)?;
         if check && !result.success {
             return Err(format!(
                 "{service} exec failed: {}",
@@ -257,7 +257,8 @@ impl<'a> Host<'a> {
         }
         let mut args = vec!["exec".to_string(), core];
         args.extend(arguments.iter().cloned());
-        let result = self.podman(&args, "podman exec core")?;
+        let result =
+            self.podman_timeout(&args, "podman exec core", self.config.operation_timeout)?;
         if check && !result.success {
             return Err(format!(
                 "podman exec {} failed ({:?}): {}",
@@ -680,6 +681,9 @@ impl<'a> Host<'a> {
     }
 
     pub fn snapshot_volumes(&self) -> Result<Value> {
+        super::common::require_non_root_identity()?;
+        super::common::validate_run_root(&self.config.run_dir, &super::common::e2e_run_root())?;
+        require_owned_run(self.config)?;
         ensure_dir(&self.config.run_dir)?;
         set_mode(&self.config.run_dir, 0o700)?;
         let directory = ensure_dir(&self.config.snapshot_dir)?;
@@ -699,7 +703,13 @@ impl<'a> Host<'a> {
                  live={volumes:?}, expected={expected:?}"
             ));
         }
-        self.stop()?;
+        let stopped = self.stop()?;
+        if stopped.timed_out || !stopped.success {
+            return Err(format!(
+                "cannot snapshot: Compose stop failed ({:?}, timed_out={}); no index was written",
+                stopped.code, stopped.timed_out
+            ));
+        }
         let mut entries = Vec::new();
         for volume in &volumes {
             let archive = directory.join(format!("{volume}.tar"));
@@ -764,6 +774,9 @@ impl<'a> Host<'a> {
     }
 
     pub fn restore_volumes(&self) -> Result<Value> {
+        super::common::require_non_root_identity()?;
+        super::common::validate_run_root(&self.config.run_dir, &super::common::e2e_run_root())?;
+        require_owned_run(self.config)?;
         let index_path = self.config.snapshot_dir.join("index.json");
         if let Ok(metadata) = fs::metadata(&index_path)
             && metadata.len() > MAX_SNAPSHOT_INDEX_BYTES
@@ -818,7 +831,13 @@ impl<'a> Host<'a> {
                 }
             }
         }
-        self.compose(&["down".into(), "-v".into()], Some("restore-down"))?;
+        let down = self.compose(&["down".into(), "-v".into()], Some("restore-down"))?;
+        if down.timed_out || !down.success {
+            return Err(format!(
+                "cannot restore: Compose down failed ({:?}, timed_out={}); no volume was created",
+                down.code, down.timed_out
+            ));
+        }
         for entry in &entries {
             let existing = self.podman_timeout(
                 &["volume".into(), "inspect".into(), entry.name.clone()],
@@ -966,6 +985,8 @@ impl<'a> Host<'a> {
     }
 
     pub fn cleanup(&self) -> Result<Value> {
+        super::common::require_non_root_identity()?;
+        super::common::validate_run_root(&self.config.run_dir, &super::common::e2e_run_root())?;
         if self.config.keep {
             log(&format!(
                 "keeping run directory and stack: {}",
@@ -1482,7 +1503,8 @@ mod tests {
     }
 
     fn config(label: &str) -> Config {
-        let root = env::temp_dir().join(format!("factory-e2e-host-{label}-{}", std::process::id()));
+        let root = std::path::PathBuf::from("/var/tmp/factory-e2e")
+            .join(format!("factory-e2e-host-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("run")).unwrap();
         Config {
@@ -1497,6 +1519,8 @@ mod tests {
             github: "fake".into(),
             browser: "none".into(),
             scenario: "compose-intake".into(),
+            from_stage: "prepare".into(),
+            to_stage: "summary".into(),
             keep: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
@@ -1689,11 +1713,122 @@ mod tests {
         let _ = fs::remove_dir_all(config.root);
     }
 
+    struct ScriptedRunner {
+        calls: Mutex<Vec<String>>,
+        volumes: Vec<String>,
+        config: String,
+        fail_contains: Option<String>,
+    }
+
+    impl CommandRunner for ScriptedRunner {
+        fn run(&self, request: &RunRequest) -> Result<CommandOutput> {
+            let joined = request.args.join(" ");
+            self.calls.lock().unwrap().push(joined.clone());
+            if self
+                .fail_contains
+                .as_deref()
+                .is_some_and(|needle| joined.contains(needle))
+            {
+                return Ok(CommandOutput {
+                    success: false,
+                    code: Some(1),
+                    stdout: String::new(),
+                    stderr: "scripted failure".into(),
+                    timed_out: false,
+                });
+            }
+            let stdout = if joined.contains("volume ls") {
+                self.volumes.join("\n") + "\n"
+            } else if joined.ends_with("config") {
+                self.config.clone()
+            } else if joined.contains("volume inspect") {
+                return Ok(CommandOutput {
+                    success: false,
+                    code: Some(1),
+                    stdout: String::new(),
+                    stderr: "no such volume".into(),
+                    timed_out: false,
+                });
+            } else {
+                String::new()
+            };
+            Ok(CommandOutput {
+                success: true,
+                code: Some(0),
+                stdout,
+                stderr: String::new(),
+                timed_out: false,
+            })
+        }
+    }
+
+    #[test]
+    fn snapshot_stop_failure_does_not_write_an_index() {
+        let config = config("snapshot-stop");
+        let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
+        super::super::common::ensure_run_identity(&config, &mut state).unwrap();
+        let runner = ScriptedRunner {
+            calls: Mutex::new(Vec::new()),
+            volumes: vec![format!("{}_factory-data", config.project)],
+            config: "volumes:\n  factory-data: null\n".into(),
+            fail_contains: Some(" stop".into()),
+        };
+        let error = Host::new(&config, &runner).snapshot_volumes().unwrap_err();
+        assert!(error.contains("Compose stop failed"), "{error}");
+        assert!(!config.snapshot_dir.join("index.json").exists());
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn restore_down_failure_aborts_before_creating_volumes() {
+        let config = config("restore-down");
+        let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
+        super::super::common::ensure_run_identity(&config, &mut state).unwrap();
+        let valid = snapshot_fixture(&config, "valid");
+        super::super::common::write_json(&config.snapshot_dir.join("index.json"), &valid).unwrap();
+        let runner = ScriptedRunner {
+            calls: Mutex::new(Vec::new()),
+            volumes: vec![format!("{}_data", config.project)],
+            config: "volumes:\n  data: null\n".into(),
+            fail_contains: Some("down -v".into()),
+        };
+        let error = Host::new(&config, &runner).restore_volumes().unwrap_err();
+        assert!(error.contains("Compose down failed"), "{error}");
+        assert!(
+            !runner
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.contains("volume create"))
+        );
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    fn minimal_tar(uid: u32, gid: u32) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..5].copy_from_slice(b"data/");
+        header[100..108].copy_from_slice(b"0000755\0");
+        header[108..116].copy_from_slice(format!("{uid:07o}\0").as_bytes());
+        header[116..124].copy_from_slice(format!("{gid:07o}\0").as_bytes());
+        header[124..136].copy_from_slice(b"00000000000\0");
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'5';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum = header.iter().map(|byte| *byte as u32).sum::<u32>();
+        header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(&[0u8; 1024]);
+        bytes
+    }
+
     fn snapshot_fixture(config: &Config, label: &str) -> Value {
         let directory = &config.snapshot_dir;
         fs::create_dir_all(directory).unwrap();
         let archive = directory.join(format!("{label}.tar"));
-        fs::write(&archive, "archive").unwrap();
+        fs::write(&archive, minimal_tar(10001, 10001)).unwrap();
         serde_json::json!({
             "schema": SNAPSHOT_SCHEMA,
             "project": config.project,

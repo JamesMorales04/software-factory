@@ -140,10 +140,12 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             cleanup_run(&flags.config)
         }
         Some("bind") => {
+            harness::common::require_non_root_identity()?;
             let options = harness::bind::BindOptions::from_flags(&args[1..])?;
             harness::bind::run(&options)
         }
         Some("provision") => {
+            harness::common::require_non_root_identity()?;
             let options = harness::provision::ProvisionOptions::from_env(&args[1..])?;
             harness::provision::run(&options, &harness::common::RealRunner).map(|_| ())
         }
@@ -727,7 +729,6 @@ fn wait_ready(port: u16) -> Result<(), String> {
 struct HostFlags {
     config: harness::common::Config,
     cassette: Option<PathBuf>,
-    allow_dirty: bool,
     restore: bool,
 }
 
@@ -750,6 +751,8 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
     let mut artifacts = None;
     let mut snapshot_dir = None;
     let mut scenario = "compose-intake".to_string();
+    let mut from_stage = "prepare".to_string();
+    let mut to_stage = "summary".to_string();
     let mut provider = "fixture".to_string();
     let mut github = "fake".to_string();
     let mut browser = "none".to_string();
@@ -759,7 +762,6 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
     let mut keep = false;
     let mut no_build = false;
     let mut restore = false;
-    let mut allow_dirty = false;
     let mut cassette = None;
     let mut root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut index = 0;
@@ -787,6 +789,8 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
                 )?))
             }
             "--scenario" => scenario = take_value(args, &mut index, "--scenario")?,
+            "--from" => from_stage = take_value(args, &mut index, "--from")?,
+            "--to" => to_stage = take_value(args, &mut index, "--to")?,
             "--provider" => provider = take_value(args, &mut index, "--provider")?,
             "--github" => github = take_value(args, &mut index, "--github")?,
             "--browser" => browser = take_value(args, &mut index, "--browser")?,
@@ -815,7 +819,6 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
             "--keep" => keep = true,
             "--no-build" => no_build = true,
             "--restore" => restore = true,
-            "--allow-dirty" => allow_dirty = true,
             "--status" | "--started-at" | "--error" | "--scenarios-ran" | "--candidate-sha"
             | "--cleanup-status" | "--cleanup-detail" => {
                 let name = args[index].clone();
@@ -890,6 +893,8 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
             github,
             browser,
             scenario,
+            from_stage,
+            to_stage,
             keep,
             no_build,
             operation_timeout: Duration::from_secs(operation_timeout.max(1)),
@@ -897,12 +902,19 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
             run_timeout,
         },
         cassette,
-        allow_dirty,
         restore,
     })
 }
 
+fn require_host_mutation(config: &harness::common::Config) -> Result<(), String> {
+    harness::common::require_non_root_identity()?;
+    harness::common::validate_run_root(&config.run_dir, &harness::common::e2e_run_root())?;
+    harness::common::require_owned_run(config)?;
+    Ok(())
+}
+
 fn init_run(config: &harness::common::Config) -> Result<(), String> {
+    harness::common::require_non_root_identity()?;
     harness::common::validate_run_root(&config.run_dir, &harness::common::e2e_run_root())?;
     let mut state = harness::common::State::load_or_create(&config.state_path())?;
     let marker = harness::common::ensure_run_identity(config, &mut state)?;
@@ -915,7 +927,7 @@ fn init_run(config: &harness::common::Config) -> Result<(), String> {
 }
 
 fn prepare_run(flags: &HostFlags) -> Result<(), String> {
-    harness::common::validate_run_root(&flags.config.run_dir, &harness::common::e2e_run_root())?;
+    require_host_mutation(&flags.config)?;
     let mut state = harness::common::State::load_or_create(&flags.config.state_path())?;
     harness::common::ensure_run_identity(&flags.config, &mut state)?;
     harness::prepare::prepare(&flags.config, &mut state, flags.cassette.as_deref())?;
@@ -927,12 +939,12 @@ fn prepare_run(flags: &HostFlags) -> Result<(), String> {
 }
 
 fn start_run(flags: &HostFlags) -> Result<(), String> {
-    harness::common::validate_run_root(&flags.config.run_dir, &harness::common::e2e_run_root())?;
+    require_host_mutation(&flags.config)?;
     let dirty = !harness::common::git_status(&flags.config.root)?.is_empty();
-    if dirty && !flags.allow_dirty {
+    if dirty {
         return Err(
             "the worktree is dirty; a candidate-bound run requires a clean tree. Commit/stash the \
-             change or pass --allow-dirty for a non-PASS diagnostic run."
+             change before starting."
                 .into(),
         );
     }
@@ -957,6 +969,7 @@ fn start_run(flags: &HostFlags) -> Result<(), String> {
 }
 
 fn prebuild_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
     let host = harness::host::Host::new(config, &harness::common::RealRunner);
     let binding = host.prebuild_sequential()?;
     println!(
@@ -967,6 +980,7 @@ fn prebuild_run(config: &harness::common::Config) -> Result<(), String> {
 }
 
 fn snapshot_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
     let host = harness::host::Host::new(config, &harness::common::RealRunner);
     let index = host.snapshot_volumes()?;
     println!(
@@ -977,6 +991,7 @@ fn snapshot_run(config: &harness::common::Config) -> Result<(), String> {
 }
 
 fn restore_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
     let host = harness::host::Host::new(config, &harness::common::RealRunner);
     let index = host.restore_volumes()?;
     println!(
@@ -987,6 +1002,7 @@ fn restore_run(config: &harness::common::Config) -> Result<(), String> {
 }
 
 fn manifest_run(config: &harness::common::Config, args: &[String]) -> Result<(), String> {
+    require_host_mutation(config)?;
     use harness::manifest::{ManifestRequest, write_manifest};
     let mut status = None;
     let mut started_at = harness::common::now_utc();
@@ -1034,6 +1050,8 @@ fn manifest_run(config: &harness::common::Config, args: &[String]) -> Result<(),
             | "--artifacts"
             | "--snapshot-dir"
             | "--scenario"
+            | "--from"
+            | "--to"
             | "--provider"
             | "--github"
             | "--browser"
@@ -1071,6 +1089,7 @@ fn manifest_run(config: &harness::common::Config, args: &[String]) -> Result<(),
 }
 
 fn diagnostics_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
     let host = harness::host::Host::new(config, &harness::common::RealRunner);
     host.collect_diagnostics()?;
     println!(
@@ -1081,6 +1100,7 @@ fn diagnostics_run(config: &harness::common::Config) -> Result<(), String> {
 }
 
 fn cleanup_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
     let host = harness::host::Host::new(config, &harness::common::RealRunner);
     let result = host.cleanup()?;
     println!(
@@ -1248,6 +1268,39 @@ mod tests {
         assert!(error.contains("outside the E2E run root"), "{error}");
         let _ = fs::remove_dir_all(outside_dir);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn host_mutation_requires_a_contained_owned_run() {
+        let root = PathBuf::from("/var/tmp/factory-e2e")
+            .join(format!("factory-e2e-mutation-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let args = vec![
+            "--project".into(),
+            "software-factory-e2e-test".into(),
+            "--port".into(),
+            "19091".into(),
+            "--run-dir".into(),
+            root.to_string_lossy().into_owned(),
+        ];
+        let flags = parse_host_config(&args).unwrap();
+        let mut state = harness::common::State::load_or_create(&flags.config.state_path()).unwrap();
+        harness::common::ensure_run_identity(&flags.config, &mut state).unwrap();
+        require_host_mutation(&flags.config).unwrap();
+
+        let mut foreign_project = flags.config.clone();
+        foreign_project.project = "software-factory-e2e-other".into();
+        assert!(require_host_mutation(&foreign_project).is_err());
+
+        let mut foreign_port = flags.config.clone();
+        foreign_port.port = 19092;
+        assert!(require_host_mutation(&foreign_port).is_err());
+
+        let mut outside = flags.config.clone();
+        outside.run_dir = PathBuf::from("/tmp/factory-e2e-outside");
+        let error = require_host_mutation(&outside).unwrap_err();
+        assert!(error.contains("outside the E2E run root"), "{error}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
