@@ -32,9 +32,11 @@ as a thin delegating shim; there is no second scenario implementation.
 > **2026-11-25 Rust parity slice:** `factory-e2e` now owns host-side
 > `start`, `prepare`, `init-run`, `snapshot`, `restore`, `manifest`,
 > `diagnostics`, `cleanup`, `bind`, `provision` and the pure `recovery`
-> plan/verdict contracts. Python remains canonical; CI is unchanged. The real
-> `start` validation is blocked by a product-side nested-runtime preflight
-> defect (Docker `/info` vs libpod `/info` shape), not by this harness. See
+> plan/verdict contracts. Python remains canonical; CI is unchanged. A real
+> disposable Compose project started healthy twice on the reviewed Podman
+> fix; `bind --apply` and `snapshot` passed. `restore` is blocked by rootless
+> volume-import ownership flattening, and `provision --check` correctly
+> refused while the installed source project was running. See
 > [e2e-rust-cutover-20261125.md](../implementation/e2e-rust-cutover-20261125.md)
 > for the parity matrix, evidence and exact remaining steps. Do not delete the
 > Python runner until that matrix is green and a real stack starts healthy.

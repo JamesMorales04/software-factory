@@ -255,10 +255,13 @@ The first Rust host-side parity slice is implemented on
   still requires paid inference and Core database reconciliation and remains
   `BLOCKED`.
 
-The real `start` run is `BLOCKED` by a product-side defect: the nested engine is
-rootful, but `runtime_broker.rs::preflight` reads `host.security.rootless` from
-the Docker `/info` shape, where the field is top-level `Rootless`. A realistic
-fake and the product repair belong to the Podman broker lane. The harness
-captures the failure durably; the stack was removed with `down -v`. Python
+The real `start` run is **PASS** after cherry-picking the reviewed Podman fix
+(`84917fe4` + `5d0e9f9b`): `runtime` and `supervisor` are `running/healthy`,
+Core `/health` and `/core-api/health` are healthy, and a second clean start
+passed. `snapshot` and the standalone cleanup passed; `bind --apply` against the
+disposable Core passed with a real `0600` operator token. `restore` is
+**BLOCKED** by rootless `podman volume import` flattening the supervisor state
+volume to `0:0` while the archive preserves `10001/10001`. `provision --check`
+correctly refused because the installed source project was running. Python
 remains canonical and CI is unchanged. See
 [e2e-rust-cutover-20261125.md](e2e-rust-cutover-20261125.md).
