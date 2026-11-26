@@ -214,9 +214,9 @@ fn source_check(host: &ProvisionHost<'_>) -> Result<()> {
 key=$(cat /src-config/master.key)
 printf '%s' "$key" | grep -Eq '^[0-9a-f]{64}$' || { echo MASTER_KEY_INVALID; exit 1; }
 echo SOURCE_CHECK_BEGIN
-sqlite3 -batch -noheader -uri 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM provider_settings WHERE provider='opencode-go';"
-sqlite3 -batch -noheader -separator '|' -uri 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT model,base_url,enabled,is_default,length(credential_ciphertext),length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
-sqlite3 -batch -noheader -uri 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
+sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader -separator '|' 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT model,base_url,enabled,is_default,length(credential_ciphertext),length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
 "#;
     let result = host.podman(
         vec![
@@ -390,7 +390,6 @@ fn row_copy(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
             host.options.tool_image.clone(),
             "sqlite3".into(),
             "-batch".into(),
-            "-uri".into(),
             "/dst-data/factory.sqlite".into(),
         ],
         sql.into_bytes(),
@@ -408,9 +407,9 @@ fn row_copy(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
 
 fn destination_preflight(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
     let script = r#"set -eu
-sqlite3 -batch -noheader -uri 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*)||'|'||model||'|'||base_url||'|'||enabled||'|'||is_default||'|'||length(credential_ciphertext)||'|'||length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
-sqlite3 -batch -noheader -uri 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM pragma_table_info('provider_settings') WHERE name IN ('credential_plaintext','api_key','plaintext','secret');"
-sqlite3 -batch -noheader -uri 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
+sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*)||'|'||model||'|'||base_url||'|'||enabled||'|'||is_default||'|'||length(credential_ciphertext)||'|'||length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM pragma_table_info('provider_settings') WHERE name IN ('credential_plaintext','api_key','plaintext','secret');"
+sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
 "#;
     let result = host.podman(
         vec![
