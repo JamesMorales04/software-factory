@@ -5116,7 +5116,7 @@ export const es: Catalog = {
   "agentRuntime.prepare.confirmTitle":
     "¿Preparar esta Campaña mediante su runtime por rol?",
   "agentRuntime.prepare.confirmBody":
-    "Core despacha handoffs Triage → Lead → Planner → Spec Manager (una ruta con especificación formal añade el Spec Manager). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
+    "Core despacha handoffs Triage → Lead → Planner → Spec Manager (una ruta con especificación formal añade el Spec Manager; si el Supervisor está habilitado, también se activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
   "agentRuntime.prepare.confirmCost":
     "No se muestra un tope fijo de tokens o coste: Core aplica los límites derivados del proveedor y la autorización existente, y registra el uso por rol como telemetría.",
   "agentRuntime.prepare.confirmGates":

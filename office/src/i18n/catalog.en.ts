@@ -4941,7 +4941,7 @@ export const en = {
   "agentRuntime.prepare.confirmTitle":
     "Prepare this Campaign through its role runtime?",
   "agentRuntime.prepare.confirmBody":
-    "Core dispatches Triage → Lead → Planner → Spec Manager handoffs (a formal-spec route adds the Spec Manager). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
+    "Core dispatches Triage → Lead → Planner → Spec Manager handoffs (a formal-spec route adds the Spec Manager; an enabled Supervisor is activated too and may run its bounded stage-transition diagnosis). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
   "agentRuntime.prepare.confirmCost":
     "No fixed token or cost cap is shown: Core applies provider-derived bounds and the existing authorization, and records per-role usage as telemetry.",
   "agentRuntime.prepare.confirmGates":
