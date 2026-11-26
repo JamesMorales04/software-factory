@@ -319,15 +319,18 @@ impl Database {
         provider: &str,
         model: &str,
         lease_id: &str,
+        actor: &str,
     ) -> Result<bool, Error> {
+        validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
         let result = sqlx::query::query(
             "DELETE FROM agent_capability_probe_leases
-             WHERE provider=?1 AND model=?2 AND lease_id=?3",
+             WHERE provider=?1 AND model=?2 AND lease_id=?3 AND actor=?4",
         )
         .bind(provider)
         .bind(model)
         .bind(lease_id)
+        .bind(actor)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
@@ -2305,7 +2308,7 @@ mod tests {
         let view = db.agent_role_view("triage").await.unwrap();
         assert!(!view.executable);
         assert!(view.blockers.iter().any(|blocker| {
-            blocker.code == crate::agent_roles::AgentRoleBlockerCode::RoleCapabilityUnverified
+            blocker.code == crate::agent_roles::AgentRoleBlockerCode::RoleCapabilityFailed
         }));
 
         let probes = db.agent_capability_probes().await.unwrap();
@@ -2358,9 +2361,14 @@ mod tests {
         assert!(first.is_ok() ^ second.is_ok());
         let lease = first.or(second).unwrap();
         assert!(
-            db.release_agent_capability_probe_lease("opencode-go", "deepseek-v4.1-flash", &lease)
-                .await
-                .unwrap()
+            db.release_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &lease,
+                "owner"
+            )
+            .await
+            .unwrap()
         );
 
         let authorization =
@@ -2742,9 +2750,24 @@ mod tests {
             .unwrap()
         );
         assert!(
-            db.release_agent_capability_probe_lease("opencode-go", "deepseek-v4.1-flash", &lease)
-                .await
-                .unwrap()
+            !db.release_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &lease,
+                "other-actor"
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            db.release_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &lease,
+                "owner"
+            )
+            .await
+            .unwrap()
         );
 
         let lease = db

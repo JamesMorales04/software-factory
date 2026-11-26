@@ -1,11 +1,12 @@
-//! Upgrade evidence for migrations 0091 and 0092.
+//! Upgrade evidence for migrations 0091, 0092 and 0093.
 //!
 //! A database that applied the 0090 probe-integrity schema can still carry
 //! capability verification from the pre-probe candidate. 0091 clears every
 //! `verified_*` flag that is not backed by an `applied=1` probe with matching
 //! `capability-probe:<id>` evidence. 0092 preserves the applied-probe
-//! watermark, including a FAILED probe, so an older backlog probe cannot later
-//! reactivate stale verification.
+//! watermark, including a FAILED probe. 0093 requires the probe's
+//! `completed_at` to equal `verification_applied_at`, so a matching evidence
+//! reference with a different timestamp cannot keep stale verification.
 
 use std::path::{Path, PathBuf};
 
@@ -51,7 +52,7 @@ async fn apply_through(root: &Path, maximum: u64) -> (PathBuf, sqlx_sqlite::Sqli
 }
 
 #[tokio::test]
-async fn migrations_0091_0092_clear_legacy_verification_and_preserve_failed_watermark() {
+async fn migrations_0091_0092_0093_clear_legacy_verification_and_preserve_failed_watermark() {
     let root = std::env::temp_dir().join(format!(
         "factory-agent-roles-migration-0092-{}",
         std::process::id()
@@ -102,10 +103,61 @@ async fn migrations_0091_0092_clear_legacy_verification_and_preserve_failed_wate
     .await
     .unwrap();
 
+    sqlx::query::query(
+        "INSERT INTO agent_model_capabilities
+         (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+          declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+          verified_supports_structured_output,verified_supports_tool_calls,
+          verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+         VALUES ('fixture','valid',1,1,128000,32768,'LEGACY',1,1,
+                 '2026-11-25T00:00:07Z','CORE_CAPABILITY_PROBE',
+                 'capability-probe:valid-probe','2026-11-25T00:00:07Z','2026-11-25T00:00:07Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_model_capabilities
+         (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+          declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+          verified_supports_structured_output,verified_supports_tool_calls,
+          verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+         VALUES ('fixture','mismatch',1,1,128000,32768,'LEGACY',1,1,
+                 '2026-11-25T00:00:08Z','CORE_CAPABILITY_PROBE',
+                 'capability-probe:mismatch-probe','2026-11-25T00:00:08Z','2026-11-25T00:00:08Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (probe, model, completed) in [
+        ("valid-probe", "valid", "2026-11-25T00:00:07Z"),
+        ("mismatch-probe", "mismatch", "2026-11-25T00:00:09Z"),
+    ] {
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES (?1,'fixture',?2,'auth-fixture',?3,'PASSED',1,1,2,20,10,9,1,?4,
+                     'structured=PASSED;tools=PASSED','owner',1,
+                     '2026-11-25T00:00:06Z',?5)",
+        )
+        .bind(probe)
+        .bind(model)
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .bind(completed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
     for migration in [
         "0091_agent_capability_probe_authorization_guards.sql",
         "0092_agent_capability_probe_watermark.sql",
+        "0093_agent_capability_probe_watermark_timestamp.sql",
     ] {
         std::fs::copy(source.join(migration), migrations.join(migration)).unwrap();
     }
@@ -141,6 +193,65 @@ async fn migrations_0091_0092_clear_legacy_verification_and_preserve_failed_wate
     assert_eq!(
         row.try_get::<String, _>("verification_applied_at").unwrap(),
         "2026-11-25T00:00:05Z"
+    );
+
+    let valid = sqlx::query::query(
+        "SELECT verified_supports_structured_output,verified_supports_tool_calls,
+                evidence_ref,verification_applied_at
+         FROM agent_model_capabilities WHERE provider='fixture' AND model='valid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        valid
+            .try_get::<i64, _>("verified_supports_structured_output")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        valid
+            .try_get::<i64, _>("verified_supports_tool_calls")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        valid.try_get::<String, _>("evidence_ref").unwrap(),
+        "capability-probe:valid-probe"
+    );
+    assert_eq!(
+        valid
+            .try_get::<String, _>("verification_applied_at")
+            .unwrap(),
+        "2026-11-25T00:00:07Z"
+    );
+
+    let mismatch = sqlx::query::query(
+        "SELECT verified_supports_structured_output,verified_supports_tool_calls,
+                evidence_ref,verification_applied_at
+         FROM agent_model_capabilities WHERE provider='fixture' AND model='mismatch'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mismatch
+            .try_get::<i64, _>("verified_supports_structured_output")
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        mismatch
+            .try_get::<i64, _>("verified_supports_tool_calls")
+            .unwrap(),
+        0
+    );
+    assert_eq!(mismatch.try_get::<String, _>("evidence_ref").unwrap(), "");
+    assert_eq!(
+        mismatch
+            .try_get::<String, _>("verification_applied_at")
+            .unwrap(),
+        "2026-11-25T00:00:09Z"
     );
 
     let trigger: String = sqlx::query::query(

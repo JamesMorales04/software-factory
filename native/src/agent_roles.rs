@@ -405,6 +405,7 @@ pub enum AgentRoleBlockerCode {
     ModelCapabilityUnknown,
     #[serde(rename = "ROLE_CAPABILITY_UNVERIFIED")]
     RoleCapabilityUnverified,
+    RoleCapabilityFailed,
     StructuredOutputUnsupported,
     ToolCallsUnsupported,
     FallbackNotPermitted,
@@ -1354,6 +1355,18 @@ fn evaluate_capability(
 ) {
     let requires_structured = definition.requires_structured_output;
     let requires_tools = definition.requires_tool_calls || route.tool_pack.requires_tool_calls();
+    if model.verification_state == AgentCapabilityVerificationState::Failed {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::RoleCapabilityFailed,
+            "model",
+            &format!(
+                "model {}/{} has a FAILED applied capability probe; role {} is not executable",
+                model.provider, model.model, definition.role
+            ),
+        );
+        return;
+    }
     if (requires_structured || requires_tools) && !model.verification_complete() {
         push_blocker(
             blockers,
@@ -1399,6 +1412,12 @@ fn validate_capability(
 ) -> Result<(), AgentRoleError> {
     let requires_structured = definition.requires_structured_output;
     let requires_tools = definition.requires_tool_calls || route.tool_pack.requires_tool_calls();
+    if model.verification_state == AgentCapabilityVerificationState::Failed {
+        return Err(AgentRoleError::CapabilityUnsupported(format!(
+            "model {}/{} has a FAILED applied capability probe; role {} is not executable",
+            model.provider, model.model, definition.role
+        )));
+    }
     if (requires_structured || requires_tools) && !model.verification_complete() {
         return Err(AgentRoleError::CapabilityUnverified(format!(
             "model {}/{} has declared but unverified capabilities required by role {}",
@@ -2057,6 +2076,39 @@ mod tests {
         assert!(value["defaultRoute"]["provider"].is_string());
         assert_eq!(value["fieldSources"]["toolPack"], "ROLE_DEFINITION");
         assert!(value["effectiveRoute"]["fallbackPolicy"].is_string());
+    }
+
+    #[test]
+    fn failed_applied_state_rejects_stale_verified_flags() {
+        let role = definition("planner");
+        let value = route();
+        let mut model = capability();
+        model.verified_supports_structured_output = true;
+        model.verified_supports_tool_calls = true;
+        model.verification_state = AgentCapabilityVerificationState::Failed;
+        assert!(matches!(
+            validate_role_route(
+                &role,
+                &value,
+                &[provider()],
+                &[model.clone()],
+                AgentFallbackMode::FailClosed
+            ),
+            Err(AgentRoleError::CapabilityUnsupported(_))
+        ));
+        let (executable, blockers) = evaluate_role_route(
+            &role,
+            &value,
+            &[provider()],
+            &[model],
+            AgentFallbackMode::FailClosed,
+        );
+        assert!(!executable);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.code == AgentRoleBlockerCode::RoleCapabilityFailed)
+        );
     }
 
     #[test]

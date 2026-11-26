@@ -24552,7 +24552,7 @@ async fn probe_agent_model_capability(
         Err(error) => {
             let _ = app
                 .db
-                .release_agent_capability_probe_lease(provider, model, &lease)
+                .release_agent_capability_probe_lease(provider, model, &lease, &actor)
                 .await;
             return api_error(error);
         }
@@ -24564,7 +24564,7 @@ async fn probe_agent_model_capability(
             .await;
         let _ = app
             .db
-            .release_agent_capability_probe_lease(provider, model, &lease)
+            .release_agent_capability_probe_lease(provider, model, &lease, &actor)
             .await;
         return api_error(Error::AgentRole(
             factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
@@ -24577,7 +24577,7 @@ async fn probe_agent_model_capability(
             .await;
         let _ = app
             .db
-            .release_agent_capability_probe_lease(provider, model, &lease)
+            .release_agent_capability_probe_lease(provider, model, &lease, &actor)
             .await;
         return api_error(Error::AgentRole(
             factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
@@ -24596,7 +24596,7 @@ async fn probe_agent_model_capability(
                     .await;
                 let _ = app
                     .db
-                    .release_agent_capability_probe_lease(provider, model, &lease)
+                    .release_agent_capability_probe_lease(provider, model, &lease, &actor)
                     .await;
                 return api_error(Error::AgentRole(
                     factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
@@ -24617,7 +24617,7 @@ async fn probe_agent_model_capability(
                 .await;
             let _ = app
                 .db
-                .release_agent_capability_probe_lease(provider, model, &lease)
+                .release_agent_capability_probe_lease(provider, model, &lease, &actor)
                 .await;
             return api_error(Error::AgentRole(
                 factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
@@ -24652,7 +24652,7 @@ async fn probe_agent_model_capability(
                 .await;
             let _ = app
                 .db
-                .release_agent_capability_probe_lease(provider, model, &lease)
+                .release_agent_capability_probe_lease(provider, model, &lease, &actor)
                 .await;
             return api_error(Error::AgentRole(error));
         }
@@ -24680,7 +24680,7 @@ async fn probe_agent_model_capability(
                 .await;
             let _ = app
                 .db
-                .release_agent_capability_probe_lease(provider, model, &lease)
+                .release_agent_capability_probe_lease(provider, model, &lease, &actor)
                 .await;
             return api_error(error);
         }
@@ -26739,7 +26739,12 @@ mod tests {
         .unwrap();
         assert_eq!(in_flight["code"], "AGENT_CAPABILITY_PROBE_IN_FLIGHT");
         app.db
-            .release_agent_capability_probe_lease("opencode-go", "deepseek-v4.1-flash", &held_lease)
+            .release_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &held_lease,
+                "operator-token",
+            )
             .await
             .unwrap();
 

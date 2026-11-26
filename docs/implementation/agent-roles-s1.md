@@ -9,7 +9,8 @@ authorization, candidate acceptance or delivery.
 **Migration:** `migrations/0089_agent_roles.sql`,
 `migrations/0090_agent_capability_probe_integrity.sql`,
 `migrations/0091_agent_capability_probe_authorization_guards.sql`,
-`migrations/0092_agent_capability_probe_watermark.sql`.
+`migrations/0092_agent_capability_probe_watermark.sql`,
+`migrations/0093_agent_capability_probe_watermark_timestamp.sql`.
 **DTO surface:** `native/src/agent_roles.rs` → `office/src/generated/agentRoles.ts`.
 
 ## Architecture-review corrections (P1)
@@ -249,7 +250,7 @@ Owner action:
   `applied=false` and leaves the effective verification unchanged;
 - derives `verificationState` from the latest **applied** probe, while
   `lastProbeId`/`lastProbeAt` may still name the latest evidence row; a FAILED
-  applied probe wins over stale success flags;
+  applied probe wins over stale success flags and makes the role non-executable;
 - sets verified flags and `evidence_ref = capability-probe:<id>` only from the
   observed, applied result; a FAILED applied probe clears prior verification;
 - keeps probe evidence indefinitely (no deletion path) and exposes only the
@@ -262,24 +263,25 @@ rate/abuse policy may add a cooldown without weakening single-flight.
 Authorization identity, bounds, state and consumed usage are guarded:
 authorizations are not deletable, terminal states cannot regress to `ISSUED`,
 and calls/tokens/cost/evidence cannot be mutated after consumption. The
-authenticated `actor` must match both the lease and the authorization before an
-outcome is consumed. Legacy `verified_*` rows without an `applied=1` probe whose
+authenticated `actor` must match the lease and the authorization before an
+outcome is consumed, and lease release is actor-bound. Legacy `verified_*` rows without an `applied=1` probe whose
 `capability-probe:<id>` matches `verification_applied_at` read as `UNVERIFIED`,
 are cleared by `0091`, and `0092` preserves the maximum applied-probe
 `completed_at` (including FAILED) so an older backlog probe cannot reactivate
 them.
 
-Migrations `0090`, `0091` and `0092` add the authorization, lease, usage/applied
-fields, append-only probe and authorization guards, and the status/flag/digest
-checks. `0091` clears any legacy `verified_*` flags that are not backed by an
+Migrations `0090`–`0093` add the authorization, lease, usage/applied fields,
+append-only probe and authorization guards, and the status/flag/digest checks.
+`0091` clears any legacy `verified_*` flags that are not backed by an
 `applied=1` probe whose `capability-probe:<id>` evidence matches
 `verification_applied_at`. `0092` preserves the applied watermark as
-`MAX(completed_at)` over every applied probe, including FAILED, so an older
-backlog probe cannot reactivate stale verification. Legacy evidence is
-provenance, never verification.
+`MAX(completed_at)` over every applied probe, including FAILED. `0093` requires
+the matching applied probe's `completed_at` to equal `verification_applied_at`,
+so a matching evidence reference with a different timestamp is cleared and
+re-watermarked. Legacy evidence is provenance, never verification.
 A database that applied the pre-288d0128 rewritten `0089` must be recreated
 because its checksum is no longer the committed one. A database on the
-`288d0128`/`b680771b` path uses `0091`/`0092` and does not need a recreate. No
+`288d0128`/`b680771b` path uses `0091`–`0093` and does not need a recreate. No
 production or retained database has been claimed.
 
 The probe response returns the issued `authorization` envelope and the probe

@@ -141,10 +141,12 @@ evidence, recorded usage/cost and monotonic `completed_at` application. An
 out-of-order, expired, over-limit or usage-unknown probe remains evidence but
 cannot be applied. The applied watermark is the maximum `completed_at` over all
 applied probes, including FAILED, so a failed applied probe wins over stale
-success flags and an older backlog probe cannot reactivate verification.
+success flags and an older backlog probe cannot reactivate verification. A
+successful evidence reference is substantiated only when the probe's
+`completed_at` equals `verification_applied_at`.
 Authorization bounds/usage are immutable after consumption, terminal states
 cannot regress, and the authenticated actor must match the lease and
-authorization. Declaration, static seeds
+authorization; lease release is actor-bound. Declaration, static seeds
 or historical evidence are insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails
 closed until the bounded Core-owned probe records evidence. Legacy `verified_*`
 rows without an applied v2 probe and matching evidence are cleared by migration
