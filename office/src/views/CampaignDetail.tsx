@@ -283,6 +283,14 @@ export function CampaignDetail() {
   }, [campaignId]);
 
   useEffect(() => {
+    if (campaignId === "") return;
+    setLoaded(null);
+    setError(null);
+    setNotice(null);
+    setLastLoadedAt(null);
+  }, [campaignId]);
+
+  useEffect(() => {
     alive.current = true;
     async function refresh() {
       try {
@@ -335,7 +343,9 @@ export function CampaignDetail() {
       />
     );
   }
-  if (!loaded) return <LoadingState label={t("campaignDetail.loading")} />;
+  if (!loaded || loaded.detail.campaign.id !== campaignId) {
+    return <LoadingState label={t("campaignDetail.loading")} />;
+  }
 
   const { detail, gates, receipts, sessions, action, project, lead } = loaded;
   const campaign = detail.campaign;
@@ -1131,7 +1141,8 @@ export function CampaignDetail() {
           {tab === "agentRuntime" && (
             <TabPanel id="agentRuntime">
               <CampaignAgentRuntime
-                campaignId={campaign.id}
+                key={campaignId}
+                campaignId={campaignId}
                 campaignStatus={campaign.status}
               />
             </TabPanel>

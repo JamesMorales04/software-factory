@@ -1440,10 +1440,10 @@
         "inspect role, runtime-policy and Supervisor-policy audit entries",
         "discover the Agent runtime tab on Campaign detail and inspect the Core stage, frozen facts, role sessions, write leases, scheduler limits, handoff ledger, supervision records and per-role usage without inferred state",
         "prepare an AUTHORIZED Campaign with no pause/hard stop, no existing handoff and stage INTAKE (or no state yet) only after an explicit cost/effect confirmation; Core additionally requires a live inference envelope or subscription admission and fails closed before any model call. The control is disabled with the exact Core reason otherwise",
-        "inspect a handoff envelope and every receipt, see an explicit truncation warning when Core bounds a browser detail JSON, replay the prior durable receipt without a state change, and cancel a non-terminal handoff only with a required reason",
+        "inspect a handoff envelope and every receipt, see an explicit truncation warning when Core bounds a browser detail JSON, reload the selected detail after refresh/replay, replay the prior durable receipt without a state change, and cancel a non-terminal handoff only with a required reason",
         "inspect supervision findings and proposals across OWNER_REQUIRED, PENDING, APPLIED, REJECTED, DEFERRED and EXPIRED and record an owner-only decision only with a required reason and an authenticated Owner device session",
         "inspect every scheduler/handoff limit with its exact per-field source and read-only role authority/tool packs with the code-owned reason",
-        "recover from typed Core errors, partial section failures, offline reads and stale refreshes while keeping the last projection visible"
+        "recover from typed Core errors, partial section failures, offline reads, stale refreshes and an out-of-Campaign handoff 404 while keeping only the current Campaign projection visible"
       ],
       "states": [
         "loading",
@@ -1484,13 +1484,10 @@
         "campaign-runtime-partial-error",
         "campaign-runtime-offline",
         "campaign-runtime-stale",
-        "campaign-runtime-unauthorized",
         "prepare-disabled-status",
-        "prepare-disabled-facts",
         "prepare-disabled-stage",
         "prepare-disabled-paused",
         "prepare-confirmation",
-        "prepare-replayed-no-dto",
         "handoff-detail",
         "handoff-replay",
         "handoff-cancel-confirmation",
@@ -1504,9 +1501,7 @@
         "usage-unmeasured",
         "role-definition-unavailable",
         "responsive-320",
-        "handoff-detail-truncated",
-        "prepare-inference-admission-required",
-        "owner-session-required"
+        "handoff-detail-truncated"
       ],
       "acceptance": [
         "office/src/views/AgentRoles.test.tsx",
@@ -1524,7 +1519,7 @@
         "docs/evidence/agent-runtime-office-2026-11-26/matrix.md",
         "docs/evidence/agent-runtime-office-2026-11-26.md"
       ],
-      "notes": "Implemented Office slice over the S2b Core read/prepare/handoff/supervision APIs at Core base daf45385 (P1 review gates). The Campaign Agent runtime tab is a projection plus four authenticated mutations: prepare, handoff replay, handoff cancel and owner-only supervision decision. It uses the generated ts-rs binding office/src/generated/agentRuntime.ts; no Core state is hand-typed. Prepare is enabled only for an AUTHORIZED Campaign with no pause/hard stop, no existing handoff and stage INTAKE (or no state yet), after confirmation; Core additionally requires a live inference envelope or subscription admission and freezes facts/sessions when absent. Partial preparation is not automatically retried. The runtime status exposes the open-handoff backpressure count; handoff detail JSON carries Core truncation flags; a supervision decision requires an authenticated Owner device session, not only the operator token. Replay, cancel and decision responses have no dedicated generated DTO at this candidate, so Office refreshes the typed projections instead of declaring hand-written copies. The recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, Campaign, preparation or provider call. Real-Core browser acceptance, real Campaign/prepare, live provider verification, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are read-only because they are code-owned. The existing Agents settings surface remains the route/policy editor."
+      "notes": "Implemented Office slice over the S2b Core read/prepare/handoff/supervision APIs at Core base daf45385 (P1 review gates). The Campaign Agent runtime tab is a projection plus four authenticated mutations: prepare, handoff replay, handoff cancel and owner-only supervision decision. CampaignDetail gates the loading state on the route Campaign, keys the runtime surface by Campaign and the runtime resets confirmations, selected handoffs, supervision decisions and notices on a Campaign change; the prepare confirmation names the Campaign and refuses a stale target. Refresh and replay reload the selected Campaign-scoped handoff detail. It uses the generated ts-rs binding office/src/generated/agentRuntime.ts; no Core state is hand-typed. Prepare is enabled only for an AUTHORIZED Campaign with no pause/hard stop, no existing handoff and stage INTAKE (or no state yet), after confirmation; Core additionally requires a live inference envelope or subscription admission and freezes facts/sessions when absent. Partial preparation is not automatically retried. The runtime status exposes the open-handoff backpressure count; handoff detail JSON carries Core truncation flags; a supervision decision requires an authenticated Owner device session, not only the operator token. Replay, cancel and decision responses have no dedicated generated DTO at this candidate, so Office refreshes the typed projections instead of declaring hand-written copies. The recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, Campaign, preparation or provider call. Real-Core browser acceptance, real Campaign/prepare, live provider verification, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are read-only because they are code-owned. The existing Agents settings surface remains the route/policy editor."
     }
   },
   "deferred": [

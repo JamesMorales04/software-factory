@@ -18,15 +18,13 @@ const STAGE_KEYS: Record<string, MessageKey> = {
   TERMINAL: "agentRuntime.stage.TERMINAL",
 };
 
-export function stageLabel(
-  stage: string,
-  t: ReturnType<typeof useI18n>["t"],
-): string {
+function stageLabel(stage: string, t: ReturnType<typeof useI18n>["t"]): string {
   const key = STAGE_KEYS[stage];
   return key ? t(key) : stage.replaceAll("_", " ");
 }
 
 export function AgentRuntimePreparation({
+  campaignId,
   campaignStatus,
   facts,
   state,
@@ -40,6 +38,7 @@ export function AgentRuntimePreparation({
   onConfirmPrepare,
   onCancelPrepare,
 }: {
+  campaignId: string;
   campaignStatus: string;
   facts: AgentFactsDto | null;
   state: AgentRuntimeStateDto | null;
@@ -165,6 +164,11 @@ export function AgentRuntimePreparation({
           aria-label={t("agentRuntime.prepare.confirmTitle")}
         >
           <h3>{t("agentRuntime.prepare.confirmTitle")}</h3>
+          <p>
+            {t("agentRuntime.prepare.confirmCampaign", {
+              campaignId,
+            })}
+          </p>
           <p>{t("agentRuntime.prepare.confirmBody")}</p>
           <p className="muted">{t("agentRuntime.prepare.confirmCost")}</p>
           <p className="muted">{t("agentRuntime.prepare.confirmGates")}</p>

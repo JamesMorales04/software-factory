@@ -1,7 +1,7 @@
 # Per-role Campaign runtime in Factory Office (S6)
 
 **Status:** implementer self-test surface over the S2b Core API on branch
-`factory/agent-runtime-office-20261125` (base `5f3bc658`). It consumes the
+`factory/agent-runtime-office-20261125` (base `daf45385`). It consumes the
 typed projections in `native/src/agent_runtime/api.rs` through the generated
 `office/src/generated/agentRuntime.ts` binding. It is **not** independent
 acceptance, a real-Core Campaign, a real preparation run, a provider run or a
@@ -30,7 +30,9 @@ It invokes exactly four authenticated Core mutations:
   with no pause/hard stop, no existing handoff and a runtime stage of `INTAKE`
   or no runtime state yet. Core additionally requires a live inference envelope
   or subscription admission and fails closed before any model call. Core
-  freezes facts and activates sessions when they do not exist yet.
+  freezes facts and activates sessions when they do not exist yet. A route
+  change unmounts/resets the surface; the confirmation names the Campaign and
+  a stale target is refused before any Core call.
 - `POST /campaigns/{id}/agent-handoffs/{handoffId}/replay` (prior receipt only);
 - `POST /campaigns/{id}/agent-handoffs/{handoffId}/cancel` (non-terminal
   states only, with a required reason);
@@ -90,6 +92,13 @@ unavailable; no definition is invented.
   because Core may have advanced state before failing.
 - Late responses: a request generation counter discards stale status and
   handoff-detail responses after unmount or a newer request.
+- Campaign changes: the CampaignDetail loading gate, a keyed runtime surface
+  and an internal reset drop open confirmations, selected handoffs,
+  supervision decisions and notices; Core status from Campaign A is never
+  rendered under Campaign B.
+- Selected handoff: refresh and replay reload the selected detail from the
+  Campaign-scoped endpoint; a 404 for an out-of-Campaign handoff is rendered as
+  a typed error and the previous detail is cleared.
 
 ## Generated binding gap
 

@@ -4940,8 +4940,11 @@ export const en = {
     "Core accepted the preparation request. The typed projection was refreshed.",
   "agentRuntime.prepare.confirmTitle":
     "Prepare this Campaign through its role runtime?",
+  "agentRuntime.prepare.confirmCampaign": "Campaign: {campaignId}",
+  "agentRuntime.prepare.staleTarget":
+    "The Campaign changed while this confirmation was open. Nothing was prepared; review the new Campaign and try again.",
   "agentRuntime.prepare.confirmBody":
-    "Core dispatches Triage → Lead → Planner → Spec Manager handoffs (a formal-spec route adds the Spec Manager; an enabled Supervisor is activated too and may run its bounded stage-transition diagnosis). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
+    "Core routes Lead → Triage, then Lead → Planner, then Lead → Spec Manager (a formal-spec route adds the Spec Manager; an enabled Supervisor is activated too and may run its bounded stage-transition diagnosis). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
   "agentRuntime.prepare.confirmCost":
     "No fixed token or cost cap is shown: Core applies provider-derived bounds and the existing authorization, and records per-role usage as telemetry.",
   "agentRuntime.prepare.confirmGates":

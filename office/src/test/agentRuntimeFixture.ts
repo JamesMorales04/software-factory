@@ -1,6 +1,7 @@
 import type {
   AgentFactsDto,
   AgentHandoffDetailDto,
+  AgentHandoffReceiptDto,
   AgentHandoffSummaryDto,
   AgentLeaseDto,
   AgentRoleUsageDto,
@@ -11,9 +12,7 @@ import type {
   AgentSupervisionDto,
 } from "../coreApi";
 
-export const RUNTIME_NOW = "2026-11-26T10:00:00Z";
-
-export const runtimeFactsFixture: AgentFactsDto = {
+const runtimeFactsFixture: AgentFactsDto = {
   campaignId: "campaign-1",
   projectId: "project-1",
   operationId: "campaign-1",
@@ -48,7 +47,7 @@ export const runtimeStateFixture: AgentRuntimeStateDto = {
   updatedAt: "2026-11-26T09:50:00Z",
 };
 
-export const runtimeSessionsFixture: AgentSessionDto[] = [
+const runtimeSessionsFixture: AgentSessionDto[] = [
   {
     sessionId: "session-lead-1",
     campaignId: "campaign-1",
@@ -83,7 +82,7 @@ export const runtimeSessionsFixture: AgentSessionDto[] = [
   },
 ];
 
-export const runtimeLeasesFixture: AgentLeaseDto[] = [
+const runtimeLeasesFixture: AgentLeaseDto[] = [
   {
     leaseId: "lease-1",
     campaignId: "campaign-1",
@@ -101,7 +100,7 @@ export const runtimeLeasesFixture: AgentLeaseDto[] = [
   },
 ];
 
-export const runtimePolicyFixture: AgentSchedulerPolicyDto = {
+const runtimePolicyFixture: AgentSchedulerPolicyDto = {
   revision: 1,
   source: "SEEDED_DEFAULT",
   maxOpenHandoffs: 32,
@@ -131,7 +130,7 @@ export const runtimePolicyFixture: AgentSchedulerPolicyDto = {
   createdAt: "2026-11-25T09:00:00Z",
 };
 
-export const runtimeUsageFixture: AgentRoleUsageDto[] = [
+const runtimeUsageFixture: AgentRoleUsageDto[] = [
   {
     role: "triage",
     sessionId: "session-triage-1",
@@ -235,6 +234,27 @@ export const runtimeHandoffsFixture: AgentHandoffSummaryDto[] = [
   },
 ];
 
+const runtimeHandoffReceipts: AgentHandoffReceiptDto[] = [
+  {
+    receiptId: "receipt-1",
+    sequence: 1,
+    state: "CREATED",
+    replayed: false,
+    coreActor: "core",
+    detail: "handoff admitted",
+    createdAt: "2026-11-26T09:55:00Z",
+  },
+  {
+    receiptId: "receipt-2",
+    sequence: 2,
+    state: "RUNNING",
+    replayed: false,
+    coreActor: "core",
+    detail: "the target role session is generating its typed output",
+    createdAt: "2026-11-26T09:58:00Z",
+  },
+];
+
 export const runtimeHandoffDetailFixture: AgentHandoffDetailDto = {
   handoff: runtimeHandoffsFixture[0],
   inputsJson: '{"objective":"fixture objective"}',
@@ -246,26 +266,7 @@ export const runtimeHandoffDetailFixture: AgentHandoffDetailDto = {
   evidenceRefsTruncated: false,
   contextManifestJson: '{"bytes":128,"sources":["campaign"]}',
   contextManifestTruncated: true,
-  receipts: [
-    {
-      receiptId: "receipt-1",
-      sequence: 1,
-      state: "CREATED",
-      replayed: false,
-      coreActor: "core",
-      detail: "handoff admitted",
-      createdAt: "2026-11-26T09:55:00Z",
-    },
-    {
-      receiptId: "receipt-2",
-      sequence: 2,
-      state: "RUNNING",
-      replayed: false,
-      coreActor: "core",
-      detail: "the target role session is generating its typed output",
-      createdAt: "2026-11-26T09:58:00Z",
-    },
-  ],
+  receipts: runtimeHandoffReceipts,
 };
 
 export const runtimeSupervisionFixture: AgentSupervisionDto = {

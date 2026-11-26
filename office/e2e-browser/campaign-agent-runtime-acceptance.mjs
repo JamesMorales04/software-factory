@@ -677,6 +677,7 @@ const consoleErrors = [];
 const pageErrors = [];
 const httpFailures = [];
 const axeResults = [];
+const screenshots = [];
 const startedAt = new Date().toISOString();
 
 try {
@@ -783,6 +784,7 @@ try {
   );
   assert.match(focused, /Confirm and prepare/);
   assert.equal(await page.getByText(/paid inference may occur/).count(), 1);
+  assert.equal(await page.getByText("Campaign: c1").count(), 1);
   record(
     "prepare-confirmation",
     "Prepare requires confirmation, explains cost/effect and moves focus to the confirm control",
@@ -896,6 +898,7 @@ try {
       path: join(output, `agent-runtime-${width}.png`),
       fullPage: false,
     });
+    screenshots.push(`agent-runtime-${width}.png`);
   }
   record(
     "responsive-axe",
@@ -913,6 +916,7 @@ try {
     path: join(output, "agent-runtime-es-1440.png"),
     fullPage: false,
   });
+  screenshots.push("agent-runtime-es-1440.png");
   record("i18n-es", "the complete runtime surface renders in Spanish");
 
   assert.deepEqual(consoleErrors, []);
@@ -929,7 +933,12 @@ try {
     started_at: startedAt,
     finished_at: finishedAt,
     route: "/campaigns/c1?tab=agentRuntime",
+    core_base: "daf45385",
     viewports: [1440, 834, 390, 320],
+    screenshots,
+    console_errors: consoleErrors,
+    page_errors: pageErrors,
+    http_failures: httpFailures,
     fixture: {
       stateful: true,
       core: "deterministic /core-api fixture in campaign-agent-runtime-acceptance.mjs",

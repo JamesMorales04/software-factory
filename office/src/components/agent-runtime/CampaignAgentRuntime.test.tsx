@@ -228,6 +228,17 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.getByText("handoff admitted")).toBeDefined();
     expect(screen.getByText(/browser projection is truncated/i)).toBeDefined();
 
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(mocks.getCampaignAgentHandoff).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+
     await user.click(screen.getAllByRole("button", { name: "Replay" })[0]);
     await waitFor(() =>
       expect(mocks.replayCampaignAgentHandoff).toHaveBeenCalledWith(
@@ -239,6 +250,53 @@ describe("CampaignAgentRuntime", () => {
       await screen.findByText(/returned the prior receipt/i),
     ).toBeDefined();
     expect(screen.queryByText(/cancelled/i)).toBeNull();
+    await waitFor(() =>
+      expect(mocks.getCampaignAgentHandoff).toHaveBeenCalledTimes(3),
+    );
+  });
+
+  it("shows a typed error when a handoff detail is not in this Campaign", async () => {
+    const { CoreApiError } = await import("../../coreApi");
+    mocks.getCampaignAgentHandoff.mockRejectedValueOnce(
+      new CoreApiError(404, "the handoff belongs to another Campaign"),
+    );
+    const user = userEvent.setup();
+    renderRuntime();
+    await screen.findByText("Handoff ledger");
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    expect(
+      await screen.findByText(/404 —: the handoff belongs to another Campaign/),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("heading", { name: /Handoff handoff-/ }),
+    ).toBeNull();
+  });
+
+  it("clears a selected handoff when the Campaign changes", async () => {
+    const user = userEvent.setup();
+    const view = renderRuntime();
+    await screen.findByText("Handoff ledger");
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    expect(
+      await screen.findByRole("heading", { name: /Handoff handoff-/ }),
+    ).toBeDefined();
+    view.rerender(
+      <I18nProvider initialLocale="en">
+        <CampaignAgentRuntime
+          campaignId="campaign-2"
+          campaignStatus="AUTHORIZED"
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() =>
+      expect(mocks.getCampaignAgentRuntime).toHaveBeenLastCalledWith(
+        "campaign-2",
+      ),
+    );
+    expect(
+      screen.queryByRole("heading", { name: /Handoff handoff-/ }),
+    ).toBeNull();
+    expect(screen.queryByText("handoff admitted")).toBeNull();
   });
 
   it("requires a reason and cancels only a non-terminal handoff", async () => {

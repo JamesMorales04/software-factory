@@ -5115,8 +5115,11 @@ export const es: Catalog = {
     "Core aceptó la solicitud de preparación. La proyección tipada se actualizó.",
   "agentRuntime.prepare.confirmTitle":
     "¿Preparar esta Campaña mediante su runtime por rol?",
+  "agentRuntime.prepare.confirmCampaign": "Campaña: {campaignId}",
+  "agentRuntime.prepare.staleTarget":
+    "La Campaña cambió mientras esta confirmación estaba abierta. No se preparó nada; revisa la nueva Campaña e inténtalo de nuevo.",
   "agentRuntime.prepare.confirmBody":
-    "Core despacha handoffs Triage → Lead → Planner → Spec Manager (una ruta con especificación formal añade el Spec Manager; si el Supervisor está habilitado, también se activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
+    "Core enruta Lead → Triage, después Lead → Planner y después Lead → Spec Manager (una ruta con especificación formal añade el Spec Manager; si el Supervisor está habilitado, también se activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
   "agentRuntime.prepare.confirmCost":
     "No se muestra un tope fijo de tokens o coste: Core aplica los límites derivados del proveedor y la autorización existente, y registra el uso por rol como telemetría.",
   "agentRuntime.prepare.confirmGates":

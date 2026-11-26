@@ -1,6 +1,12 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  Link,
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Action,
@@ -140,12 +146,17 @@ const detail: CampaignDetailData = {
   events: [],
 };
 
+const detailB: CampaignDetailData = {
+  ...detail,
+  campaign: { ...detail.campaign, id: "c2" },
+};
+
 function LocationProbe() {
   const location = useLocation();
   return <output data-testid="location">{location.search}</output>;
 }
 
-function renderCampaign(path = "/campaigns/c1") {
+function renderCampaign(path = "/campaigns/c1", withSwitcher = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
@@ -154,6 +165,9 @@ function renderCampaign(path = "/campaigns/c1") {
           element={
             <>
               <CampaignDetail />
+              {withSwitcher && (
+                <Link to="/campaigns/c2?tab=agentRuntime">Switch Campaign</Link>
+              )}
               <LocationProbe />
             </>
           }
@@ -287,6 +301,36 @@ describe("CampaignDetail", () => {
       "?tab=agentRuntime",
     );
     expect(mocks.getCampaignAgentRuntime).toHaveBeenCalledWith("c1");
+  });
+
+  it("drops an open prepare confirmation when the Campaign changes", async () => {
+    const user = userEvent.setup();
+    mocks.getCampaignDetail.mockImplementation((id: string) =>
+      Promise.resolve(id === "c2" ? detailB : detail),
+    );
+    mocks.getCampaignAgentRuntime.mockResolvedValue({
+      ...runtimeStatusFixture,
+      openHandoffCount: 0,
+    });
+    mocks.listCampaignAgentHandoffs.mockResolvedValue({ handoffs: [] });
+    renderCampaign("/campaigns/c1?tab=agentRuntime", true);
+    await screen.findByRole("heading", { name: "Agent runtime" });
+    const prepare = await screen.findByRole("button", {
+      name: "Prepare role runtime",
+    });
+    await user.click(prepare);
+    expect(screen.getByText("Campaign: c1")).toBeDefined();
+    await user.click(screen.getByRole("link", { name: "Switch Campaign" }));
+    await waitFor(() =>
+      expect(mocks.getCampaignAgentRuntime).toHaveBeenLastCalledWith("c2"),
+    );
+    expect(
+      screen.queryByRole("heading", {
+        name: "Prepare this Campaign through its role runtime?",
+      }),
+    ).toBeNull();
+    expect(screen.queryByText("Campaign: c1")).toBeNull();
+    expect(mocks.prepareCampaignAgentRuntime).not.toHaveBeenCalled();
   });
 
   it("deep-links and preserves the selected WorkGraph unit", async () => {

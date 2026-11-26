@@ -76,6 +76,7 @@ export function CampaignAgentRuntime({
   );
 
   const [prepareConfirming, setPrepareConfirming] = useState(false);
+  const [prepareTarget, setPrepareTarget] = useState<string | null>(null);
   const [prepareBusy, setPrepareBusy] = useState(false);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [prepareNotice, setPrepareNotice] = useState<string | null>(null);
@@ -105,10 +106,78 @@ export function CampaignAgentRuntime({
   const dataRef = useRef<RuntimeProjection | null>(null);
   const requestRef = useRef(0);
   const detailRequestRef = useRef(0);
+  const selectedHandoffIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
+
+  useEffect(() => {
+    selectedHandoffIdRef.current = selectedHandoffId;
+  }, [selectedHandoffId]);
+
+  // A route-level Campaign change must never carry a confirmation, a selected
+  // handoff or a supervision decision into the new Campaign's projection.
+  useEffect(() => {
+    if (campaignId === "") return;
+    requestRef.current += 1;
+    detailRequestRef.current += 1;
+    dataRef.current = null;
+    setData(null);
+    setRoles([]);
+    setSectionErrors(EMPTY_ERRORS);
+    setFatalError(null);
+    setStale(false);
+    setLastLoadedAt(null);
+    setPrepareConfirming(false);
+    setPrepareTarget(null);
+    setPrepareBusy(false);
+    setPrepareError(null);
+    setPrepareNotice(null);
+    setHandoffBusy(null);
+    setHandoffError(null);
+    setHandoffNotice(null);
+    setCancelTarget(null);
+    setCancelReason("");
+    setSelectedHandoffId(null);
+    selectedHandoffIdRef.current = null;
+    setHandoffDetail(null);
+    setDetailLoading(false);
+    setDetailError(null);
+    setDecisionTarget(null);
+    setDecisionReason("");
+    setDecisionBusy(false);
+    setDecisionError(null);
+    setSupervisionNotice(null);
+  }, [campaignId]);
+
+  const fetchHandoffDetail = useCallback(
+    async (handoffId: string, clearExisting: boolean) => {
+      const request = detailRequestRef.current + 1;
+      detailRequestRef.current = request;
+      if (clearExisting) {
+        setHandoffDetail(null);
+        setDetailError(null);
+      }
+      setDetailLoading(true);
+      try {
+        const detail = await coreApi.getCampaignAgentHandoff(
+          campaignId,
+          handoffId,
+        );
+        if (!mounted.current || request !== detailRequestRef.current) return;
+        setHandoffDetail(detail);
+      } catch (cause) {
+        if (!mounted.current || request !== detailRequestRef.current) return;
+        setDetailError(errorText(cause, t));
+      } finally {
+        if (mounted.current && request === detailRequestRef.current) {
+          setDetailLoading(false);
+        }
+      }
+    },
+    [campaignId, t],
+  );
 
   const load = useCallback(async () => {
     const request = requestRef.current + 1;
@@ -163,8 +232,25 @@ export function CampaignAgentRuntime({
     if (rolesResult.status === "fulfilled") {
       setRoles(rolesResult.value.roles);
     }
+
+    const selected = selectedHandoffIdRef.current;
+    if (selected !== null) {
+      const stillListed =
+        handoffsResult.status === "fulfilled" &&
+        handoffsResult.value.handoffs.some(
+          (handoff) => handoff.handoffId === selected,
+        );
+      if (handoffsResult.status === "fulfilled" && !stillListed) {
+        setSelectedHandoffId(null);
+        selectedHandoffIdRef.current = null;
+        setHandoffDetail(null);
+        setDetailError(null);
+      } else if (handoffsResult.status === "fulfilled") {
+        await fetchHandoffDetail(selected, false);
+      }
+    }
     setRefreshing(false);
-  }, [campaignId, t]);
+  }, [campaignId, t, fetchHandoffDetail]);
 
   useEffect(() => {
     mounted.current = true;
@@ -188,12 +274,19 @@ export function CampaignAgentRuntime({
   }, []);
 
   async function confirmPrepare() {
+    if (prepareTarget === null || prepareTarget !== campaignId) {
+      setPrepareConfirming(false);
+      setPrepareTarget(null);
+      setPrepareError(t("agentRuntime.prepare.staleTarget"));
+      return;
+    }
     setPrepareBusy(true);
     setPrepareError(null);
     setPrepareNotice(null);
     try {
-      await coreApi.prepareCampaignAgentRuntime(campaignId);
+      await coreApi.prepareCampaignAgentRuntime(prepareTarget);
       setPrepareConfirming(false);
+      setPrepareTarget(null);
       setPrepareNotice(t("agentRuntime.prepare.success"));
       await load();
     } catch (cause) {
@@ -211,27 +304,8 @@ export function CampaignAgentRuntime({
       setDetailError(null);
       return;
     }
-    const request = detailRequestRef.current + 1;
-    detailRequestRef.current = request;
     setSelectedHandoffId(handoffId);
-    setHandoffDetail(null);
-    setDetailError(null);
-    setDetailLoading(true);
-    try {
-      const detail = await coreApi.getCampaignAgentHandoff(
-        campaignId,
-        handoffId,
-      );
-      if (!mounted.current || request !== detailRequestRef.current) return;
-      setHandoffDetail(detail);
-    } catch (cause) {
-      if (!mounted.current || request !== detailRequestRef.current) return;
-      setDetailError(errorText(cause, t));
-    } finally {
-      if (mounted.current && request === detailRequestRef.current) {
-        setDetailLoading(false);
-      }
-    }
+    await fetchHandoffDetail(handoffId, true);
   }
 
   async function replayHandoff(handoffId: string) {
@@ -405,6 +479,7 @@ export function CampaignAgentRuntime({
       )}
 
       <AgentRuntimePreparation
+        campaignId={campaignId}
         campaignStatus={campaignStatus}
         facts={facts}
         state={state}
@@ -417,10 +492,14 @@ export function CampaignAgentRuntime({
         onRequestPrepare={() => {
           setPrepareError(null);
           setPrepareNotice(null);
+          setPrepareTarget(campaignId);
           setPrepareConfirming(true);
         }}
         onConfirmPrepare={() => void confirmPrepare()}
-        onCancelPrepare={() => setPrepareConfirming(false)}
+        onCancelPrepare={() => {
+          setPrepareConfirming(false);
+          setPrepareTarget(null);
+        }}
       />
       <AgentRuntimeFacts
         facts={facts}
