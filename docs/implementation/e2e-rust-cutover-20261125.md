@@ -24,7 +24,7 @@ remain `NOT_TESTED`/`BLOCKED` as recorded below.
 | `common` | `factory-e2e init-run/prepare/snapshot/restore/manifest/diagnostics/cleanup` | `common.py` | run marker JSON+legacy, state truthiness, confinement, snapshot index/symlink, Compose null-volume parsing, manifest PASS/PARTIAL rules, cleanup KEPT/SKIPPED, durable failure capture | **snapshot/cleanup PASS**; restore **BLOCKED** |
 | `recovery` plan/verdicts | `factory-e2e recovery plan/classify/checks` | `real_recovery.plan_document`, `classify_*`, `barrier_failures`, `authorization_problems`, `environment_binding_problems`, `contract_mismatch` | Python golden fixtures for plan and six verdict cases | **IMPLEMENTED (pure)**; live `execute` **BLOCKED** |
 | `bind` | `factory-e2e bind --plan/--apply` | `real-recovery-bind.py`, `real_recovery_profile.py` | plan fixture equality, profile mismatches, token mode/length, fake HTTP full apply sequence, real Core apply | **PASS** (plan + apply) |
-| `provision` | `factory-e2e provision --check/--apply` | `real-recovery-provision.sh` | fake-Podman sequence: bundles before Core, digest guard, row copy after migration, unmigrated DB abort; real check refuses a running source | **IMPLEMENTED**; real apply **NOT_TESTED** |
+| `provision` | `factory-e2e provision --check/--apply` | `real-recovery-provision.sh` | fake-Podman sequence: bundles before Core, digest guard, row copy after migration, unmigrated DB abort; real check against disposable synthetic volumes | **check PASS**; apply **NOT_TESTED** (requires credential-copy authorization) |
 
 The Rust API client only accepts plain HTTP to `127.0.0.1`, `::1`,
 `localhost`, `core`, `core-control`, `supervisor`, `worker`, `model-fixture` or
@@ -77,9 +77,12 @@ paid inference. The reviewed Podman fix (`84917fe4` + `5d0e9f9b`) is applied as
    `Supervisor directory must be owned by this user`. The archive preserves
    `10001/10001`, while rootless `podman volume import` flattens the volume to
    `0:0`. **BLOCKED**; see the restore capture.
-9. `provision --check` refused because the installed `software-factory` source
-   project is running; the source must be quiescent for a consistent read-only
-   snapshot. **BLOCKED (correct fail-closed)**; no source volume was touched.
+9. `provision --check` refused the installed `software-factory` source while
+   its Core was running (correct fail-closed; no source volume touched), then
+   passed against a separate disposable synthetic source volume containing one
+   `opencode-go` row and a 64-hex `master.key`. **PASS** for `--check`.
+   `--apply` remains `NOT_TESTED`: it needs a separate credential-copy
+   authorization and a quiescent disposable source.
 
 Core `/health` and `/core-api/health` both returned
 `{"healthy":true,...}` with the environment builder `READY`. `runtime` and

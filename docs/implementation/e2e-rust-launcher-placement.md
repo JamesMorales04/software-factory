@@ -261,7 +261,9 @@ Core `/health` and `/core-api/health` are healthy, and a second clean start
 passed. `snapshot` and the standalone cleanup passed; `bind --apply` against the
 disposable Core passed with a real `0600` operator token. `restore` is
 **BLOCKED** by rootless `podman volume import` flattening the supervisor state
-volume to `0:0` while the archive preserves `10001/10001`. `provision --check`
-correctly refused because the installed source project was running. Python
-remains canonical and CI is unchanged. See
+volume to `0:0` while the archive preserves `10001/10001`.
+`provision --check` refused the running installed source and then passed
+against a separate disposable synthetic source volume; `provision --apply` is
+`NOT_TESTED` pending credential-copy authorization. Python remains canonical
+and CI is unchanged. See
 [e2e-rust-cutover-20261125.md](e2e-rust-cutover-20261125.md).

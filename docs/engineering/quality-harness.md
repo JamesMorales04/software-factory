@@ -35,8 +35,8 @@ as a thin delegating shim; there is no second scenario implementation.
 > plan/verdict contracts. Python remains canonical; CI is unchanged. A real
 > disposable Compose project started healthy twice on the reviewed Podman
 > fix; `bind --apply` and `snapshot` passed. `restore` is blocked by rootless
-> volume-import ownership flattening, and `provision --check` correctly
-> refused while the installed source project was running. See
+> volume-import ownership flattening; `provision --check` refused the running
+> installed source and passed against a disposable synthetic source. See
 > [e2e-rust-cutover-20261125.md](../implementation/e2e-rust-cutover-20261125.md)
 > for the parity matrix, evidence and exact remaining steps. Do not delete the
 > Python runner until that matrix is green and a real stack starts healthy.
