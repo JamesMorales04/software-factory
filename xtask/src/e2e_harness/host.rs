@@ -6,6 +6,7 @@
 #![allow(dead_code)] // Parity surface ported incrementally; unused helpers are exercised by focused tests and the next milestone.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -778,6 +779,13 @@ impl<'a> Host<'a> {
                 .to_string()
         })?;
         let entries = validate_snapshot_index(self.config, &index, Some(&expected))?;
+        let mut ownership = BTreeMap::new();
+        for entry in &entries {
+            // Validate the archive ownership before the destructive down. A
+            // mixed-ownership archive cannot be restored by one chown, so it is
+            // refused instead of silently flattened.
+            ownership.insert(entry.name.clone(), archive_ownership(&entry.archive)?);
+        }
         for entry in &entries {
             let name = entry.name.clone();
             let existing = self.podman_timeout(
@@ -860,8 +868,101 @@ impl<'a> Host<'a> {
                     tail(&imported.stderr, 4000)
                 ));
             }
+            let (uid, gid) = ownership
+                .get(&entry.name)
+                .copied()
+                .ok_or_else(|| format!("missing validated ownership for {}", entry.name))?;
+            if let Err(error) = self.restore_volume_ownership(&entry.name, uid, gid) {
+                let _ = self.podman_timeout(
+                    &[
+                        "volume".into(),
+                        "rm".into(),
+                        "--force".into(),
+                        entry.name.clone(),
+                    ],
+                    "podman volume rm failed restore",
+                    Duration::from_secs(30),
+                );
+                return Err(error);
+            }
         }
         Ok(index)
+    }
+
+    fn restore_volume_ownership(&self, volume: &str, uid: u32, gid: u32) -> Result<()> {
+        let image = std::env::var("FACTORY_E2E_TOOL_IMAGE")
+            .unwrap_or_else(|_| "localhost/software-factory-dev:local".into());
+        let mount = format!("{volume}:/target");
+        let owner = format!("{uid}:{gid}");
+        let chown = self.podman_timeout(
+            &[
+                "run".into(),
+                "--rm".into(),
+                "--pull=never".into(),
+                "--network".into(),
+                "none".into(),
+                "--read-only".into(),
+                "--user".into(),
+                "0:0".into(),
+                "--cap-drop".into(),
+                "ALL".into(),
+                "--cap-add".into(),
+                "CHOWN".into(),
+                "--cap-add".into(),
+                "DAC_OVERRIDE".into(),
+                "--security-opt".into(),
+                "no-new-privileges".into(),
+                "-v".into(),
+                mount.clone(),
+                image.clone(),
+                "chown".into(),
+                "-R".into(),
+                owner.clone(),
+                "/target".into(),
+            ],
+            "podman restore ownership",
+            self.config.run_timeout.unwrap_or(Duration::from_secs(600)),
+        )?;
+        if !chown.success {
+            return Err(format!(
+                "failed to restore ownership {owner} for {volume}: {}",
+                tail(&chown.stderr, 4000)
+            ));
+        }
+        let stat = self.podman_timeout(
+            &[
+                "run".into(),
+                "--rm".into(),
+                "--pull=never".into(),
+                "--network".into(),
+                "none".into(),
+                "--read-only".into(),
+                "--user".into(),
+                "0:0".into(),
+                "--cap-drop".into(),
+                "ALL".into(),
+                "--cap-add".into(),
+                "DAC_OVERRIDE".into(),
+                "--security-opt".into(),
+                "no-new-privileges".into(),
+                "-v".into(),
+                mount,
+                image,
+                "stat".into(),
+                "-c".into(),
+                "%u:%g".into(),
+                "/target".into(),
+            ],
+            "podman restore ownership check",
+            Duration::from_secs(60),
+        )?;
+        if !stat.success || stat.stdout.trim() != owner {
+            return Err(format!(
+                "restored volume {volume} ownership is {:?}, expected {owner}",
+                stat.stdout.trim()
+            ));
+        }
+        Ok(())
     }
 
     pub fn cleanup(&self) -> Result<Value> {
@@ -1130,6 +1231,124 @@ pub struct SnapshotEntry {
     pub labels: Value,
 }
 
+fn parse_tar_octal(field: &[u8], label: &str) -> Result<u64> {
+    if field.first().is_some_and(|byte| byte & 0x80 != 0) {
+        let mut value = (field[0] & 0x7f) as u64;
+        for byte in &field[1..] {
+            value = value
+                .checked_mul(256)
+                .and_then(|value| value.checked_add(*byte as u64))
+                .ok_or_else(|| format!("tar {label} overflows u64"))?;
+        }
+        return Ok(value);
+    }
+    let text = field
+        .iter()
+        .copied()
+        .take_while(|byte| *byte != 0 && *byte != b' ')
+        .collect::<Vec<_>>();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let text = std::str::from_utf8(&text).map_err(|_| format!("tar {label} is not ASCII"))?;
+    u64::from_str_radix(text.trim(), 8).map_err(|_| format!("tar {label} is not octal: {text:?}"))
+}
+
+/// Read the single owner recorded by a snapshot archive.
+///
+/// `podman volume import` flattens ownership under rootless storage. The
+/// harness restores it with a narrow `chown` container, but only when every
+/// real archive entry shares one uid/gid; a mixed archive is refused rather
+/// than silently flattened.
+pub fn archive_ownership(path: &Path) -> Result<(u32, u32)> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("cannot stat snapshot archive {}: {error}", path.display()))?;
+    if metadata.len() > MAX_SNAPSHOT_ARCHIVE_BYTES {
+        return Err(format!(
+            "snapshot archive {} exceeds {MAX_SNAPSHOT_ARCHIVE_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("cannot open snapshot archive {}: {error}", path.display()))?;
+    let mut expected: Option<(u32, u32)> = None;
+    let mut entries = 0usize;
+    loop {
+        let mut header = [0u8; 512];
+        let read = file
+            .read(&mut header)
+            .map_err(|error| format!("cannot read snapshot archive {}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        if read < 512 {
+            return Err(format!(
+                "snapshot archive {} has a truncated header",
+                path.display()
+            ));
+        }
+        if header.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        if &header[257..262] != b"ustar" {
+            return Err(format!(
+                "snapshot archive {} is not a ustar archive",
+                path.display()
+            ));
+        }
+        let typeflag = header[156];
+        let size = parse_tar_octal(&header[124..136], "size")?;
+        let uid = parse_tar_octal(&header[108..116], "uid")?;
+        let gid = parse_tar_octal(&header[116..124], "gid")?;
+        let name = String::from_utf8_lossy(
+            header[..100]
+                .split(|byte| *byte == 0)
+                .next()
+                .unwrap_or_default(),
+        )
+        .into_owned();
+        if !matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
+            entries += 1;
+            if entries > 1_000_000 {
+                return Err(format!(
+                    "snapshot archive {} has too many entries",
+                    path.display()
+                ));
+            }
+            let uid = u32::try_from(uid).map_err(|_| "tar uid does not fit u32".to_string())?;
+            let gid = u32::try_from(gid).map_err(|_| "tar gid does not fit u32".to_string())?;
+            match expected {
+                Some((expected_uid, expected_gid))
+                    if (expected_uid, expected_gid) != (uid, gid) =>
+                {
+                    return Err(format!(
+                        "snapshot archive {} has mixed ownership at {name:?}: \
+                         {expected_uid}:{expected_gid} vs {uid}:{gid}; refusing to flatten",
+                        path.display()
+                    ));
+                }
+                Some(_) => {}
+                None => expected = Some((uid, gid)),
+            }
+        }
+        let blocks = size
+            .checked_add(511)
+            .ok_or_else(|| "tar entry size overflows".to_string())?
+            / 512;
+        let bytes = blocks
+            .checked_mul(512)
+            .ok_or_else(|| "tar entry size overflows".to_string())?;
+        file.seek(SeekFrom::Current(bytes as i64))
+            .map_err(|error| format!("cannot seek snapshot archive {}: {error}", path.display()))?;
+    }
+    expected.ok_or_else(|| {
+        format!(
+            "snapshot archive {} has no ownership-bearing entries",
+            path.display()
+        )
+    })
+}
+
 pub fn validate_snapshot_index(
     config: &Config,
     index: &Value,
@@ -1284,6 +1503,104 @@ mod tests {
             readiness_timeout: Some(Duration::from_secs(5)),
             run_timeout: Some(Duration::from_secs(5)),
         }
+    }
+
+    #[test]
+    fn snapshot_archive_ownership_is_single_and_explicit() {
+        fn header(name: &str, uid: u32, gid: u32, size: usize, typeflag: u8) -> [u8; 512] {
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            header[100..108].copy_from_slice(b"0000644\0");
+            header[108..116].copy_from_slice(format!("{uid:07o}\0").as_bytes());
+            header[116..124].copy_from_slice(format!("{gid:07o}\0").as_bytes());
+            header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+            header[136..148].copy_from_slice(b"00000000000\0");
+            header[148..156].copy_from_slice(b"        ");
+            header[156] = typeflag;
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let checksum = header.iter().map(|byte| *byte as u32).sum::<u32>();
+            header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+            header
+        }
+        let root = env::temp_dir().join(format!("factory-tar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let same = root.join("same.tar");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&header("workspaces/", 10001, 10001, 0, b'5'));
+        bytes.extend_from_slice(&header("workspaces/file", 10001, 10001, 5, b'0'));
+        bytes.extend_from_slice(b"hello");
+        bytes.extend_from_slice(&[0u8; 507]);
+        bytes.extend_from_slice(&[0u8; 1024]);
+        fs::write(&same, bytes).unwrap();
+        assert_eq!(archive_ownership(&same).unwrap(), (10001, 10001));
+
+        let mixed = root.join("mixed.tar");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&header("workspaces/", 10001, 10001, 0, b'5'));
+        bytes.extend_from_slice(&header("root-owned", 0, 0, 0, b'0'));
+        bytes.extend_from_slice(&[0u8; 1024]);
+        fs::write(&mixed, bytes).unwrap();
+        let error = archive_ownership(&mixed).unwrap_err();
+        assert!(error.contains("mixed ownership"), "{error}");
+
+        let malformed = root.join("malformed.tar");
+        fs::write(&malformed, vec![0u8; 512]).unwrap();
+        assert!(archive_ownership(&malformed).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_ownership_uses_a_narrow_chown_and_verifies_it() {
+        struct OwnershipRunner {
+            bad_stat: bool,
+            calls: Mutex<Vec<String>>,
+        }
+        impl CommandRunner for OwnershipRunner {
+            fn run(&self, request: &RunRequest) -> Result<CommandOutput> {
+                self.calls.lock().unwrap().push(request.args.join(" "));
+                let stdout = if request.args.iter().any(|arg| arg == "stat") {
+                    if self.bad_stat {
+                        "0:0\n".to_string()
+                    } else {
+                        "10001:10001\n".to_string()
+                    }
+                } else {
+                    String::new()
+                };
+                Ok(CommandOutput {
+                    success: true,
+                    code: Some(0),
+                    stdout,
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            }
+        }
+        let config = config("ownership");
+        let runner = OwnershipRunner {
+            bad_stat: false,
+            calls: Mutex::new(Vec::new()),
+        };
+        Host::new(&config, &runner)
+            .restore_volume_ownership("volume-1", 10001, 10001)
+            .unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert!(calls[0].contains("chown -R 10001:10001 /target"));
+        assert!(calls[0].contains("--cap-drop ALL"));
+        assert!(calls[0].contains("--network none"));
+        assert!(calls[1].contains("stat -c %u:%g /target"));
+        drop(calls);
+        let bad = OwnershipRunner {
+            bad_stat: true,
+            calls: Mutex::new(Vec::new()),
+        };
+        let error = Host::new(&config, &bad)
+            .restore_volume_ownership("volume-1", 10001, 10001)
+            .unwrap_err();
+        assert!(error.contains("ownership"), "{error}");
+        let _ = fs::remove_dir_all(config.root);
     }
 
     #[test]
