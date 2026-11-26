@@ -8,6 +8,7 @@
 //! requires.
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use sqlx::row::Row;
 use sqlx_sqlite::SqliteRow;
 use uuid::Uuid;
@@ -114,6 +115,103 @@ impl AgentLease {
             expires_at: self.expires_at.clone(),
         }
     }
+}
+
+/// One durable evidence reference with a Core-computed content digest. Comparing
+/// only the ref would let a caller relabel the same rejected evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AgentRepairEvidence {
+    pub r#ref: String,
+    pub sha256: String,
+}
+
+impl AgentRepairEvidence {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.r#ref.trim().is_empty()
+            || self.r#ref.trim() != self.r#ref
+            || self.r#ref.len() > 256
+            || self.r#ref.chars().any(char::is_control)
+            || !is_sha256(&self.sha256)
+        {
+            return Err(Error::Invalid("agent repair evidence reference"));
+        }
+        Ok(())
+    }
+}
+
+/// Core-owned facts for one bounded repair. The packet binds the exact rejected
+/// candidate, the C+1 ordinal, the repair scope and the evidence that must not be
+/// reused. `create_agent_repair_packet` derives every field from durable rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRepairPacket {
+    pub packet_id: String,
+    pub campaign_id: String,
+    pub operation_id: String,
+    pub work_unit_id: String,
+    pub rejected_candidate_id: String,
+    pub rejected_candidate_sha: String,
+    pub parent_candidate_sha: Option<String>,
+    pub candidate_ordinal: u32,
+    pub next_candidate_ordinal: u32,
+    pub risk: RiskClass,
+    pub assurance: Assurance,
+    pub allowed_paths: Vec<String>,
+    pub forbidden_paths: Vec<String>,
+    pub allowed_commands: Vec<String>,
+    pub rejected_evidence_refs: Vec<AgentRepairEvidence>,
+    pub failed_check_refs: Vec<AgentRepairEvidence>,
+    pub finding_refs: Vec<AgentRepairEvidence>,
+    pub state: String,
+    pub handoff_id: Option<String>,
+    pub expires_at: Option<String>,
+    pub result_candidate_id: Option<String>,
+    pub result_candidate_sha: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub bound_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub closed_by: Option<String>,
+    pub updated_at: String,
+}
+
+/// The only caller-supplied repair packet inputs. Candidate identity, WorkUnit,
+/// operation, paths, commands, Gate/check evidence and findings are derived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAgentRepairPacket<'a> {
+    pub campaign_id: &'a str,
+    pub rejected_candidate_id: &'a str,
+}
+
+/// One exact frozen model route revision bound to a role session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRouteRevision {
+    pub role: String,
+    pub revision: u32,
+    pub enabled: bool,
+    pub provider: String,
+    pub model: String,
+    pub tool_pack: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCandidateContext {
+    pub project_id: String,
+    pub repository: String,
+    pub project_identity: String,
+    pub base_commit: String,
+    pub candidate_id: String,
+    pub commit_sha: String,
+    pub tree_sha: String,
+    pub attempt_id: String,
+    pub lineage: Vec<String>,
+    pub spec_json: Option<String>,
+}
+
+struct RepairCheckSet {
+    work_unit_id: String,
+    refs: Vec<AgentRepairEvidence>,
+    commands: Vec<String>,
 }
 
 impl AgentSession {
@@ -676,6 +774,35 @@ impl Database {
         let paths_json =
             serde_json::to_string(input.paths).map_err(|_| Error::Invalid("agent lease paths"))?;
         let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "UPDATE agent_leases SET state='EXPIRED',updated_at=?1
+             WHERE state='ACTIVE' AND expires_at<=?1",
+        )
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        let active = sqlx::query::query(
+            "SELECT work_unit_id,paths_json FROM agent_leases
+             WHERE campaign_id=?1 AND state='ACTIVE'",
+        )
+        .bind(input.campaign_id)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in active {
+            let work_unit_id: String = row.try_get("work_unit_id")?;
+            let paths_json: String = row.try_get("paths_json")?;
+            let held: Vec<String> = serde_json::from_str(&paths_json)
+                .map_err(|_| Error::Invalid("agent lease paths"))?;
+            if input
+                .paths
+                .iter()
+                .any(|path| held.iter().any(|granted| path_overlaps(path, granted)))
+            {
+                return Err(Error::Forbidden(format!(
+                    "agent lease path is already held by WorkUnit {work_unit_id}"
+                )));
+            }
+        }
         let generation: i64 = sqlx::query_scalar::query_scalar(
             "SELECT COALESCE(MAX(generation),0)+1 FROM agent_leases
              WHERE campaign_id=?1 AND work_unit_id=?2",
@@ -792,6 +919,1159 @@ impl Database {
         Ok(changed.rows_affected())
     }
 
+    /// Frozen Core path scope for one campaign. Empty allowed paths mean the
+    /// deployment imposes no path restriction; they never mean "any absolute
+    /// path".
+    pub async fn agent_campaign_scope(
+        &self,
+        campaign_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), Error> {
+        let row: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT allowed_paths_json,forbidden_paths_json
+             FROM agent_campaign_facts WHERE campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((allowed, forbidden)) = row else {
+            return Err(Error::Forbidden(
+                "agent campaign facts are not frozen".into(),
+            ));
+        };
+        Ok((
+            serde_json::from_str(&allowed).map_err(|_| Error::Invalid("agent campaign paths"))?,
+            serde_json::from_str(&forbidden).map_err(|_| Error::Invalid("agent campaign paths"))?,
+        ))
+    }
+
+    /// Exact project baseline for an implementation WorkUnit. A repair uses the
+    /// rejected candidate instead; this method is never used for repair.
+    pub async fn agent_campaign_base_commit(&self, campaign_id: &str) -> Result<String, Error> {
+        let row: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT p.base_commit
+             FROM campaigns c
+             JOIN actions ac ON ac.id=c.action_id
+             JOIN projects p ON p.id=ac.project_id
+             WHERE c.id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|(base,)| base).ok_or(Error::NotFound)
+    }
+
+    /// Freeze the only commands a writer change set may declare for one
+    /// WorkUnit. An empty allowlist makes a writer fail closed.
+    pub async fn freeze_agent_commands(
+        &self,
+        campaign_id: &str,
+        work_unit_id: &str,
+        commands: &[String],
+        actor: &str,
+    ) -> Result<(), Error> {
+        if campaign_id.trim().is_empty()
+            || work_unit_id.trim().is_empty()
+            || commands.is_empty()
+            || actor.trim().is_empty()
+        {
+            return Err(Error::Invalid("agent frozen commands"));
+        }
+        for command in commands {
+            if command.trim().is_empty()
+                || command.trim() != command
+                || command.len() > 1_024
+                || command.chars().any(char::is_control)
+            {
+                return Err(Error::Invalid("agent frozen command"));
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let mut tx = self.pool.begin().await?;
+        let existing: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT command FROM agent_frozen_commands
+             WHERE campaign_id=?1 AND work_unit_id=?2 ORDER BY command",
+        )
+        .bind(campaign_id)
+        .bind(work_unit_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !existing.is_empty() {
+            let existing = existing
+                .into_iter()
+                .map(|(command,)| command)
+                .collect::<std::collections::BTreeSet<_>>();
+            let requested = commands
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>();
+            if existing != requested {
+                return Err(Error::Conflict(
+                    "frozen writer commands are already set for this WorkUnit",
+                ));
+            }
+            tx.rollback().await?;
+            return Ok(());
+        }
+        for command in commands {
+            sqlx::query::query(
+                "INSERT INTO agent_frozen_commands
+                 (campaign_id,work_unit_id,command,created_by,created_at)
+                 VALUES (?1,?2,?3,?4,?5)",
+            )
+            .bind(campaign_id)
+            .bind(work_unit_id)
+            .bind(command)
+            .bind(actor)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql)?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn agent_frozen_commands(
+        &self,
+        campaign_id: &str,
+        work_unit_id: &str,
+    ) -> Result<Vec<String>, Error> {
+        let rows: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT command FROM agent_frozen_commands
+             WHERE campaign_id=?1 AND work_unit_id=?2 ORDER BY command",
+        )
+        .bind(campaign_id)
+        .bind(work_unit_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(command,)| command).collect())
+    }
+
+    /// Effective Gate outcome, including immutable revisions. A packet must
+    /// always use the current projection, never the base decision alone.
+    pub async fn agent_gate_current(&self, candidate_id: &str) -> Result<Option<String>, Error> {
+        let row: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT outcome FROM gate_decisions_current WHERE candidate_id=?1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(outcome,)| outcome))
+    }
+
+    /// Candidate ids in one campaign whose lineage contains the given commit.
+    /// A repair packet requires zero descendants; consume requires exactly the
+    /// new C+1 result.
+    pub async fn agent_candidate_descendants(
+        &self,
+        campaign_id: &str,
+        candidate_sha: &str,
+    ) -> Result<Vec<String>, Error> {
+        let rows: Vec<(String, String)> = sqlx::query_as::query_as(
+            "SELECT cd.id,cd.lineage_json
+             FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             WHERE r.campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut descendants = Vec::new();
+        for (candidate_id, lineage_json) in rows {
+            let lineage: Vec<String> = serde_json::from_str(&lineage_json)
+                .map_err(|_| Error::Invalid("candidate lineage"))?;
+            if lineage.iter().any(|parent| parent == candidate_sha) {
+                descendants.push(candidate_id);
+            }
+        }
+        Ok(descendants)
+    }
+
+    /// Exact attempt -> frozen WorkGraph revision -> WorkUnit binding.
+    pub async fn agent_attempt_work_unit(
+        &self,
+        attempt_id: &str,
+    ) -> Result<(String, u32, String), Error> {
+        let row: Option<(String, i64, String)> = sqlx::query_as::query_as(
+            "SELECT campaign_id,work_graph_revision,work_unit_id
+             FROM agent_attempt_work_units WHERE attempt_id=?1",
+        )
+        .bind(attempt_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((campaign_id, revision, unit_id)) = row else {
+            return Err(Error::Forbidden(
+                "the failed Attempt has no frozen WorkGraph/WorkUnit binding".into(),
+            ));
+        };
+        Ok((
+            campaign_id,
+            u32::try_from(revision).map_err(|_| Error::Invalid("attempt WorkGraph revision"))?,
+            unit_id,
+        ))
+    }
+
+    /// Durable, read-only identity/spec context for one candidate. The writer
+    /// prompt uses this instead of model-supplied repository facts.
+    pub async fn agent_candidate_context(
+        &self,
+        candidate_id: &str,
+    ) -> Result<AgentCandidateContext, Error> {
+        let row = sqlx::query::query(
+            "SELECT ac.project_id,p.repository,p.identity,
+                    COALESCE(aps.base_commit,p.base_commit) AS base_commit,
+                    cd.id,cd.commit_sha,cd.tree_sha,cd.attempt_id,cd.lineage_json,aps.spec_json
+             FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             JOIN campaigns c ON c.id=r.campaign_id
+             JOIN actions ac ON ac.id=c.action_id
+             JOIN projects p ON p.id=ac.project_id
+             LEFT JOIN attempt_specs aps ON aps.attempt_id=cd.attempt_id
+             WHERE cd.id=?1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let lineage_json: String = row.try_get("lineage_json")?;
+        Ok(AgentCandidateContext {
+            project_id: row.try_get("project_id")?,
+            repository: row.try_get("repository")?,
+            project_identity: row.try_get("identity")?,
+            base_commit: row.try_get("base_commit")?,
+            candidate_id: row.try_get("id")?,
+            commit_sha: row.try_get("commit_sha")?,
+            tree_sha: row.try_get("tree_sha")?,
+            attempt_id: row.try_get("attempt_id")?,
+            lineage: serde_json::from_str(&lineage_json)
+                .map_err(|_| Error::Invalid("candidate lineage"))?,
+            spec_json: row.try_get("spec_json")?,
+        })
+    }
+
+    /// Bounded failed-check context for the writer prompt. Every packet ref is
+    /// re-read from the immutable receipt and its stored SHA-256 is rechecked.
+    pub async fn agent_repair_check_context(
+        &self,
+        packet: &AgentRepairPacket,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        if packet.failed_check_refs.is_empty() {
+            return Err(Error::Forbidden(
+                "repair packet has no failed-check context".into(),
+            ));
+        }
+        let mut context = Vec::new();
+        for reference in &packet.failed_check_refs {
+            let row = sqlx::query::query(
+                "SELECT receipt_id,campaign_id,work_item_id,attempt_id,check_id,suite,
+                        command_json,command_sha256,candidate_sha256,candidate_commit_sha,
+                        candidate_tree_sha,exit_code,expected_exit,outcome,result_sha256
+                 FROM execution_check_receipts WHERE receipt_id=?1",
+            )
+            .bind(&reference.r#ref)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| Error::Forbidden("failed-check receipt no longer exists".into()))?;
+            let value = serde_json::json!({
+                "receiptId": row.try_get::<String, _>("receipt_id")?,
+                "campaignId": row.try_get::<String, _>("campaign_id")?,
+                "workItemId": row.try_get::<String, _>("work_item_id")?,
+                "attemptId": row.try_get::<String, _>("attempt_id")?,
+                "checkId": row.try_get::<String, _>("check_id")?,
+                "suite": row.try_get::<String, _>("suite")?,
+                "commandJson": row.try_get::<String, _>("command_json")?,
+                "commandSha256": row.try_get::<String, _>("command_sha256")?,
+                "candidateSha256": row.try_get::<String, _>("candidate_sha256")?,
+                "candidateCommitSha": row.try_get::<String, _>("candidate_commit_sha")?,
+                "candidateTreeSha": row.try_get::<String, _>("candidate_tree_sha")?,
+                "exitCode": row.try_get::<Option<i64>, _>("exit_code")?,
+                "expectedExit": row.try_get::<i64, _>("expected_exit")?,
+                "outcome": row.try_get::<String, _>("outcome")?,
+                "resultSha256": row.try_get::<String, _>("result_sha256")?,
+            });
+            let digest = evidence_digest(&value);
+            if digest != reference.sha256 {
+                return Err(Error::Forbidden(
+                    "failed-check receipt digest no longer matches the repair packet".into(),
+                ));
+            }
+            context.push(value);
+        }
+        Ok(context)
+    }
+
+    /// Bounded finding context for the writer prompt, derived from the same
+    /// durable disposition/receipt rows as the packet evidence refs.
+    pub async fn agent_repair_finding_context(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        Ok(self
+            .repair_finding_entries(candidate_id)
+            .await?
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect())
+    }
+
+    /// Derive a bounded repair packet from durable Core state. The caller
+    /// supplies only campaign and candidate id; WorkUnit, operation, paths,
+    /// commands, Gate/check evidence and findings are read from immutable rows.
+    pub async fn create_agent_repair_packet(
+        &self,
+        input: NewAgentRepairPacket<'_>,
+    ) -> Result<AgentRepairPacket, Error> {
+        if input.campaign_id.trim().is_empty()
+            || input.campaign_id.trim() != input.campaign_id
+            || input.rejected_candidate_id.trim().is_empty()
+            || input.rejected_candidate_id.trim() != input.rejected_candidate_id
+        {
+            return Err(Error::Invalid("agent repair packet input"));
+        }
+        let candidate: Option<(String, String, String, Option<String>)> = sqlx::query_as::query_as(
+            "SELECT cd.commit_sha,cd.lineage_json,cd.attempt_id,aps.spec_json
+                 FROM candidates cd
+                 JOIN attempts a ON a.id=cd.attempt_id
+                 JOIN runs r ON r.id=a.run_id
+                 JOIN campaigns c ON c.id=r.campaign_id
+                 LEFT JOIN attempt_specs aps ON aps.attempt_id=cd.attempt_id
+                 WHERE cd.id=?1 AND c.id=?2",
+        )
+        .bind(input.rejected_candidate_id)
+        .bind(input.campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((rejected_sha, lineage_json, attempt_id, spec_json)) = candidate else {
+            return Err(Error::Forbidden(
+                "agent repair packet candidate is not in this campaign".into(),
+            ));
+        };
+        if !is_commit_sha(&rejected_sha) {
+            return Err(Error::Invalid("agent repair packet candidate sha"));
+        }
+        let Some(spec_json) = spec_json else {
+            return Err(Error::Forbidden(
+                "agent repair packet candidate has no frozen Attempt spec".into(),
+            ));
+        };
+        let spec: super::ActionSpec = serde_json::from_str(&spec_json)
+            .map_err(|_| Error::Invalid("agent repair packet attempt spec"))?;
+        if self
+            .agent_gate_current(input.rejected_candidate_id)
+            .await?
+            .as_deref()
+            != Some("REPAIR_REQUIRED")
+        {
+            return Err(Error::Forbidden(
+                "agent repair packet requires the current Gate outcome REPAIR_REQUIRED".into(),
+            ));
+        }
+        if !self
+            .agent_candidate_descendants(input.campaign_id, &rejected_sha)
+            .await?
+            .is_empty()
+        {
+            return Err(Error::Forbidden(
+                "agent repair packet candidate already has a descendant candidate".into(),
+            ));
+        }
+        let lineage: Vec<String> = serde_json::from_str(&lineage_json)
+            .map_err(|_| Error::Invalid("agent repair packet candidate lineage"))?;
+        let parent_candidate_sha = match lineage.last() {
+            Some(parent) if is_commit_sha(parent) => Some(parent.clone()),
+            Some(_) => return Err(Error::Invalid("agent repair packet parent candidate")),
+            None => None,
+        };
+        let candidate_ordinal = u32::try_from(lineage.len())
+            .ok()
+            .and_then(|value| value.checked_add(1))
+            .ok_or_else(|| Error::Invalid("agent repair packet candidate ordinal"))?;
+        let next_candidate_ordinal = candidate_ordinal
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid("agent repair packet candidate ordinal"))?;
+        let checks = self
+            .repair_failed_checks(input.campaign_id, &attempt_id, &rejected_sha)
+            .await?;
+        let (mapped_campaign, graph_revision, mapped_unit) =
+            self.agent_attempt_work_unit(&attempt_id).await?;
+        if mapped_campaign != input.campaign_id || mapped_unit != checks.work_unit_id {
+            return Err(Error::Forbidden(
+                "the failed check WorkUnit differs from the Attempt binding".into(),
+            ));
+        }
+        let work_unit = self
+            .agent_frozen_work_unit(input.campaign_id, graph_revision, &checks.work_unit_id)
+            .await?;
+        if work_unit.paths.is_empty() {
+            return Err(Error::Forbidden(
+                "the frozen WorkUnit has no writable paths".into(),
+            ));
+        }
+        let (campaign_allowed, campaign_forbidden) =
+            self.agent_campaign_scope(input.campaign_id).await?;
+        let mut allowed_paths = work_unit
+            .paths
+            .iter()
+            .filter(|path| {
+                (spec.allowed_paths.is_empty()
+                    || spec
+                        .allowed_paths
+                        .iter()
+                        .any(|granted| crate::lead::path_within(path, granted)))
+                    && (campaign_allowed.is_empty()
+                        || campaign_allowed
+                            .iter()
+                            .any(|granted| crate::lead::path_within(path, granted)))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        allowed_paths.sort();
+        allowed_paths.dedup();
+        if allowed_paths.is_empty() {
+            return Err(Error::Forbidden(
+                "the repair WorkUnit has no path inside the frozen scopes".into(),
+            ));
+        }
+        if allowed_paths.iter().any(|path| {
+            campaign_forbidden
+                .iter()
+                .any(|blocked| path_overlaps(path, blocked))
+        }) {
+            return Err(Error::Forbidden(
+                "a repair WorkUnit path is forbidden by the campaign scope".into(),
+            ));
+        }
+        let spec_commands = spec
+            .checks
+            .iter()
+            .map(|check| check.command.join(" "))
+            .collect::<std::collections::BTreeSet<_>>();
+        if checks
+            .commands
+            .iter()
+            .any(|command| !spec_commands.contains(command))
+        {
+            return Err(Error::Forbidden(
+                "a failed check command is not in the frozen Attempt spec".into(),
+            ));
+        }
+        let finding_refs = self
+            .repair_finding_refs(input.rejected_candidate_id)
+            .await?;
+        let operation_id = self
+            .repair_operation(input.campaign_id, &checks.work_unit_id, &attempt_id)
+            .await?;
+        let mut rejected_evidence_refs = checks.refs.clone();
+        rejected_evidence_refs.extend(finding_refs.iter().cloned());
+        rejected_evidence_refs.sort_by(|left, right| left.r#ref.cmp(&right.r#ref));
+        rejected_evidence_refs.dedup();
+        for reference in &rejected_evidence_refs {
+            reference.validate()?;
+        }
+        let (risk, assurance) = self.agent_campaign_risk(input.campaign_id).await?;
+        let allowed_json = serde_json::to_string(&allowed_paths)
+            .map_err(|_| Error::Invalid("agent repair packet paths"))?;
+        let forbidden_json = serde_json::to_string(&campaign_forbidden)
+            .map_err(|_| Error::Invalid("agent repair packet paths"))?;
+        let commands_json = serde_json::to_string(&checks.commands)
+            .map_err(|_| Error::Invalid("agent repair packet commands"))?;
+        let evidence_json = serde_json::to_string(&rejected_evidence_refs)
+            .map_err(|_| Error::Invalid("agent repair packet evidence"))?;
+        let failed_json = serde_json::to_string(&checks.refs)
+            .map_err(|_| Error::Invalid("agent repair packet checks"))?;
+        let findings_json = serde_json::to_string(&finding_refs)
+            .map_err(|_| Error::Invalid("agent repair packet findings"))?;
+        let packet_id = format!("repair-packet-{}", Uuid::new_v4());
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        // Recheck under the writer lock so a concurrent descendant or Gate
+        // revision cannot slip between derivation and insertion.
+        if self
+            .agent_gate_current(input.rejected_candidate_id)
+            .await?
+            .as_deref()
+            != Some("REPAIR_REQUIRED")
+            || !self
+                .agent_candidate_descendants(input.campaign_id, &rejected_sha)
+                .await?
+                .is_empty()
+        {
+            return Err(Error::Forbidden(
+                "repair candidate Gate changed or a descendant appeared".into(),
+            ));
+        }
+        sqlx::query::query(
+            "INSERT INTO agent_repair_packets
+             (packet_id,campaign_id,operation_id,work_unit_id,rejected_candidate_id,
+              rejected_candidate_sha,parent_candidate_sha,candidate_ordinal,
+              next_candidate_ordinal,risk,assurance,allowed_paths_json,
+              forbidden_paths_json,allowed_commands_json,rejected_evidence_refs_json,
+              failed_check_refs_json,finding_refs_json,state,handoff_id,expires_at,
+              result_candidate_id,result_candidate_sha,created_by,created_at,bound_at,
+              closed_at,closed_by,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
+                     'OPEN',NULL,NULL,NULL,NULL,'core',?18,NULL,NULL,NULL,?18)",
+        )
+        .bind(&packet_id)
+        .bind(input.campaign_id)
+        .bind(&operation_id)
+        .bind(&checks.work_unit_id)
+        .bind(input.rejected_candidate_id)
+        .bind(&rejected_sha)
+        .bind(&parent_candidate_sha)
+        .bind(i64::from(candidate_ordinal))
+        .bind(i64::from(next_candidate_ordinal))
+        .bind(format!("{risk:?}"))
+        .bind(assurance_code(assurance))
+        .bind(&allowed_json)
+        .bind(&forbidden_json)
+        .bind(&commands_json)
+        .bind(&evidence_json)
+        .bind(&failed_json)
+        .bind(&findings_json)
+        .bind(&now)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sql)?;
+        self.agent_repair_packet(&packet_id).await
+    }
+
+    pub async fn agent_repair_packet(&self, packet_id: &str) -> Result<AgentRepairPacket, Error> {
+        let row = sqlx::query::query(
+            "SELECT packet_id,campaign_id,operation_id,work_unit_id,rejected_candidate_id,
+                    rejected_candidate_sha,parent_candidate_sha,candidate_ordinal,
+                    next_candidate_ordinal,risk,assurance,allowed_paths_json,
+                    forbidden_paths_json,allowed_commands_json,
+                    rejected_evidence_refs_json,failed_check_refs_json,finding_refs_json,
+                    state,handoff_id,expires_at,result_candidate_id,result_candidate_sha,
+                    created_by,created_at,bound_at,closed_at,closed_by,updated_at
+             FROM agent_repair_packets WHERE packet_id=?1",
+        )
+        .bind(packet_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+        repair_packet_from_row(&row)
+    }
+
+    /// Bind a packet to its one dispatched/running repair handoff. Every scope,
+    /// lease and evidence check happens before the single `OPEN -> BOUND`
+    /// update; a failed check leaves the packet OPEN.
+    pub async fn bind_agent_repair_packet(
+        &self,
+        packet_id: &str,
+        handoff_id: &str,
+    ) -> Result<AgentRepairPacket, Error> {
+        let packet = self.agent_repair_packet(packet_id).await?;
+        if packet.handoff_id.as_deref() == Some(handoff_id) && packet.state == "BOUND" {
+            return Ok(packet);
+        }
+        if packet.state != "OPEN" || packet.handoff_id.is_some() {
+            return Err(Error::Conflict(
+                "agent repair packet is already bound or closed",
+            ));
+        }
+        let gate_stale = self
+            .agent_gate_current(&packet.rejected_candidate_id)
+            .await?
+            .as_deref()
+            != Some("REPAIR_REQUIRED");
+        let has_descendant = !self
+            .agent_candidate_descendants(&packet.campaign_id, &packet.rejected_candidate_sha)
+            .await?
+            .is_empty();
+        if gate_stale || has_descendant {
+            let _ = self.cancel_agent_repair_packet(packet_id).await;
+            return Err(Error::Forbidden(
+                "repair packet candidate Gate changed or already has a descendant".into(),
+            ));
+        }
+        if packet.allowed_commands.is_empty() {
+            return Err(Error::Forbidden(
+                "repair packet has no frozen commands".into(),
+            ));
+        }
+        let handoff = self.agent_handoff(handoff_id).await?;
+        if !matches!(
+            handoff.state,
+            HandoffState::Dispatched | HandoffState::Running
+        ) {
+            return Err(Error::Conflict(
+                "agent repair packet requires a dispatched or running handoff",
+            ));
+        }
+        let expires = chrono::DateTime::parse_from_rfc3339(&handoff.envelope.expires_at)
+            .map_err(|_| Error::Invalid("repair handoff expiry"))?
+            .with_timezone(&Utc);
+        if expires <= Utc::now() {
+            return Err(Error::Forbidden("repair handoff has expired".into()));
+        }
+        let constraints = &handoff.envelope.constraints;
+        if handoff.envelope.task != HandoffTask::Repair
+            || handoff.envelope.to_role != "repairer"
+            || handoff.envelope.expected_schema
+                != crate::agent_handoff::role_output_schema("repairer").unwrap_or_default()
+            || handoff.envelope.campaign_id != packet.campaign_id
+            || handoff.envelope.operation_id != packet.operation_id
+            || constraints.work_unit_id.as_deref() != Some(packet.work_unit_id.as_str())
+            || constraints.candidate_sha.as_deref() != Some(packet.rejected_candidate_sha.as_str())
+            || constraints.repair_packet_id.as_deref() != Some(packet.packet_id.as_str())
+        {
+            return Err(Error::Forbidden(
+                "repair handoff does not match the repair packet".into(),
+            ));
+        }
+        let session_id = handoff
+            .envelope
+            .to_session_id
+            .as_deref()
+            .ok_or_else(|| Error::Forbidden("repair handoff has no target session".into()))?;
+        let session = self.agent_session(session_id).await?;
+        crate::agent_runtime::implementation::validate_writer_session(
+            self,
+            crate::agent_runtime::implementation::WriterRole::Repairer,
+            &session,
+        )
+        .await
+        .map_err(|error| Error::Forbidden(error.to_string()))?;
+        let lease_id = handoff
+            .envelope
+            .lease_id
+            .as_deref()
+            .ok_or_else(|| Error::Forbidden("repair handoff has no lease".into()))?;
+        let lease = self.agent_lease(lease_id).await?;
+        crate::agent_runtime::implementation::validate_writer_lease(
+            "repairer",
+            &handoff.envelope,
+            &session,
+            &lease,
+            Utc::now(),
+        )
+        .map_err(|error| Error::Forbidden(error.to_string()))?;
+        if constraints.allowed_paths.is_empty()
+            || constraints.allowed_paths.iter().any(|path| {
+                !packet
+                    .allowed_paths
+                    .iter()
+                    .any(|granted| crate::lead::path_within(path, granted))
+            })
+        {
+            return Err(Error::Forbidden(
+                "repair handoff path is outside the repair packet scope".into(),
+            ));
+        }
+        let mut forbidden = packet.forbidden_paths.clone();
+        forbidden.extend(constraints.forbidden_paths.iter().cloned());
+        if constraints
+            .allowed_paths
+            .iter()
+            .any(|path| forbidden.iter().any(|blocked| path_overlaps(path, blocked)))
+        {
+            return Err(Error::Forbidden(
+                "repair handoff path is forbidden by the packet scope".into(),
+            ));
+        }
+        let rejected = packet
+            .rejected_evidence_refs
+            .iter()
+            .map(|reference| reference.sha256.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if handoff
+            .envelope
+            .evidence_refs
+            .iter()
+            .any(|reference| rejected.contains(reference.sha256.as_str()))
+        {
+            return Err(Error::Forbidden(
+                "repair handoff must not reuse rejected-candidate evidence".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let changed = sqlx::query::query(
+            "UPDATE agent_repair_packets
+             SET state='BOUND',handoff_id=?1,bound_at=?2,expires_at=?3,updated_at=?2
+             WHERE packet_id=?4 AND state='OPEN' AND handoff_id IS NULL",
+        )
+        .bind(handoff_id)
+        .bind(&now)
+        .bind(&handoff.envelope.expires_at)
+        .bind(packet_id)
+        .execute(&self.pool)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Err(Error::Conflict("agent repair packet is already bound"));
+        }
+        self.agent_repair_packet(packet_id).await
+    }
+
+    /// Close a bound packet after Core created and recorded candidate C+1. The
+    /// candidate must be the next lineage step from the rejected candidate.
+    pub async fn consume_agent_repair_packet(
+        &self,
+        packet_id: &str,
+        result_candidate_id: &str,
+    ) -> Result<AgentRepairPacket, Error> {
+        let packet = self.agent_repair_packet(packet_id).await?;
+        if packet.state != "BOUND" {
+            return Err(Error::Conflict(
+                "only a bound repair packet can be consumed",
+            ));
+        }
+        if self
+            .agent_gate_current(&packet.rejected_candidate_id)
+            .await?
+            .as_deref()
+            != Some("REPAIR_REQUIRED")
+        {
+            let _ = self.cancel_agent_repair_packet(packet_id).await;
+            return Err(Error::Forbidden(
+                "repair packet Gate is no longer REPAIR_REQUIRED".into(),
+            ));
+        }
+        if result_candidate_id.trim().is_empty() {
+            return Err(Error::Invalid("repair result candidate"));
+        }
+        let result: Option<(String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT cd.commit_sha,cd.tree_sha,cd.lineage_json,cd.created_at
+             FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             JOIN campaigns c ON c.id=r.campaign_id
+             WHERE cd.id=?1 AND c.id=?2",
+        )
+        .bind(result_candidate_id)
+        .bind(&packet.campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((result_sha, result_tree, lineage_json, result_created_at)) = result else {
+            return Err(Error::Forbidden(
+                "repair result candidate is not in this campaign".into(),
+            ));
+        };
+        let rejected: Option<(String, String)> =
+            sqlx::query_as::query_as("SELECT commit_sha,tree_sha FROM candidates WHERE id=?1")
+                .bind(&packet.rejected_candidate_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((rejected_sha, rejected_tree)) = rejected else {
+            return Err(Error::Forbidden(
+                "repair packet rejected candidate no longer exists".into(),
+            ));
+        };
+        if !is_commit_sha(&result_sha)
+            || !is_commit_sha(&result_tree)
+            || result_candidate_id == packet.rejected_candidate_id
+            || result_sha == rejected_sha
+            || result_tree == rejected_tree
+        {
+            return Err(Error::Forbidden(
+                "repair result is not a distinct candidate commit/tree".into(),
+            ));
+        }
+        let descendants = self
+            .agent_candidate_descendants(&packet.campaign_id, &packet.rejected_candidate_sha)
+            .await?;
+        if descendants != vec![result_candidate_id.to_string()] {
+            return Err(Error::Forbidden(
+                "repair result is not the only new descendant of the rejected candidate".into(),
+            ));
+        }
+        let packet_created = chrono::DateTime::parse_from_rfc3339(&packet.created_at)
+            .map_err(|_| Error::Invalid("repair packet creation time"))?;
+        let result_created = chrono::DateTime::parse_from_rfc3339(&result_created_at)
+            .map_err(|_| Error::Invalid("repair result creation time"))?;
+        if result_created <= packet_created {
+            return Err(Error::Forbidden(
+                "repair result candidate predates the repair packet".into(),
+            ));
+        }
+        let lineage: Vec<String> = serde_json::from_str(&lineage_json)
+            .map_err(|_| Error::Invalid("repair result lineage"))?;
+        let ordinal = u32::try_from(lineage.len())
+            .ok()
+            .and_then(|value| value.checked_add(1))
+            .ok_or_else(|| Error::Invalid("repair result ordinal"))?;
+        if ordinal != packet.next_candidate_ordinal
+            || lineage.last().map(String::as_str) != Some(packet.rejected_candidate_sha.as_str())
+        {
+            return Err(Error::Forbidden(
+                "repair result is not candidate C+1 from the rejected candidate".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let changed = sqlx::query::query(
+            "UPDATE agent_repair_packets
+             SET state='CONSUMED',result_candidate_id=?1,result_candidate_sha=?2,
+                 closed_at=?3,closed_by='core',updated_at=?3
+             WHERE packet_id=?4 AND state='BOUND'",
+        )
+        .bind(result_candidate_id)
+        .bind(&result_sha)
+        .bind(&now)
+        .bind(packet_id)
+        .execute(&self.pool)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Err(Error::Conflict("agent repair packet is not bound"));
+        }
+        self.agent_repair_packet(packet_id).await
+    }
+
+    pub async fn cancel_agent_repair_packet(
+        &self,
+        packet_id: &str,
+    ) -> Result<AgentRepairPacket, Error> {
+        let packet = self.agent_repair_packet(packet_id).await?;
+        if packet.state != "OPEN" && packet.state != "BOUND" {
+            return Err(Error::Conflict(
+                "only an open or bound repair packet can be cancelled",
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let changed = sqlx::query::query(
+            "UPDATE agent_repair_packets
+             SET state='CANCELLED',closed_at=?1,closed_by='core',updated_at=?1
+             WHERE packet_id=?2 AND state IN ('OPEN','BOUND')",
+        )
+        .bind(&now)
+        .bind(packet_id)
+        .execute(&self.pool)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Err(Error::Conflict("agent repair packet is already closed"));
+        }
+        self.agent_repair_packet(packet_id).await
+    }
+
+    /// Reconcile repair packets against the current Gate and handoff deadline.
+    /// An OPEN/BOUND packet whose candidate is no longer REPAIR_REQUIRED is
+    /// CANCELLED; a bound packet past its handoff deadline is EXPIRED. Core
+    /// calls this with lease expiry so a packet never remains BOUND indefinitely.
+    pub async fn expire_agent_repair_packets(
+        &self,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<u64, Error> {
+        let now = now.to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let stale = sqlx::query::query(
+            "UPDATE agent_repair_packets
+             SET state='CANCELLED',closed_at=?1,closed_by='core',updated_at=?1
+             WHERE state IN ('OPEN','BOUND')
+               AND NOT EXISTS (
+                 SELECT 1 FROM gate_decisions_current g
+                 WHERE g.candidate_id=agent_repair_packets.rejected_candidate_id
+                   AND g.outcome='REPAIR_REQUIRED'
+               )",
+        )
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        let expired = sqlx::query::query(
+            "UPDATE agent_repair_packets
+             SET state='EXPIRED',closed_at=?1,closed_by='core',updated_at=?1
+             WHERE state='BOUND' AND expires_at IS NOT NULL AND expires_at<=?1",
+        )
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(stale
+            .rows_affected()
+            .saturating_add(expired.rows_affected()))
+    }
+
+    /// Exact frozen route revision bound to a role session.
+    pub async fn agent_route_revision(
+        &self,
+        role: &str,
+        revision: u32,
+    ) -> Result<AgentRouteRevision, Error> {
+        let row: Option<(i64, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT enabled,provider,model,tool_pack
+             FROM agent_role_route_revisions WHERE role=?1 AND revision=?2",
+        )
+        .bind(role)
+        .bind(i64::from(revision))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((enabled, provider, model, tool_pack)) = row else {
+            return Err(Error::NotFound);
+        };
+        Ok(AgentRouteRevision {
+            role: role.into(),
+            revision,
+            enabled: enabled != 0,
+            provider,
+            model,
+            tool_pack,
+        })
+    }
+
+    async fn repair_failed_checks(
+        &self,
+        campaign_id: &str,
+        attempt_id: &str,
+        candidate_sha: &str,
+    ) -> Result<RepairCheckSet, Error> {
+        let rows = self
+            .repair_check_rows(campaign_id, attempt_id, candidate_sha)
+            .await?;
+        if rows.is_empty() {
+            return Err(Error::Forbidden(
+                "agent repair packet requires a commit-bound durable failed check".into(),
+            ));
+        }
+        let mut work_unit_id: Option<String> = None;
+        let mut refs = Vec::new();
+        let mut commands = std::collections::BTreeSet::new();
+        for row in rows {
+            let row_work_unit: String = row.try_get("work_item_id")?;
+            if row_work_unit.trim().is_empty()
+                || row_work_unit.trim() != row_work_unit
+                || row_work_unit.len() > 256
+                || row_work_unit.chars().any(char::is_control)
+            {
+                return Err(Error::Invalid("agent repair packet check WorkUnit"));
+            }
+            if let Some(existing) = &work_unit_id {
+                if existing != &row_work_unit {
+                    return Err(Error::Forbidden(
+                        "failed checks name different WorkUnits".into(),
+                    ));
+                }
+            } else {
+                work_unit_id = Some(row_work_unit.clone());
+            }
+            let command_json: String = row.try_get("command_json")?;
+            let command: Vec<String> = serde_json::from_str(&command_json)
+                .map_err(|_| Error::Invalid("agent repair packet check command"))?;
+            if command.is_empty() || command.iter().any(|part| part.trim().is_empty()) {
+                return Err(Error::Invalid("agent repair packet check command"));
+            }
+            commands.insert(command.join(" "));
+            let receipt_id: String = row.try_get("receipt_id")?;
+            let digest = evidence_digest(&serde_json::json!({
+                "receiptId": receipt_id,
+                "campaignId": campaign_id,
+                "workItemId": row_work_unit,
+                "attemptId": attempt_id,
+                "checkId": row.try_get::<String, _>("check_id")?,
+                "suite": row.try_get::<String, _>("suite")?,
+                "commandJson": command_json,
+                "commandSha256": row.try_get::<String, _>("command_sha256")?,
+                "candidateSha256": row.try_get::<String, _>("candidate_sha256")?,
+                "candidateCommitSha": row.try_get::<String, _>("candidate_commit_sha")?,
+                "candidateTreeSha": row.try_get::<String, _>("candidate_tree_sha")?,
+                "exitCode": row.try_get::<Option<i64>, _>("exit_code")?,
+                "expectedExit": row.try_get::<i64, _>("expected_exit")?,
+                "outcome": row.try_get::<String, _>("outcome")?,
+                "resultSha256": row.try_get::<String, _>("result_sha256")?,
+            }));
+            refs.push(AgentRepairEvidence {
+                r#ref: receipt_id,
+                sha256: digest,
+            });
+        }
+        Ok(RepairCheckSet {
+            work_unit_id: work_unit_id.ok_or_else(|| Error::Invalid("repair check WorkUnit"))?,
+            refs,
+            commands: commands.into_iter().collect(),
+        })
+    }
+
+    async fn repair_check_rows(
+        &self,
+        campaign_id: &str,
+        attempt_id: &str,
+        candidate_sha: &str,
+    ) -> Result<Vec<SqliteRow>, Error> {
+        Ok(sqlx::query::query(
+            "SELECT receipt_id,work_item_id,check_id,suite,command_json,command_sha256,
+                    candidate_sha256,candidate_commit_sha,candidate_tree_sha,exit_code,
+                    expected_exit,outcome,result_sha256
+             FROM execution_check_receipts
+             WHERE campaign_id=?1 AND attempt_id=?2 AND outcome='FAIL'
+               AND candidate_commit_sha=?3
+             ORDER BY created_at, sequence",
+        )
+        .bind(campaign_id)
+        .bind(attempt_id)
+        .bind(candidate_sha)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn repair_finding_refs(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Vec<AgentRepairEvidence>, Error> {
+        Ok(self
+            .repair_finding_entries(candidate_id)
+            .await?
+            .into_iter()
+            .map(|(reference, _)| reference)
+            .collect())
+    }
+
+    async fn repair_finding_entries(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Vec<(AgentRepairEvidence, serde_json::Value)>, Error> {
+        let rows = sqlx::query::query(
+            "SELECT id,request_id,candidate_id,finding_id,route,status,evidence_refs_json
+             FROM finding_dispositions
+             WHERE candidate_id=?1 AND status='OPEN'
+             ORDER BY created_at,id",
+        )
+        .bind(candidate_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let value = serde_json::json!({
+                "id": id,
+                "requestId": row.try_get::<String, _>("request_id")?,
+                "candidateId": row.try_get::<String, _>("candidate_id")?,
+                "findingId": row.try_get::<String, _>("finding_id")?,
+                "route": row.try_get::<String, _>("route")?,
+                "status": row.try_get::<String, _>("status")?,
+                "evidenceRefsJson": row.try_get::<String, _>("evidence_refs_json")?,
+            });
+            let digest = evidence_digest(&value);
+            entries.push((
+                AgentRepairEvidence {
+                    r#ref: id,
+                    sha256: digest,
+                },
+                value,
+            ));
+        }
+        if !entries.is_empty() {
+            return Ok(entries);
+        }
+        let receipts = sqlx::query::query(
+            "SELECT receipt_id,commit_sha,tree_sha,findings_json
+             FROM quality_receipts
+             WHERE candidate_id=?1 AND result IN ('FAIL','CHANGES_REQUESTED')
+               AND json_array_length(findings_json) > 0
+             ORDER BY received_at,receipt_id",
+        )
+        .bind(candidate_id)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in receipts {
+            let receipt_id: String = row.try_get("receipt_id")?;
+            let commit_sha: String = row.try_get("commit_sha")?;
+            let tree_sha: String = row.try_get("tree_sha")?;
+            let findings_json: String = row.try_get("findings_json")?;
+            let findings: Vec<crate::review::ReviewFinding> = serde_json::from_str(&findings_json)
+                .map_err(|_| Error::Invalid("agent repair packet findings"))?;
+            for finding in findings {
+                let value = serde_json::json!({
+                    "receiptId": receipt_id,
+                    "candidateId": candidate_id,
+                    "commitSha": commit_sha,
+                    "treeSha": tree_sha,
+                    "finding": finding,
+                });
+                let digest = evidence_digest(&value);
+                entries.push((
+                    AgentRepairEvidence {
+                        r#ref: format!("{receipt_id}:{}", finding.id),
+                        sha256: digest,
+                    },
+                    value,
+                ));
+            }
+        }
+        entries.sort_by(|left, right| left.0.r#ref.cmp(&right.0.r#ref));
+        entries.dedup_by(|left, right| left.0 == right.0);
+        Ok(entries)
+    }
+
+    pub async fn agent_frozen_work_unit(
+        &self,
+        campaign_id: &str,
+        revision: u32,
+        work_unit_id: &str,
+    ) -> Result<crate::agentic::PlannedWorkUnit, Error> {
+        let graph = self.agent_frozen_work_graph(campaign_id, revision).await?;
+        graph
+            .units
+            .into_iter()
+            .find(|unit| unit.id == work_unit_id)
+            .ok_or_else(|| {
+                Error::Forbidden(
+                    "the Attempt WorkUnit is not in its frozen WorkGraph revision".into(),
+                )
+            })
+    }
+
+    async fn repair_operation(
+        &self,
+        campaign_id: &str,
+        work_unit_id: &str,
+        attempt_id: &str,
+    ) -> Result<String, Error> {
+        let operation: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT operation_id FROM progress_checkpoints
+             WHERE campaign_id=?1 AND work_item_id=?2 AND attempt_id=?3
+             ORDER BY created_at DESC,checkpoint_id DESC LIMIT 1",
+        )
+        .bind(campaign_id)
+        .bind(work_unit_id)
+        .bind(attempt_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((operation_id,)) = operation else {
+            return Err(Error::Forbidden(
+                "agent repair packet requires a durable operation for the failed Attempt".into(),
+            ));
+        };
+        if operation_id.trim().is_empty() || operation_id.trim() != operation_id {
+            return Err(Error::Invalid("agent repair packet operation"));
+        }
+        Ok(operation_id)
+    }
+
+    async fn agent_campaign_risk(
+        &self,
+        campaign_id: &str,
+    ) -> Result<(RiskClass, Assurance), Error> {
+        let row: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT risk,assurance FROM agent_campaign_facts WHERE campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((risk, assurance)) = row else {
+            return Err(Error::Forbidden(
+                "agent campaign facts are not frozen".into(),
+            ));
+        };
+        let risk = match risk.as_str() {
+            "R0" => RiskClass::R0,
+            "R1" => RiskClass::R1,
+            "R2" => RiskClass::R2,
+            "R3" => RiskClass::R3,
+            _ => return Err(Error::Invalid("agent campaign risk")),
+        };
+        let assurance = match assurance.as_str() {
+            "NONE" => Assurance::None,
+            "STANDARD" => Assurance::Standard,
+            "ELEVATED" => Assurance::Elevated,
+            "CRITICAL" => Assurance::Critical,
+            _ => return Err(Error::Invalid("agent campaign assurance")),
+        };
+        Ok((risk, assurance))
+    }
+
     /// Test-support only: seed the minimal campaign/action/project row set and
     /// frozen facts used by runtime-level tests. Production campaigns are
     /// created by the existing intake/lead path.
@@ -800,8 +2080,9 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         sqlx::query::query(
             "INSERT INTO projects(id,repository,base_commit,created_at,identity)
-             VALUES ('project-1','/repo','base',?1,'')",
+             VALUES ('project-1','/repo',?1,?2,'')",
         )
+        .bind("a".repeat(40))
         .bind(&now)
         .execute(&self.pool)
         .await?;
@@ -828,6 +2109,8 @@ impl Database {
         self.seed_agent_role_route_fixture("spec_manager", "fake-spec_manager", "spec-model")
             .await?;
         self.seed_agent_role_route_fixture("implementer", "fake-implementer", "implementer-model")
+            .await?;
+        self.seed_agent_role_route_fixture("repairer", "fake-repairer", "repairer-model")
             .await?;
         self.seed_agent_role_route_fixture(
             "reviewer_functional",
@@ -869,6 +2152,16 @@ impl Database {
             "owner",
         )
         .await?;
+        self.freeze_agent_commands(
+            "campaign-1",
+            "unit-1",
+            &[
+                "cargo check -p factory-native".into(),
+                "cargo test -p factory-native agent_runtime::implementation".into(),
+            ],
+            "owner",
+        )
+        .await?;
         self.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
             enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
@@ -889,6 +2182,600 @@ impl Database {
             cooldown_seconds: 0,
             escalate_to_owner: true,
         })
+        .await?;
+        Ok(())
+    }
+
+    /// Test-support only: create one exact rejected candidate with a
+    /// REPAIR_REQUIRED Gate decision. Production candidates are created by the
+    /// existing Worker/Core path.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_rejected_candidate_fixture(
+        &self,
+        campaign_id: &str,
+        commit_sha: &str,
+    ) -> Result<String, Error> {
+        self.seed_agent_candidate_fixture(campaign_id, commit_sha, "REPAIR_REQUIRED")
+            .await
+    }
+
+    /// Test-support only: create one exact candidate with a given Gate outcome.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_candidate_fixture(
+        &self,
+        campaign_id: &str,
+        commit_sha: &str,
+        gate_outcome: &str,
+    ) -> Result<String, Error> {
+        if campaign_id.trim().is_empty()
+            || !is_commit_sha(commit_sha)
+            || !matches!(
+                gate_outcome,
+                "ACCEPTED" | "REPAIR_REQUIRED" | "BLOCKED" | "HUMAN_REQUIRED" | "NOT_TESTED"
+            )
+        {
+            return Err(Error::Invalid("agent candidate fixture"));
+        }
+        let now = Utc::now().to_rfc3339();
+        let run_id = format!("run-{}", Uuid::new_v4());
+        let attempt_id = format!("attempt-{}", Uuid::new_v4());
+        let candidate_id = format!("candidate-{}", Uuid::new_v4());
+        let mut tx = self.pool.begin().await?;
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at)
+             VALUES (?1,?2,'RUNNING',?3)",
+        )
+        .bind(&run_id)
+        .bind(campaign_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at,sandbox_ready)
+             VALUES (?1,?2,'COMPLETED',?3,1)",
+        )
+        .bind(&attempt_id)
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
+              integration,lineage_json)
+             VALUES (?1,?2,?3,?4,?5,'test-implementer',?6,0,'[]')",
+        )
+        .bind(&candidate_id)
+        .bind(&attempt_id)
+        .bind("a".repeat(64))
+        .bind(commit_sha)
+        .bind("b".repeat(40))
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO gate_decisions(candidate_id,outcome,reasons_json,decided_at)
+             VALUES (?1,?2,'[]',?3)",
+        )
+        .bind(&candidate_id)
+        .bind(gate_outcome)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(candidate_id)
+    }
+
+    /// Test-support only: append a Gate revision for the effective projection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_gate_revision_fixture(
+        &self,
+        candidate_id: &str,
+        outcome: &str,
+    ) -> Result<(), Error> {
+        if !matches!(
+            outcome,
+            "ACCEPTED" | "REPAIR_REQUIRED" | "BLOCKED" | "HUMAN_REQUIRED" | "NOT_TESTED"
+        ) {
+            return Err(Error::Invalid("agent gate revision fixture"));
+        }
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO gate_decision_revisions(candidate_id,outcome,reasons_json,decided_at)
+             VALUES (?1,?2,'[]',?3)",
+        )
+        .bind(candidate_id)
+        .bind(outcome)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Test-support only: point the fixture project at a real Git repository so
+    /// the writer prompt can obtain a bounded candidate diff.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_project_repository_fixture(
+        &self,
+        repository: &str,
+        base_commit: &str,
+        identity: &str,
+    ) -> Result<(), Error> {
+        if repository.trim().is_empty() || !is_commit_sha(base_commit) || identity.trim().is_empty()
+        {
+            return Err(Error::Invalid("agent project repository fixture"));
+        }
+        sqlx::query::query(
+            "UPDATE projects SET repository=?1,base_commit=?2,identity=?3 WHERE id='project-1'",
+        )
+        .bind(repository)
+        .bind(base_commit)
+        .bind(identity)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Test-support only: insert one rejected candidate with an exact Git tree.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_rejected_candidate_with_tree_fixture(
+        &self,
+        campaign_id: &str,
+        commit_sha: &str,
+        tree_sha: &str,
+    ) -> Result<String, Error> {
+        if campaign_id.trim().is_empty() || !is_commit_sha(commit_sha) || !is_commit_sha(tree_sha) {
+            return Err(Error::Invalid("agent candidate tree fixture"));
+        }
+        let now = Utc::now().to_rfc3339();
+        let run_id = format!("run-{}", Uuid::new_v4());
+        let attempt_id = format!("attempt-{}", Uuid::new_v4());
+        let candidate_id = format!("candidate-{}", Uuid::new_v4());
+        let mut tx = self.pool.begin().await?;
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at)
+             VALUES (?1,?2,'RUNNING',?3)",
+        )
+        .bind(&run_id)
+        .bind(campaign_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at,sandbox_ready)
+             VALUES (?1,?2,'COMPLETED',?3,1)",
+        )
+        .bind(&attempt_id)
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
+              integration,lineage_json)
+             VALUES (?1,?2,?3,?4,?5,'test-implementer',?6,0,'[]')",
+        )
+        .bind(&candidate_id)
+        .bind(&attempt_id)
+        .bind("a".repeat(64))
+        .bind(commit_sha)
+        .bind(tree_sha)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO gate_decisions(candidate_id,outcome,reasons_json,decided_at)
+             VALUES (?1,'REPAIR_REQUIRED','[]',?2)",
+        )
+        .bind(&candidate_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(candidate_id)
+    }
+
+    /// Test-support only: insert a candidate with an explicit lineage and Gate
+    /// outcome. Used to exercise the repair C+1 lifecycle.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_candidate_lineage_fixture(
+        &self,
+        campaign_id: &str,
+        commit_sha: &str,
+        lineage: &[String],
+        gate_outcome: &str,
+    ) -> Result<String, Error> {
+        let tree_sha = super::sha256_hex(commit_sha.as_bytes())[..40].to_string();
+        self.seed_agent_candidate_lineage_with_tree_fixture(
+            campaign_id,
+            commit_sha,
+            &tree_sha,
+            lineage,
+            gate_outcome,
+        )
+        .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_candidate_lineage_with_tree_fixture(
+        &self,
+        campaign_id: &str,
+        commit_sha: &str,
+        tree_sha: &str,
+        lineage: &[String],
+        gate_outcome: &str,
+    ) -> Result<String, Error> {
+        if campaign_id.trim().is_empty()
+            || !is_commit_sha(commit_sha)
+            || !is_commit_sha(tree_sha)
+            || lineage.iter().any(|parent| !is_commit_sha(parent))
+            || !matches!(
+                gate_outcome,
+                "ACCEPTED" | "REPAIR_REQUIRED" | "BLOCKED" | "HUMAN_REQUIRED" | "NOT_TESTED"
+            )
+        {
+            return Err(Error::Invalid("agent candidate lineage fixture"));
+        }
+        let now = Utc::now().to_rfc3339();
+        let run_id = format!("run-{}", Uuid::new_v4());
+        let attempt_id = format!("attempt-{}", Uuid::new_v4());
+        let candidate_id = format!("candidate-{}", Uuid::new_v4());
+        let mut tx = self.pool.begin().await?;
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at)
+             VALUES (?1,?2,'RUNNING',?3)",
+        )
+        .bind(&run_id)
+        .bind(campaign_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at,sandbox_ready)
+             VALUES (?1,?2,'COMPLETED',?3,1)",
+        )
+        .bind(&attempt_id)
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
+              integration,lineage_json)
+             VALUES (?1,?2,?3,?4,?5,'test-implementer',?6,0,?7)",
+        )
+        .bind(&candidate_id)
+        .bind(&attempt_id)
+        .bind("a".repeat(64))
+        .bind(commit_sha)
+        .bind(tree_sha)
+        .bind(&now)
+        .bind(
+            serde_json::to_string(lineage)
+                .map_err(|_| Error::Invalid("candidate lineage fixture"))?,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO gate_decisions(candidate_id,outcome,reasons_json,decided_at)
+             VALUES (?1,?2,'[]',?3)",
+        )
+        .bind(&candidate_id)
+        .bind(gate_outcome)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(candidate_id)
+    }
+
+    /// Test-support only: make one candidate look like a real rejected repair
+    /// context. Inserts the frozen Attempt spec, a failed execution check, a
+    /// progress operation, and a frozen WorkGraph with the exact unit paths.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn seed_agent_repair_context_fixture(
+        &self,
+        campaign_id: &str,
+        candidate_id: &str,
+        work_unit_id: &str,
+        operation_id: &str,
+        allowed_path: &str,
+        command: &[String],
+        commit_bound: bool,
+    ) -> Result<(), Error> {
+        if campaign_id.trim().is_empty()
+            || candidate_id.trim().is_empty()
+            || work_unit_id.trim().is_empty()
+            || operation_id.trim().is_empty()
+            || command.is_empty()
+            || !crate::lead::is_safe_relative_path(allowed_path)
+        {
+            return Err(Error::Invalid("agent repair context fixture"));
+        }
+        let candidate: Option<(String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT cd.commit_sha,cd.attempt_id,ac.id,COALESCE(aps.base_commit,p.base_commit)
+             FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             JOIN campaigns c ON c.id=r.campaign_id
+             JOIN actions ac ON ac.id=c.action_id
+             JOIN projects p ON p.id=ac.project_id
+             LEFT JOIN attempt_specs aps ON aps.attempt_id=cd.attempt_id
+             WHERE cd.id=?1 AND c.id=?2",
+        )
+        .bind(candidate_id)
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((candidate_sha, attempt_id, action_id, base_commit)) = candidate else {
+            return Err(Error::NotFound);
+        };
+        let command_text = command.join(" ");
+        let spec = serde_json::json!({
+            "schema_version": 2,
+            "project_id": "project-1",
+            "repository": "/repo",
+            "base_commit": base_commit,
+            "objective": "repair fixture",
+            "objective_sha256": "a".repeat(64),
+            "provider": "fake",
+            "model": "model",
+            "allowed_paths": ["native/src"],
+            "checks": [{
+                "id": "check-1",
+                "kind": "test",
+                "description": "repair fixture check",
+                "command": command,
+                "expectExit": 0
+            }]
+        });
+        let spec_json = serde_json::to_string(&spec)
+            .map_err(|_| Error::Invalid("repair context fixture spec"))?;
+        let spec_sha = super::sha256_hex(spec_json.as_bytes());
+        let now = Utc::now().to_rfc3339();
+        let session_record_id = format!("repair-session-{}", Uuid::new_v4());
+        let call_id = format!("repair-call-{}", Uuid::new_v4());
+        let receipt_id = format!("repair-check-{}", Uuid::new_v4());
+        let candidate_digest = super::sha256_hex(candidate_sha.as_bytes());
+        let receipt_commit = if commit_bound {
+            candidate_sha.as_str()
+        } else {
+            ""
+        };
+        let command_json = serde_json::to_string(command)
+            .map_err(|_| Error::Invalid("repair context fixture command"))?;
+        let command_sha = super::sha256_hex(command_json.as_bytes());
+        let result_sha = super::sha256_hex(format!("{receipt_id}:FAIL").as_bytes());
+        let checkpoint_id = format!("repair-checkpoint-{}", Uuid::new_v4());
+        let checkpoint_json = "{}".to_string();
+        let checkpoint_sha = super::sha256_hex(checkpoint_json.as_bytes());
+        let outcome_sha = super::sha256_hex(format!("{checkpoint_id}:outcome").as_bytes());
+        let mut tx = self.pool.begin().await?;
+        sqlx::query::query(
+            "INSERT OR REPLACE INTO attempt_specs
+             (attempt_id,action_id,base_commit,spec_json,spec_sha256)
+             VALUES (?1,?2,?3,?4,?5)",
+        )
+        .bind(&attempt_id)
+        .bind(&action_id)
+        .bind(&base_commit)
+        .bind(&spec_json)
+        .bind(&spec_sha)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO provider_sessions
+             (session_record_id,attempt_id,worker_id,generation,provider,model,provider_mode,
+              state,created_at,updated_at)
+             VALUES (?1,?2,'test-worker',1,'fake','model','opencode','COMPLETED',?3,?3)",
+        )
+        .bind(&session_record_id)
+        .bind(&attempt_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO provider_tool_events
+             (session_record_id,sequence,call_id,tool,decision,detail,created_at)
+             VALUES (?1,1,?2,'run_command','RESULT','{}',?3)",
+        )
+        .bind(&session_record_id)
+        .bind(&call_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO execution_check_receipts
+             (receipt_id,session_record_id,sequence,campaign_id,attempt_id,work_item_id,
+              generation,call_id,check_id,suite,command_json,command_sha256,
+              candidate_sha256,candidate_commit_sha,candidate_tree_sha,exit_code,
+              expected_exit,outcome,result_sha256,created_at)
+             VALUES (?1,?2,1,?3,?4,?5,1,?6,'check-1',?7,?8,?9,?10,?11,?12,1,0,'FAIL',
+                     ?13,?14)",
+        )
+        .bind(&receipt_id)
+        .bind(&session_record_id)
+        .bind(campaign_id)
+        .bind(&attempt_id)
+        .bind(work_unit_id)
+        .bind(&call_id)
+        .bind(format!("check:{command_text}"))
+        .bind(&command_json)
+        .bind(&command_sha)
+        .bind(&candidate_digest)
+        .bind(receipt_commit)
+        .bind("b".repeat(40))
+        .bind(&result_sha)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO progress_checkpoints
+             (checkpoint_id,campaign_id,work_item_id,attempt_id,operation_id,evidence_ids_json,
+              outcome_sha256,classification,decision,stagnant_checkpoints,unsuccessful_replans,
+              checkpoint_json,checkpoint_sha256,created_at)
+             VALUES (?1,?2,?3,?4,?5,'[]',?6,'VERIFIED','CONTINUE',0,0,?7,?8,?9)",
+        )
+        .bind(&checkpoint_id)
+        .bind(campaign_id)
+        .bind(work_unit_id)
+        .bind(&attempt_id)
+        .bind(operation_id)
+        .bind(&outcome_sha)
+        .bind(&checkpoint_json)
+        .bind(&checkpoint_sha)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO agent_attempt_work_units
+             (attempt_id,campaign_id,work_graph_revision,work_unit_id,created_by,created_at)
+             VALUES (?1,?2,1,?3,'test-owner',?4)",
+        )
+        .bind(&attempt_id)
+        .bind(campaign_id)
+        .bind(work_unit_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if self.agent_frozen_work_graph(campaign_id, 1).await.is_err() {
+            let graph = crate::agentic::validate_work_graph(
+                &crate::agentic::WorkGraphModel {
+                    units: vec![crate::agentic::PlannedWorkUnit {
+                        id: work_unit_id.into(),
+                        title: "repair fixture".into(),
+                        objective: "repair fixture".into(),
+                        depends_on: Vec::new(),
+                        paths: vec![allowed_path.into()],
+                        acceptance: vec!["the frozen check passes".into()],
+                    }],
+                    assumptions: Vec::new(),
+                    risks: Vec::new(),
+                },
+                &["native/src".into()],
+            )
+            .map_err(Error::Validation)?;
+            self.freeze_agent_work_graph(campaign_id, 1, &graph, "owner")
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Test-support only: create a dispatched handoff with a deliberately
+    /// expired deadline, bypassing admission so the runner expiry check can be
+    /// exercised deterministically.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_expired_handoff_fixture(
+        &self,
+        envelope: &HandoffEnvelope,
+    ) -> Result<(), Error> {
+        let digest = envelope.canonical_digest();
+        let json = serde_json::to_string(envelope)
+            .map_err(|_| Error::Invalid("expired handoff fixture encoding"))?;
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT INTO agent_handoffs
+             (handoff_id,schema,campaign_id,operation_id,parent_handoff_id,correlation_id,
+              idempotency_key,request_digest,from_role,from_session_id,from_principal_id,
+              to_role,to_session_id,task,expected_schema,risk,assurance,lease_id,state,
+              envelope_json,revision,expires_at,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
+                     ?18,'DISPATCHED',?19,?20,?21,?22,?22)",
+        )
+        .bind(&envelope.handoff_id)
+        .bind(&envelope.schema)
+        .bind(&envelope.campaign_id)
+        .bind(&envelope.operation_id)
+        .bind(&envelope.parent_handoff_id)
+        .bind(&envelope.correlation_id)
+        .bind(&envelope.idempotency_key)
+        .bind(&digest)
+        .bind(&envelope.from_role)
+        .bind(&envelope.from_session_id)
+        .bind(&envelope.from_principal_id)
+        .bind(&envelope.to_role)
+        .bind(&envelope.to_session_id)
+        .bind(envelope.task.as_str())
+        .bind(&envelope.expected_schema)
+        .bind(format!("{:?}", envelope.constraints.risk))
+        .bind(assurance_code(envelope.constraints.assurance))
+        .bind(&envelope.lease_id)
+        .bind(&json)
+        .bind(i64::from(envelope.revision))
+        .bind(&envelope.expires_at)
+        .bind(&now)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    /// Test-support only: prove the repair packet identity trigger rejects a
+    /// direct mutation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn mutate_agent_repair_packet_for_test(
+        &self,
+        packet_id: &str,
+        work_unit_id: &str,
+    ) -> Result<(), Error> {
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query("UPDATE agent_repair_packets SET work_unit_id=?1 WHERE packet_id=?2")
+            .bind(work_unit_id)
+            .bind(packet_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Test-support only: force the effective provider/model capability to a
+    /// FAILED applied probe. The runner must still refuse before any call.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_failed_capability_fixture(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), Error> {
+        let now = Utc::now().to_rfc3339();
+        let probe_id = format!("failed-{}", Uuid::new_v4());
+        let evidence_ref = format!("capability-probe:{probe_id}");
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES (?1,?2,?3,'test-auth',?4,'FAILED',0,0,2,20,10,9,1,?4,
+                     'structured=FAILED;tools=FAILED','test-owner',1,?5,?5)",
+        )
+        .bind(&probe_id)
+        .bind(provider)
+        .bind(model)
+        .bind("a".repeat(64))
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "UPDATE agent_model_capabilities
+             SET verified_supports_structured_output=0,
+                 verified_supports_tool_calls=0,
+                 verified_at=?1,
+                 verification_source='CORE_CAPABILITY_PROBE',
+                 evidence_ref=?2,
+                 verification_applied_at=?1,
+                 updated_at=?1
+             WHERE provider=?3 AND model=?4",
+        )
+        .bind(&now)
+        .bind(&evidence_ref)
+        .bind(provider)
+        .bind(model)
+        .execute(&self.pool)
         .await?;
         Ok(())
     }
@@ -1685,101 +3572,113 @@ impl Database {
             ));
         }
         if validation == "VALID" {
-            let graph_units = if schema == "factory.spec_draft.v1" {
-                let revision = handoff
-                    .envelope
-                    .constraints
-                    .work_graph_revision
-                    .ok_or_else(|| {
-                        Error::Forbidden(
-                            "HANDOFF_OUTPUT_INVALID: work_graph_revision is required".into(),
-                        )
-                    })?;
-                let graph = self
-                    .agent_frozen_work_graph(&handoff.envelope.campaign_id, revision)
-                    .await
-                    .map_err(|_| {
-                        Error::Forbidden(
-                            "HANDOFF_OUTPUT_INVALID: frozen WorkGraph is missing".into(),
-                        )
-                    })?;
-                Some(
-                    graph
-                        .units
-                        .into_iter()
-                        .map(|unit| unit.id)
-                        .collect::<std::collections::BTreeSet<_>>(),
+            if schema == crate::agent_runtime::implementation::CHANGE_SET_SCHEMA {
+                crate::agent_runtime::implementation::validate_change_set_for_handoff(
+                    self,
+                    &handoff,
+                    session_id,
+                    output_json,
                 )
+                .await
+                .map_err(|detail| Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {detail}")))?;
             } else {
-                None
-            };
-            let (supervisor_event, supervisor_policy) = if schema
-                == "factory.supervision_finding.v1"
-            {
-                let (event_campaign, event_operation, event_session, event_trigger) = self
-                    .agent_supervision_event(handoff_id)
-                    .await
-                    .map_err(|_| {
-                        Error::Forbidden(
-                            "HANDOFF_OUTPUT_INVALID: durable supervisor event is missing".into(),
-                        )
-                    })?;
-                if event_campaign != handoff.envelope.campaign_id
-                    || event_operation != handoff.envelope.operation_id
-                    || event_session != session_id
-                {
-                    return Err(Error::Forbidden(
-                        "HANDOFF_OUTPUT_INVALID: supervisor event identity mismatch".into(),
-                    ));
-                }
-                let trigger =
-                    crate::agent_runtime::supervisor::SupervisionTrigger::parse(&event_trigger)
+                let graph_units = if schema == "factory.spec_draft.v1" {
+                    let revision = handoff
+                        .envelope
+                        .constraints
+                        .work_graph_revision
                         .ok_or_else(|| {
                             Error::Forbidden(
-                                "HANDOFF_OUTPUT_INVALID: supervisor event trigger is unknown"
+                                "HANDOFF_OUTPUT_INVALID: work_graph_revision is required".into(),
+                            )
+                        })?;
+                    let graph = self
+                        .agent_frozen_work_graph(&handoff.envelope.campaign_id, revision)
+                        .await
+                        .map_err(|_| {
+                            Error::Forbidden(
+                                "HANDOFF_OUTPUT_INVALID: frozen WorkGraph is missing".into(),
+                            )
+                        })?;
+                    Some(
+                        graph
+                            .units
+                            .into_iter()
+                            .map(|unit| unit.id)
+                            .collect::<std::collections::BTreeSet<_>>(),
+                    )
+                } else {
+                    None
+                };
+                let (supervisor_event, supervisor_policy) = if schema
+                    == "factory.supervision_finding.v1"
+                {
+                    let (event_campaign, event_operation, event_session, event_trigger) = self
+                        .agent_supervision_event(handoff_id)
+                        .await
+                        .map_err(|_| {
+                            Error::Forbidden(
+                                "HANDOFF_OUTPUT_INVALID: durable supervisor event is missing"
                                     .into(),
                             )
                         })?;
-                let mut event = crate::agent_runtime::supervisor::SupervisorEvent::new(trigger);
-                event.campaign_id = event_campaign;
-                event.operation_id = event_operation;
-                event.supervisor_session_id = event_session;
-                event.dedupe_key = handoff.envelope.idempotency_key.clone();
-                let view = self.agent_supervisor_policy_view().await?;
-                (Some(event), Some(view.effective_policy))
-            } else {
-                (None, None)
-            };
-            let supervisor_context = supervisor_event.as_ref().zip(supervisor_policy.as_ref());
-            let campaign_forbidden: Option<(String,)> = sqlx::query_as::query_as(
-                "SELECT forbidden_paths_json FROM agent_campaign_facts WHERE campaign_id=?1",
-            )
-            .bind(&handoff.envelope.campaign_id)
-            .fetch_optional(&self.pool)
-            .await?;
-            let campaign_forbidden: Vec<String> = campaign_forbidden
-                .map(|(value,)| serde_json::from_str(&value))
-                .transpose()
-                .map_err(|_| Error::Invalid("agent campaign paths"))?
-                .unwrap_or_default();
-            let mut forbidden = handoff.envelope.constraints.forbidden_paths.clone();
-            forbidden.extend(campaign_forbidden);
-            let routing_facts = self
-                .agent_routing_facts(&handoff.envelope.campaign_id)
-                .await
-                .ok();
-            crate::agent_runtime::validate_output_for_schema(
-                schema,
-                output_json,
-                &handoff.envelope.constraints.allowed_paths,
-                &forbidden,
-                handoff.envelope.constraints.spec_revision.unwrap_or(1),
-                graph_units.as_ref(),
-                routing_facts.as_ref().map(|(_, snapshot)| snapshot),
-                routing_facts.as_ref().map(|(signals, _)| signals),
-                supervisor_context,
-            )
-            .map_err(|detail| Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {detail}")))?;
+                    if event_campaign != handoff.envelope.campaign_id
+                        || event_operation != handoff.envelope.operation_id
+                        || event_session != session_id
+                    {
+                        return Err(Error::Forbidden(
+                            "HANDOFF_OUTPUT_INVALID: supervisor event identity mismatch".into(),
+                        ));
+                    }
+                    let trigger =
+                        crate::agent_runtime::supervisor::SupervisionTrigger::parse(&event_trigger)
+                            .ok_or_else(|| {
+                                Error::Forbidden(
+                                    "HANDOFF_OUTPUT_INVALID: supervisor event trigger is unknown"
+                                        .into(),
+                                )
+                            })?;
+                    let mut event = crate::agent_runtime::supervisor::SupervisorEvent::new(trigger);
+                    event.campaign_id = event_campaign;
+                    event.operation_id = event_operation;
+                    event.supervisor_session_id = event_session;
+                    event.dedupe_key = handoff.envelope.idempotency_key.clone();
+                    let view = self.agent_supervisor_policy_view().await?;
+                    (Some(event), Some(view.effective_policy))
+                } else {
+                    (None, None)
+                };
+                let supervisor_context = supervisor_event.as_ref().zip(supervisor_policy.as_ref());
+                let campaign_forbidden: Option<(String,)> = sqlx::query_as::query_as(
+                    "SELECT forbidden_paths_json FROM agent_campaign_facts WHERE campaign_id=?1",
+                )
+                .bind(&handoff.envelope.campaign_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                let campaign_forbidden: Vec<String> = campaign_forbidden
+                    .map(|(value,)| serde_json::from_str(&value))
+                    .transpose()
+                    .map_err(|_| Error::Invalid("agent campaign paths"))?
+                    .unwrap_or_default();
+                let mut forbidden = handoff.envelope.constraints.forbidden_paths.clone();
+                forbidden.extend(campaign_forbidden);
+                let routing_facts = self
+                    .agent_routing_facts(&handoff.envelope.campaign_id)
+                    .await
+                    .ok();
+                crate::agent_runtime::validate_output_for_schema(
+                    schema,
+                    output_json,
+                    &handoff.envelope.constraints.allowed_paths,
+                    &forbidden,
+                    handoff.envelope.constraints.spec_revision.unwrap_or(1),
+                    graph_units.as_ref(),
+                    routing_facts.as_ref().map(|(_, snapshot)| snapshot),
+                    routing_facts.as_ref().map(|(signals, _)| signals),
+                    supervisor_context,
+                )
+                .map_err(|detail| Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {detail}")))?;
+            }
         }
         let verdict_id = format!("verdict-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
@@ -2390,6 +4289,102 @@ fn session_transition_allowed(current: &str, next: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+fn repair_packet_from_row(row: &SqliteRow) -> Result<AgentRepairPacket, Error> {
+    let risk: String = row.try_get("risk")?;
+    let risk = match risk.as_str() {
+        "R0" => RiskClass::R0,
+        "R1" => RiskClass::R1,
+        "R2" => RiskClass::R2,
+        "R3" => RiskClass::R3,
+        _ => return Err(Error::Invalid("agent repair packet risk")),
+    };
+    let assurance: String = row.try_get("assurance")?;
+    let assurance = match assurance.as_str() {
+        "NONE" => Assurance::None,
+        "STANDARD" => Assurance::Standard,
+        "ELEVATED" => Assurance::Elevated,
+        "CRITICAL" => Assurance::Critical,
+        _ => return Err(Error::Invalid("agent repair packet assurance")),
+    };
+    let allowed: String = row.try_get("allowed_paths_json")?;
+    let forbidden: String = row.try_get("forbidden_paths_json")?;
+    let commands: String = row.try_get("allowed_commands_json")?;
+    let evidence: String = row.try_get("rejected_evidence_refs_json")?;
+    let failed: String = row.try_get("failed_check_refs_json")?;
+    let findings: String = row.try_get("finding_refs_json")?;
+    Ok(AgentRepairPacket {
+        packet_id: row.try_get("packet_id")?,
+        campaign_id: row.try_get("campaign_id")?,
+        operation_id: row.try_get("operation_id")?,
+        work_unit_id: row.try_get("work_unit_id")?,
+        rejected_candidate_id: row.try_get("rejected_candidate_id")?,
+        rejected_candidate_sha: row.try_get("rejected_candidate_sha")?,
+        parent_candidate_sha: row.try_get("parent_candidate_sha")?,
+        candidate_ordinal: u32::try_from(row.try_get::<i64, _>("candidate_ordinal")?)
+            .map_err(|_| Error::Invalid("agent repair packet ordinal"))?,
+        next_candidate_ordinal: u32::try_from(row.try_get::<i64, _>("next_candidate_ordinal")?)
+            .map_err(|_| Error::Invalid("agent repair packet ordinal"))?,
+        risk,
+        assurance,
+        allowed_paths: serde_json::from_str(&allowed)
+            .map_err(|_| Error::Invalid("agent repair packet paths"))?,
+        forbidden_paths: serde_json::from_str(&forbidden)
+            .map_err(|_| Error::Invalid("agent repair packet paths"))?,
+        allowed_commands: serde_json::from_str(&commands)
+            .map_err(|_| Error::Invalid("agent repair packet commands"))?,
+        rejected_evidence_refs: serde_json::from_str(&evidence)
+            .map_err(|_| Error::Invalid("agent repair packet evidence"))?,
+        failed_check_refs: serde_json::from_str(&failed)
+            .map_err(|_| Error::Invalid("agent repair packet checks"))?,
+        finding_refs: serde_json::from_str(&findings)
+            .map_err(|_| Error::Invalid("agent repair packet findings"))?,
+        state: row.try_get("state")?,
+        handoff_id: row.try_get("handoff_id")?,
+        expires_at: row.try_get("expires_at")?,
+        result_candidate_id: row.try_get("result_candidate_id")?,
+        result_candidate_sha: row.try_get("result_candidate_sha")?,
+        created_by: row.try_get("created_by")?,
+        created_at: row.try_get("created_at")?,
+        bound_at: row.try_get("bound_at")?,
+        closed_at: row.try_get("closed_at")?,
+        closed_by: row.try_get("closed_by")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn evidence_digest(value: &serde_json::Value) -> String {
+    super::sha256_hex(crate::agent_handoff::canonical_json(value).as_bytes())
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn assurance_code(assurance: Assurance) -> &'static str {
+    match assurance {
+        Assurance::None => "NONE",
+        Assurance::Standard => "STANDARD",
+        Assurance::Elevated => "ELEVATED",
+        Assurance::Critical => "CRITICAL",
+    }
+}
+
+fn is_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn path_overlaps(path: &str, blocked: &str) -> bool {
+    path == blocked
+        || path.starts_with(&format!("{blocked}/"))
+        || blocked.starts_with(&format!("{path}/"))
 }
 
 fn map_sql(error: sqlx::Error) -> Error {
