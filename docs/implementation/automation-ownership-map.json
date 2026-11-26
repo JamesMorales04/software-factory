@@ -145,8 +145,9 @@
         "containers": 16,
         "projectPrefix": "factory-e2e-recovery-run*",
         "contains": "master.key present and one encrypted opencode-go row per project; no plaintext credential columns",
-        "decision": "OWNER; nothing deleted by this lane",
-        "evidence": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-recovery-volume-inventory.log"
+        "decision": "OWNER",
+        "evidence": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-recovery-volume-inventory.log",
+        "finalObservation": "ABSENT at final check; this lane issued no command targeting the recovery projects/volumes"
       }
     },
     "inComposeCoordinator": {
