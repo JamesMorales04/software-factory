@@ -9,6 +9,12 @@ import type {
   AgentSupervisorPolicy,
   AgentSupervisorPolicyView,
 } from "./generated/agentRoles";
+import type {
+  AgentHandoffDetailDto,
+  AgentHandoffSummaryDto,
+  AgentRuntimeStatusDto,
+  AgentSupervisionDto,
+} from "./generated/agentRuntime";
 import type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type {
@@ -31,6 +37,22 @@ export type {
   AgentValueSource,
   SupervisorInterventionMode,
 } from "./generated/agentRoles";
+export type {
+  AgentDecisionDto,
+  AgentFactsDto,
+  AgentFindingDto,
+  AgentHandoffDetailDto,
+  AgentHandoffReceiptDto,
+  AgentHandoffSummaryDto,
+  AgentLeaseDto,
+  AgentProposalDto,
+  AgentRoleUsageDto,
+  AgentRuntimeStateDto,
+  AgentRuntimeStatusDto,
+  AgentSchedulerPolicyDto,
+  AgentSessionDto,
+  AgentSupervisionDto,
+} from "./generated/agentRuntime";
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type CheckKind =
@@ -5283,6 +5305,56 @@ export const coreApi = {
   getCampaignStageTelemetry: (id: string) =>
     request<CampaignStageTelemetry>(
       `/campaigns/${encodeURIComponent(id)}/telemetry`,
+    ),
+  getCampaignAgentRuntime: (id: string) =>
+    request<AgentRuntimeStatusDto>(
+      `/campaigns/${encodeURIComponent(id)}/agent-runtime`,
+    ),
+  /**
+   * Core returns a serialized `CampaignPreparation` that has no generated
+   * TypeScript DTO at this candidate. Office intentionally does not declare a
+   * hand-written copy: it refreshes the typed runtime projection instead.
+   */
+  prepareCampaignAgentRuntime: (id: string) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-runtime/prepare`,
+      {
+        method: "POST",
+      },
+    ),
+  listCampaignAgentHandoffs: (id: string) =>
+    request<{ handoffs: AgentHandoffSummaryDto[] }>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs`,
+    ),
+  getCampaignAgentHandoff: (id: string, handoffId: string) =>
+    request<AgentHandoffDetailDto>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs/${encodeURIComponent(handoffId)}`,
+    ),
+  /** Replay has no generated receipt DTO; the typed ledger refresh is authoritative. */
+  replayCampaignAgentHandoff: (id: string, handoffId: string) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs/${encodeURIComponent(handoffId)}/replay`,
+      { method: "POST" },
+    ),
+  /** Cancellation has no generated receipt DTO; the typed ledger refresh is authoritative. */
+  cancelCampaignAgentHandoff: (id: string, handoffId: string, reason: string) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs/${encodeURIComponent(handoffId)}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  getCampaignAgentSupervision: (id: string) =>
+    request<AgentSupervisionDto>(
+      `/campaigns/${encodeURIComponent(id)}/agent-supervision`,
+    ),
+  /** The decision response has no generated DTO; the supervision refresh is authoritative. */
+  decideCampaignAgentSupervision: (
+    id: string,
+    proposalId: string,
+    reason: string,
+  ) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-supervision/${encodeURIComponent(proposalId)}/decision`,
+      { method: "POST", body: JSON.stringify({ reason }) },
     ),
   getCandidateDiff: (campaignId: string, candidateId: string) =>
     request<CandidateDiffSummary>(

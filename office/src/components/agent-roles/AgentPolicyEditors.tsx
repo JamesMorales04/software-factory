@@ -628,6 +628,25 @@ export function SupervisorPolicyEditor({
                 update({ reviewerBlocked: event.target.checked })
               }
             />
+            <Checkbox
+              label={t("agentRoles.supervisor.riskChange")}
+              checked={draft.riskChange}
+              onChange={(event) => update({ riskChange: event.target.checked })}
+            />
+            <Checkbox
+              label={t("agentRoles.supervisor.specAmbiguity")}
+              checked={draft.specAmbiguity}
+              onChange={(event) =>
+                update({ specAmbiguity: event.target.checked })
+              }
+            />
+            <Checkbox
+              label={t("agentRoles.supervisor.ownerMessage")}
+              checked={draft.ownerMessage}
+              onChange={(event) =>
+                update({ ownerMessage: event.target.checked })
+              }
+            />
             <div className="agent-supervisor-trigger">
               <Checkbox
                 label={t("agentRoles.supervisor.failedAttempts")}
@@ -699,6 +718,62 @@ export function SupervisorPolicyEditor({
                 }
                 disabled={!draft.noProgressEnabled}
                 error={errors.noProgressPercent}
+                inputMode="numeric"
+                autoComplete="off"
+                help={t("agentRoles.supervisor.thresholdHelp", {
+                  max: SUPERVISOR_POLICY_LIMITS.triggerThreshold,
+                })}
+              />
+            </div>
+            <div className="agent-supervisor-trigger">
+              <Input
+                label={t("agentRoles.supervisor.noProgressDiagnoseAfter")}
+                value={draft.noProgressDiagnoseAfterCheckpoints}
+                onChange={(event) =>
+                  update({
+                    noProgressDiagnoseAfterCheckpoints: event.target.value,
+                  })
+                }
+                error={errors.noProgressDiagnoseAfterCheckpoints}
+                inputMode="numeric"
+                autoComplete="off"
+                help={t("agentRoles.supervisor.noProgressDiagnoseAfterHelp", {
+                  max: SUPERVISOR_POLICY_LIMITS.triggerThreshold,
+                })}
+              />
+            </div>
+            <div className="agent-supervisor-trigger">
+              <Input
+                label={t("agentRoles.supervisor.budgetWarningPercent")}
+                value={draft.budgetWarningPercent}
+                onChange={(event) =>
+                  update({ budgetWarningPercent: event.target.value })
+                }
+                error={errors.budgetWarningPercent}
+                inputMode="numeric"
+                autoComplete="off"
+                help={t("agentRoles.supervisor.budgetWarningPercentHelp")}
+              />
+            </div>
+            <div className="agent-supervisor-trigger">
+              <Checkbox
+                label={t("agentRoles.supervisor.providerFailureThreshold")}
+                checked={draft.providerFailureEnabled}
+                onChange={(event) =>
+                  update({ providerFailureEnabled: event.target.checked })
+                }
+              />
+              <Input
+                label={t("agentRoles.supervisor.providerFailureThresholdValue")}
+                value={optionalThresholdValue(
+                  draft.providerFailureEnabled,
+                  draft.providerFailureThreshold,
+                )}
+                onChange={(event) =>
+                  update({ providerFailureThreshold: event.target.value })
+                }
+                disabled={!draft.providerFailureEnabled}
+                error={errors.providerFailureThreshold}
                 inputMode="numeric"
                 autoComplete="off"
                 help={t("agentRoles.supervisor.thresholdHelp", {
@@ -872,6 +947,28 @@ export function SupervisorPolicyEditor({
                 reviewerBlocked: view.defaultPolicy.triggers.reviewerBlocked
                   ? t("common.yes")
                   : t("common.no"),
+              })}
+            </dd>
+          </div>
+          <div>
+            <dt>{t("agentRoles.supervisor.defaultTriggersExtended")}</dt>
+            <dd>
+              {t("agentRoles.supervisor.defaultTriggersExtra", {
+                riskChange: view.defaultPolicy.triggers.riskChange
+                  ? t("common.yes")
+                  : t("common.no"),
+                specAmbiguity: view.defaultPolicy.triggers.specAmbiguity
+                  ? t("common.yes")
+                  : t("common.no"),
+                ownerMessage: view.defaultPolicy.triggers.ownerMessage
+                  ? t("common.yes")
+                  : t("common.no"),
+                budgetWarning: view.defaultPolicy.triggers.budgetWarningPercent,
+                providerFailure:
+                  view.defaultPolicy.triggers.providerFailureThreshold ?? "—",
+                diagnoseAfter:
+                  view.defaultPolicy.triggers
+                    .noProgressDiagnoseAfterCheckpoints,
               })}
             </dd>
           </div>

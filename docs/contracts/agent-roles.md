@@ -25,10 +25,14 @@ authenticated Core endpoint prepares a started Campaign through
 Triage → Lead → Planner → Spec Manager, and the scheduler, cancellation,
 reconciliation and stage-transition supervision paths are wired. The
 autonomous intake cutover is **not** complete; intake still authors the plan and
-spec it reviews, the old path remains live, and no Office surface or
-user-facing claim exists. See
-[agent roles S2 runtime](../implementation/agent-roles-s2-runtime.md).
-No user-facing capability is claimed.
+spec it reviews and the old path remains live. S6 adds a Factory Office Campaign
+runtime surface (preparation, facts, role sessions, leases, handoff ledger,
+supervision and per-role usage) over the S2b endpoints. Its browser evidence is
+fixture-core implementer self-test; no real Core Campaign, real preparation,
+provider run or independent acceptance is claimed. See
+[agent roles S2 runtime](../implementation/agent-roles-s2-runtime.md) and
+[S6 Office surface](../implementation/agent-roles-s2b-office.md). No
+user-facing capability is claimed complete.
 
 ## 1. Purpose and scope
 

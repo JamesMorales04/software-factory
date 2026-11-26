@@ -1399,9 +1399,10 @@
     "CAP-069": {
       "name": "Per-role agents, supervisor and complete configuration",
       "user_facing": true,
-      "job": "Configure every canonical Agent role route, technical limit, fallback and capability probe, plus the global runtime and read-only operation-supervisor policies, with the effective value, source, revision, blockers and audit visible in Factory Office.",
+      "job": "Configure every canonical Agent role route, technical limit, fallback and capability probe, plus the global runtime and read-only operation-supervisor policies; inspect and operate the per-role Campaign runtime (preparation, frozen facts, role sessions, leases, handoff ledger, supervision and per-role usage) with the effective value, source, revision, blockers and audit visible in Factory Office.",
       "routes": [
-        "/settings?tab=agents"
+        "/settings?tab=agents",
+        "/campaigns/:campaignId?tab=agentRuntime"
       ],
       "core_api": [
         "GET /agent-roles",
@@ -1417,7 +1418,15 @@
         "GET /agent-policies/runtime/audit",
         "PUT /agent-policies/supervisor",
         "POST /agent-policies/supervisor/reset",
-        "GET /agent-policies/supervisor/audit"
+        "GET /agent-policies/supervisor/audit",
+        "GET /campaigns/{id}/agent-runtime",
+        "POST /campaigns/{id}/agent-runtime/prepare",
+        "GET /campaigns/{id}/agent-handoffs",
+        "GET /campaigns/{id}/agent-handoffs/{handoff_id}",
+        "POST /campaigns/{id}/agent-handoffs/{handoff_id}/replay",
+        "POST /campaigns/{id}/agent-handoffs/{handoff_id}/cancel",
+        "GET /campaigns/{id}/agent-supervision",
+        "POST /campaigns/{id}/agent-supervision/{proposal_id}/decision"
       ],
       "user_actions": [
         "discover the Agents tab in Settings and inspect the complete matrix of 16 canonical roles with enabled/default state, provider, model, thinking, token bounds, timeout, retries, effective concurrency and its ceiling source, fallback, read-only tool pack, capability verification state and blockers",
@@ -1428,7 +1437,13 @@
         "recover from typed 4xx/CSRF/stale/probe-in-flight failures and from an offline refresh while keeping the last loaded projection visible",
         "edit every global runtime-policy field with its source and revision: implementer and reviewer concurrency, default timeout, retries, handoff TTL, no-progress observation threshold and fallback mode",
         "edit every read-only Supervisor policy field: enabled, all five triggers, intervention bound, proposal-only or bounded-pause mode, cooldown and owner escalation, with enable confirmation and an executable-route check",
-        "inspect role, runtime-policy and Supervisor-policy audit entries"
+        "inspect role, runtime-policy and Supervisor-policy audit entries",
+        "discover the Agent runtime tab on Campaign detail and inspect the Core stage, frozen facts, role sessions, write leases, scheduler limits, handoff ledger, supervision records and per-role usage without inferred state",
+        "prepare an AUTHORIZED Campaign with no pause/hard stop, no existing handoff and stage INTAKE (or no state yet) only after an explicit cost/effect confirmation; Core additionally requires a live inference envelope or subscription admission and fails closed before any model call. The control is disabled with the exact Core reason otherwise",
+        "inspect a handoff envelope and every receipt, see an explicit truncation warning when Core bounds a browser detail JSON, reload the selected detail after refresh/replay, replay the prior durable receipt without a state change, and cancel a non-terminal handoff only with a required reason",
+        "inspect supervision findings and proposals across OWNER_REQUIRED, PENDING, APPLIED, REJECTED, DEFERRED and EXPIRED and record an owner-only decision only with a required reason and an authenticated Owner device session",
+        "inspect every scheduler/handoff limit with its exact per-field source and read-only role authority/tool packs with the code-owned reason",
+        "recover from typed Core errors, partial section failures, offline reads, stale refreshes and an out-of-Campaign handoff 404 while keeping only the current Campaign projection visible"
       ],
       "states": [
         "loading",
@@ -1463,7 +1478,30 @@
         "late-response-isolation",
         "policy-draft-isolation",
         "refresh-lock",
-        "language-draft-preservation"
+        "language-draft-preservation",
+        "campaign-runtime-loading",
+        "campaign-runtime-empty",
+        "campaign-runtime-partial-error",
+        "campaign-runtime-offline",
+        "campaign-runtime-stale",
+        "prepare-disabled-status",
+        "prepare-disabled-stage",
+        "prepare-disabled-paused",
+        "prepare-confirmation",
+        "handoff-detail",
+        "handoff-replay",
+        "handoff-cancel-confirmation",
+        "handoff-terminal",
+        "supervision-owner-required",
+        "supervision-applied",
+        "supervision-rejected",
+        "supervision-expired",
+        "supervision-deferred",
+        "owner-decision-confirmation",
+        "usage-unmeasured",
+        "role-definition-unavailable",
+        "responsive-320",
+        "handoff-detail-truncated"
       ],
       "acceptance": [
         "office/src/views/AgentRoles.test.tsx",
@@ -1472,9 +1510,16 @@
         "office/e2e-browser/agent-roles-acceptance.mjs",
         "docs/evidence/agent-roles-office-2026-11-26/manifest.json",
         "docs/evidence/agent-roles-office-2026-11-26/matrix.md",
-        "docs/evidence/agent-roles-office-2026-11-26.md"
+        "docs/evidence/agent-roles-office-2026-11-26.md",
+        "office/src/components/agent-runtime/CampaignAgentRuntime.test.tsx",
+        "office/src/components/agent-runtime/CampaignAgentRuntime.browser.test.tsx",
+        "office/src/views/CampaignDetail.test.tsx",
+        "office/e2e-browser/campaign-agent-runtime-acceptance.mjs",
+        "docs/evidence/agent-runtime-office-2026-11-26/manifest.json",
+        "docs/evidence/agent-runtime-office-2026-11-26/matrix.md",
+        "docs/evidence/agent-runtime-office-2026-11-26.md"
       ],
-      "notes": "Implemented Office slice over the Core S1 role/policy API at Core candidate 33b81400 plus the Office candidate recorded in the evidence manifest; it is not runtime agent-session, handoff-ledger or Supervisor execution. Office edits the effective role route and both effective policies and can reset to the default revision; it displays default route and policy values and revision metadata but does not expose editing the default revision. The capability probe is a real authenticated Core operation; the recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, provider call or credential, so live provider verification, real-Core browser acceptance, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are displayed read-only because they are code-owned. Handoff ledger rows, supervision findings/proposals and per-role usage exist in the S2 internal runtime foundation, but are not exposed in Office and are not wired into a production Campaign; no runtime Office claim is made. The fixture follows migration 0089 role flags and Supervisor defaults; it reproduces bodyless CSRF 403, code-less stale revision 409 and probe credential 409 and Office does not invent error codes."
+      "notes": "Implemented Office slice over the S2b Core read/prepare/handoff/supervision APIs at Core base daf45385 (P1 review gates). The Campaign Agent runtime tab is a projection plus four authenticated mutations: prepare, handoff replay, handoff cancel and owner-only supervision decision. CampaignDetail gates the loading state on the route Campaign, keys the runtime surface by Campaign and the runtime resets confirmations, selected handoffs, supervision decisions and notices on a Campaign change; the prepare confirmation names the Campaign and refuses a stale target. Refresh and replay reload the selected Campaign-scoped handoff detail. It uses the generated ts-rs binding office/src/generated/agentRuntime.ts; no Core state is hand-typed. Prepare is enabled only for an AUTHORIZED Campaign with no pause/hard stop, no existing handoff and stage INTAKE (or no state yet), after confirmation; Core additionally requires a live inference envelope or subscription admission and freezes facts/sessions when absent. Partial preparation is not automatically retried. The runtime status exposes the open-handoff backpressure count; handoff detail JSON carries Core truncation flags; a supervision decision requires an authenticated Owner device session, not only the operator token. Replay, cancel and decision responses have no dedicated generated DTO at this candidate, so Office refreshes the typed projections instead of declaring hand-written copies. The recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, Campaign, preparation or provider call. Real-Core browser acceptance, real Campaign/prepare, live provider verification, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are read-only because they are code-owned. The existing Agents settings surface remains the route/policy editor."
     }
   },
   "deferred": [

@@ -16,8 +16,20 @@ export const es: Catalog = {
   "status.pass": "Aprobado",
   "status.cleaned": "Limpiado",
   "status.completed": "Completado",
+  "status.created": "Creado",
+  "status.deferred": "Diferido",
   "status.disabled": "Deshabilitado",
+  "status.dispatched": "Despachado",
   "status.enabled": "Habilitado",
+  "status.expired": "Caducado",
+  "status.fenced": "Aislado",
+  "status.idle": "Inactivo",
+  "status.ownerRequired": "Owner requerido",
+  "status.released": "Liberado",
+  "status.starting": "Iniciando",
+  "status.validated": "Validado",
+  "status.applied": "Aplicado",
+  "status.rejected": "Rechazado",
   "status.failed": "Fallido",
   "status.healthy": "Saludable",
   "status.humanRequired": "Requiere intervención",
@@ -2847,6 +2859,7 @@ export const es: Catalog = {
   "campaignDetail.tabs.candidates": "Candidatos",
   "campaignDetail.tabs.evidence": "Evidencia",
   "campaignDetail.tabs.gate": "Puerta de calidad",
+  "campaignDetail.tabs.agentRuntime": "Runtime de agentes",
   "campaignDetail.tabs.budget": "Uso y autorización",
   "campaignDetail.tabs.events": "Eventos",
   "campaignDetail.attention.authorization": "La Campaña espera autorización",
@@ -4963,6 +4976,9 @@ export const es: Catalog = {
     "Disparadores por evento. Los umbrales están acotados 1–{max}.",
   "agentRoles.supervisor.stageTransition": "Transición de etapa",
   "agentRoles.supervisor.reviewerBlocked": "Revisor bloqueado",
+  "agentRoles.supervisor.riskChange": "Cambio de riesgo",
+  "agentRoles.supervisor.specAmbiguity": "Ambigüedad de especificación",
+  "agentRoles.supervisor.ownerMessage": "Mensaje del Owner",
   "agentRoles.supervisor.failedAttempts": "Intentos fallidos",
   "agentRoles.supervisor.failedAttemptsThreshold":
     "Umbral de intentos fallidos",
@@ -4971,6 +4987,18 @@ export const es: Catalog = {
     "Valor del umbral de reparaciones",
   "agentRoles.supervisor.noProgressPercent": "Sin progreso",
   "agentRoles.supervisor.noProgressPercentValue": "Porcentaje de no-progress",
+  "agentRoles.supervisor.noProgressDiagnoseAfter":
+    "Diagnosticar tras checkpoints estancados",
+  "agentRoles.supervisor.noProgressDiagnoseAfterHelp":
+    "Piso de runtime requerido, entero 1–{max}. El breaker determinista de no-progreso no es un tope de productividad.",
+  "agentRoles.supervisor.budgetWarningPercent":
+    "Porcentaje de aviso de presupuesto",
+  "agentRoles.supervisor.budgetWarningPercentHelp":
+    "0 deshabilita el aviso de telemetría; 1–100 avisa en ese porcentaje. Es un disparador de observación, no un tope.",
+  "agentRoles.supervisor.providerFailureThreshold":
+    "Fallo repetido del proveedor",
+  "agentRoles.supervisor.providerFailureThresholdValue":
+    "Umbral de fallos del proveedor",
   "agentRoles.supervisor.thresholdHelp": "Entero 1–{max}.",
   "agentRoles.supervisor.intervention": "Límites de intervención",
   "agentRoles.supervisor.maxInterventions": "Máx. intervenciones por campaña",
@@ -4995,6 +5023,10 @@ export const es: Catalog = {
   "agentRoles.supervisor.defaultValues": "Valores de la política default",
   "agentRoles.supervisor.defaultTriggers":
     "Etapa {stageTransition} · intentos fallidos {failedAttempts} · reparaciones {repair} · sin progreso {noProgress}% · revisor bloqueado {reviewerBlocked}",
+  "agentRoles.supervisor.defaultTriggersExtended":
+    "Defaults adicionales de disparadores S2b",
+  "agentRoles.supervisor.defaultTriggersExtra":
+    "Cambio de riesgo {riskChange} · ambigüedad de spec {specAmbiguity} · mensaje del Owner {ownerMessage} · aviso de presupuesto {budgetWarning}% · fallo del proveedor {providerFailure} · diagnosticar tras {diagnoseAfter} checkpoints estancados",
   "agentRoles.supervisor.saved":
     "Revisión de política del supervisor {revision} guardada.",
   "agentRoles.supervisor.resetDone":
@@ -5021,4 +5053,342 @@ export const es: Catalog = {
   "agentRoles.probe.configureRouteShort": "Configura la ruta antes de probar.",
   "agentRoles.probe.noCapabilityShort":
     "No hay capacidad declarada que probar.",
+
+  "agentRuntime.common.cancel": "Cancelar",
+  "agentRuntime.value.none": "ninguno",
+  "agentRuntime.value.notRecorded": "no registrado",
+  "agentRuntime.value.yes": "sí",
+  "agentRuntime.value.no": "no",
+  "agentRuntime.stage.INTAKE": "Ingesta",
+  "agentRuntime.stage.TRIAGE": "Triaje",
+  "agentRuntime.stage.PLANNING": "Planificación",
+  "agentRuntime.stage.SPECIFICATION": "Especificación",
+  "agentRuntime.stage.IMPLEMENTATION": "Implementación",
+  "agentRuntime.stage.REVIEW": "Revisión",
+  "agentRuntime.stage.SUPERVISION": "Supervisión",
+  "agentRuntime.stage.DELIVERY": "Entrega",
+  "agentRuntime.stage.TERMINAL": "Terminal",
+  "agentRuntime.roleClass.COORDINATION": "Coordinación",
+  "agentRuntime.roleClass.ASSESSMENT": "Evaluación",
+  "agentRuntime.roleClass.PLANNING": "Planificación",
+  "agentRuntime.roleClass.SPECIFICATION": "Especificación",
+  "agentRuntime.roleClass.DISCOVERY": "Descubrimiento",
+  "agentRuntime.roleClass.IMPLEMENTATION": "Implementación",
+  "agentRuntime.roleClass.REPAIR": "Reparación",
+  "agentRuntime.roleClass.REVIEW": "Revisión",
+  "agentRuntime.roleClass.SUPERVISION": "Supervisión",
+  "agentRuntime.title": "Runtime de agentes",
+  "agentRuntime.description":
+    "Sesiones por rol, hechos congelados, handoffs, hallazgos de supervisión y telemetría por rol de la Campaña, exactamente como los proyecta Core.",
+  "agentRuntime.loading": "Cargando la proyección del runtime de agentes…",
+  "agentRuntime.fetched": "Obtenido {date}",
+  "agentRuntime.refreshing": "Actualizando…",
+  "agentRuntime.refresh": "Actualizar",
+  "agentRuntime.offline":
+    "Office está sin conexión. Se mantiene la última proyección de Core; no se infiere estado.",
+  "agentRuntime.stale":
+    "La última actualización falló. La proyección mostrada puede estar desactualizada; recarga para recuperarte.",
+  "agentRuntime.error.title": "Runtime de agentes no disponible",
+  "agentRuntime.error.retry": "Reintentar",
+  "agentRuntime.error.unknown": "Fallo inesperado de la API de Core.",
+  "agentRuntime.error.typed": "{status} {code}: {message}",
+
+  "agentRuntime.prepare.title": "Preparación",
+  "agentRuntime.prepare.openHandoffCount": "{count} handoff(s) abiertos",
+  "agentRuntime.prepare.campaignStatus": "Estado de la Campaña",
+  "agentRuntime.prepare.stage": "Etapa de Core",
+  "agentRuntime.prepare.facts": "Hechos congelados",
+  "agentRuntime.prepare.factsFrozenAt": "Congelados {date}",
+  "agentRuntime.prepare.factsNotFrozen": "No congelados",
+  "agentRuntime.prepare.factsWillFreeze":
+    "Core congela los hechos y activa las sesiones por rol cuando la preparación tiene éxito.",
+  "agentRuntime.prepare.runtime": "Estado del runtime",
+  "agentRuntime.prepare.paused": "En pausa",
+  "agentRuntime.prepare.running": "En ejecución",
+  "agentRuntime.prepare.hardStop": "Parada dura",
+  "agentRuntime.prepare.updatedAt": "actualizado {date}",
+  "agentRuntime.prepare.stateMissing": "Sin estado de runtime registrado",
+  "agentRuntime.prepare.pauseReason": "Motivo de la pausa: {reason}",
+  "agentRuntime.prepare.button": "Preparar el runtime por rol",
+  "agentRuntime.prepare.busy": "Preparando…",
+  "agentRuntime.prepare.success":
+    "Core aceptó la solicitud de preparación. La proyección tipada se actualizó.",
+  "agentRuntime.prepare.confirmTitle":
+    "¿Preparar esta Campaña mediante su runtime por rol?",
+  "agentRuntime.prepare.confirmCampaign": "Campaña: {campaignId}",
+  "agentRuntime.prepare.staleTarget":
+    "La Campaña cambió mientras esta confirmación estaba abierta. No se preparó nada; revisa la nueva Campaña e inténtalo de nuevo.",
+  "agentRuntime.prepare.confirmBody":
+    "Core enruta Lead → Triage, después Lead → Planner y después Lead → Spec Manager (una ruta con especificación formal añade el Spec Manager; si el Supervisor está habilitado, también se activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
+  "agentRuntime.prepare.confirmCost":
+    "No se muestra un tope fijo de tokens o coste: Core aplica los límites derivados del proveedor y la autorización existente, y registra el uso por rol como telemetría.",
+  "agentRuntime.prepare.confirmGates":
+    "Core requiere una Campaña AUTHORIZED y una envolvente de inferencia o admisión de suscripción vigente; si falta la admisión, falla cerrado antes de cualquier llamada al modelo.",
+  "agentRuntime.prepare.confirmNoAuthority":
+    "Esta acción no concede autoridad nueva, no cambia la ruta de ningún rol y no aprueba ningún candidato.",
+  "agentRuntime.prepare.confirmAction": "Confirmar y preparar",
+  "agentRuntime.prepare.disabled.status":
+    "La preparación requiere una Campaña AUTHORIZED. Estado actual: {status}.",
+  "agentRuntime.prepare.disabled.stopped":
+    "La preparación está deshabilitada mientras el runtime está en pausa o detenido ({reason}).",
+  "agentRuntime.prepare.disabled.stage":
+    "La preparación ya alcanzó la etapa {stage}. Inspecciona el ledger de handoffs en vez de volver a despachar llamadas al modelo.",
+  "agentRuntime.prepare.disabled.handoffs":
+    "Ya existen handoffs para esta Campaña. Inspecciona el ledger en vez de preparar de nuevo.",
+
+  "agentRuntime.facts.title": "Hechos congelados",
+  "agentRuntime.facts.readOnly":
+    "Hechos congelados por Core; Office no puede editarlos.",
+  "agentRuntime.facts.emptyTitle": "Sin hechos congelados",
+  "agentRuntime.facts.emptyDescription":
+    "Core no ha congelado hechos de rol para esta Campaña. No se infiere ninguna ruta, ruta de archivos ni revisión.",
+  "agentRuntime.facts.campaign": "Campaña",
+  "agentRuntime.facts.project": "Proyecto",
+  "agentRuntime.facts.operation": "Operación",
+  "agentRuntime.facts.risk": "Riesgo",
+  "agentRuntime.facts.assurance": "Aseguramiento",
+  "agentRuntime.facts.maxOutputBytes": "Bytes máximos de salida",
+  "agentRuntime.facts.runtimePolicyRevision": "Revisión de política de runtime",
+  "agentRuntime.facts.supervisorPolicyRevision":
+    "Revisión de política del supervisor",
+  "agentRuntime.facts.createdBy": "Congelado por",
+  "agentRuntime.facts.createdAt": "Congelado el",
+  "agentRuntime.facts.preparedAt": "Preparado el",
+  "agentRuntime.facts.allowedPaths": "Rutas permitidas",
+  "agentRuntime.facts.forbiddenPaths": "Rutas prohibidas",
+  "agentRuntime.facts.toolPackRevisions": "Revisiones de tool packs",
+  "agentRuntime.facts.routeRevisions": "Revisiones de rutas",
+  "agentRuntime.facts.definitionRevisions": "Revisiones de definición",
+
+  "agentRuntime.sessions.title": "Sesiones por rol",
+  "agentRuntime.sessions.hint":
+    "{count} sesión(es) registradas por Core. La autoridad y los tool packs de rol son propiedad del código.",
+  "agentRuntime.sessions.emptyTitle": "Sin sesiones por rol",
+  "agentRuntime.sessions.emptyDescription":
+    "Core no ha activado ninguna sesión de rol para esta Campaña.",
+  "agentRuntime.sessions.caption": "Sesiones por rol de la Campaña",
+  "agentRuntime.sessions.role": "Rol",
+  "agentRuntime.sessions.session": "Sesión",
+  "agentRuntime.sessions.state": "Estado",
+  "agentRuntime.sessions.identity": "Identidad y principal",
+  "agentRuntime.sessions.identityValue": "identidad {identity}",
+  "agentRuntime.sessions.principalValue": "principal {principal}",
+  "agentRuntime.sessions.route": "Ruta",
+  "agentRuntime.sessions.routeRevision": "revisión de ruta {revision}",
+  "agentRuntime.sessions.revisions": "Revisiones",
+  "agentRuntime.sessions.definitionRevision":
+    "revisión de definición {revision}",
+  "agentRuntime.sessions.toolPack": "Tool pack",
+  "agentRuntime.sessions.toolPackReadOnly":
+    "Propiedad del código; solo lectura en Office.",
+  "agentRuntime.sessions.definition": "Definición de solo lectura",
+  "agentRuntime.sessions.definitionFacts":
+    "solo lectura {readOnly} · escribe artefactos {writes} · salida estructurada {structured} · tool calls {tools}",
+  "agentRuntime.sessions.authorityReadOnly":
+    "La autoridad y el tool pack provienen de la definición de rol propiedad del código; Office no tiene control de edición.",
+  "agentRuntime.sessions.definitionMissing":
+    "No se devolvió la definición del rol; se muestran los valores congelados de la sesión sin inferencia.",
+  "agentRuntime.sessions.definitionError":
+    "No se pudieron actualizar las definiciones de rol: {error}. Los valores de sesión siguen visibles.",
+
+  "agentRuntime.leases.title": "Leases de escritura",
+  "agentRuntime.leases.hint":
+    "La identidad del lease, su generación, rutas y caducidad son hechos de fencing propiedad de Core.",
+  "agentRuntime.leases.emptyTitle": "Sin leases de escritura",
+  "agentRuntime.leases.emptyDescription":
+    "No se ha emitido ningún lease de escritor para esta Campaña en el slice actual del runtime.",
+  "agentRuntime.leases.caption": "Leases de escritura de la Campaña",
+  "agentRuntime.leases.workUnit": "Unidad de trabajo",
+  "agentRuntime.leases.role": "Rol",
+  "agentRuntime.leases.session": "Sesión",
+  "agentRuntime.leases.paths": "Rutas",
+  "agentRuntime.leases.generation": "Generación",
+  "agentRuntime.leases.state": "Estado",
+  "agentRuntime.leases.expires": "Caduca",
+
+  "agentRuntime.policy.title": "Límites de scheduler y handoffs",
+  "agentRuntime.policy.hint":
+    "Valores efectivos de la revisión con su fuente exacta. Son límites de recursos, liveness y backpressure, no topes de productividad.",
+  "agentRuntime.policy.revision": "Revisión {revision} · {source}",
+  "agentRuntime.policy.maxOpenHandoffs": "Máximo de handoffs abiertos",
+  "agentRuntime.policy.maxHandoffDepth": "Profundidad máxima de handoff",
+  "agentRuntime.policy.maxHandoffBytes": "Bytes máximos de handoff",
+  "agentRuntime.policy.handoffTtlSeconds": "TTL de handoff (segundos)",
+  "agentRuntime.policy.leaseTtlSeconds": "TTL de lease (segundos)",
+  "agentRuntime.policy.leaseRenewalGraceSeconds":
+    "Gracia de renovación de lease (segundos)",
+  "agentRuntime.policy.sessionIdleTimeoutSeconds":
+    "Timeout de sesión inactiva (segundos)",
+  "agentRuntime.policy.streamingModelGuardSeconds":
+    "Guarda de modelo en streaming (segundos)",
+  "agentRuntime.policy.streamingGuardHelp":
+    "Se aplica solo a rutas verificadas en streaming y se reinicia con el progreso del proveedor; no es un plazo máximo de llamada.",
+  "agentRuntime.policy.nonStreamingModelGuard": "Guarda sin streaming",
+  "agentRuntime.policy.nonStreamingGuardHelp":
+    "La liveness del transporte nunca se convierte en un fallo por tiempo transcurrido.",
+  "agentRuntime.policy.cancelGraceSeconds": "Gracia de cancelación (segundos)",
+  "agentRuntime.policy.actor": "Actor de la política",
+  "agentRuntime.policy.reason": "Motivo de la política",
+  "agentRuntime.policy.createdAt": "Política creada",
+  "agentRuntime.policy.sourceManifest": "Manifiesto de fuentes por campo",
+  "agentRuntime.policy.notCap":
+    "Ningún valor de este panel es una cuota de productividad. El breaker determinista de no-progreso sigue siendo la única parada automática.",
+
+  "agentRuntime.handoffs.title": "Ledger de handoffs",
+  "agentRuntime.handoffs.hint":
+    "{count} envelope(s) validados de factory.handoff.v1. Solo Core los transiciona.",
+  "agentRuntime.handoffs.replayNote":
+    "Replay devuelve el recibo durable anterior. No admite un handoff nuevo, no cambia el estado y no llama a un modelo.",
+  "agentRuntime.handoffs.truncated":
+    "Esta proyección para el navegador está truncada. El envelope durable de Core permanece completo.",
+  "agentRuntime.handoffs.emptyTitle": "Sin handoffs",
+  "agentRuntime.handoffs.emptyDescription":
+    "No hay ningún handoff entre roles registrado para esta Campaña.",
+  "agentRuntime.handoffs.caption": "Ledger de handoffs de la Campaña",
+  "agentRuntime.handoffs.route": "Ruta",
+  "agentRuntime.handoffs.task": "Tarea y esquema",
+  "agentRuntime.handoffs.state": "Estado",
+  "agentRuntime.handoffs.constraints": "Restricciones",
+  "agentRuntime.handoffs.lease": "Lease",
+  "agentRuntime.handoffs.timing": "Tiempos",
+  "agentRuntime.handoffs.actions": "Acciones",
+  "agentRuntime.handoffs.terminal": "Terminal",
+  "agentRuntime.handoffs.open": "Abierto",
+  "agentRuntime.handoffs.revisions": "spec {spec} · grafo {graph}",
+  "agentRuntime.handoffs.reviewerRole": "revisor {role}",
+  "agentRuntime.handoffs.leaseGeneration": "generación {generation}",
+  "agentRuntime.handoffs.created": "creado {date}",
+  "agentRuntime.handoffs.updated": "actualizado {date}",
+  "agentRuntime.handoffs.expires": "caduca {date}",
+  "agentRuntime.handoffs.inspect": "Inspeccionar",
+  "agentRuntime.handoffs.hide": "Ocultar",
+  "agentRuntime.handoffs.replay": "Replay",
+  "agentRuntime.handoffs.replaying": "Reproduciendo…",
+  "agentRuntime.handoffs.cancel": "Cancelar handoff",
+  "agentRuntime.handoffs.cancelling": "Cancelando…",
+  "agentRuntime.handoffs.noCancel": "Sin cancelación desde {state}",
+  "agentRuntime.handoffs.detailLoading": "Cargando el detalle del handoff…",
+  "agentRuntime.handoffs.detailTitle": "Handoff {id}",
+  "agentRuntime.handoffs.id": "Id del handoff",
+  "agentRuntime.handoffs.correlation": "Id de correlación",
+  "agentRuntime.handoffs.idempotency": "Clave de idempotencia",
+  "agentRuntime.handoffs.parent": "Handoff padre",
+  "agentRuntime.handoffs.fromSession": "Sesión origen",
+  "agentRuntime.handoffs.toSession": "Sesión destino",
+  "agentRuntime.handoffs.expectedSchema": "Esquema esperado",
+  "agentRuntime.handoffs.inputs": "JSON de entradas",
+  "agentRuntime.handoffs.evidenceRefs": "JSON de referencias de evidencia",
+  "agentRuntime.handoffs.contextManifest": "JSON del manifiesto de contexto",
+  "agentRuntime.handoffs.receipts": "Recibos",
+  "agentRuntime.handoffs.noReceipts": "No hay ningún recibo registrado.",
+  "agentRuntime.handoffs.receiptsCaption": "Recibos del handoff",
+  "agentRuntime.handoffs.receiptSequence": "Secuencia",
+  "agentRuntime.handoffs.receiptState": "Estado",
+  "agentRuntime.handoffs.receiptReplayed": "Reproducido",
+  "agentRuntime.handoffs.receiptActor": "Actor de Core",
+  "agentRuntime.handoffs.receiptDetail": "Detalle",
+  "agentRuntime.handoffs.receiptCreated": "Creado",
+  "agentRuntime.handoffs.replayed":
+    "Core devolvió el recibo anterior; no cambió el estado y no se llamó a ningún modelo.",
+  "agentRuntime.handoffs.cancelled":
+    "Core registró el recibo de cancelación del handoff.",
+  "agentRuntime.handoffs.confirmCancelTitle": "¿Cancelar este handoff?",
+  "agentRuntime.handoffs.confirmCancelBody":
+    "Core transicionará el handoff {id} a CANCELLED y añadirá un recibo. Un handoff terminal rechaza esta acción.",
+  "agentRuntime.handoffs.cancelReason": "Motivo de cancelación",
+  "agentRuntime.handoffs.cancelReasonHelp":
+    "Requerido por esta superficie y registrado por Core. No termina una sesión de proveedor.",
+  "agentRuntime.handoffs.confirmCancel": "Confirmar cancelación",
+
+  "agentRuntime.supervision.title": "Supervisión de la operación",
+  "agentRuntime.supervision.hint":
+    "El Supervisor es de solo lectura: diagnostica y propone; Core decide y aplica.",
+  "agentRuntime.supervision.emptyTitle": "Sin registros de supervisión",
+  "agentRuntime.supervision.emptyDescription":
+    "No hay ningún hallazgo, propuesta o decisión registrados para esta Campaña.",
+  "agentRuntime.supervision.findings": "Hallazgos ({count})",
+  "agentRuntime.supervision.noFindings": "No hay ningún hallazgo registrado.",
+  "agentRuntime.supervision.findingsCaption": "Hallazgos de supervisión",
+  "agentRuntime.supervision.finding": "Hallazgo",
+  "agentRuntime.supervision.trigger": "Disparador y categoría",
+  "agentRuntime.supervision.severity": "Severidad",
+  "agentRuntime.supervision.summary": "Resumen",
+  "agentRuntime.supervision.confidence": "Confianza",
+  "agentRuntime.supervision.policyRevision": "Revisión de política",
+  "agentRuntime.supervision.createdAt": "Creado",
+  "agentRuntime.supervision.supervisorSession": "sesión {session}",
+  "agentRuntime.supervision.proposals": "Propuestas ({count})",
+  "agentRuntime.supervision.noProposals":
+    "No hay ninguna propuesta registrada.",
+  "agentRuntime.supervision.proposalsCaption": "Propuestas de intervención",
+  "agentRuntime.supervision.proposal": "Propuesta",
+  "agentRuntime.supervision.decision": "Decisión",
+  "agentRuntime.supervision.targetRole": "Rol objetivo",
+  "agentRuntime.supervision.reason": "Motivo",
+  "agentRuntime.supervision.risk": "Riesgo",
+  "agentRuntime.supervision.owner": "Requisito del Owner",
+  "agentRuntime.supervision.state": "Estado",
+  "agentRuntime.supervision.expiresAt": "Caduca",
+  "agentRuntime.supervision.actions": "Acciones",
+  "agentRuntime.supervision.ownerRequired": "Owner requerido",
+  "agentRuntime.supervision.corePermitted": "La política permite a Core",
+  "agentRuntime.supervision.noAction": "Sin control de decisión en {state}",
+  "agentRuntime.supervision.decisions": "Decisiones ({count})",
+  "agentRuntime.supervision.noDecisions": "No hay ninguna decisión registrada.",
+  "agentRuntime.supervision.decisionsCaption": "Decisiones de supervisión",
+  "agentRuntime.supervision.disposition": "Disposición",
+  "agentRuntime.supervision.appliedTransition": "Transición aplicada",
+  "agentRuntime.supervision.actor": "Actor",
+  "agentRuntime.supervision.findingRef": "hallazgo {id}",
+  "agentRuntime.supervision.decide": "Registrar decisión del Owner",
+  "agentRuntime.supervision.confirmTitle":
+    "¿Registrar esta decisión del Owner?",
+  "agentRuntime.supervision.confirmBody":
+    "La propuesta {proposal} solicita {decision} y está en estado {state}. Core aplica la disposición exacta de la propuesta bajo la política actual del supervisor y registra una decisión auditable.",
+  "agentRuntime.supervision.ownerOnly":
+    "Solo el Owner autenticado puede registrar esta decisión. Core rechaza a los principales de rol y del Lead.",
+  "agentRuntime.supervision.confirmEffect":
+    "Core rechaza o caduca una propuesta obsoleta, caducada o ya decidida; aquí no se infiere estado.",
+  "agentRuntime.supervision.decisionReason": "Motivo de la decisión",
+  "agentRuntime.supervision.reasonHelp":
+    "Requerido por esta superficie y almacenado con la decisión de Core.",
+  "agentRuntime.supervision.reasonRequired":
+    "Introduce un motivo antes de registrar la decisión.",
+  "agentRuntime.supervision.deciding": "Registrando…",
+  "agentRuntime.supervision.confirmAction": "Confirmar decisión del Owner",
+  "agentRuntime.supervision.success":
+    "Core registró la decisión del Owner. La proyección de supervisión se actualizó.",
+
+  "agentRuntime.usage.title": "Uso por rol",
+  "agentRuntime.usage.hint":
+    "Los tokens, el coste y la latencia son telemetría, nunca un tope de productividad ni autoridad.",
+  "agentRuntime.usage.knownOnly":
+    "Los totales medidos excluyen las llamadas no medidas; no se estima ningún valor.",
+  "agentRuntime.usage.emptyTitle": "Sin uso por rol",
+  "agentRuntime.usage.emptyDescription":
+    "Core no ha registrado ninguna llamada al modelo por rol para esta Campaña.",
+  "agentRuntime.usage.roleSummary": "Uso del rol {role}",
+  "agentRuntime.usage.measured": "Medido",
+  "agentRuntime.usage.unmeasured": "NO MEDIDO",
+  "agentRuntime.usage.partial": "{measured}/{total} medidos",
+  "agentRuntime.usage.calls": "Llamadas",
+  "agentRuntime.usage.inputTokens": "Tokens de entrada",
+  "agentRuntime.usage.outputTokens": "Tokens de salida",
+  "agentRuntime.usage.cost": "Coste (µ)",
+  "agentRuntime.usage.latency": "Latencia",
+  "agentRuntime.usage.latencyValue": "{value} ms",
+  "agentRuntime.usage.outcomes": "Resultados",
+  "agentRuntime.usage.caption": "Registros de uso por rol",
+  "agentRuntime.usage.role": "Rol",
+  "agentRuntime.usage.route": "Ruta",
+  "agentRuntime.usage.purpose": "Propósito",
+  "agentRuntime.usage.tokens": "Tokens",
+  "agentRuntime.usage.tokenValue": "{input} entrada / {output} salida",
+  "agentRuntime.usage.outcome": "Resultado",
+  "agentRuntime.usage.session": "Sesión / handoff",
+  "agentRuntime.usage.createdAt": "Creado",
+  "agentRuntime.usage.routeRevision": "revisión de ruta {revision}",
+  "agentRuntime.usage.handoff": "handoff {id}",
+  "agentRuntime.usage.notCap":
+    "Esta vista no limita ni clasifica la productividad. El breaker determinista de no-progreso sigue siendo la única parada automática.",
 };

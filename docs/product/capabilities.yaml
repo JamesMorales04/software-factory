@@ -314,6 +314,7 @@ milestones:
   - Bounded repair from the exact candidate
   - Owner charter and delegated R1-R3 autonomy
   - Per-role agents, read-only supervisor and complete visible configuration
+  - Campaign role-runtime and supervision ledger in Factory Office
   capability_ids:
   - CAP-036
   - CAP-038
@@ -3460,29 +3461,49 @@ capabilities:
     - native/src/db/agent_roles.rs
     - native/src/agent_capability_probe.rs
     - native/src/agent_handoff.rs
+    - native/src/agent_runtime/api.rs
+    - native/src/agent_runtime/campaign.rs
     - native/src/agent_runtime/mod.rs
     - native/src/agent_runtime/provider.rs
     - native/src/agent_runtime/routing.rs
     - native/src/agent_runtime/supervisor.rs
     - native/src/db/agent_runtime.rs
     - office/src/generated/agentRoles.ts
+    - office/src/generated/agentRuntime.ts
     - office/src/coreApi.ts
     - office/src/views/AgentRoles.tsx
     - office/src/views/Settings.tsx
+    - office/src/views/CampaignDetail.tsx
     - office/src/components/agent-roles/AgentRoleMatrix.tsx
     - office/src/components/agent-roles/AgentRoleEditor.tsx
     - office/src/components/agent-roles/AgentPolicyEditors.tsx
     - office/src/components/agent-roles/CapabilityProbePanel.tsx
+    - office/src/components/agent-runtime/CampaignAgentRuntime.tsx
+    - office/src/components/agent-runtime/AgentRuntimeFacts.tsx
+    - office/src/components/agent-runtime/AgentRuntimeHandoffs.tsx
+    - office/src/components/agent-runtime/AgentRuntimePolicy.tsx
+    - office/src/components/agent-runtime/AgentRuntimePreparation.tsx
+    - office/src/components/agent-runtime/AgentRuntimeSupervision.tsx
+    - office/src/components/agent-runtime/AgentRuntimeUsage.tsx
+    - scripts/ci/check-agent-runtime-generated.sh
     - docs/implementation/agent-roles-s1.md
     - docs/implementation/agent-roles-s2-runtime.md
+    - docs/implementation/agent-roles-s2b-office.md
     test:
     - native/tests/migration_agent_roles_legacy.rs
     - office/src/views/AgentRoles.test.tsx
     - office/src/views/Settings.test.tsx
     - office/src/views/AgentRoles.browser.test.tsx
+    - office/src/views/CampaignDetail.test.tsx
+    - office/src/components/agent-runtime/CampaignAgentRuntime.test.tsx
+    - office/src/components/agent-runtime/CampaignAgentRuntime.browser.test.tsx
     - office/e2e-browser/agent-roles-acceptance.mjs
+    - office/e2e-browser/campaign-agent-runtime-acceptance.mjs
     - docs/evidence/agent-roles-office-2026-11-26/manifest.json
     - docs/evidence/agent-roles-office-2026-11-26/matrix.md
+    - docs/evidence/agent-runtime-office-2026-11-26/manifest.json
+    - docs/evidence/agent-runtime-office-2026-11-26/matrix.md
+    - docs/evidence/agent-runtime-office-2026-11-26.md
   acceptance:
     deterministic: >-
       Each canonical model-backed role has an exact provisioned service
@@ -3513,7 +3534,13 @@ capabilities:
       concurrency, role/route fallback, supervisor trigger, intervention limit,
       pause mode, cooldown and no-progress value with its source and exact
       revision; policy defaults persist SEEDED_DEFAULT/POLICY_DEFAULT source,
-      and no control bypasses Core.
+      and no control bypasses Core. The Campaign Agent runtime tab renders only
+      the generated S2b DTOs, scopes partial failures, keeps the last
+      projection on offline/stale refreshes, requires confirmation plus a reason
+      for prepare/cancel/owner-decision, shows the open-handoff count and Core's
+      handoff-detail truncation flags, exposes every scheduler source and marks
+      unmeasured usage without estimation; its fixture-core browser and
+      component tests are implementer self-tests, not acceptance.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
       Manager, Implementer or Repairer, Reviewer and Supervisor in distinct
@@ -3537,12 +3564,12 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - Internal-only runtime foundation exists on the S2 branch (handoff contract/ledger, pure Lead routing, independent Triage/Planner/Spec Manager/Supervisor runners, effective-route checks, role usage and supervision records). It is not wired into a production Campaign, has no Core HTTP API or Office surface and does not retire the old path; implementation_status in_progress is not a user-facing implementation claim.
-  - The current product still exposes exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
+  - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. Prepare requires an AUTHORIZED Campaign plus a live inference envelope or subscription admission; a supervision decision requires an authenticated Owner device session. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection, including the open-handoff count and Core's handoff-detail truncation flags. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call, Owner-session decision or independent acceptance exists. implementation_status in_progress is not a completion claim.
+  - The retained old-path execution still uses exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls. The S2b per-role path activates Triage, Planner, Spec Manager and an enabled Supervisor with their own sessions, but autonomous intake cutover and old-path removal remain open; Repairer still reuses the Implementer route and Reviewer still reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
   - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate. Implementer self-tests are not independent verification or acceptance.
   blockers:
   - Product Owner ratification of ADR-0049 and the agent roles contract.
-  - Core production wiring of the S2 runtime, handoff/supervision HTTP APIs, startup reconciliation, the full supervisor policy revision and scheduler/lease integration.
-  - Office role matrix, handoff ledger, supervision panel, complete configuration surface and real browser acceptance.
-  - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and three-role-only UI are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.
+  - Autonomous intake cutover and removal of the old Lead planning/specification path; the S2b preparation driver currently runs beside it.
+  - Real-Core and independent browser acceptance of the S6 Campaign runtime surface, including a real preparation and a real owner decision; fixture-core self-tests are not acceptance.
+  - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and old-path three-role execution are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.
