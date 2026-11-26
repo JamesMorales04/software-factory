@@ -87,6 +87,11 @@ impl Database {
         let spec = self.agent_campaign_spec(campaign_id).await.ok();
         let existing = self.agent_work_units(campaign_id).await?;
         if !existing.is_empty() {
+            if existing[0].graph_revision != graph_revision {
+                return Err(Error::Conflict(
+                    "AGENT_WORKGRAPH_REVISION_CHANGED: materialized units belong to an older WorkGraph revision",
+                ));
+            }
             return Ok(AgentWorkGraphMaterialization {
                 campaign_id: campaign_id.into(),
                 graph_revision,
@@ -97,9 +102,49 @@ impl Database {
         }
         let campaign = self.campaign(campaign_id).await?;
         let action = self.action(&campaign.action_id).await?;
+        let authorization_paths_json: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT authorized_paths_json FROM campaign_authorizations WHERE campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let authorization_paths: Vec<String> = authorization_paths_json
+            .map(|(json,)| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|_| {
+                Error::Validation("Campaign authorization paths are not valid JSON".into())
+            })?
+            .unwrap_or_default();
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // Re-check under the write lock/transaction: two concurrent materialize
+        // requests must reuse, not race into duplicate primary keys.
+        let existing_under_lock: Option<(i64, i64)> = sqlx::query_as::query_as(
+            "SELECT COUNT(*),COALESCE(MAX(graph_revision),0)
+             FROM agent_campaign_work_units WHERE campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((count, stored_revision)) = existing_under_lock
+            && count > 0
+        {
+            if u32::try_from(stored_revision).unwrap_or(0) != graph_revision {
+                return Err(Error::Conflict(
+                    "AGENT_WORKGRAPH_REVISION_CHANGED: materialized units belong to an older WorkGraph revision",
+                ));
+            }
+            tx.commit().await?;
+            drop(_write);
+            return Ok(AgentWorkGraphMaterialization {
+                campaign_id: campaign_id.into(),
+                graph_revision,
+                spec_revision: spec.map(|spec| spec.revision),
+                reused: true,
+                units: self.agent_work_units(campaign_id).await?,
+            });
+        }
         // Never replace work that a Worker already holds or started.
         let started: Option<(String, String)> = sqlx::query_as::query_as(
             "SELECT a.id,a.status FROM attempts a
@@ -150,38 +195,21 @@ impl Database {
                     unit.id
                 )));
             }
-            for path in &unit.paths {
-                if !crate::lead::is_safe_relative_path(path) {
-                    return Err(Error::Validation(format!(
-                        "agent WorkGraph unit {} has an unsafe path",
-                        unit.id
-                    )));
-                }
-                if !facts.allowed_paths.is_empty()
-                    && !facts
-                        .allowed_paths
-                        .iter()
-                        .any(|granted| crate::lead::path_within(path, granted))
-                {
-                    return Err(Error::Forbidden(format!(
-                        "AGENT_WORKGRAPH_SCOPE: unit {} path is outside the Campaign scope",
-                        unit.id
-                    )));
-                }
-                if facts.forbidden_paths.iter().any(|forbidden| {
-                    path == forbidden
-                        || path.starts_with(&format!("{forbidden}/"))
-                        || forbidden.starts_with(&format!("{path}/"))
-                }) {
-                    return Err(Error::Forbidden(format!(
-                        "AGENT_WORKGRAPH_SCOPE: unit {} path is forbidden",
-                        unit.id
-                    )));
-                }
-            }
+            validate_unit_scope(
+                &unit.id,
+                &unit.paths,
+                &facts.allowed_paths,
+                &facts.forbidden_paths,
+                &action.spec.allowed_paths,
+                &authorization_paths,
+            )?;
             let mut unit_spec = action.spec.clone();
             unit_spec.allowed_paths = unit.paths.clone();
-            unit_spec.objective = format!("{}: {}", unit.title, unit.objective);
+            if super::sha256_hex(unit_spec.objective.as_bytes()) != unit_spec.objective_sha256 {
+                return Err(Error::Validation(
+                    "agent WorkGraph unit spec objective hash mismatch".into(),
+                ));
+            }
             let unit_spec_json = serde_json::to_string(&unit_spec)
                 .map_err(|_| Error::Validation("agent WorkGraph unit spec encoding".into()))?;
             let unit_spec_sha256 = super::sha256_hex(unit_spec_json.as_bytes());
@@ -226,6 +254,59 @@ impl Database {
             units,
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_unit_scope(
+    unit_id: &str,
+    paths: &[String],
+    facts_allowed: &[String],
+    facts_forbidden: &[String],
+    action_allowed: &[String],
+    authorization_allowed: &[String],
+) -> Result<(), Error> {
+    if paths.is_empty() {
+        return Err(Error::Validation(format!(
+            "agent WorkGraph unit {unit_id} has no paths"
+        )));
+    }
+    if action_allowed.is_empty() || authorization_allowed.is_empty() {
+        return Err(Error::Forbidden(format!(
+            "AGENT_WORKGRAPH_SCOPE: unit {unit_id} has no frozen ActionSpec/authorization path scope"
+        )));
+    }
+    for path in paths {
+        if !crate::lead::is_safe_relative_path(path) {
+            return Err(Error::Validation(format!(
+                "agent WorkGraph unit {unit_id} has an unsafe path"
+            )));
+        }
+        for (scope, allowed) in [
+            ("Campaign", facts_allowed),
+            ("ActionSpec", action_allowed),
+            ("authorization", authorization_allowed),
+        ] {
+            if !allowed.is_empty()
+                && !allowed
+                    .iter()
+                    .any(|granted| crate::lead::path_within(path, granted))
+            {
+                return Err(Error::Forbidden(format!(
+                    "AGENT_WORKGRAPH_SCOPE: unit {unit_id} path is outside the {scope} scope"
+                )));
+            }
+        }
+        if facts_forbidden.iter().any(|forbidden| {
+            path == forbidden
+                || path.starts_with(&format!("{forbidden}/"))
+                || forbidden.starts_with(&format!("{path}/"))
+        }) {
+            return Err(Error::Forbidden(format!(
+                "AGENT_WORKGRAPH_SCOPE: unit {unit_id} path is forbidden"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn work_unit_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<AgentWorkUnitRecord, Error> {
@@ -409,19 +490,38 @@ pub(super) async fn fail_agent_work_unit_tx(
     .bind(&unit_id)
     .execute(&mut *connection)
     .await?;
-    sqlx::query::query(
-        "UPDATE agent_campaign_work_units SET status='CANCELLED',updated_at=?1
-         WHERE campaign_id=?2 AND status='PENDING'
-           AND EXISTS (
-             SELECT 1 FROM json_each(agent_campaign_work_units.depends_on_json)
-             WHERE value=?3
-           )",
-    )
-    .bind(&now)
-    .bind(&campaign_id)
-    .bind(&unit_id)
-    .execute(&mut *connection)
-    .await?;
+    // Cancel every transitive dependent, not only the direct children.
+    let mut frontier = vec![unit_id];
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for failed_parent in frontier {
+            let dependents: Vec<(String,)> = sqlx::query_as::query_as(
+                "SELECT unit_id FROM agent_campaign_work_units
+                 WHERE campaign_id=?1 AND status='PENDING'
+                   AND EXISTS (
+                     SELECT 1 FROM json_each(agent_campaign_work_units.depends_on_json)
+                     WHERE value=?2
+                   )",
+            )
+            .bind(&campaign_id)
+            .bind(&failed_parent)
+            .fetch_all(&mut *connection)
+            .await?;
+            for (dependent,) in dependents {
+                sqlx::query::query(
+                    "UPDATE agent_campaign_work_units SET status='CANCELLED',updated_at=?1
+                     WHERE campaign_id=?2 AND unit_id=?3 AND status='PENDING'",
+                )
+                .bind(&now)
+                .bind(&campaign_id)
+                .bind(&dependent)
+                .execute(&mut *connection)
+                .await?;
+                next.push(dependent);
+            }
+        }
+        frontier = next;
+    }
     Ok(Some(campaign_id))
 }
 
@@ -437,6 +537,13 @@ mod tests {
     }
 
     async fn freeze_and_materialize(db: &Database) -> AgentWorkGraphMaterialization {
+        freeze_only(db).await;
+        db.materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap()
+    }
+
+    async fn freeze_only(db: &Database) {
         db.freeze_agent_campaign_topology(FreezeAgentCampaign {
             campaign_id: "campaign-1",
             operation_id: "campaign-1",
@@ -485,9 +592,83 @@ mod tests {
         db.freeze_agent_campaign_spec("campaign-1", 1, 1, &spec, "owner")
             .await
             .unwrap();
-        db.materialize_agent_work_graph("campaign-1", "owner")
-            .await
-            .unwrap()
+    }
+
+    #[test]
+    fn unit_scope_is_the_exact_facts_actionspec_and_authorization_intersection() {
+        let facts = vec!["native/src".to_string()];
+        let action = vec!["native/src/a.rs".to_string()];
+        let authorization = vec!["native/src".to_string()];
+        validate_unit_scope(
+            "unit-a",
+            &["native/src/a.rs".to_string()],
+            &facts,
+            &[],
+            &action,
+            &authorization,
+        )
+        .unwrap();
+        let outside_action = validate_unit_scope(
+            "unit-b",
+            &["native/src/b.rs".to_string()],
+            &facts,
+            &[],
+            &action,
+            &authorization,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            outside_action,
+            Error::Forbidden(ref detail) if detail.contains("ActionSpec")
+        ));
+        let outside_authorization = validate_unit_scope(
+            "unit-a",
+            &["native/src/a.rs".to_string()],
+            &facts,
+            &[],
+            &facts,
+            &["native/src/other.rs".to_string()],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            outside_authorization,
+            Error::Forbidden(ref detail) if detail.contains("authorization")
+        ));
+        let forbidden = validate_unit_scope(
+            "unit-a",
+            &["native/src/a.rs".to_string()],
+            &facts,
+            &["native/src".to_string()],
+            &action,
+            &authorization,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            forbidden,
+            Error::Forbidden(ref detail) if detail.contains("forbidden")
+        ));
+    }
+
+    #[tokio::test]
+    async fn concurrent_materialization_reuses_one_bridge_without_primary_key_conflicts() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-concurrent-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        freeze_only(&db).await;
+        let (left, right) = tokio::join!(
+            db.materialize_agent_work_graph("campaign-1", "owner"),
+            db.materialize_agent_work_graph("campaign-1", "owner")
+        );
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert_ne!(left.reused, right.reused);
+        assert_eq!(left.units.len(), 2);
+        assert_eq!(right.units.len(), 2);
+        assert_eq!(db.agent_work_units("campaign-1").await.unwrap().len(), 2);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
@@ -784,6 +965,287 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(lead_tasks, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn two_bridge_units_have_separate_holds_and_check_receipts() {
+        use crate::db::execution_receipts::{
+            ExecutionCheckInput, insert_execution_check_receipt, resolve_execution_check,
+        };
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-units-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &crate::agent_runtime::campaign::PREPARATION_ROLES,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap();
+        let graph = ValidatedWorkGraph {
+            units: vec![
+                PlannedWorkUnit {
+                    id: "unit-a".into(),
+                    title: "a".into(),
+                    objective: "root a".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src/a.rs".into()],
+                    acceptance: vec!["a".into()],
+                },
+                PlannedWorkUnit {
+                    id: "unit-b".into(),
+                    title: "b".into(),
+                    objective: "root b".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src/b.rs".into()],
+                    acceptance: vec!["b".into()],
+                },
+            ],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            topological_order: vec!["unit-a".into(), "unit-b".into()],
+            graph_sha256: "a".repeat(64),
+        };
+        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+            .await
+            .unwrap();
+        let materialized = db
+            .materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap();
+        let expected_unit_for_attempt: std::collections::HashMap<String, String> = materialized
+            .units
+            .iter()
+            .filter_map(|unit| {
+                unit.attempt_id
+                    .clone()
+                    .map(|attempt| (attempt, unit.unit_id.clone()))
+            })
+            .collect();
+        let mut attempts = Vec::new();
+        for _ in 0..2 {
+            let lease = db
+                .claim_attempt("worker-units", Utc::now().timestamp_millis(), 30_000)
+                .await
+                .unwrap()
+                .unwrap();
+            attempts.push(lease.attempt_id);
+        }
+        let now = Utc::now().to_rfc3339();
+        for (index, attempt_id) in attempts.iter().enumerate() {
+            let mut tx = db.pool.begin().await.unwrap();
+            super::super::lead::record_blocking_progress_hold_in_tx(
+                &mut tx,
+                attempt_id,
+                "BLOCKED",
+                &format!("hold-{index}"),
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            sqlx::query::query(
+                "INSERT INTO provider_sessions
+                 (session_record_id,attempt_id,worker_id,generation,provider,model,
+                  provider_mode,state,created_at,updated_at)
+                 VALUES (?1,?2,'worker-units',1,'fake','model','build','ACTIVE',?3,?3)",
+            )
+            .bind(format!("session-{index}"))
+            .bind(attempt_id)
+            .bind(&now)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            sqlx::query::query(
+                "INSERT INTO provider_tool_events
+                 (session_record_id,sequence,call_id,tool,decision,detail,created_at)
+                 VALUES (?1,1,?2,'run_command','RESULT','{}',?3)",
+            )
+            .bind(format!("session-{index}"))
+            .bind(format!("call-{index}"))
+            .bind(&now)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let holds: Vec<(String, String)> = sqlx::query_as::query_as(
+            "SELECT work_item_id,reason FROM progress_holds
+             WHERE campaign_id='campaign-1' ORDER BY reason",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let held_units = holds
+            .iter()
+            .map(|(work, _)| work.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            held_units,
+            std::collections::BTreeSet::from(["unit-a".to_string(), "unit-b".to_string()])
+        );
+        let _write = db.write_lock.lock().await;
+        for (index, attempt_id) in attempts.iter().enumerate() {
+            let _ = attempt_id;
+            let mut tx = db.pool.begin().await.unwrap();
+            let session_record_id = format!("session-{index}");
+            let resolved = resolve_execution_check(
+                &mut tx,
+                &session_record_id,
+                1,
+                &ExecutionCheckInput {
+                    command: vec!["true".into()],
+                    candidate_sha256: "d".repeat(64),
+                    exit_code: Some(1),
+                    candidate_commit_sha: None,
+                    candidate_tree_sha: None,
+                },
+            )
+            .await
+            .unwrap();
+            let receipt = insert_execution_check_receipt(
+                &mut tx,
+                &resolved,
+                &session_record_id,
+                1,
+                1,
+                &format!("call-{index}"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(receipt.outcome, "FAIL");
+            assert_eq!(
+                Some(&receipt.work_item_id),
+                expected_unit_for_attempt.get(attempt_id)
+            );
+            tx.commit().await.unwrap();
+        }
+        drop(_write);
+        assert_eq!(materialized.units.len(), 2);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn materialization_rejects_reuse_of_an_older_graph_revision() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-newer-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup(&db).await;
+        let newer = ValidatedWorkGraph {
+            units: vec![PlannedWorkUnit {
+                id: "unit-new".into(),
+                title: "new".into(),
+                objective: "new".into(),
+                depends_on: Vec::new(),
+                paths: vec!["native/src/new.rs".into()],
+                acceptance: vec!["new".into()],
+            }],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            topological_order: vec!["unit-new".into()],
+            graph_sha256: "e".repeat(64),
+        };
+        db.freeze_agent_work_graph("campaign-1", 2, &newer, "owner")
+            .await
+            .unwrap();
+        let error = db
+            .materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Conflict(detail) if detail.contains("AGENT_WORKGRAPH_REVISION_CHANGED")
+        ));
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        assert_eq!(units[0].graph_revision, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn failed_unit_cancels_transitive_dependents() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-transitive-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &crate::agent_runtime::campaign::PREPARATION_ROLES,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap();
+        let graph = ValidatedWorkGraph {
+            units: vec![
+                PlannedWorkUnit {
+                    id: "unit-a".into(),
+                    title: "a".into(),
+                    objective: "root".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src/a.rs".into()],
+                    acceptance: vec!["a".into()],
+                },
+                PlannedWorkUnit {
+                    id: "unit-b".into(),
+                    title: "b".into(),
+                    objective: "middle".into(),
+                    depends_on: vec!["unit-a".into()],
+                    paths: vec!["native/src/b.rs".into()],
+                    acceptance: vec!["b".into()],
+                },
+                PlannedWorkUnit {
+                    id: "unit-c".into(),
+                    title: "c".into(),
+                    objective: "leaf".into(),
+                    depends_on: vec!["unit-b".into()],
+                    paths: vec!["native/src/c.rs".into()],
+                    acceptance: vec!["c".into()],
+                },
+            ],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            topological_order: vec!["unit-a".into(), "unit-b".into(), "unit-c".into()],
+            graph_sha256: "a".repeat(64),
+        };
+        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+            .await
+            .unwrap();
+        let materialized = db
+            .materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap();
+        let root_attempt = materialized
+            .units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-a")
+            .unwrap()
+            .attempt_id
+            .clone()
+            .unwrap();
+        let mut tx = db.pool.begin().await.unwrap();
+        super::super::lead::fail_lead_work(&mut tx, &root_attempt, "root failed")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        for unit in units {
+            if unit.unit_id == "unit-a" {
+                assert_eq!(unit.status, "FAILED");
+            } else {
+                assert_eq!(unit.status, "CANCELLED", "{}", unit.unit_id);
+            }
+        }
         let _ = std::fs::remove_file(path);
     }
 

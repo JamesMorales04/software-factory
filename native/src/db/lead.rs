@@ -3831,24 +3831,28 @@ pub(super) async fn fail_lead_work(
             break;
         }
     }
-    let request: (String,) =
+    let request: Option<(String,)> =
         sqlx::query_as::query_as("SELECT id FROM lead_requests WHERE campaign_id=?1")
             .bind(&campaign_id)
-            .fetch_one(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await?;
-    sqlx::query::query(
-        "UPDATE lead_requests SET state='FAILED',failure_reason=?1,updated_at=?2 WHERE id=?3",
-    )
-    .bind(reason)
-    .bind(Utc::now().to_rfc3339())
-    .bind(&request.0)
-    .execute(&mut *transaction)
-    .await?;
+    if let Some((request_id,)) = &request {
+        sqlx::query::query(
+            "UPDATE lead_requests SET state='FAILED',failure_reason=?1,updated_at=?2 WHERE id=?3",
+        )
+        .bind(reason)
+        .bind(Utc::now().to_rfc3339())
+        .bind(request_id)
+        .execute(&mut *transaction)
+        .await?;
+    }
     sqlx::query::query("UPDATE campaigns SET status='FAILED' WHERE id=?1")
         .bind(&campaign_id)
         .execute(&mut *transaction)
         .await?;
-    record_event(transaction, &request.0, "lead.work_failed", reason).await?;
+    if let Some((request_id,)) = &request {
+        record_event(transaction, request_id, "lead.work_failed", reason).await?;
+    }
     Ok(())
 }
 
@@ -4364,10 +4368,11 @@ impl Database {
             // that persists progress, holds and the supervisor snapshot.
             let row: Option<WorkerFenceRow> = sqlx::query_as::query_as(
                 "SELECT l.worker_id,l.generation,l.expires_at_ms,a.status,c.status,r.campaign_id,
-                        COALESCE(lt.unit_id,li.integration_id,c.id)
+                        COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id)
                  FROM attempts a
                  JOIN runs r ON r.id=a.run_id
                  JOIN campaigns c ON c.id=r.campaign_id
+                 LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
                  LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
                  LEFT JOIN lead_integrations li ON li.attempt_id=a.id
                  JOIN worker_leases l ON l.attempt_id=a.id
@@ -4427,11 +4432,12 @@ impl Database {
             // every real candidate.
             let verified: Option<(String, String, String)> = sqlx::query_as::query_as(
                 "SELECT gd.outcome,c.commit_sha,
-                        COALESCE(lt.unit_id,li.integration_id,r.campaign_id)
+                        COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)
                  FROM gate_decisions_current gd
                  JOIN candidates c ON c.id=gd.candidate_id
                  JOIN attempts a ON a.id=c.attempt_id
                  JOIN runs r ON r.id=a.run_id
+                 LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
                  LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
                  LEFT JOIN lead_integrations li ON li.attempt_id=a.id
                  WHERE gd.candidate_id=?1 AND r.campaign_id=?2",
@@ -5272,9 +5278,10 @@ pub(super) async fn record_blocking_progress_hold_in_tx(
         return Err(Error::Invalid("progress hold state"));
     }
     let row: Option<(String, String)> = sqlx::query_as::query_as(
-        "SELECT r.campaign_id,COALESCE(lt.unit_id,li.integration_id,r.campaign_id)
+        "SELECT r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)
          FROM attempts a
          JOIN runs r ON r.id=a.run_id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          WHERE a.id=?1",
@@ -5336,10 +5343,11 @@ async fn resolve_progress_hold_in_tx(
             "SELECT a.id,a.run_id
              FROM attempts a
              JOIN runs r ON r.id=a.run_id
+             LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
              LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              WHERE r.campaign_id=?1 AND a.status='BLOCKED'
-               AND COALESCE(lt.unit_id,li.integration_id,r.campaign_id)=?2
+               AND COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)=?2
              ORDER BY a.created_at DESC LIMIT 1",
         )
         .bind(campaign_id)

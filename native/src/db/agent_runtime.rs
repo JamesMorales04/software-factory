@@ -317,6 +317,14 @@ impl Database {
             "provider": "fake",
             "model": "model",
             "allowed_paths": ["native/src"],
+            "checks": [{
+                "id": "check-1",
+                "kind": "test",
+                "description": "frozen test",
+                "command": ["true"],
+                "expectExit": 0,
+                "timeoutSecs": 60,
+            }],
         });
         let action_spec_json = action_spec.to_string();
         let action_spec_sha = super::sha256_hex(action_spec_json.as_bytes());
@@ -2276,6 +2284,14 @@ impl Database {
             "provider": "fake",
             "model": "model",
             "allowed_paths": ["native/src"],
+            "checks": [{
+                "id": "check-1",
+                "kind": "test",
+                "description": "frozen test",
+                "command": ["true"],
+                "expectExit": 0,
+                "timeoutSecs": 60,
+            }],
         });
         let action_spec_json = action_spec.to_string();
         let action_spec_sha = super::sha256_hex(action_spec_json.as_bytes());

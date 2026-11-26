@@ -878,12 +878,13 @@ async fn candidate_context(
     ) = row.ok_or(Error::NotFound)?;
     let (work_item_id, authorization_id, policy_id): (String, String, String) =
         sqlx::query_as::query_as(
-            "SELECT COALESCE(lt.unit_id,li.integration_id,c.id),
+            "SELECT COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id),
                 COALESCE(ca.authorization_id,''),COALESCE(ca.policy_id,'')
          FROM attempts a
          JOIN runs r ON r.id=a.run_id
          JOIN campaigns c ON c.id=r.campaign_id
          LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          WHERE a.id=?1",
@@ -1158,10 +1159,11 @@ async fn derive_salvage_evidence(
         "SELECT cd.id FROM candidates cd
          JOIN attempts a ON a.id=cd.attempt_id
          JOIN runs r ON r.id=a.run_id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          WHERE r.campaign_id=?1
-           AND COALESCE(lt.unit_id,li.integration_id,r.campaign_id)=?2
+           AND COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)=?2
            AND cd.final_source='STAGNATION_SALVAGE'
          LIMIT 1",
     )
@@ -2313,11 +2315,12 @@ async fn repair_context(
 ) -> Result<RepairContext, Error> {
     let row: Option<(String, String, String)> = sqlx::query_as::query_as(
         "SELECT r.campaign_id,
-                COALESCE(lt.unit_id, li.integration_id, a.id),
+                COALESCE(lt.unit_id, aw.unit_id, li.integration_id, a.id),
                 COALESCE(ca.risk_class, '')
          FROM candidates cd
          JOIN attempts a ON a.id=cd.attempt_id
          JOIN runs r ON r.id=a.run_id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          LEFT JOIN campaign_authorizations ca ON ca.campaign_id=r.campaign_id

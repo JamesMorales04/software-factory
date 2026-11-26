@@ -709,11 +709,41 @@ async fn migration_0105_creates_the_frozen_work_unit_bridge_and_immutability() {
             .fetch_all(&pool)
             .await
             .unwrap();
+    let triggers = triggers.into_iter().map(|(name,)| name).collect::<Vec<_>>();
     assert!(
         triggers
-            .into_iter()
-            .any(|(name,)| { name == "agent_campaign_work_units_identity_immutable" })
+            .iter()
+            .any(|name| name == "agent_campaign_work_units_identity_immutable")
     );
+    assert!(
+        triggers
+            .iter()
+            .any(|name| name == "agent_campaign_work_units_immutable_delete")
+    );
+    let foreign_keys: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT \"table\",\"from\" FROM pragma_foreign_key_list('agent_campaign_work_units')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for table in ["runs", "attempts", "candidates"] {
+        assert!(
+            foreign_keys.iter().any(|(target, _)| target == table),
+            "{table}"
+        );
+    }
+    let indexes: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM sqlite_master WHERE type='index'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let indexes = indexes.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    for expected in [
+        "supervision_findings_handoff_unique",
+        "intervention_proposals_handoff_unique",
+    ] {
+        assert!(indexes.iter().any(|name| name == expected), "{expected}");
+    }
     let now = "2026-11-25T00:00:00Z";
     sqlx::query::query(
         "INSERT INTO projects(id,repository,base_commit,created_at,identity)

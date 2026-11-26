@@ -311,7 +311,7 @@ impl Database {
         super::lead::validate_lead_attempt_lineage(&mut connection, attempt_id).await?;
         let row = sqlx::query::query(
             "SELECT COALESCE(aps.action_id,c.action_id) AS action_id,
-                    r.campaign_id,COALESCE(lt.unit_id,li.integration_id,c.id) AS work_item_id,
+                    r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id) AS work_item_id,
                     p.repository,
                     COALESCE(aps.spec_json,s.spec_json) AS spec_json,
                     COALESCE(aps.spec_sha256,s.spec_sha256) AS spec_sha256,
@@ -333,6 +333,7 @@ impl Database {
              JOIN projects p ON p.id=ac.project_id
              JOIN action_specs s ON s.action_id=ac.id
              LEFT JOIN attempt_specs aps ON aps.attempt_id=a.id
+             LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
              LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
@@ -403,6 +404,12 @@ impl Database {
         let allowed_tools: String = row.try_get("allowed_tools")?;
         let revocation: Option<String> = row.try_get("delegation_revoked_at")?;
         let authorization_version: Option<i64> = row.try_get("authorization_version")?;
+        if authorization_version == Some(3) {
+            return Err(Error::Forbidden(
+                "AGENT_SUBSCRIPTION_ASSIGNMENT_UNSUPPORTED: V3 subscription assignment decoding is a blocking S2c-2 gap"
+                    .into(),
+            ));
+        }
         if authorization_version != Some(2) {
             return Err(Error::Forbidden(
                 "legacy V1 authorization is historical evidence and cannot be resumed; create a linked V2 request"
@@ -526,6 +533,7 @@ impl Database {
              JOIN campaigns c ON c.id=r.campaign_id
              LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
              LEFT JOIN worker_leases l ON l.attempt_id=a.id
+             LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
              LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              WHERE a.status IN ('QUEUED','LEASED') AND c.status='AUTHORIZED'
@@ -535,7 +543,7 @@ impl Database {
              AND NOT EXISTS (
                SELECT 1 FROM progress_holds ph
                WHERE ph.campaign_id=c.id
-                 AND ph.work_item_id=COALESCE(lt.unit_id,li.integration_id,c.id)
+                 AND ph.work_item_id=COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id)
                  AND ph.resolved_at IS NULL
              )
              ORDER BY a.created_at,a.id LIMIT 1",
@@ -848,9 +856,10 @@ impl Database {
             // campaign. Preserve Lead work and record a hold so no attempt can
             // be redispatched until an operator decision or verified change.
             let work_item: Option<(String, String)> = sqlx::query_as::query_as(
-                "SELECT r.campaign_id,COALESCE(lt.unit_id,r.campaign_id)
+                "SELECT r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,r.campaign_id)
                  FROM attempts a
                  JOIN runs r ON r.id=a.run_id
+                 LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
                  LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
                  WHERE a.id=?1",
             )

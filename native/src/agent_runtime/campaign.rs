@@ -145,6 +145,12 @@ pub struct CampaignPreparationConfig<'a> {
     pub actor: &'a str,
 }
 
+/// An informational/audit Campaign terminates before a WorkGraph exists; a
+/// materialize call must not turn that valid preparation into a 409.
+pub fn preparation_requires_materialization(preparation: &CampaignPreparation) -> bool {
+    preparation.stage != "TERMINAL" && preparation.work_graph_revision > 0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CampaignPreparation {
@@ -1059,10 +1065,6 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
     // A replayed prepare reuses the admitted handoff. If its event/assessment
     // already exists, return that durable outcome without a second model call
     // or a duplicate event insert.
-    eprintln!(
-        "DEBUG supervise handoff={handoff_id} event={:?}",
-        database.agent_supervision_event_json(&handoff_id).await
-    );
     if database
         .agent_supervision_event_json(&handoff_id)
         .await
@@ -2064,6 +2066,56 @@ mod tests {
         let right = right.unwrap();
         assert_ne!(left.replayed, right.replayed);
         assert_eq!(provider.calls().len(), 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn informational_preparation_is_terminal_and_does_not_require_materialization() {
+        let (path, db) = fixture("factory-agent-campaign-informational").await;
+        ready_campaign(&db).await;
+        let mut signals = triage_signals();
+        signals.explicit_informational = true;
+        let provider = FakeAgentProvider::new().respond(
+            "fake-triage",
+            "triage-model",
+            serde_json::to_string(&AgenticTriageModel {
+                request_kind: RequestKind::Informational,
+                route: ChangeRoute::NoAgent,
+                assurance: Assurance::None,
+                stack: StackProfile::default(),
+                files: Vec::new(),
+                domains: Vec::new(),
+                risk: "low".into(),
+                expected_work_units: None,
+                ambiguous: false,
+                architecture_uncertainty: false,
+                cross_module: false,
+                public_contract: false,
+                data_or_schema: false,
+                security_boundary: false,
+                skill_needs: Vec::new(),
+                unknowns: Vec::new(),
+            })
+            .unwrap(),
+        );
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "explain the current state",
+                triage_signals: signals,
+                spec_required: false,
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preparation.stage, "TERMINAL");
+        assert_eq!(preparation.work_graph_revision, 0);
+        assert!(!preparation_requires_materialization(&preparation));
+        assert!(db.agent_campaign_spec("campaign-1").await.is_err());
+        assert_eq!(provider.calls().len(), 1);
         let _ = std::fs::remove_file(path);
     }
 

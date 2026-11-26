@@ -129,25 +129,39 @@ path:
 - ready root units receive one Run/Attempt/`attempt_specs` row that the existing
   Worker claim path already understands; dependent units are scheduled by the
   existing `advance_lead_task` completion hook;
-- `validate_lead_attempt_lineage`, Worker claim and assignment projections
-  include the bridge unit id;
+- `validate_lead_attempt_lineage`, Worker claim, assignment, progress holds,
+  progress checkpoints, execution-check receipts and quality/repair
+  projections include the bridge unit id, so units no longer collapse to the
+  Campaign id;
 - unclaimed legacy queued attempts/runs/lead tasks from the retained intake plan
   are cancelled in the same transaction; a claimed/started legacy attempt blocks
   materialization with `AGENT_WORKGRAPH_MATERIALIZATION_BLOCKED`;
-- `POST /campaigns/{id}/agent-runtime/materialize` retries idempotently and
-  `POST .../prepare` materializes automatically after freezing.
+- `POST /campaigns/{id}/agent-runtime/materialize` is idempotent under the
+  writer lock (concurrent requests reuse one bridge), checks active funding at
+  the HTTP boundary, and `POST .../prepare` materializes automatically after
+  freezing. Informational/terminal preparations without a WorkGraph return
+  `materialization: null` instead of a 409. A newer frozen WorkGraph revision
+  refuses reuse of older bridge units (`AGENT_WORKGRAPH_REVISION_CHANGED`).
+  Failed units cancel transitive dependents.
 
 Tests: prepare → materialize → `claim_attempt` → candidate → `advance_lead_task`
 with the exact frozen paths, no old `lead_assessments`/`planning_artifacts`/
-`lead_tasks`; root/dependent scheduling; legacy cancellation; claimed-legacy
-refusal; migration 0105 columns/trigger/constraints.
+`lead_tasks`; scope intersection outside `ActionSpec`; separate holds and
+failed execution-check receipts for two units; concurrent materialization;
+terminal/informational prepare; newer-revision refusal; transitive dependent
+cancellation; legacy cancellation/refusal; migrations 0105/0106 columns, FKs,
+unique indexes, checks and delete protection.
 
-**Gap:** the full `claim_assignment` projection (V2 authorization, environment
-binding, MCP/skills) is not exercised by the fake bridge test; only
-`claim_attempt` and lineage/claim filtering are covered. The new Implementer/
-Repairer role runners and reviewer fleets are still S4/S5; this bridge uses the
-existing Worker and its configured routes. The retained intake cutover remains
-open.
+**Blocking gaps for the real subscription path:** `claim_assignment` still
+decodes only V2 execution policy and explicitly refuses V3 subscription
+assignments with `AGENT_SUBSCRIPTION_ASSIGNMENT_UNSUPPORTED`. The HTTP
+prepare/materialize boundary checks an active subscription admission, but the
+V3 assignment projection (and its environment/MCP/skills fields) is not yet
+implemented; this must close in S2c-2 before a subscription-funded real run.
+The full `claim_assignment` projection is not exercised by the fake bridge test;
+`claim_attempt`, lineage/claim filtering, holds, check receipts and candidate
+advancement are covered. The new Implementer/Repairer role runners and reviewer
+fleets are still S4/S5. The retained intake cutover remains open.
 
 ## Implemented in this slice
 

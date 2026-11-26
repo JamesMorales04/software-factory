@@ -9397,29 +9397,8 @@ async fn prepare_campaign_agent_roles(
     // Subscription-funded Campaigns have no monetary envelope, but they still
     // require a live admission; a missing admission fails closed before any
     // model call.
-    match app.db.require_campaign_inference_envelope(&id).await {
-        Ok(factory_native::inference_ledger::CampaignInferenceRequirement::Subscription) => {
-            match app
-                .db
-                .active_subscription_admission_for_request(&record.id)
-                .await
-            {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({
-                            "error": "the Campaign has no active subscription admission for paid per-role inference",
-                            "code": "AGENT_INFERENCE_AUTHORIZATION_REQUIRED",
-                        })),
-                    )
-                        .into_response();
-                }
-                Err(error) => return api_error(error),
-            }
-        }
-        Ok(_) => {}
-        Err(error) => return api_error(error),
+    if let Err(error) = ensure_campaign_funding_active(&app, &id).await {
+        return api_error(error);
     }
     let context = match agentic_triage_context(&app, &record).await {
         Ok(context) => context,
@@ -9502,14 +9481,21 @@ async fn prepare_campaign_agent_roles(
     };
     // Map the frozen WorkGraph/spec to the existing Worker Run/Attempt rows.
     // Legacy queued work is cancelled atomically if no Worker has claimed it.
-    let materialization = match app
-        .db
-        .materialize_agent_work_graph(&id, &principal_id)
-        .await
-    {
-        Ok(materialization) => materialization,
-        Err(error) => return api_error(error),
-    };
+    let materialization =
+        if factory_native::agent_runtime::campaign::preparation_requires_materialization(
+            &preparation,
+        ) {
+            match app
+                .db
+                .materialize_agent_work_graph(&id, &principal_id)
+                .await
+            {
+                Ok(materialization) => Some(materialization),
+                Err(error) => return api_error(error),
+            }
+        } else {
+            None
+        };
     // A real stage transition is the supervisor's event. It is event-driven,
     // bounded and read-only; a disabled/missing supervisor route records
     // nothing rather than inventing a call.
@@ -9567,6 +9553,9 @@ async fn materialize_campaign_agent_work_graph(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if let Err(error) = app.db.campaign(&id).await {
+        return api_error(error);
+    }
+    if let Err(error) = ensure_campaign_funding_active(&app, &id).await {
         return api_error(error);
     }
     let (principal_id, _) =
@@ -11173,6 +11162,49 @@ async fn freeze_lead_request(
 /// session after a real Core start/authorization. A deployment without a full
 /// role matrix keeps the retained legacy path and the new path fails closed
 /// when it is explicitly invoked; this hook never fabricates a route.
+/// Real per-role inference requires active funding. Envelope-bound Campaigns
+/// are checked by `require_campaign_inference_envelope`; subscription Campaigns
+/// must have a live admission bound to their intake/Lead request.
+async fn ensure_campaign_funding_active(app: &Arc<App>, campaign_id: &str) -> Result<(), Error> {
+    match app
+        .db
+        .require_campaign_inference_envelope(campaign_id)
+        .await?
+    {
+        factory_native::inference_ledger::CampaignInferenceRequirement::Subscription => {
+            let lead = app
+                .db
+                .lead_requests()
+                .await?
+                .into_iter()
+                .find(|request| request.campaign_id.as_deref() == Some(campaign_id))
+                .ok_or_else(|| {
+                    Error::Forbidden(
+                        "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no Lead request"
+                            .into(),
+                    )
+                })?;
+            let record = app.db.intake_request_for_lead(&lead.id).await?;
+            if app
+                .db
+                .active_subscription_admission_for_request(&record.id)
+                .await?
+                .is_none()
+            {
+                return Err(Error::Forbidden(
+                    "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no active admission"
+                        .into(),
+                ));
+            }
+        }
+        factory_native::inference_ledger::CampaignInferenceRequirement::EnvelopeBound {
+            ..
+        }
+        | factory_native::inference_ledger::CampaignInferenceRequirement::LegacyV1 => {}
+    }
+    Ok(())
+}
+
 async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) -> Result<(), Error> {
     // Routing facts are frozen before any session/fact rows. A failure here is
     // fatal to the hook: the Campaign is not left with a half-prepared role
@@ -44455,7 +44487,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(materialize_without_graph.status(), StatusCode::CONFLICT);
+        assert_eq!(materialize_without_graph.status(), StatusCode::FORBIDDEN);
 
         app.db
             .set_agent_campaign_status_fixture("BLOCKED_AUTHORIZATION")
