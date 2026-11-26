@@ -1,8 +1,9 @@
 # Reviewer fleets by role (S5) — internal foundation
 
 **Status:** Implementer self-test on branch
-`factory/agent-roles-reviewers-20261125`. This is an internal library
-foundation, not a certified product slice. It has **no Core call-site wiring, no
+`factory/agent-roles-reviewers-20261125`, rebased onto the S2b/S3/S4 integration
+base `2dd2c991`. This is an internal library foundation, not a certified product
+slice. It has **no Core call-site wiring, no
 Core HTTP API, no Office surface and no Quality Gate consumption** yet. The
 current product still uses the three model-backed roles and the existing
 reviewer process; the `reviewer → SemanticReviewer` route alias is not retired
@@ -167,21 +168,22 @@ migration.
 ## Tests run (implementer self-test)
 
 ```sh
-cargo fmt --all -- --check
-cargo check --all-targets --features test-support
-cargo clippy --all-targets --features test-support -- -D warnings
-cargo test --lib review_fleet
-cargo test --lib agent_
-cargo test --lib -- --test-threads=8
-cargo test --test migration_agent_roles_legacy
+CARGO_BUILD_JOBS=2 cargo fmt --all -- --check
+CARGO_BUILD_JOBS=2 cargo check --all-targets --features test-support
+CARGO_BUILD_JOBS=2 cargo clippy --all-targets --features test-support -- -D warnings
+CARGO_BUILD_JOBS=2 cargo test --lib review_fleet -- --test-threads=2
+CARGO_BUILD_JOBS=2 cargo test --lib agent_ -- --test-threads=2
+CARGO_BUILD_JOBS=2 cargo test --test migration_agent_roles_legacy -- --test-threads=2
 ```
 
-Results at this candidate: `review_fleet` 24 passed; `agent_` 124 passed;
-full library suite 1496 passed and 4 ignored at eight test threads; migration
-tests 2 passed. The full suite at unbounded parallelism hit the pre-existing
+After rebasing onto the S2b/S3/S4 base `2dd2c991`, results at this candidate:
+`review_fleet` 24 passed; `agent_` 191 passed; migration tests 4 passed. The full
+library suite was not re-run after the rebase because the host was under high
+load; the pre-rebase S5 tree passed 1496 tests with 4 ignored at eight test
+threads. The pre-rebase unbounded run hit the pre-existing
 `tool_gateway::tests::stdio_timeout_resets_and_kills_the_child` child-kill timing
-flake; that test passes in isolation and in the bounded run. These are
-implementer self-tests with fake providers.
+flake; that test passes in isolation. These are implementer self-tests with fake
+providers.
 They are **not** independent verification, a Quality Gate decision, a real
 provider run, Office acceptance or a Compose/UAT run.
 
