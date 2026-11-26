@@ -1,0 +1,298 @@
+//! Upgrade evidence for migrations 0091, 0092 and 0093.
+//!
+//! A database that applied the 0090 probe-integrity schema can still carry
+//! capability verification from the pre-probe candidate. 0091 clears every
+//! `verified_*` flag that is not backed by an `applied=1` probe with matching
+//! `capability-probe:<id>` evidence. 0092 preserves the applied-probe
+//! watermark, including a FAILED probe. 0093 requires the probe's
+//! `completed_at` to equal `verification_applied_at`, so a matching evidence
+//! reference with a different timestamp cannot keep stale verification.
+
+use std::path::{Path, PathBuf};
+
+use factory_native::db::Database;
+use sqlx::Row;
+use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+async fn apply_through(root: &Path, maximum: u64) -> (PathBuf, sqlx_sqlite::SqlitePool) {
+    let migrations = root.join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let version = name
+            .split('_')
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or_default();
+        if version > 0 && version <= maximum && name.ends_with(".sql") {
+            std::fs::copy(entry.path(), migrations.join(name.as_ref())).unwrap();
+        }
+    }
+    let database = root.join("factory.sqlite");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    sqlx::migrate::Migrator::new(migrations.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    (migrations, pool)
+}
+
+#[tokio::test]
+async fn migrations_0091_0092_0093_clear_legacy_verification_and_preserve_failed_watermark() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-roles-migration-0092-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (migrations, pool) = apply_through(&root, 90).await;
+    sqlx::query::query(
+        "UPDATE agent_model_capabilities
+         SET verified_supports_structured_output=1,
+             verified_supports_tool_calls=1,
+             verified_at='2026-11-25T00:00:00Z',
+             verification_source='LEGACY',
+             evidence_ref='legacy:probe',
+             verification_applied_at='2026-11-25T00:00:00Z'
+         WHERE provider='opencode-go' AND model='deepseek-v4.1-flash'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_capability_probes
+         (probe_id,provider,model,authorization_id,request_digest,status,
+          structured_output_passed,tool_calls_passed,calls,input_tokens,
+          output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+          applied,started_at,completed_at)
+         VALUES ('failed-applied','opencode-go','deepseek-v4.1-flash','auth-failed',?1,'FAILED',
+                 0,0,2,20,10,9,1,?2,'structured=FAILED;tools=FAILED','owner',1,
+                 '2026-11-25T00:00:04Z','2026-11-25T00:00:05Z')",
+    )
+    .bind("a".repeat(64))
+    .bind("b".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_capability_probes
+         (probe_id,provider,model,authorization_id,request_digest,status,
+          structured_output_passed,tool_calls_passed,calls,input_tokens,
+          output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+          applied,started_at,completed_at)
+         VALUES ('old-backlog','opencode-go','deepseek-v4.1-flash','auth-old',?1,'PASSED',
+                 1,1,2,20,10,9,1,?2,'structured=PASSED;tools=PASSED','owner',0,
+                 '2026-11-25T00:00:03Z','2026-11-25T00:00:04Z')",
+    )
+    .bind("c".repeat(64))
+    .bind("d".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query::query(
+        "INSERT INTO agent_model_capabilities
+         (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+          declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+          verified_supports_structured_output,verified_supports_tool_calls,
+          verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+         VALUES ('fixture','valid',1,1,128000,32768,'LEGACY',1,1,
+                 '2026-11-25T00:00:07Z','CORE_CAPABILITY_PROBE',
+                 'capability-probe:valid-probe','2026-11-25T00:00:07Z','2026-11-25T00:00:07Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_model_capabilities
+         (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+          declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+          verified_supports_structured_output,verified_supports_tool_calls,
+          verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+         VALUES ('fixture','mismatch',1,1,128000,32768,'LEGACY',1,1,
+                 '2026-11-25T00:00:08Z','CORE_CAPABILITY_PROBE',
+                 'capability-probe:mismatch-probe','2026-11-25T00:00:08Z','2026-11-25T00:00:08Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (probe, model, completed) in [
+        ("valid-probe", "valid", "2026-11-25T00:00:07Z"),
+        ("mismatch-probe", "mismatch", "2026-11-25T00:00:09Z"),
+    ] {
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES (?1,'fixture',?2,'auth-fixture',?3,'PASSED',1,1,2,20,10,9,1,?4,
+                     'structured=PASSED;tools=PASSED','owner',1,
+                     '2026-11-25T00:00:06Z',?5)",
+        )
+        .bind(probe)
+        .bind(model)
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .bind(completed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+    for migration in [
+        "0091_agent_capability_probe_authorization_guards.sql",
+        "0092_agent_capability_probe_watermark.sql",
+        "0093_agent_capability_probe_watermark_timestamp.sql",
+    ] {
+        std::fs::copy(source.join(migration), migrations.join(migration)).unwrap();
+    }
+    sqlx::migrate::Migrator::new(migrations.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+
+    let row = sqlx::query::query(
+        "SELECT verified_supports_structured_output,verified_supports_tool_calls,
+                verified_at,verification_source,evidence_ref,verification_applied_at
+         FROM agent_model_capabilities
+         WHERE provider='opencode-go' AND model='deepseek-v4.1-flash'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row.try_get::<i64, _>("verified_supports_structured_output")
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        row.try_get::<i64, _>("verified_supports_tool_calls")
+            .unwrap(),
+        0
+    );
+    assert_eq!(row.try_get::<String, _>("verified_at").unwrap(), "");
+    assert_eq!(row.try_get::<String, _>("verification_source").unwrap(), "");
+    assert_eq!(row.try_get::<String, _>("evidence_ref").unwrap(), "");
+    assert_eq!(
+        row.try_get::<String, _>("verification_applied_at").unwrap(),
+        "2026-11-25T00:00:05Z"
+    );
+
+    let valid = sqlx::query::query(
+        "SELECT verified_supports_structured_output,verified_supports_tool_calls,
+                evidence_ref,verification_applied_at
+         FROM agent_model_capabilities WHERE provider='fixture' AND model='valid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        valid
+            .try_get::<i64, _>("verified_supports_structured_output")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        valid
+            .try_get::<i64, _>("verified_supports_tool_calls")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        valid.try_get::<String, _>("evidence_ref").unwrap(),
+        "capability-probe:valid-probe"
+    );
+    assert_eq!(
+        valid
+            .try_get::<String, _>("verification_applied_at")
+            .unwrap(),
+        "2026-11-25T00:00:07Z"
+    );
+
+    let mismatch = sqlx::query::query(
+        "SELECT verified_supports_structured_output,verified_supports_tool_calls,
+                evidence_ref,verification_applied_at
+         FROM agent_model_capabilities WHERE provider='fixture' AND model='mismatch'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mismatch
+            .try_get::<i64, _>("verified_supports_structured_output")
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        mismatch
+            .try_get::<i64, _>("verified_supports_tool_calls")
+            .unwrap(),
+        0
+    );
+    assert_eq!(mismatch.try_get::<String, _>("evidence_ref").unwrap(), "");
+    assert_eq!(
+        mismatch
+            .try_get::<String, _>("verification_applied_at")
+            .unwrap(),
+        "2026-11-25T00:00:09Z"
+    );
+
+    let trigger: String = sqlx::query::query(
+        "SELECT name FROM sqlite_master
+         WHERE type='trigger'
+           AND name='agent_capability_probe_authorizations_immutable_delete'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .try_get("name")
+    .unwrap();
+    assert_eq!(
+        trigger,
+        "agent_capability_probe_authorizations_immutable_delete"
+    );
+    pool.close().await;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("factory.sqlite"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let db = Database::open(&root.join("factory.sqlite")).await.unwrap();
+    let capability = db
+        .agent_model_capabilities()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+        .unwrap();
+    assert_eq!(
+        capability.verification_state,
+        factory_native::agent_roles::AgentCapabilityVerificationState::Failed
+    );
+    assert!(!capability.verified_supports_structured_output);
+    assert!(!capability.verified_supports_tool_calls);
+    db.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}

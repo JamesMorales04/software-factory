@@ -24,6 +24,13 @@ typed Core records and participant projections, not yet independent model agents
 with their own routes; [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
 and the [agent roles contract](../contracts/agent-roles.md) propose that split.
 
+The approved agent-per-role topology adds a separate S1 Core foundation: a
+durable canonical role registry, versioned per-role model routes with explicit
+defaults, model-capability validation, global runtime policy, Supervisor policy
+and audit. That configuration surface is implemented in
+[agent-roles-s1.md](agent-roles-s1.md); it does not yet execute agent sessions,
+handoffs, the Lead state machine or the Supervisor runtime.
+
 ## Target flow
 
 ```text
