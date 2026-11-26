@@ -1,9 +1,9 @@
 # Agent-role Office acceptance evidence — 2026-11-26
 
-**Tested candidate:** `0386932b0c1be228f97dcf3db8628a1822073b04`
-(`feat(office): add agent roles and policies settings surface`). The evidence
-commit that adds this record and the manifest is a documentation-only child of
-the tested candidate.
+**Tested candidate:** `538966e393ef6658d8c347f40efa6198505d4d71` (`fix(office): harden agent-role state, probe and fixtures`).
+**Tested tree:** `5dba164bb8cbba9ac01043b1f624a236e391c16e`.
+The evidence commit that adds this record and the manifest is a
+documentation-only child of the tested candidate.
 **Surface:** `/settings?tab=agents`.
 **Result:** implementer self-test `PASS` for the fixture-core browser journey.
 This is **not** independent acceptance, **not** a real-Core/Compose result,
@@ -13,7 +13,8 @@ This is **not** independent acceptance, **not** a real-Core/Compose result,
 
 ```sh
 # From office/ in the canonical development container.
-FACTORY_CANDIDATE_SHA="0386932b0c1be228f97dcf3db8628a1822073b04" \
+FACTORY_CANDIDATE_SHA="538966e393ef6658d8c347f40efa6198505d4d71" \
+FACTORY_CANDIDATE_TREE="5dba164bb8cbba9ac01043b1f624a236e391c16e" \
   node e2e-browser/agent-roles-acceptance.mjs
 ```
 
@@ -22,30 +23,50 @@ intercepts every `/core-api` request with a stateful deterministic fixture. It
 does not start Core, contact a provider, use a credential or run paid inference.
 The fixture banner is visible in every screenshot.
 
+The fixture follows `migrations/0089_agent_roles.sql`: every role requires tool
+calls; `explorer`, `librarian`, `implementer` and `repairer` do not require
+structured output; the Supervisor role is `Supervisor` and seeded
+disabled/unconfigured with the migration's `SEEDED_DEFAULT` head source; the
+Supervisor policy default no-progress trigger is 80%; and the capability facts
+match the seeded declarations. Core error shapes are reproduced: bodyless CSRF
+403, stale revision 409 without a code, and probe credential failure 409 with
+`AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED`.
+
 ## Coverage
 
-19 checks passed:
+24 checks passed:
 
 - complete 16-role matrix, state/source/concurrency/capability summaries;
 - every route, limit, timeout, retry, concurrency and fallback control plus the
-  read-only tool-pack reason and default-route values;
-- inline validation that never calls Core;
+  read-only tool-pack reason, default route values (including `baseUrl`) and
+  per-field effective value/source;
+- inline validation that never calls Core and moves focus to the first invalid
+  field;
 - effective-route save with exact `expectedRevision` and no `toolPack` field;
-- typed 403 CSRF failure and retry; typed 409 stale revision and exact reload;
-- role reset only after confirmation; disable confirmation;
+- bodyless 403 CSRF failure shown without an invented code and retried;
+  code-less 409 stale revision with exact reload;
+- role reset only after confirmation; disable confirmation; a second
+  `Save revision` cannot bypass either explicit confirmation;
+- cross-role isolation: a stale error from role A is not shown on role B or
+  after refresh;
+- unsaved-edit confirmation when switching roles or refreshing; a concurrent
+  refresh is disabled and issues one request;
 - capability probe success with authorization calls/token bounds/cost,
-  measured usage, `usageKnown` and applied flag; typed 403 probe failure; no
-  credential in rendered content;
+  measured usage, `usageKnown` and applied flag; probe credential failure 409
+  with its typed code; no credential in rendered content;
+- the probe names the saved route, explains a disabled action, and a saved
+  provider/model change drops the previous result;
 - runtime policy: all fields, range validation, save and default values;
 - Supervisor policy: all triggers/modes/limits, trigger-required validation,
-  enable confirmation, save and reset;
+  enable confirmation, save and reset; explicit CTA to configure/probe the
+  Supervisor role route before enabling;
 - empty registry without invented roles;
 - offline refresh keeps the last projection and recovers through retry;
-- EN/ES render;
+- EN/ES render (including “Fallo cerrado”);
 - keyboard Tab focus with a visible outline;
 - no horizontal overflow at 1440, 834, 390 and 320 px; role cards replace the
-  table below 900 px and the matrix remains a focusable horizontal scroll region
-  above that width;
+  table below 900 px, hidden headers are replaced by accessible cell labels,
+  and the matrix remains a focusable horizontal scroll region above that width;
 - axe WCAG 2.2 A/AA automated scan: 0 violations (0 serious/critical);
 - no unexpected console, page or HTTP failures.
 
@@ -62,14 +83,14 @@ Screenshots: `agent-roles-1440.png`, `agent-roles-390.png`,
 | Gate | Result | Scope |
 |---|---|---|
 | `npm run lint:typed` | PASS | typed ESLint, zero warnings |
-| `npm run test` | PASS | 59 files, 511 tests |
+| `npm run test` | PASS | 59 files, 519 tests |
 | `npm run test:browser` | PASS | 3 files, 4 real-Chromium component tests |
 | `npm run test:a11y` | PASS | 0 axe violations on the served Office shell; without Core it scans the connection gate, not the Agents tab |
-| `npm run knip` | PASS (exit 0) | existing unused-export warnings only; no new unused file/dependency |
+| `npm run knip` | PASS (exit 0) | 46 pre-existing unused-export warnings; no AgentRoles/fixture/re-export warning added |
 | `npm run typecheck` | PASS | strict TypeScript |
 | `npm run build` | PASS | production Vite build |
 | scoped `biome check` on changed files | PASS | generated ts-rs files excluded |
-| `node e2e-browser/agent-roles-acceptance.mjs` | PASS | 19/19 fixture-core browser checks |
+| `node e2e-browser/agent-roles-acceptance.mjs` | PASS | 24/24 fixture-core browser checks |
 
 Repository-wide `npm run lint` is not a required gate for this task; at the base
 candidate it flags the checked-in generated `src/generated/*.ts` formatting,
@@ -84,4 +105,6 @@ change that policy or those generated files.
   execution or Supervisor decisions (not implemented by this slice).
 - Editing the default route/policy revision (defaults are displayed; reset is
   supported).
+- Runtime-policy reset and audit error/empty/retry states are implemented but
+  not covered by an explicit test; the option matrix marks them `NOT_TESTED`.
 - Independent verification, security review, acceptance, merge or deployment.

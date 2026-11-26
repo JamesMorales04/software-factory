@@ -1,9 +1,10 @@
 {
   "schema": "factory-agent-roles-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "0386932b0c1be228f97dcf3db8628a1822073b04",
-  "started_at": "2026-11-26T06:14:25.139Z",
-  "finished_at": "2026-11-26T06:14:46.726Z",
+  "candidate_sha": "538966e393ef6658d8c347f40efa6198505d4d71",
+  "candidate_tree": "5dba164bb8cbba9ac01043b1f624a236e391c16e",
+  "started_at": "2026-11-26T07:11:25.210Z",
+  "finished_at": "2026-11-26T07:11:40.298Z",
   "route": "/settings?tab=agents",
   "viewports": [
     1440,
@@ -57,6 +58,11 @@
       "result": "PASS"
     },
     {
+      "id": "cross-role-feedback",
+      "control": "does not show one role's stale error on another role",
+      "result": "PASS"
+    },
+    {
       "id": "reset-role",
       "control": "requires confirmation and restores the default",
       "result": "PASS"
@@ -64,6 +70,16 @@
     {
       "id": "probe-success",
       "control": "shows bounded authorization and no credential",
+      "result": "PASS"
+    },
+    {
+      "id": "probe-stale",
+      "control": "invalidates a probe result after the saved route changes",
+      "result": "PASS"
+    },
+    {
+      "id": "probe-disabled",
+      "control": "explains why a probe is disabled",
       "result": "PASS"
     },
     {
@@ -82,6 +98,11 @@
       "result": "PASS"
     },
     {
+      "id": "supervisor-route",
+      "control": "policy links to the supervisor route and makes it executable",
+      "result": "PASS"
+    },
+    {
       "id": "supervisor-policy",
       "control": "validates, confirms and saves every field",
       "result": "PASS"
@@ -94,6 +115,11 @@
     {
       "id": "offline-recovery",
       "control": "keeps loaded state and recovers",
+      "result": "PASS"
+    },
+    {
+      "id": "refresh-guard",
+      "control": "a concurrent refresh does not issue a second request",
       "result": "PASS"
     },
     {

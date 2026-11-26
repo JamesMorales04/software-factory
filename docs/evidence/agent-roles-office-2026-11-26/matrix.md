@@ -1,6 +1,6 @@
 # Agent-role Office option matrix
 
-Candidate: `0386932b0c1be228f97dcf3db8628a1822073b04`.
+Candidate: `538966e393ef6658d8c347f40efa6198505d4d71` (updated after the source commit).
 Environment: real Office Vite app + real Chromium; `/core-api` is a stateful
 deterministic fixture. Implementer self-test only; not independent acceptance.
 
@@ -49,7 +49,7 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-031 | Fallback provider/model/thinking | required, different from primary, declared capability | C `inline-validation` | PASS |
 | UI-032 | Per-field source/effective value | every field shows its `fieldSources` and effective value | C `renders…`/`edits every…` | PASS |
 | UI-033 | Tool pack authority | read-only with the code-owned reason and allowed packs | C/B `editor-fields` | PASS |
-| UI-034 | Default route values | exact default revision values are visible | C `default`/manual N | PASS |
+| UI-034 | Default route values | exact default revision values, including `baseUrl`, are visible | C `shows default route values…` | PASS |
 | UI-035 | Save revision | PUT exact `expectedRevision`; no `toolPack`; success notice | B `save-route` | PASS |
 | UI-036 | Stale revision | typed 409, clear reload action, exact reload | C/B `stale-revision` | PASS |
 | UI-037 | CSRF failure | typed 403, draft preserved, retry succeeds | C/B `csrf-recovery` | PASS |
@@ -57,19 +57,24 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-039 | Reset confirmation | cancel path and reset path; default revision explained | C/B `reset-role` | PASS |
 | UI-040 | Role audit entries | entries load and render | C `loads and renders role audit` | PASS |
 | UI-040b | Role audit error/empty/retry | explicit error, empty and retry states | — | NOT_TESTED |
+| UI-041 | Role switch with unsaved edits | explicit confirmation; cancel keeps the draft | C `warns before switching roles…` | PASS |
+| UI-042 | Refresh with unsaved edits | explicit discard confirmation; cancel keeps the draft | C `warns before a refresh…` | PASS |
+| UI-043 | Concurrent refresh | guard disables refresh and issues one request | B `refresh-guard` | PASS |
 
 ## Capability probe
 
 | ID | Surface / control | Expected result | Evidence | Result |
 |---|---|---|---|---|
 | UI-050 | Declared vs verified facts | both columns and declaration/verification source | C/B `probe-success` | PASS |
-| UI-051 | Missing capability | probe disabled; explicit explanation | implementation review only | NOT_TESTED |
+| UI-051 | Missing capability | probe disabled; explicit explanation | C `shows default route values…`; B `probe-disabled` | PASS |
 | UI-052 | Run probe | exact provider/model POST | C/B `probe-success` | PASS |
 | UI-053 | Probe success | status, applied flag, detail, no credential | C/B `probe-success` | PASS |
 | UI-054 | Authorization | max calls/input/output/cost, issue/expiry | C/B `probe-success` | PASS |
 | UI-055 | Measured usage | calls/input/output/cost/usageKnown/actor | C/B `probe-success` | PASS |
 | UI-056 | Probe in flight/denied/unavailable | typed status + code, no invented result | C/B `probe-failure` | PASS |
 | UI-057 | Credential redaction | no provider credential is rendered | B content assertion | PASS |
+| UI-058 | Probe target/disabled reason | explains that the saved route is probed and why the action is disabled | C/B `probe-disabled` | PASS |
+| UI-059 | Probe result invalidation | route save clears the result; a mismatched result is not rendered | C/B `probe-stale` | PASS |
 
 ## Runtime policy
 
@@ -106,13 +111,22 @@ component test, `X` = axe scan, `N` = manual/visual review. A row marked
 | UI-092 | Reset Supervisor | confirmation, default revision, audit | C/B `supervisor-policy` | PASS |
 | UI-093 | Default Supervisor values | all defaults visible | manual visual N | PASS |
 | UI-094 | Supervisor audit | entries/error/empty/retry states | — | NOT_TESTED |
+| UI-095 | Supervisor route CTA | policy links to the Supervisor role editor; route can be configured/probed | C/B `supervisor-route` | PASS |
 
 ## Cross-cutting states
 
 | ID | Surface / control | Expected result | Evidence | Result |
 |---|---|---|---|---|
 | UI-100 | Loading | labelled busy state | — | NOT_TESTED |
-| UI-101 | Typed 4xx/CSRF | typed HTTP status + code; no success claim | C/B `csrf-recovery` | PASS |
+| UI-101 | Typed 4xx/CSRF | HTTP status is shown; code appears only when Core supplies one; no invented code | C/B `csrf-recovery` | PASS |
+| UI-101b | Core error fidelity | CSRF is 403 without body/code; stale revision 409 has no code; probe credential failure is 409 with code | C/B `csrf-recovery`/`stale-revision`/`probe-failure` | PASS |
+| UI-101c | First invalid field focus | focus moves to the first field with `aria-invalid` | C `moves focus…` | PASS |
+| UI-101d | Hidden table headers | cell labels remain in the accessibility tree at ≤900 px/≤720 px | R responsive assertions | PASS |
+| UI-111 | Cross-role feedback isolation | a stale notice/error from role A is not shown on role B or after refresh | C `does not leak…`; B `cross-role-feedback` | PASS |
+| UI-112 | Code-owned role flags | all fixtures require tool calls; explorer/librarian/implementer/repairer do not require structured output | C `keeps the fixture faithful…` | PASS |
+| UI-113 | Supervisor seeded default | exact `Supervisor` name, disabled/unconfigured default route, no capability, policy no-progress 80% | C `keeps the fixture faithful…` + B `supervisor-route` | PASS |
+| UI-114 | Core error shapes | bodyless CSRF 403, code-less stale 409, probe credential 409 with code; UI invents no code | C/B `csrf-recovery`/`stale-revision`/`probe-failure` | PASS |
+| UI-115 | Reload with unsaved edits | confirmation before reloading the current revision | C `surfaces a stale revision…` | PASS |
 | UI-102 | Keyboard focus | Tab reaches the matrix actions with visible focus | B `keyboard-focus` | PASS |
 | UI-103 | English/Spanish | all new strings translated; layout reflows | C `Spanish`; B `spanish` | PASS |
 | UI-104 | Responsive | no page overflow at 1440/834/390/320 px | R/B `responsive` | PASS |

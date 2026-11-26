@@ -5,7 +5,7 @@ No runtime agent session, handoff ledger, reviewer-fleet execution, Supervisor
 runtime or live provider verification is delivered by this slice.
 
 **Base candidate:** `33b814008049ed8834ec97019b5a95547293f136`.
-**Tested source candidate:** recorded in the final evidence manifest for this branch.
+**Tested source candidate:** `538966e393ef6658d8c347f40efa6198505d4d71` (tree `5dba164bb8cbba9ac01043b1f624a236e391c16e`).
 **Branch:** `factory/agent-roles-office-20261125`.
 **Supersedes nothing:** the Core foundation stays described by
 [agent-roles-s1.md](agent-roles-s1.md); this document only covers the Office
