@@ -442,6 +442,15 @@ Not implemented by S1: agent sessions, handoffs, Lead state machine, runtime
 scheduler, Supervisor runtime, reviewer fleet execution, Office role matrix.
 The database and typed API are ready for those lanes.
 
+**S2 runtime foundation (internal-only, separate branch):** the handoff
+contract/ledger, pure Lead routing state machine, independent Triage/Planner/Spec
+Manager/Supervisor runners, effective-route checks, role usage and supervision
+records now exist in `native/src/agent_handoff.rs`, `native/src/agent_runtime/`
+and `native/src/db/agent_runtime.rs`; migrations 0094–0095 add the durable
+tables and the `AGENT` model-call ledger role. They are not wired into a
+production Campaign, have no Office/API surface and do not retire the old path.
+See [agent roles S2 runtime](agent-roles-s2-runtime.md).
+
 ## Verification
 
 - `cargo fmt --all -- --check`

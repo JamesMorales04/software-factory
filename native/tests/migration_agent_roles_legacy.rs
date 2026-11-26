@@ -296,3 +296,88 @@ async fn migrations_0091_0092_0093_clear_legacy_verification_and_preserve_failed
     db.close().await;
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn migrations_0094_0095_create_the_runtime_ledger_and_keep_model_call_rows() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-roles-migration-0095-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (migrations, pool) = apply_through(&root, 93).await;
+    sqlx::query::query(
+        "INSERT INTO model_call_reservations
+         (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+          purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+          max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
+          response_text,state,error,expires_at_ms,created_at,updated_at)
+         VALUES ('legacy-reservation','LEAD','principal','project','objective','scope',
+                 'provider','model','purpose',?1,1000,1000,2000,3000,10,5,15,7,1,
+                 NULL,'SETTLED',NULL,9999999999999,
+                 '2026-11-25T00:00:00Z','2026-11-25T00:00:00Z')",
+    )
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let version = name
+            .split('_')
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or_default();
+        if version > 93 && name.ends_with(".sql") {
+            std::fs::copy(entry.path(), migrations.join(name.as_ref())).unwrap();
+        }
+    }
+    sqlx::migrate::Migrator::new(migrations.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+
+    let kept: (String, i64) = sqlx::query_as::query_as(
+        "SELECT role,cost_micros FROM model_call_reservations WHERE reservation_id='legacy-reservation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, ("LEAD".into(), 7));
+    sqlx::query::query(
+        "INSERT INTO model_call_reservations
+         (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+          purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+          max_cost_micros,usage_known,state,expires_at_ms,created_at,updated_at)
+         VALUES ('agent-reservation','AGENT','principal','project','campaign','handoff',
+                 'provider','model','agent:planner','?1',1000,1000,2000,3000,0,'RESERVED',
+                 9999999999999,'2026-11-25T00:00:00Z','2026-11-25T00:00:00Z')",
+    )
+    .bind("b".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let handoff_columns: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('agent_handoffs')
+         WHERE name IN ('operation_id','parent_handoff_id','from_session_id','from_principal_id',
+                        'to_session_id','envelope_json','revision')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(handoff_columns, 7);
+    let receipts: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='handoff_receipts'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    let _ = std::fs::remove_dir_all(root);
+}

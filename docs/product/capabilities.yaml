@@ -3428,7 +3428,7 @@ capabilities:
   purpose: Give every canonical role its own identity, session, context, tool pack and model route; add a read-only operation supervisor; expose every route, limit and policy in Office with no hidden defaults
   product_objective: Reliable configurable autonomy
   decision_status: proposed
-  implementation_status: not_implemented
+  implementation_status: in_progress
   verification:
     deterministic: not_tested
     live_agent: not_tested
@@ -3455,8 +3455,15 @@ capabilities:
     - docs/architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md
     contract:
     - docs/contracts/agent-roles.md
-    source: []
-    test: []
+    source:
+    - native/src/agent_handoff.rs
+    - native/src/agent_runtime/mod.rs
+    - native/src/agent_runtime/provider.rs
+    - native/src/agent_runtime/routing.rs
+    - native/src/agent_runtime/supervisor.rs
+    - native/src/db/agent_runtime.rs
+    test:
+    - native/tests/migration_agent_roles_legacy.rs
   acceptance:
     deterministic: >-
       Each canonical model-backed role has an exact provisioned service
@@ -3511,12 +3518,12 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - Contract-only proposal at this candidate. The Core lane has not merged a role registry, per-role route persistence, handoff ledger, supervisor role or Office matrix; implementation_status not_implemented records that no working code exists.
+  - Internal-only runtime foundation exists on the S2 branch (handoff contract/ledger, pure Lead routing, independent Triage/Planner/Spec Manager/Supervisor runners, effective-route checks, role usage and supervision records). It is not wired into a production Campaign, has no Core HTTP API or Office surface and does not retire the old path; implementation_status in_progress is not a user-facing implementation claim.
   - The current product still exposes exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
-  - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate.
+  - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate. Implementer self-tests are not independent verification or acceptance.
   blockers:
   - Product Owner ratification of ADR-0049 and the agent roles contract.
-  - Core role registry, route/runtime/supervisor policy persistence, capability validation, factory.handoff.v1 ledger, role sessions and the supervisor implementation.
+  - Core production wiring of the S2 runtime, handoff/supervision HTTP APIs, startup reconciliation, the full supervisor policy revision and scheduler/lease integration.
   - Office role matrix, handoff ledger, supervision panel, complete configuration surface and real browser acceptance.
   - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and three-role-only UI are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.

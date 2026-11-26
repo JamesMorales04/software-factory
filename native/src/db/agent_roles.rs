@@ -3287,38 +3287,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handoff_replay_key_is_unique_per_campaign() {
-        let (path, db) = temp_db("factory-agent-handoffs-unique").await;
-        let insert = |id: &'static str, campaign: &'static str, key: &'static str| {
-            sqlx::query::query(
-                "INSERT INTO agent_handoffs
-                 (handoff_id,schema,campaign_id,idempotency_key,request_digest,
-                  from_role,to_role,task,expected_schema,risk,assurance,lease_id,state,
-                  expires_at,created_at,updated_at)
-                 VALUES (?1,'factory.handoff.v1',?2,?3,?4,'lead','planner','work_graph',
-                         'factory.work_graph.v1','R1','STANDARD',NULL,'PENDING',
-                         '2026-11-25T01:00:00Z','2026-11-25T00:00:00Z',
-                         '2026-11-25T00:00:00Z')",
-            )
-            .bind(id)
-            .bind(campaign)
-            .bind(key)
-            .bind("a".repeat(64))
-        };
-        insert("h1", "campaign-1", "key-1")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        let duplicate = insert("h2", "campaign-1", "key-1").execute(&db.pool).await;
-        assert!(duplicate.is_err());
-        insert("h3", "campaign-2", "key-1")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[tokio::test]
     async fn immutable_revisions_and_audit_reject_direct_mutation() {
         let (path, db) = temp_db("factory-agent-roles-immutable").await;
         verify_target(&db).await;

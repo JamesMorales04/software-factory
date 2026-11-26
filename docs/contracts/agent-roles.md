@@ -5,14 +5,24 @@
 It is **not** a description of the current product and does not claim
 implementation or acceptance.
 
-**Current implementation note:** at this candidate the Rust product has exactly
-three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and Office
-exposes one configured route for each. Planner, Semantic Triage and
-Spec Manager are bounded Lead structured calls; Repairer reuses the Implementer
-route; Reviewer reuses the Semantic Reviewer route; Explorer/Librarian do not
-have their own route. The `factory-supervisor` executable is the sandbox
-Supervisor process (runtime infrastructure), not the `supervisor` role in this
-contract.
+**Current implementation note:** at this candidate the Rust product's
+production execution path still has exactly three model-backed roles (`Lead`,
+`Implementer`, `SemanticReviewer`) and Office exposes one configured route for
+each. Planner, Semantic Triage and Spec Manager are still bounded Lead
+structured calls in `bin/core.rs`; Repairer reuses the Implementer route;
+Reviewer reuses the Semantic Reviewer route; Explorer/Librarian do not have their
+own route. The `factory-supervisor` executable is the sandbox Supervisor process
+(runtime infrastructure), not the `supervisor` role in this contract.
+
+An **internal-only S2 runtime foundation** now exists in
+`native/src/agent_handoff.rs`, `native/src/agent_runtime/` and
+`native/src/db/agent_runtime.rs`: the full `factory.handoff.v1` envelope and
+ledger, a pure Lead routing state machine, independent Triage/Planner/Spec
+Manager/Supervisor runners, effective-route capability checks, role usage and
+supervisor findings/proposals/decisions. It is not wired into a production
+campaign, has no Core HTTP API or Office surface, and does not retire the old
+path. See [agent roles S2 runtime](../implementation/agent-roles-s2-runtime.md).
+No user-facing capability is claimed.
 
 ## 1. Purpose and scope
 

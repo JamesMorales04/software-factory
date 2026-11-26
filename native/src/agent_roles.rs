@@ -412,6 +412,27 @@ pub enum AgentRoleBlockerCode {
     FallbackUnavailable,
 }
 
+impl AgentRoleBlockerCode {
+    /// Stable fail-closed code surfaced by the runtime. The enum variant name is
+    /// an internal detail; this mapping is the contract.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::RoleDisabled => "ROLE_ROUTE_DISABLED",
+            Self::ProviderNotConfigured
+            | Self::ProviderDisabled
+            | Self::ProviderCredentialMissing => "ROLE_PROVIDER_UNAVAILABLE",
+            Self::ModelNotAdvertised => "ROLE_MODEL_UNAVAILABLE",
+            Self::ModelCapabilityUnknown => "ROLE_CAPABILITY_UNKNOWN",
+            Self::RoleCapabilityUnverified => "ROLE_CAPABILITY_UNVERIFIED",
+            Self::RoleCapabilityFailed => "ROLE_CAPABILITY_UNSUPPORTED",
+            Self::StructuredOutputUnsupported => "ROLE_OUTPUT_SCHEMA_UNSUPPORTED",
+            Self::ToolCallsUnsupported => "ROLE_TOOL_PACK_UNSUPPORTED",
+            Self::FallbackNotPermitted => "ROLE_FALLBACK_DISABLED",
+            Self::FallbackUnavailable => "ROLE_FALLBACK_INVALID",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentRoleBlocker {
@@ -456,7 +477,7 @@ pub struct AgentRoleFieldSources {
 }
 
 impl AgentRoleFieldSources {
-    fn uniform(source: AgentValueSource) -> Self {
+    pub fn uniform(source: AgentValueSource) -> Self {
         Self {
             enabled: source,
             provider: source,

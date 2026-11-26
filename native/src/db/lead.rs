@@ -8397,6 +8397,7 @@ mod tests {
                 lead_policy: policy,
                 reviewer_policy: policy,
                 evaluation_policy: policy,
+                agent_policy: policy,
                 global_policy: policy,
                 allow_loopback_http: true,
                 bound_role: None,

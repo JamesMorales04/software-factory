@@ -1477,7 +1477,7 @@
     {
       "module": "Per-role agents, supervisor and complete configuration",
       "planned_slice": "F1-S10 S2-S6",
-      "reason": "Contract-only and not implemented. No Core role/route API, handoff ledger, supervisor decision API or Office surface exists at this candidate. The old Office for the three model-backed execution roles remains until each S2-S5 replacement surface is accepted, or the slice is declared internal-only and waits for S6; no user-facing claim is made in the meantime."
+      "reason": "An internal-only S2 runtime foundation exists (handoff contract/ledger, pure Lead routing, independent Triage/Planner/Spec Manager/Supervisor runners, effective-route checks, role usage and supervision records) but it is not wired into a production Campaign. No Core handoff/supervision HTTP API or Office surface exists at this candidate. The old Office for the three model-backed execution roles remains until each S2-S5 replacement surface is accepted, or the slice is declared internal-only and waits for S6; no user-facing claim is made in the meantime."
     }
   ]
 }
