@@ -2072,6 +2072,63 @@ impl Database {
         Ok((risk, assurance))
     }
 
+    /// Return the first implementer/repairer/spec_manager/planner session in the
+    /// Campaign whose session, identity or principal matches the reviewer. A
+    /// reviewer may never review its own change, specification or plan.
+    pub async fn agent_review_author_conflict(
+        &self,
+        campaign_id: &str,
+        reviewer_session_id: &str,
+        reviewer_identity_id: &str,
+        reviewer_principal_id: &str,
+    ) -> Result<Option<String>, Error> {
+        let row: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT role,session_id,identity_id
+             FROM agent_sessions
+             WHERE campaign_id=?1
+               AND role IN ('implementer','repairer','spec_manager','planner')
+               AND (session_id=?2 OR identity_id=?3 OR principal_id=?4)
+             ORDER BY role,session_id
+             LIMIT 1",
+        )
+        .bind(campaign_id)
+        .bind(reviewer_session_id)
+        .bind(reviewer_identity_id)
+        .bind(reviewer_principal_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(role, session_id, identity_id)| {
+            format!("reviewer is also {role} session {session_id} identity {identity_id}")
+        }))
+    }
+
+    /// Return the first ACTIVE write lease in the Campaign held by the reviewer
+    /// session or principal. A reviewer must stay read-only and never share a
+    /// writer lease with an implementer or repairer.
+    pub async fn agent_review_active_lease(
+        &self,
+        campaign_id: &str,
+        reviewer_session_id: &str,
+        reviewer_principal_id: &str,
+    ) -> Result<Option<String>, Error> {
+        let row: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT lease_id,role,session_id
+             FROM agent_leases
+             WHERE campaign_id=?1 AND state='ACTIVE'
+               AND (session_id=?2 OR principal_id=?3)
+             ORDER BY lease_id
+             LIMIT 1",
+        )
+        .bind(campaign_id)
+        .bind(reviewer_session_id)
+        .bind(reviewer_principal_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(lease_id, role, session_id)| {
+            format!("lease {lease_id} for {role} session {session_id} is active")
+        }))
+    }
+
     /// Test-support only: seed the minimal campaign/action/project row set and
     /// frozen facts used by runtime-level tests. Production campaigns are
     /// created by the existing intake/lead path.
@@ -3582,6 +3639,18 @@ impl Database {
                 .await
                 .map_err(|detail| Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {detail}")))?;
             } else {
+                if schema == crate::agent_runtime::review_fleet::REVIEW_RECEIPT_SCHEMA {
+                    crate::agent_runtime::review_fleet::validate_receipt_for_handoff(
+                        self,
+                        &handoff,
+                        &session,
+                        output_json,
+                    )
+                    .await
+                    .map_err(|error| {
+                        Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {error}"))
+                    })?;
+                }
                 let graph_units = if schema == "factory.spec_draft.v1" {
                     let revision = handoff
                         .envelope
@@ -7415,6 +7484,7 @@ mod tests {
         );
         review.constraints.candidate_sha = Some("a".repeat(40));
         review.constraints.work_graph_revision = Some(1);
+        review.constraints.reviewer_role = Some("FUNCTIONAL".into());
         review.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
             "reviewer_functional",
             crate::agent_roles::ToolPack::Review,

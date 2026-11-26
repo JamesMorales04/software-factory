@@ -796,6 +796,9 @@ pub fn validate_output_for_schema(
     supervisor: Option<(&SupervisorEvent, &AgentSupervisorPolicy)>,
 ) -> Result<(), String> {
     match schema {
+        "factory.review_receipt.v1" => {
+            review_fleet::validate_receipt_shape(output_json).map_err(|error| error.to_string())?;
+        }
         "factory.triage_decision.v1" => {
             let model =
                 decode_agentic_triage(output_json.as_bytes()).map_err(|error| error.to_string())?;
@@ -2165,3 +2168,4 @@ mod tests {
 
 pub mod discovery;
 pub mod implementation;
+pub mod review_fleet;

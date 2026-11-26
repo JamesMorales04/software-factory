@@ -83,6 +83,20 @@ pub fn reviewer_role_slug(role: crate::planning::ReviewerRole) -> &'static str {
     }
 }
 
+/// The exact inverse of [`reviewer_role_slug`]. A per-role reviewer execution
+/// role may never be mapped to a different frozen reviewer role.
+pub fn reviewer_role_from_slug(role: &str) -> Option<crate::planning::ReviewerRole> {
+    Some(match role {
+        "reviewer_functional" => crate::planning::ReviewerRole::Functional,
+        "reviewer_architecture" => crate::planning::ReviewerRole::Architecture,
+        "reviewer_code_quality" => crate::planning::ReviewerRole::CodeQuality,
+        "reviewer_security" => crate::planning::ReviewerRole::Security,
+        "reviewer_testing" => crate::planning::ReviewerRole::Testing,
+        "reviewer_operability" => crate::planning::ReviewerRole::Operability,
+        _ => return None,
+    })
+}
+
 /// Canonical compiled tool-pack revision. Core freezes this exact string into a
 /// handoff; a caller cannot select a wider pack by supplying a different value.
 pub fn tool_pack_revision(role: &str, pack: ToolPack, _route_revision: u32) -> String {
@@ -2463,9 +2477,11 @@ mod tests {
             let slug = reviewer_role_slug(role);
             assert!(SEEDED_ROLES.contains(&slug), "{slug}");
             assert!(REVIEWER_ROLE_SLUGS.contains(&slug), "{slug}");
+            assert_eq!(reviewer_role_from_slug(slug), Some(role));
         }
         assert!(!REVIEWER_ROLE_SLUGS.contains(&"semantic_reviewer"));
         assert!(SEEDED_ROLES.contains(&"semantic_reviewer"));
+        assert_eq!(reviewer_role_from_slug("semantic_reviewer"), None);
     }
 }
 
