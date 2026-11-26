@@ -693,6 +693,16 @@ impl<'a> Host<'a> {
         if volumes.is_empty() {
             return Err("cannot snapshot: no Compose volumes were found".into());
         }
+        let credential_volumes = volumes
+            .iter()
+            .filter(|volume| snapshot_volume_may_contain_credentials(volume))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !credential_volumes.is_empty() && !self.config.allow_credential_snapshot {
+            return Err("snapshot would capture credential-bearing volumes; pass \
+                 --acknowledge-credential-snapshot after reviewing the project"
+                .into());
+        }
         let expected = self.declared_volume_names()?.ok_or_else(|| {
             "cannot snapshot: the Compose volume declaration is unavailable".to_string()
         })?;
@@ -761,11 +771,6 @@ impl<'a> Host<'a> {
                 "labels": labels,
             }));
         }
-        let credential_volumes = volumes
-            .iter()
-            .filter(|volume| snapshot_volume_may_contain_credentials(volume))
-            .cloned()
-            .collect::<Vec<_>>();
         let index = serde_json::json!({
             "schema": SNAPSHOT_SCHEMA,
             "createdAt": now_utc(),
@@ -793,12 +798,16 @@ impl<'a> Host<'a> {
             ));
         }
         let index = read_json(&index_path)?;
-        if index.get("containsCredentials").and_then(Value::as_bool) == Some(true)
-            && !self.config.allow_credential_restore
-        {
-            return Err("snapshot contains credential-bearing volumes; pass \
-                 --acknowledge-credential-restore after reviewing the snapshot"
-                .into());
+        let contains_credentials = index
+            .get("containsCredentials")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if contains_credentials && !self.config.allow_credential_restore {
+            return Err(
+                "snapshot contains or may contain credential-bearing volumes (a missing field is \
+                 treated as true); pass --acknowledge-credential-restore after reviewing it"
+                    .into(),
+            );
         }
         let expected = self.declared_volume_names()?.ok_or_else(|| {
             "cannot restore: the exact Compose-declared volume set is unavailable; refusing to \
@@ -1125,9 +1134,10 @@ impl<'a> Host<'a> {
             let _ = remove_known_child(&self.config.run_dir, &child);
         }
         let _ = fs::remove_file(self.config.cookie_jar());
-        let snapshots = if self.config.keep_snapshots
-            || self.config.snapshot_dir == self.config.run_dir
-        {
+        let snapshots = if status != "PASS" {
+            // A failed stack teardown must not destroy the only evidence copy.
+            "KEPT".to_string()
+        } else if self.config.keep_snapshots || self.config.snapshot_dir == self.config.run_dir {
             "KEPT".to_string()
         } else if self.config.snapshot_dir.exists() {
             match super::common::remove_known_child(&self.config.run_dir, &self.config.snapshot_dir)
@@ -1285,12 +1295,12 @@ impl<'a> Host<'a> {
         ] {
             let body = match self.podman_timeout(&arguments, "diagnostic", Duration::from_secs(30))
             {
-                Ok(output) => format!(
+                Ok(output) => redact_text(&format!(
                     "$ podman {}\n\n{}\n\nSTDERR\n{}\n",
                     arguments.join(" "),
                     output.stdout,
                     output.stderr
-                ),
+                )),
                 Err(error) => format!(
                     "$ podman {}\ndiagnostic failed: {}: {}\n",
                     arguments.join(" "),
@@ -1334,10 +1344,10 @@ impl<'a> Host<'a> {
                 "diagnostic logs",
                 Duration::from_secs(30),
             ) {
-                Ok(output) => format!(
+                Ok(output) => redact_text(&format!(
                     "container={name}\n\n{}\n\nSTDERR\n{}\n",
                     output.stdout, output.stderr
-                ),
+                )),
                 Err(error) => format!(
                     "container={name}\ndiagnostic failed: ScenarioError: {}\n",
                     redact_text(&error)
@@ -1695,6 +1705,7 @@ mod tests {
             keep: false,
             keep_snapshots: false,
             allow_credential_restore: false,
+            allow_credential_snapshot: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
             readiness_timeout: Some(Duration::from_secs(5)),
@@ -1869,6 +1880,72 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_requires_credential_acknowledgement() {
+        let config = config("snapshot-credentials");
+        let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
+        super::super::common::ensure_run_identity(&config, &mut state).unwrap();
+        let runner = ScriptedRunner {
+            calls: Mutex::new(Vec::new()),
+            volumes: vec![format!("{}_factory-data", config.project)],
+            config: "volumes:\n  data: null\n".into(),
+            fail_contains: None,
+        };
+        let error = Host::new(&config, &runner).snapshot_volumes().unwrap_err();
+        assert!(error.contains("acknowledge-credential-snapshot"), "{error}");
+        assert!(
+            !runner
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.contains("stop"))
+        );
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn cleanup_down_failure_keeps_snapshots_and_fails() {
+        let config = config("cleanup-failure");
+        let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
+        super::super::common::ensure_run_identity(&config, &mut state).unwrap();
+        fs::create_dir_all(&config.snapshot_dir).unwrap();
+        fs::write(config.snapshot_dir.join("index.json"), "{}").unwrap();
+        let runner = ScriptedRunner {
+            calls: Mutex::new(Vec::new()),
+            volumes: Vec::new(),
+            config: String::new(),
+            fail_contains: Some("down -v".into()),
+        };
+        let result = Host::new(&config, &runner).cleanup().unwrap();
+        assert_eq!(result["status"], "FAIL");
+        assert_eq!(result["snapshots"], "KEPT");
+        assert!(config.snapshot_dir.exists());
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn restore_treats_missing_credential_classification_as_sensitive() {
+        let config = config("missing-credential-field");
+        let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
+        super::super::common::ensure_run_identity(&config, &mut state).unwrap();
+        fs::create_dir_all(&config.snapshot_dir).unwrap();
+        fs::write(
+            config.snapshot_dir.join("index.json"),
+            serde_json::json!({
+                "schema": SNAPSHOT_SCHEMA,
+                "project": config.project,
+                "volumes": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let runner = FakeRunner::default();
+        let error = Host::new(&config, &runner).restore_volumes().unwrap_err();
+        assert!(error.contains("treated as true"), "{error}");
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
     fn cleanup_requires_the_owned_marker_and_keeps_a_kept_run() {
         let config = config("cleanup");
         let runner = FakeRunner::default();
@@ -1977,7 +2054,8 @@ mod tests {
 
     #[test]
     fn snapshot_stop_failure_does_not_write_an_index() {
-        let config = config("snapshot-stop");
+        let mut config = config("snapshot-stop");
+        config.allow_credential_snapshot = true;
         let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
         super::super::common::ensure_run_identity(&config, &mut state).unwrap();
         let runner = ScriptedRunner {
@@ -2025,7 +2103,8 @@ mod tests {
 
     #[test]
     fn restore_down_failure_aborts_before_creating_volumes() {
-        let config = config("restore-down");
+        let mut config = config("restore-down");
+        config.allow_credential_restore = true;
         let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
         super::super::common::ensure_run_identity(&config, &mut state).unwrap();
         let valid = snapshot_fixture(&config, "valid");

@@ -42,6 +42,7 @@ pub struct BindOptions {
     pub provider: String,
     pub model: String,
     pub idempotency_key: String,
+    pub confirm_disposable_project: bool,
 }
 
 impl BindOptions {
@@ -60,6 +61,7 @@ impl BindOptions {
         let mut provider = DEFAULT_PROVIDER.to_string();
         let mut model = DEFAULT_MODEL.to_string();
         let mut idempotency_key = DEFAULT_IDEMPOTENCY_KEY.to_string();
+        let mut confirm_disposable_project = false;
         let mut index = 0;
         while index < args.len() {
             match args[index].as_str() {
@@ -91,6 +93,7 @@ impl BindOptions {
                 "--idempotency-key" => {
                     idempotency_key = value(args, &mut index, "--idempotency-key")?
                 }
+                "--confirm-disposable-project" => confirm_disposable_project = true,
                 other => return Err(format!("unknown option: {other:?}")),
             }
             index += 1;
@@ -108,8 +111,19 @@ impl BindOptions {
                     .into(),
             );
         }
-        if project_repository.is_none() {
-            return Err("--project-repository is required".into());
+        let project_repository =
+            project_repository.ok_or_else(|| "--project-repository is required".to_string())?;
+        let lower_repository = project_repository.to_ascii_lowercase();
+        if lower_repository.contains("software-factory") || lower_repository.contains("uat") {
+            return Err("refusing a product/UAT repository for the recovery binding".into());
+        }
+        let fixture_repository = lower_repository.starts_with("http://git-fixture:")
+            || lower_repository.starts_with("http://127.0.0.1:")
+            || lower_repository.starts_with("http://localhost:");
+        if !fixture_repository && !confirm_disposable_project {
+            return Err("the repository is not the local Git fixture; pass \
+                 --confirm-disposable-project after verifying it is disposable"
+                .into());
         }
         if profile_name.is_none() {
             profile_name = Some(format!("Real recovery {compose_project}"));
@@ -119,7 +133,7 @@ impl BindOptions {
             core_api,
             operator_token_file,
             project_id,
-            project_repository,
+            project_repository: Some(project_repository),
             compose_project,
             git_dir,
             core_database,
@@ -128,6 +142,7 @@ impl BindOptions {
             provider,
             model,
             idempotency_key,
+            confirm_disposable_project,
         })
     }
 }
@@ -884,6 +899,7 @@ mod tests {
             provider: DEFAULT_PROVIDER.into(),
             model: DEFAULT_MODEL.into(),
             idempotency_key: DEFAULT_IDEMPOTENCY_KEY.into(),
+            confirm_disposable_project: false,
         }
     }
 
@@ -940,6 +956,30 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn non_fixture_repository_requires_explicit_disposable_confirmation() {
+        let base = vec![
+            "--plan".to_string(),
+            "--compose-project".to_string(),
+            "e2e-recovery".to_string(),
+            "--project-repository".to_string(),
+            "https://example.invalid/recovery.git".to_string(),
+        ];
+        assert!(BindOptions::from_flags(&base).is_err());
+        let mut confirmed = base;
+        confirmed.push("--confirm-disposable-project".into());
+        assert!(BindOptions::from_flags(&confirmed).is_ok());
+        let product = vec![
+            "--plan".to_string(),
+            "--compose-project".to_string(),
+            "e2e-recovery".to_string(),
+            "--project-repository".to_string(),
+            "https://github.com/software-factory/product.git".to_string(),
+            "--confirm-disposable-project".to_string(),
+        ];
+        assert!(BindOptions::from_flags(&product).is_err());
+    }
+
     #[test]
     fn token_file_must_be_private_and_long_enough() {
         use std::os::unix::fs::PermissionsExt;
@@ -1161,6 +1201,7 @@ mod apply_tests {
             provider: DEFAULT_PROVIDER.into(),
             model: DEFAULT_MODEL.into(),
             idempotency_key: DEFAULT_IDEMPOTENCY_KEY.into(),
+            confirm_disposable_project: false,
         };
         run(&options).unwrap();
         let requests = captured

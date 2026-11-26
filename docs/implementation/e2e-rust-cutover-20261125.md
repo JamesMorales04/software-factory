@@ -1,12 +1,12 @@
 # Rust E2E cutover slice — 2026-11-25
 
-**Status:** placement **APPROVED_WITH_CONDITIONS**; conditions C1–C16 are
-implemented and the host evidence was regenerated at validation candidate
-`b2ba93bc`. `start`, `start --restore`, `bind --apply`, `snapshot` and
-`cleanup` passed on a fresh disposable Compose project; `provision --check`
-passed against a synthetic disposable source. `provision --apply` and live
-recovery remain **BLOCKED**. Python remains canonical; no CI or product runtime
-change is included.
+**Status:** placement **APPROVED_WITH_CONDITIONS (fixture subset, R1–R9)**.
+The conditions are implemented and the host evidence is regenerated at the
+final SHA. `start`, `start --restore`, `bind --apply`, `snapshot` and `cleanup`
+passed on a fresh disposable Compose project; `provision --check` passed
+against a synthetic disposable source. `provision --apply` and live recovery
+remain **BLOCKED**. Python remains canonical; no CI or product runtime change
+is included.
 
 ## Candidate
 
@@ -58,7 +58,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 
 ## Tests
 
-- `cargo test -p xtask --bin factory-e2e --locked` — **66 passed**
+- `cargo test -p xtask --bin factory-e2e --locked` — **70 passed**
 - `cargo clippy -p xtask --all-targets --locked -- -D warnings` — **PASS**
 - `cargo fmt --all -- --check` — **PASS**
 - Python harness — **308 passed, 11 skipped**
@@ -85,7 +85,21 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 | C13 project/run-root validation and mounted-volume quiescence | **GREEN** |
 | C14 host environment scrub and pinned tool image | **GREEN** |
 | C15 placement template/decision and ownership map | **GREEN** |
-| C16 regenerate host evidence at final SHA | **GREEN** at validation candidate `b2ba93bc` |
+| C16 regenerate host evidence at final SHA | **GREEN** |
+
+### Final placement conditions (R1–R9)
+
+| Condition | Status |
+|---|---|
+| R1 missing `containsCredentials` is sensitive; snapshot credential ack; cleanup keeps snapshots on failed down | **GREEN** |
+| R2 diagnostics stdout/stderr/logs redacted and 0600 | **GREEN** |
+| R3 product-like `software-factory-*`/`_` and `*-uat*` rejected; bind repository fixture/confirmation | **GREEN** |
+| R4 recovery volume inventory untouched: 9 projects/43 volumes, 640 `master.key`, Owner decision | **GREEN** |
+| R5 provision rollback removes operator token and checks master.key/token | **GREEN (latent; apply blocked)** |
+| R6 bind project-id rejected; fixture repository or explicit disposable confirmation | **GREEN** |
+| R7 provision volumes labelled/verified by exact name before rollback | **GREEN (latent; apply blocked)** |
+| R8 placement header/table/map aligned to APPROVED_WITH_CONDITIONS | **GREEN** |
+| R9 final evidence README and fmt/clippy in the gate log | **GREEN** |
 
 ## Author-run real Compose evidence (pre-review repairs)
 

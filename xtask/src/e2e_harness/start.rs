@@ -143,6 +143,7 @@ mod tests {
             keep: false,
             keep_snapshots: false,
             allow_credential_restore: false,
+            allow_credential_snapshot: false,
             no_build: true,
             operation_timeout: Duration::from_secs(5),
             readiness_timeout: Some(Duration::from_secs(1)),

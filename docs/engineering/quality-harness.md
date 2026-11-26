@@ -36,8 +36,8 @@ as a thin delegating shim; there is no second scenario implementation.
 > disposable Compose project passed `start` and `start --restore` with healthy
 > runtime/supervisor, plus `bind --apply`, `snapshot`, `cleanup` and a synthetic
 > `provision --check`. Restore uses tar extraction with ownership preservation;
-> placement conditions C1–C16 are implemented. `provision --apply` and live
-> recovery remain unauthorized. See
+> placement conditions C1–C16 and final fixture conditions R1–R9 are
+> implemented. `provision --apply` and live recovery remain unauthorized. See
 > [e2e-rust-cutover-20261125.md](../implementation/e2e-rust-cutover-20261125.md)
 > for the parity matrix, evidence and exact remaining steps. Do not delete the
 > Python runner until that matrix is green and a real stack starts healthy.

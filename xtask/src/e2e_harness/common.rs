@@ -196,6 +196,19 @@ pub fn project_name(value: &str) -> Result<String> {
             "the Compose project contains invalid characters: {value:?}"
         ));
     }
+    let lower = normalized.to_ascii_lowercase();
+    if (lower.starts_with("software-factory-") || lower.starts_with("software-factory_"))
+        && !lower.contains("e2e")
+    {
+        return Err(format!(
+            "refusing a product-like project without the dedicated e2e marker: {value:?}"
+        ));
+    }
+    if lower.contains("-uat") || lower.contains("_uat") || lower == "uat" {
+        return Err(format!(
+            "refusing a UAT project in the E2E harness: {value:?}"
+        ));
+    }
     Ok(normalized.to_string())
 }
 
@@ -323,6 +336,7 @@ pub struct Config {
     pub keep: bool,
     pub keep_snapshots: bool,
     pub allow_credential_restore: bool,
+    pub allow_credential_snapshot: bool,
     pub no_build: bool,
     pub operation_timeout: Duration,
     pub readiness_timeout: Option<Duration>,
@@ -1238,6 +1252,7 @@ mod tests {
             keep: false,
             keep_snapshots: false,
             allow_credential_restore: false,
+            allow_credential_snapshot: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
             readiness_timeout: Some(Duration::from_secs(5)),
@@ -1317,6 +1332,16 @@ mod tests {
         let loaded = State::load_or_create(&config.state_path()).unwrap();
         assert!(loaded.get("updatedAt").is_some());
         let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn e2e_project_name_rejects_product_like_and_uat_names() {
+        assert!(project_name("software-factory-e2e-test").is_ok());
+        assert!(project_name("e2e-recovery").is_ok());
+        assert!(project_name("software-factory-product").is_err());
+        assert!(project_name("software-factory_other").is_err());
+        assert!(project_name("e2e-uat-demo").is_err());
+        assert!(project_name("software-factory-e2e-uat").is_err());
     }
 
     #[test]
@@ -1416,6 +1441,8 @@ mod tests {
         for value in [
             "software-factory",
             "software-factory_factory-data",
+            "software-factory-product",
+            "e2e-uat-recovery",
             "e2e/../escape",
             "e2e project",
             "e2e-recoveryñ",

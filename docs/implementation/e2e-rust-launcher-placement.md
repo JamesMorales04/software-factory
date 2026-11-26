@@ -1,15 +1,10 @@
 # E2E Rust launcher placement assessment
 
-**Status:** Level B host-process parity slice implemented; **placement review
-required before further host mutation or credential execution**. This document
-is the inventory, not an approval. Python remains the canonical runner and CI
-is unchanged.
-
-The author-run real validation described in
-[e2e-rust-cutover-20261125.md](e2e-rust-cutover-20261125.md) happened before the
-placement review requirement; no additional host-mutating or credential command
-is executed until Reviewer70 (or the assigned placement reviewer) approves this
-inventory.
+**Status:** Level B host-process parity slice for the fixture subset;
+**placement APPROVED_WITH_CONDITIONS (R1–R9)**. The conditions are implemented
+and the host evidence was regenerated; independent re-review of the final SHA
+is required before cutover. Python remains the canonical runner and CI is
+unchanged.
 
 ## Artifacts
 
@@ -46,10 +41,10 @@ destructive action.
 | `start` | `down -v`, Compose build/up, readiness | invoking user's Podman; `DEV_UID`/`DEV_GID` must equal effective ids; no token | owned project/port/run; clean tree; operation/readiness/run deadlines; candidate-bound prebuild | ownership-before-down, health waits, real start PASS |
 | `prebuild` | candidate images | invoking user's Podman; clean tree | exact SHA/tree binding; per-service logs; no total build deadline unless `--run-timeout` | Compose plan parsing, volume parsing |
 | `snapshot` | stops stack, exports volumes | invoking non-root user; no token | index <=16 MiB; archive <=64 GiB; snapshot dir under run dir; stop checked | stop-failure test; real snapshot PASS |
-| `restore` | `down -v`, volume create/import, chown | invoking non-root user; no token | exact Compose volume set; archive/symlink/project validation; single-owner archive; narrow chown container; no foreign volume | foreign/duplicate/traversal/symlink; down-failure; ownership |
+| `restore` | `down -v`, volume create, tar extraction | invoking non-root user; no token; credential snapshot acknowledgement | exact Compose volume set; credential field absent means sensitive; tar validation; `tar --same-owner --preserve-permissions`; root owner alignment; exact-name rollback | foreign/duplicate/traversal/symlink; down-failure; missing credential field; ownership |
 | `manifest` | writes manifest | invoking non-root user; no token | owned run; candidate/tree/dirty binding; never PASS when dirty/changed | Python live parity, default `scenariosRan` |
-| `diagnostics` | writes diagnostics | invoking non-root user; no token | owned run; bounded/redacted logs | redaction + failure capture |
-| `cleanup` | `down -v`, removes known children | invoking non-root user; no token | marker required; only git/model/tmp/cookie; `--keep` returns KEPT | marker/pass/kept, symlink refusal |
+| `diagnostics` | writes diagnostics | invoking non-root user; no token | owned run; bounded stdout/stderr/logs redacted; files mode 0600 | redaction + failure capture |
+| `cleanup` | `down -v`, removes known children/snapshots | invoking non-root user; no token | marker required; only git/model/tmp/cookie; snapshots removed only after successful down unless `--keep-snapshots`/`--keep`; failed down keeps snapshots | marker/pass/kept, down failure, symlink refusal |
 | `bind` | Core HTTP project/profile/grant | operator token from `FACTORY_OPERATOR_TOKEN` or `0600` regular file, never argv | allowlisted plain HTTP, no redirects, 1 MiB cap, output 0600 | live parity, fake apply, token confinement |
 | `provision` | copies encrypted provider row + `master.key` into disposable volumes | invoking non-root user; `--apply` now requires `--acknowledge-credential-copy`; no product token copied | source read-only mounts, fixed argv, `sqlite3` stdin, operator token `create_new`/`O_NOFOLLOW`/0600 | fake sequence, synthetic check PASS, ack/token tests |
 | `recovery plan/classify/checks` | none | no token; pure contract | bounded JSON | Python live parity including evidence |
@@ -133,7 +128,7 @@ path, Compose file, CI workflow or Python oracle is changed by this slice.
 - No host Rust/Cargo/Node requirement for the product.
 - No installed-product dependency on `xtask` or `factory-e2e`.
 - No weakening of Python oracles, quality policy or protected negatives.
-- No claim of placement approval for the new host commands.
+- No cutover approval; independent re-review of the final SHA is still required.
 
 ## Placement template
 
@@ -196,15 +191,29 @@ container user namespace root, not host root.
 | Failed stop/down or partial restore | Explicit failure checks before index creation/import; exact-name rollback |
 | Arbitrary run dir/project/volume | Root + strict `FACTORY_E2E_ROOT` child + project/port marker + exact volume set; symlink refusal |
 
+### Final placement conditions (fixture subset)
+
+| Condition | Status |
+|---|---|
+| R1 restore absent `containsCredentials` = sensitive; snapshot credential ack; cleanup keeps snapshots on failed down | **GREEN** |
+| R2 diagnostics stdout/stderr/logs redacted and mode 0600 | **GREEN** |
+| R3 reject product-like `software-factory-*`/`_` and `*-uat*` projects; bind repository fixture/confirmation | **GREEN** |
+| R4 recovery volume inventory untouched | **GREEN** (9 projects/43 volumes, 640 `master.key`, Owner decision) |
+| R5 provision rollback removes operator token and checks master.key/token | **GREEN (latent; apply blocked)** |
+| R6 bind project-id rejected; fixture repository or explicit disposable confirmation | **GREEN** |
+| R7 provision volumes labelled/verified by exact name before rollback | **GREEN (latent; apply blocked)** |
+| R8 placement header/table/map aligned to APPROVED_WITH_CONDITIONS | **GREEN** |
+| R9 final evidence README and fmt/clippy in the gate log | **GREEN** |
+
 ### Independent review
 
 Placement decision: **APPROVED_WITH_CONDITIONS** from the coordinating reviewer.
-Conditions C1–C16 are implemented; C16 host evidence was regenerated at
-validation candidate `b2ba93bc` (`start`, `start --restore`, `bind --apply`,
-`snapshot`, `cleanup`, synthetic `provision --check`). External review
-identifier `e652b15e` is referenced by the coordinator; it is not present in
-this worktree, so it is provenance, not local evidence. A fresh independent
-re-review of the final SHA and evidence is required before cutover.
+Conditions R1–R9 are implemented; host evidence was regenerated (`start`,
+`start --restore`, `bind --apply`, `snapshot`, `cleanup`, synthetic
+`provision --check`). External review identifier `e652b15e` is referenced by
+the coordinator; it is not present in this worktree, so it is provenance, not
+local evidence. A fresh independent re-review of the final SHA and evidence is
+required before cutover.
 
 ### Decision
 

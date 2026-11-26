@@ -289,6 +289,15 @@ impl Drop for ProvisionRollback<'_, '_> {
         let _ = self
             .host
             .compose(&["down".into(), "-v".into()], "provision-rollback");
+        let token = self.host.options.run_root.join("operator.token");
+        if token.exists() {
+            let _ = fs::remove_file(&token);
+        }
+        for name in ["operator.token", "master.key"] {
+            if self.host.options.run_root.join(name).exists() {
+                eprintln!("provision rollback left a credential artifact: {name}");
+            }
+        }
     }
 }
 
@@ -1229,11 +1238,14 @@ mod tests {
     #[test]
     fn failed_bundle_aborts_before_core() {
         let options = options("bundle-fail");
+        fs::create_dir_all(&options.run_root).unwrap();
+        fs::write(options.run_root.join("operator.token"), "synthetic").unwrap();
         let runner = FakeRunner {
             fail_bundles: true,
             ..FakeRunner::default()
         };
         let error = run(&options, &runner).unwrap_err();
+        assert!(!options.run_root.join("operator.token").exists());
         assert!(error.contains("image bundle"), "{error}");
         let calls = joined(&runner.calls.lock().unwrap());
         assert!(
