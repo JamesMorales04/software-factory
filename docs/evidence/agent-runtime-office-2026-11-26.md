@@ -1,9 +1,9 @@
 # Campaign agent-runtime Office evidence — 2026-11-26
 
-**Tested candidate:** `fb3db8666ac4bc29f1924bf1044b982c4470c18b`
-(`fix(office): explain supervisor activation in prepare confirmation`,
-rebased onto Core `daf45385`).
-**Tested tree:** `5e9a5c15f421bc88ac95ce8f76310b99f55841cc`.
+**Tested candidate:** `3c9ccf04ed3c0d92ce8943b07408bf36a4e47f58`
+(`fix(office): bind runtime mutations to the routed Campaign`, rebased
+onto Core `daf45385`).
+**Tested tree:** `a9612e695e272800f8978fa31502bd8c1fef5f6e`.
 The evidence commit that adds this record is a documentation-only child of the
 tested candidate.
 **Surface:** `Campaign detail → Agent runtime`
@@ -16,8 +16,8 @@ Core Campaign, a real preparation, a provider run or a Quality Gate decision.
 
 ```sh
 # From office/ in the canonical development container.
-FACTORY_CANDIDATE_SHA=fb3db8666ac4bc29f1924bf1044b982c4470c18b \
-FACTORY_CANDIDATE_TREE=5e9a5c15f421bc88ac95ce8f76310b99f55841cc \
+FACTORY_CANDIDATE_SHA=3c9ccf04ed3c0d92ce8943b07408bf36a4e47f58 \
+FACTORY_CANDIDATE_TREE=a9612e695e272800f8978fa31502bd8c1fef5f6e \
   node e2e-browser/campaign-agent-runtime-acceptance.mjs
 ```
 
@@ -33,13 +33,13 @@ The fixture banner is visible in every screenshot.
 | `npm run typecheck` | PASS | `tsc --noEmit` |
 | `npm run lint` | PASS | Biome, generated files excluded from formatting |
 | `npm run lint:typed` | PASS | ESLint, zero warnings |
-| `npm test` | PASS | 60 files / 543 tests |
+| `npm test` | PASS | 60 files / 546 tests |
 | `npm run test:browser` | PASS | 4 files / 6 tests |
 | `npm run test:a11y` | PASS | real Chrome axe floor on the Office shell |
-| `npm run build` | PASS | 1,701.46 kB JS / 182.59 kB CSS production build |
+| `npm run build` | PASS | 1,703.05 kB JS / 182.59 kB CSS production build |
 | `npm run knip` | PASS (exit 0) | existing repository-wide unused-export warnings remain |
 | `scripts/ci/check-agent-runtime-generated.sh` | PASS | generated binding identical to the Rust ts-rs export |
-| `campaign-agent-runtime-acceptance.mjs` | PASS | 14 checks, axe 0 serious/critical at 1440/834/390/320 |
+| `campaign-agent-runtime-acceptance.mjs` | PASS | 14 checks, axe 0 serious/critical at 1440/834/390/320; screenshots and empty console/page/HTTP failure arrays recorded |
 
 The integrated `scripts/ci/quality-harness.sh` wrapper was not used as a
 single pass because its Python scenario-runner lane fails in this container on
@@ -51,6 +51,9 @@ attributed to this change and remains `NOT_TESTED` for this lane.
 
 - Agent runtime tab discoverable from Campaign detail; deep link
   `?tab=agentRuntime`.
+- Campaign A→B navigation drops an open prepare confirmation, selected
+  handoff, supervision decision and notices; the confirmation names the
+  Campaign and a stale target never reaches Core.
 - Preparation: state gate (AUTHORIZED, stage/pause/handoff/open-count), exact
   disabled reason, cost/effect confirmation including the live inference
   admission gate, focus to the confirm control, authenticated POST with CSRF,
@@ -59,8 +62,8 @@ attributed to this change and remains `NOT_TESTED` for this lane.
   revisions, tool packs, read-only authority reason and write leases.
 - Handoff ledger: route, task/schema, state, risk/assurance, spec/graph
   revisions, reviewer role, lease/generation, timing, envelope JSON, Core
-  truncation flags, receipts, replay and confirmed cancellation with a required
-  reason.
+  truncation flags, receipts, refresh/replay detail reload, typed out-of-Campaign
+  404, replay and confirmed cancellation with a required reason.
 - Supervision: findings, proposals, decisions, `OWNER_REQUIRED`/`PENDING`/
   `APPLIED`/`REJECTED`/`DEFERRED`/`EXPIRED` states, owner-only confirmation and
   required reason; the fixture requires an Owner device cookie as well as CSRF.

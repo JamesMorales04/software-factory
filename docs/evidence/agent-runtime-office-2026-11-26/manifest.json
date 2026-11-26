@@ -1,17 +1,28 @@
 {
   "schema": "factory-agent-runtime-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "fb3db8666ac4bc29f1924bf1044b982c4470c18b",
-  "candidate_tree": "5e9a5c15f421bc88ac95ce8f76310b99f55841cc",
-  "started_at": "2026-11-26T16:18:36.425Z",
-  "finished_at": "2026-11-26T16:18:54.749Z",
+  "candidate_sha": "3c9ccf04ed3c0d92ce8943b07408bf36a4e47f58",
+  "candidate_tree": "a9612e695e272800f8978fa31502bd8c1fef5f6e",
+  "started_at": "2026-11-26T16:56:46.400Z",
+  "finished_at": "2026-11-26T16:57:55.566Z",
   "route": "/campaigns/c1?tab=agentRuntime",
+  "core_base": "daf45385",
   "viewports": [
     1440,
     834,
     390,
     320
   ],
+  "screenshots": [
+    "agent-runtime-1440.png",
+    "agent-runtime-834.png",
+    "agent-runtime-390.png",
+    "agent-runtime-320.png",
+    "agent-runtime-es-1440.png"
+  ],
+  "console_errors": [],
+  "page_errors": [],
+  "http_failures": [],
   "fixture": {
     "stateful": true,
     "core": "deterministic /core-api fixture in campaign-agent-runtime-acceptance.mjs",

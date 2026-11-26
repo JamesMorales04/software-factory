@@ -1,7 +1,7 @@
 # Campaign agent-runtime Office evidence — 2026-11-26
 
-**Tested candidate:** `fb3db8666ac4bc29f1924bf1044b982c4470c18b`  
-**Tested tree:** `5e9a5c15f421bc88ac95ce8f76310b99f55841cc`  
+**Tested candidate:** `3c9ccf04ed3c0d92ce8943b07408bf36a4e47f58`  
+**Tested tree:** `a9612e695e272800f8978fa31502bd8c1fef5f6e`  
 **Route:** `/campaigns/c1?tab=agentRuntime`  
 **Result:** implementer self-test `PASS` against a stateful `/core-api` fixture.
 This is not independent acceptance, a real Core campaign, a real preparation or
