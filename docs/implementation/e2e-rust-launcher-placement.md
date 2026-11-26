@@ -198,7 +198,7 @@ container user namespace root, not host root.
 | R1 restore absent `containsCredentials` = sensitive; snapshot credential ack; cleanup keeps snapshots on failed down | **GREEN** |
 | R2 diagnostics stdout/stderr/logs redacted and mode 0600 | **GREEN** |
 | R3 reject product-like `software-factory-*`/`_` and `*-uat*` projects; bind repository fixture/confirmation | **GREEN** |
-| R4 recovery volume inventory untouched | **GREEN** (9 projects/43 volumes, 640 `master.key`, Owner decision) |
+| R4 recovery volume inventory untouched | **GREEN at inventory time** (9 projects/43 volumes, 640 `master.key`, Owner decision); the named volumes/containers were absent at the final check and this lane issued no deletion command |
 | R5 provision rollback removes operator token and checks master.key/token | **GREEN (latent; apply blocked)** |
 | R6 bind project-id rejected; fixture repository or explicit disposable confirmation | **GREEN** |
 | R7 provision volumes labelled/verified by exact name before rollback | **GREEN (latent; apply blocked)** |

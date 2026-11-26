@@ -77,7 +77,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 | C5 provision/restore partial rollback by exact name | **GREEN** |
 | C6 `bind --project-id` rejected; repository-created project only | **GREEN** |
 | C7 token file/env conflict rejected; core-only host allowlist | **GREEN** |
-| C8 9 recovery projects / 43 volumes inventoried, not deleted | **GREEN** (read-only inventory) |
+| C8 9 recovery projects / 43 volumes inventoried, not deleted | **GREEN at inventory time**; absent at final check, no deletion command from this lane |
 | C9 provision volumes labelled/verified before rollback | **GREEN** |
 | C10 `start` aborts on failed `down -v` | **GREEN** |
 | C11 diagnostics redacted and 0600 | **GREEN** |
@@ -94,7 +94,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 | R1 missing `containsCredentials` is sensitive; snapshot credential ack; cleanup keeps snapshots on failed down | **GREEN** |
 | R2 diagnostics stdout/stderr/logs redacted and 0600 | **GREEN** |
 | R3 product-like `software-factory-*`/`_` and `*-uat*` rejected; bind repository fixture/confirmation | **GREEN** |
-| R4 recovery volume inventory untouched: 9 projects/43 volumes, 640 `master.key`, Owner decision | **GREEN** |
+| R4 recovery volume inventory untouched: 9 projects/43 volumes, 640 `master.key`, Owner decision | **GREEN at inventory time**; absent at final check, no deletion command from this lane |
 | R5 provision rollback removes operator token and checks master.key/token | **GREEN (latent; apply blocked)** |
 | R6 bind project-id rejected; fixture repository or explicit disposable confirmation | **GREEN** |
 | R7 provision volumes labelled/verified by exact name before rollback | **GREEN (latent; apply blocked)** |
