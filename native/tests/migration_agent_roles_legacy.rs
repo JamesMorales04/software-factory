@@ -821,3 +821,118 @@ async fn migration_0105_creates_the_frozen_work_unit_bridge_and_immutability() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[tokio::test]
+async fn migration_0106_deduplicates_pre_0104_handoff_bindings_and_enforces_fk() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-workgraph-migration-0106-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_, pool) = apply_through(&root, 105).await;
+    let now = "2026-11-25T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO agent_principals(identity_id,role,principal_id,created_by,created_at)
+         VALUES ('identity-supervisor','supervisor','principal-supervisor','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_sessions
+         (session_id,campaign_id,operation_id,role,identity_id,principal_id,
+          role_definition_revision,route_revision,tool_pack,state,provider,model,
+          created_at,updated_at)
+         VALUES ('session-supervisor','campaign','operation','supervisor',
+                 'identity-supervisor','principal-supervisor',1,1,'SUPERVISION','ACTIVE',
+                 'fake','model',?1,?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for finding_id in ["finding-1", "finding-2"] {
+        sqlx::query::query(
+            "INSERT INTO supervision_findings
+             (finding_id,campaign_id,operation_id,supervisor_session_id,trigger,category,
+              severity,summary,evidence_refs_json,observed_metrics_json,hypothesis,confidence,
+              proposed_intervention_id,finding_json,finding_sha256,created_at,handoff_id)
+             VALUES (?1,'campaign','operation','session-supervisor','STAGE_TRANSITION',
+                     'DIRECTION','INFO','summary','[]','{}','hypothesis',80,NULL,'{}',?2,?3,
+                     'dup-handoff')",
+        )
+        .bind(finding_id)
+        .bind("a".repeat(64))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (proposal_id, finding_id) in [("proposal-1", "finding-1"), ("proposal-2", "finding-2")] {
+        sqlx::query::query(
+            "INSERT INTO intervention_proposals
+             (proposal_id,finding_id,campaign_id,operation_id,decision,target_role,reason,
+              expected_effect,risk,requires_owner,evidence_refs_json,proposal_json,
+              proposal_sha256,state,idempotency_key,expires_at,created_at,updated_at,
+              handoff_id)
+             VALUES (?1,?2,'campaign','operation','PAUSE','lead','reason','effect','R1',1,
+                     '[]','{}',?3,'PENDING',?4,'2026-11-25T01:00:00Z',?5,?5,'dup-handoff')",
+        )
+        .bind(proposal_id)
+        .bind(finding_id)
+        .bind("b".repeat(64))
+        .bind(format!("{proposal_id}-key"))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+    let (_, pool) = apply_through(&root, 106).await;
+    let findings: Vec<(String, Option<String>)> = sqlx::query_as::query_as(
+        "SELECT finding_id,handoff_id FROM supervision_findings
+         WHERE finding_id IN ('finding-1','finding-2') ORDER BY finding_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        findings,
+        vec![
+            ("finding-1".to_string(), Some("dup-handoff".to_string())),
+            ("finding-2".to_string(), None),
+        ]
+    );
+    let proposals: Vec<(String, Option<String>)> = sqlx::query_as::query_as(
+        "SELECT proposal_id,handoff_id FROM intervention_proposals
+         WHERE proposal_id IN ('proposal-1','proposal-2') ORDER BY proposal_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        proposals,
+        vec![
+            ("proposal-1".to_string(), Some("dup-handoff".to_string())),
+            ("proposal-2".to_string(), None),
+        ]
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO supervision_findings
+             (finding_id,campaign_id,operation_id,supervisor_session_id,trigger,category,
+              severity,summary,evidence_refs_json,observed_metrics_json,hypothesis,confidence,
+              proposed_intervention_id,finding_json,finding_sha256,created_at,handoff_id)
+             VALUES ('finding-3','campaign','operation','session-supervisor','STAGE_TRANSITION',
+                     'DIRECTION','INFO','summary','[]','{}','hypothesis',80,NULL,'{}',?1,?2,
+                     'unknown-handoff')",
+        )
+        .bind("a".repeat(64))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}

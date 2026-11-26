@@ -4425,7 +4425,7 @@ impl Database {
                 // table; the checkpoint still uses its frozen progress policy.
                 let row: Option<(String, String)> = sqlx::query_as::query_as(
                     "SELECT policy_json,policy_sha256 FROM subscription_funding_policies
-                     WHERE campaign_id=?1",
+                     WHERE campaign_id=?1 AND state='ENABLED'",
                 )
                 .bind(campaign_id)
                 .fetch_optional(&mut *transaction)

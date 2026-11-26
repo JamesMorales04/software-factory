@@ -697,9 +697,30 @@ mod tests {
         campaign_id: &str,
         authorization_id: &str,
     ) -> crate::execution_policy::ExecutionPolicyV3 {
+        let now = Utc::now().timestamp_millis();
+        seed_v3_subscription_policy_with(
+            db,
+            campaign_id,
+            authorization_id,
+            now.saturating_add(3_600_000),
+            crate::execution_policy::QuotaObservation::Unknown {
+                observed_at_ms: now,
+                reason: "test quota".into(),
+            },
+        )
+        .await
+    }
+
+    async fn seed_v3_subscription_policy_with(
+        db: &Database,
+        campaign_id: &str,
+        authorization_id: &str,
+        assumption_valid_until_ms: i64,
+        quota: crate::execution_policy::QuotaObservation,
+    ) -> crate::execution_policy::ExecutionPolicyV3 {
         use crate::execution_policy::{
             ExecutionPolicyV3, FundingPolicy, OperationLimits, OwnerBillingAssumption,
-            OwnerControlledExtraUsage, ProgressPolicy, ProviderEntitlement, QuotaObservation,
+            OwnerControlledExtraUsage, ProgressPolicy, ProviderEntitlement,
             SubscriptionAdmissionBasis, SubscriptionBinding, SubscriptionRoute,
         };
         let settings = db
@@ -740,16 +761,13 @@ mod tests {
             no_charge_route_verified: false,
             extra_usage_disabled: true,
             api_key_route_disabled: true,
-            quota: QuotaObservation::Unknown {
-                observed_at_ms: now,
-                reason: "test quota".into(),
-            },
+            quota,
             admission_basis: SubscriptionAdmissionBasis::OwnerConfirmedConfiguration {
                 assumption: OwnerBillingAssumption {
                     assumption_id: "assumption-test".into(),
                     confirmed_by: "owner".into(),
                     confirmed_at_ms: now.saturating_sub(10),
-                    valid_until_ms: now.saturating_add(3_600_000),
+                    valid_until_ms: assumption_valid_until_ms,
                     extra_usage: OwnerControlledExtraUsage::Disabled,
                     statement: "Owner confirms Extra Usage is disabled for this route".into(),
                 },
@@ -1004,6 +1022,145 @@ mod tests {
         assert!(assignment.allowed_tools.is_empty());
         assert!(assignment.gateway_tools.is_empty());
         assert!(assignment.skills.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    async fn new_subscription_campaign(db: &Database, campaign_id: &str) {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO campaigns(id,action_id,status,created_at)
+             VALUES (?1,'action-1','BLOCKED_AUTHORIZATION',?2)",
+        )
+        .bind(campaign_id)
+        .bind(&now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO inference_campaign_modes
+             (campaign_id,mode,classified_at_ms,evidence_sha256)
+             VALUES (?1,'SUBSCRIPTION',?2,?3)",
+        )
+        .bind(campaign_id)
+        .bind(Utc::now().timestamp_millis())
+        .bind("a".repeat(64))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn v3_digest_mismatch_is_rejected() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-digest-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        new_subscription_campaign(&db, "campaign-digest").await;
+        sqlx::query::query(
+            "INSERT INTO subscription_funding_policies
+             (campaign_id,authorization_id,policy_json,policy_sha256,state,reason,
+              observed_at_ms,resets_at_ms,created_at_ms,updated_at_ms)
+             VALUES ('campaign-digest','fixture-authorization','{}',?1,'ENABLED',
+                     'test-admission',?2,NULL,?2,?2)",
+        )
+        .bind("a".repeat(64))
+        .bind(Utc::now().timestamp_millis())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let error = db
+            .enabled_subscription_policy_for_campaign("campaign-digest")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::SubscriptionFunding(_)));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn v3_expired_owner_assumption_is_rejected() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-expired-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        new_subscription_campaign(&db, "campaign-expired").await;
+        let now = Utc::now().timestamp_millis();
+        seed_v3_subscription_policy_with(
+            &db,
+            "campaign-expired",
+            "fixture-authorization",
+            now.saturating_sub(1),
+            crate::execution_policy::QuotaObservation::Unknown {
+                observed_at_ms: now,
+                reason: "test".into(),
+            },
+        )
+        .await;
+        let error = db
+            .enabled_subscription_policy_for_campaign("campaign-expired")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::SubscriptionFunding(_)));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn v3_exhausted_quota_is_rejected() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-quota-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        new_subscription_campaign(&db, "campaign-quota").await;
+        let now = Utc::now().timestamp_millis();
+        seed_v3_subscription_policy_with(
+            &db,
+            "campaign-quota",
+            "fixture-authorization",
+            now.saturating_add(3_600_000),
+            crate::execution_policy::QuotaObservation::Exhausted {
+                observed_at_ms: now,
+                resets_at_ms: None,
+            },
+        )
+        .await;
+        let error = db
+            .enabled_subscription_policy_for_campaign("campaign-quota")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::SubscriptionFunding(
+                crate::execution_policy::SubscriptionFundingRefusal::QuotaPaused { .. }
+            )
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn v3_authorization_mismatch_with_a_campaign_authorization_is_rejected() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-auth-mismatch-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        // Simulate the only shape that can make a CA coexist with a V3 policy
+        // (the normal trigger forbids it) to exercise the identity check.
+        sqlx::query::query("DROP TRIGGER subscription_funding_policy_requires_unapproved_campaign")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        seed_v3_subscription_policy(&db, "campaign-1", "other-authorization").await;
+        let error = db
+            .enabled_subscription_policy_for_campaign("campaign-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::SubscriptionFunding(_)));
         let _ = std::fs::remove_file(path);
     }
 

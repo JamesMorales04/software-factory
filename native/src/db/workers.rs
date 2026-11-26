@@ -191,42 +191,91 @@ impl Database {
         if worker_id.trim().is_empty() || attempt_id.trim().is_empty() || generation <= 0 {
             return Err(Error::Invalid("provider assignment identity"));
         }
-        let row: Option<(String, String, String, String, String, String)> =
-            sqlx::query_as::query_as(
-                "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
+        type ProviderBindingRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let row: Option<ProviderBindingRow> = sqlx::query_as::query_as(
+            "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
                     COALESCE(ca.allowed_tools_json,'[]'),
                     COALESCE(p.source_kind,''),COALESCE(p.source_url,''),
-                    COALESCE(p.remote_origin,'')
+                    COALESCE(p.remote_origin,''),ca.campaign_id
              FROM attempts a
              JOIN runs r ON r.id=a.run_id
              JOIN campaigns c ON c.id=r.campaign_id
              JOIN actions ac ON ac.id=c.action_id
              JOIN projects p ON p.id=ac.project_id
-             JOIN campaign_authorizations ca ON ca.campaign_id=c.id
-             JOIN execution_policies p ON p.policy_id=ca.policy_id
-             JOIN standing_delegations d ON d.id=ca.delegation_id
+             LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
+             LEFT JOIN execution_policies ep ON ep.policy_id=ca.policy_id
+             LEFT JOIN standing_delegations d ON d.id=ca.delegation_id
              JOIN worker_leases wl ON wl.attempt_id=a.id
              WHERE a.id=?1 AND wl.worker_id=?2 AND wl.generation=?3
                AND wl.expires_at_ms>?4 AND a.status='LEASED' AND c.status='AUTHORIZED'
-               AND ca.schema_version=2 AND d.schema_version=2 AND d.revoked_at IS NULL
-               AND ca.execution_mode='TRUSTED_LOCAL_PROVIDER'",
-            )
-            .bind(attempt_id)
-            .bind(worker_id)
-            .bind(generation)
-            .bind(now_ms)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some((provider, model, allowed_tools, source_kind, source_url, remote_origin)) = row
+               AND (
+                 (ca.schema_version=2 AND ep.policy_id IS NOT NULL
+                  AND d.schema_version=2 AND d.revoked_at IS NULL
+                  AND ca.execution_mode='TRUSTED_LOCAL_PROVIDER')
+                 OR (
+                   ca.campaign_id IS NULL AND EXISTS (
+                     SELECT 1 FROM subscription_funding_policies sfp
+                     WHERE sfp.campaign_id=c.id AND sfp.state='ENABLED'
+                   )
+                 )
+               )",
+        )
+        .bind(attempt_id)
+        .bind(worker_id)
+        .bind(generation)
+        .bind(now_ms)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((
+            mut provider,
+            mut model,
+            mut allowed_tools,
+            source_kind,
+            source_url,
+            remote_origin,
+            authorization_campaign,
+        )) = row
         else {
             return Err(Error::Forbidden(
-                "no live V2 authorized provider assignment for this Worker attempt".into(),
+                "no live V2/V3 authorized provider assignment for this Worker attempt".into(),
             ));
         };
         if provider.is_empty() || model.is_empty() {
-            return Err(Error::Forbidden(
-                "provider assignment has no authorized route".into(),
-            ));
+            // V3 subscription Campaigns have no V2 provider columns; derive the
+            // exact provider/model from the enabled V3 binding.
+            let campaign_id = authorization_campaign.ok_or_else(|| {
+                Error::Forbidden("provider assignment has no authorized route".into())
+            })?;
+            let policy = self
+                .enabled_subscription_policy_for_campaign(&campaign_id)
+                .await?
+                .ok_or_else(|| {
+                    Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: no enabled V3 provider binding"
+                            .into(),
+                    )
+                })?;
+            let crate::execution_policy::FundingPolicy::Subscription { binding, .. } =
+                &policy.funding
+            else {
+                return Err(Error::Forbidden(
+                    "AGENT_SUBSCRIPTION_INVALID: V3 policy is not subscription funded".into(),
+                ));
+            };
+            provider = match binding.route {
+                crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go".into(),
+                crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex".into(),
+            };
+            model = binding.model_id.clone();
+            allowed_tools = "[]".into();
         }
         Ok((
             provider,
@@ -293,6 +342,25 @@ impl Database {
     ) -> Result<Option<WorkerAssignment>, Error> {
         let Some((lease, attempt_id)) = self.claim_candidate(worker_id, now_ms, lease_ms).await?
         else {
+            // A paused/disabled V3 policy must not leave the Worker silently
+            // idle with queued subscription work.
+            let blocked: Option<(String, String)> = sqlx::query_as::query_as(
+                "SELECT c.id,sfp.state
+                 FROM subscription_funding_policies sfp
+                 JOIN campaigns c ON c.id=sfp.campaign_id
+                 JOIN runs r ON r.campaign_id=c.id
+                 JOIN attempts a ON a.run_id=r.id
+                 WHERE sfp.state<>'ENABLED' AND c.status='AUTHORIZED'
+                   AND a.status IN ('QUEUED','LEASED')
+                 LIMIT 1",
+            )
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some((campaign_id, state)) = blocked {
+                return Err(Error::Forbidden(format!(
+                    "AGENT_SUBSCRIPTION_ADMISSION_INACTIVE: Campaign {campaign_id} policy is {state}"
+                )));
+            }
             return Ok(None);
         };
         match self.load_assignment(&lease, &attempt_id).await {
@@ -646,7 +714,7 @@ impl Database {
                  ca.campaign_id IS NULL
                  AND EXISTS (
                    SELECT 1 FROM subscription_funding_policies sfp
-                   WHERE sfp.campaign_id=c.id
+                   WHERE sfp.campaign_id=c.id AND sfp.state='ENABLED'
                  )
                )
              )

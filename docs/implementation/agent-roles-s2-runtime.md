@@ -163,16 +163,23 @@ provider settings revision, Owner assumption and quota, then returns
 `FrozenExecutionPolicy::V3` without mutating authorization, budget or lease. It
 uses the subscription route/provider/model, `TRUSTED_LOCAL_PROVIDER` execution
 mode and `SUBSCRIPTION` provider mode. It rejects a missing, disabled/paused or
-inconsistent V3 policy with typed `AGENT_SUBSCRIPTION_*` errors. If no V3 policy
-exists, V2 behavior is unchanged. `record_progress_checkpoint` loads the V3
-progress policy from the same table when no V2 policy exists. Full
-`claim_assignment` tests cover V2 authorization + environment binding and V3
-subscription with environment/MCP/skill fields; a two-unit progress-checkpoint
-test covers bridge `unit_id`s. The Owner envelope remains V2 for billable
-Campaigns; V3 is the subscription funding envelope.
+inconsistent V3 policy with typed `AGENT_SUBSCRIPTION_*` errors, including a
+mismatched digest, an expired Owner assumption and exhausted quota. If no V3
+policy exists, V2 behavior is unchanged. `record_progress_checkpoint` loads the
+V3 progress policy from the same table only while it is ENABLED. The real
+Worker accepts V3 in `execute_provider_assignment`, `start_provider_runtime`
+and `operation_limits`, and derives `assigned_provider_binding` from the V3
+route without a V2 authorization or delegation. Full tests cover V2
+authorization + environment binding + MCP/skills, V3 claim/worker execution
+with a fake provider producing a candidate, and two-unit progress checkpoints.
+The Owner envelope remains V2 for billable Campaigns; V3 is the subscription
+funding envelope. The V3 claim currently projects empty `allowed_tools`,
+`gateway_tools` and `skills` because no persisted V3 tool policy exists; this is
+an explicit remaining gap for a real provider run that needs write/run tools.
 
 **Still open:** the new Implementer/Repairer role runners and reviewer fleets
-are S4/S5; this bridge uses the existing Worker. The retained intake cutover and
+are S4/S5; this bridge uses the existing Worker. V3 tool/skill projection is
+empty (no persisted V3 tool policy yet). The retained intake cutover and
 provider-stream liveness gaps remain.
 
 ## Implemented in this slice
