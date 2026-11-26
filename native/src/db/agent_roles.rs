@@ -439,20 +439,30 @@ impl Database {
             && outcome.input_tokens <= max_input_tokens
             && outcome.output_tokens <= max_output_tokens
             && outcome.cost_micros <= max_cost_micros;
-        let current: Option<(String,)> = sqlx::query_as::query_as(
-            "SELECT verification_applied_at FROM agent_model_capabilities
+        let declared: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT provider FROM agent_model_capabilities
              WHERE provider=?1 AND model=?2",
         )
         .bind(provider)
         .bind(model)
         .fetch_optional(&mut *transaction)
         .await?;
-        let Some((last_applied,)) = current else {
+        if declared.is_none() {
             return Err(Error::AgentRole(AgentRoleError::CapabilityUnknown(
                 format!("model {provider}/{model} has no declared capability"),
             )));
-        };
-        let newer = last_applied.is_empty() || outcome.completed_at >= last_applied;
+        }
+        let (last_applied,): (Option<String>,) = sqlx::query_as::query_as(
+            "SELECT MAX(completed_at) FROM agent_capability_probes
+             WHERE provider=?1 AND model=?2 AND applied=1",
+        )
+        .bind(provider)
+        .bind(model)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let newer = last_applied
+            .as_deref()
+            .is_none_or(|last| outcome.completed_at.as_str() >= last);
         let applied = !expired && within_limits && newer;
         sqlx::query::query(
             "INSERT INTO agent_capability_probes
@@ -1480,14 +1490,14 @@ fn capability_verification_state(
     complete: bool,
     verified_structured: bool,
     verified_tools: bool,
-    last_probe: Option<AgentCapabilityProbeStatus>,
+    last_applied: Option<AgentCapabilityProbeStatus>,
 ) -> AgentCapabilityVerificationState {
-    if complete && verified_structured && verified_tools {
+    if last_applied == Some(AgentCapabilityProbeStatus::Failed) {
+        AgentCapabilityVerificationState::Failed
+    } else if complete && verified_structured && verified_tools {
         AgentCapabilityVerificationState::Verified
     } else if complete {
         AgentCapabilityVerificationState::Partial
-    } else if last_probe == Some(AgentCapabilityProbeStatus::Failed) {
-        AgentCapabilityVerificationState::Failed
     } else {
         AgentCapabilityVerificationState::Unverified
     }
@@ -2614,6 +2624,82 @@ mod tests {
             cap.last_probe_id.as_deref(),
             Some(expired.probe_id.as_str())
         );
+
+        let failed_authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
+        let mut failed = probe_outcome(AgentCapabilityProbeStatus::Failed);
+        failed.completed_at = "2026-11-25T00:00:06Z".into();
+        let failed = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &failed_authorization.authorization_id,
+                &lease,
+                &failed,
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert!(failed.applied);
+        let cap = db
+            .agent_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(
+            cap.verification_state,
+            crate::agent_roles::AgentCapabilityVerificationState::Failed
+        );
+
+        let backlog_authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
+        let mut backlog = probe_outcome(AgentCapabilityProbeStatus::Passed);
+        backlog.completed_at = "2026-11-25T00:00:04Z".into();
+        let backlog = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &backlog_authorization.authorization_id,
+                &lease,
+                &backlog,
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert!(!backlog.applied);
+        let cap = db
+            .agent_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(
+            cap.verification_state,
+            crate::agent_roles::AgentCapabilityVerificationState::Failed
+        );
+        assert!(!cap.verified_supports_structured_output);
+        assert!(!cap.verified_supports_tool_calls);
         let _ = std::fs::remove_file(path);
     }
 

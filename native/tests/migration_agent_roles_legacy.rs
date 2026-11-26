@@ -1,12 +1,15 @@
-//! Upgrade evidence for migration 0091.
+//! Upgrade evidence for migrations 0091 and 0092.
 //!
 //! A database that applied the 0090 probe-integrity schema can still carry
-//! capability verification from the pre-probe candidate. Opening it through
-//! 0091 must clear every `verified_*` flag that is not backed by an
-//! `applied=1` probe with matching `capability-probe:<id>` evidence.
+//! capability verification from the pre-probe candidate. 0091 clears every
+//! `verified_*` flag that is not backed by an `applied=1` probe with matching
+//! `capability-probe:<id>` evidence. 0092 preserves the applied-probe
+//! watermark, including a FAILED probe, so an older backlog probe cannot later
+//! reactivate stale verification.
 
 use std::path::{Path, PathBuf};
 
+use factory_native::db::Database;
 use sqlx::Row;
 use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
@@ -48,9 +51,9 @@ async fn apply_through(root: &Path, maximum: u64) -> (PathBuf, sqlx_sqlite::Sqli
 }
 
 #[tokio::test]
-async fn migration_0091_clears_legacy_verification_without_applied_probe() {
+async fn migrations_0091_0092_clear_legacy_verification_and_preserve_failed_watermark() {
     let root = std::env::temp_dir().join(format!(
-        "factory-agent-roles-migration-0091-{}",
+        "factory-agent-roles-migration-0092-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&root);
@@ -68,13 +71,44 @@ async fn migration_0091_clears_legacy_verification_without_applied_probe() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_capability_probes
+         (probe_id,provider,model,authorization_id,request_digest,status,
+          structured_output_passed,tool_calls_passed,calls,input_tokens,
+          output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+          applied,started_at,completed_at)
+         VALUES ('failed-applied','opencode-go','deepseek-v4.1-flash','auth-failed',?1,'FAILED',
+                 0,0,2,20,10,9,1,?2,'structured=FAILED;tools=FAILED','owner',1,
+                 '2026-11-25T00:00:04Z','2026-11-25T00:00:05Z')",
+    )
+    .bind("a".repeat(64))
+    .bind("b".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_capability_probes
+         (probe_id,provider,model,authorization_id,request_digest,status,
+          structured_output_passed,tool_calls_passed,calls,input_tokens,
+          output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+          applied,started_at,completed_at)
+         VALUES ('old-backlog','opencode-go','deepseek-v4.1-flash','auth-old',?1,'PASSED',
+                 1,1,2,20,10,9,1,?2,'structured=PASSED;tools=PASSED','owner',0,
+                 '2026-11-25T00:00:03Z','2026-11-25T00:00:04Z')",
+    )
+    .bind("c".repeat(64))
+    .bind("d".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
-    std::fs::copy(
-        source.join("0091_agent_capability_probe_authorization_guards.sql"),
-        migrations.join("0091_agent_capability_probe_authorization_guards.sql"),
-    )
-    .unwrap();
+    for migration in [
+        "0091_agent_capability_probe_authorization_guards.sql",
+        "0092_agent_capability_probe_watermark.sql",
+    ] {
+        std::fs::copy(source.join(migration), migrations.join(migration)).unwrap();
+    }
     sqlx::migrate::Migrator::new(migrations.as_path())
         .await
         .unwrap()
@@ -106,7 +140,7 @@ async fn migration_0091_clears_legacy_verification_without_applied_probe() {
     assert_eq!(row.try_get::<String, _>("evidence_ref").unwrap(), "");
     assert_eq!(
         row.try_get::<String, _>("verification_applied_at").unwrap(),
-        ""
+        "2026-11-25T00:00:05Z"
     );
 
     let trigger: String = sqlx::query::query(
@@ -124,5 +158,30 @@ async fn migration_0091_clears_legacy_verification_without_applied_probe() {
         "agent_capability_probe_authorizations_immutable_delete"
     );
     pool.close().await;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("factory.sqlite"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let db = Database::open(&root.join("factory.sqlite")).await.unwrap();
+    let capability = db
+        .agent_model_capabilities()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+        .unwrap();
+    assert_eq!(
+        capability.verification_state,
+        factory_native::agent_roles::AgentCapabilityVerificationState::Failed
+    );
+    assert!(!capability.verified_supports_structured_output);
+    assert!(!capability.verified_supports_tool_calls);
+    db.close().await;
     let _ = std::fs::remove_dir_all(root);
 }

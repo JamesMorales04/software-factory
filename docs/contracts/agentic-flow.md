@@ -139,9 +139,12 @@ diagnostic action with its own authorization (two calls, token/cost ceilings,
 expiry, actor), per-`(provider, model)` single-flight lease, append-only
 evidence, recorded usage/cost and monotonic `completed_at` application. An
 out-of-order, expired, over-limit or usage-unknown probe remains evidence but
-cannot be applied. Authorization bounds/usage are immutable after consumption,
-terminal states cannot regress, and the authenticated actor must match the lease
-and authorization. Declaration, static seeds
+cannot be applied. The applied watermark is the maximum `completed_at` over all
+applied probes, including FAILED, so a failed applied probe wins over stale
+success flags and an older backlog probe cannot reactivate verification.
+Authorization bounds/usage are immutable after consumption, terminal states
+cannot regress, and the authenticated actor must match the lease and
+authorization. Declaration, static seeds
 or historical evidence are insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails
 closed until the bounded Core-owned probe records evidence. Legacy `verified_*`
 rows without an applied v2 probe and matching evidence are cleared by migration
