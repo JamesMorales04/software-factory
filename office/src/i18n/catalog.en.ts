@@ -4513,6 +4513,341 @@ export const en = {
     "R0 stagnation salvage is eligible for the ordinary Gate and R0 policy.",
   "delivery.salvageReviewRequired":
     "R1/R2/R3 stagnation salvage requires authenticated human review of the final-source and salvage evidence. It is never auto-merged.",
+  "common.yes": "Yes",
+  "common.no": "No",
+  "common.cancel": "Cancel",
+  "settings.tabs.agents": "Agents",
+  "settings.description.agents":
+    "Configure every agent role route, limits, fallback and capability probe, plus the runtime and operation-supervisor policies. Core owns role definitions and authority.",
+  "agentRoles.title": "Agent roles and policies",
+  "agentRoles.description":
+    "Inspect and configure every canonical role and the runtime and supervisor policies. Each effective value shows its source; role authority and tool packs remain code-owned.",
+  "agentRoles.loading": "Reading agent roles…",
+  "agentRoles.unavailableTitle": "Agent configuration unavailable",
+  "agentRoles.refresh": "Refresh",
+  "agentRoles.meta.roles": "{count} roles",
+  "agentRoles.meta.fetched": "Loaded {date}",
+  "agentRoles.error.stale": "Agent configuration may be stale. {error}",
+  "agentRoles.error.typed": "Core returned HTTP {status} ({code}): {message}",
+  "agentRoles.error.unknown": "The agent configuration request failed.",
+  "agentRoles.emptyTitle": "No agent roles returned",
+  "agentRoles.emptyDescription":
+    "Core returned an empty role registry. Office does not infer a role or policy.",
+  "agentRoles.state.enabled": "Enabled",
+  "agentRoles.state.disabled": "Disabled",
+  "agentRoles.state.usingDefault": "Using default",
+  "agentRoles.state.override": "Explicit override",
+  "agentRoles.state.executable": "Executable",
+  "agentRoles.state.blocked": "Blocked",
+  "agentRoles.state.notConfigured": "Not configured",
+  "agentRoles.source.EXPLICIT": "Explicit",
+  "agentRoles.source.DEFAULT": "Default",
+  "agentRoles.source.SEEDED_DEFAULT": "Seeded default",
+  "agentRoles.source.POLICY_CEILING": "Policy ceiling",
+  "agentRoles.source.MODEL_CAPABILITY": "Model capability",
+  "agentRoles.source.ROLE_DEFINITION": "Role definition",
+  "agentRoles.capability.UNVERIFIED": "Unverified",
+  "agentRoles.capability.VERIFIED": "Verified",
+  "agentRoles.capability.PARTIAL": "Partial",
+  "agentRoles.capability.FAILED": "Failed",
+  "agentRoles.concurrency.ROLE": "Role limit",
+  "agentRoles.concurrency.IMPLEMENTER_POLICY": "Implementer policy",
+  "agentRoles.concurrency.REVIEWER_POLICY": "Reviewer policy",
+  "agentRoles.thinking.default": "Default",
+  "agentRoles.thinking.low": "Low",
+  "agentRoles.thinking.medium": "Medium",
+  "agentRoles.thinking.high": "High",
+  "agentRoles.matrix.caption": "Agent role configuration matrix",
+  "agentRoles.matrix.role": "Role",
+  "agentRoles.matrix.state": "State",
+  "agentRoles.matrix.route": "Provider / model",
+  "agentRoles.matrix.limits": "Limits",
+  "agentRoles.matrix.runtime": "Runtime",
+  "agentRoles.matrix.fallback": "Fallback",
+  "agentRoles.matrix.toolPack": "Tool pack",
+  "agentRoles.matrix.capability": "Capability",
+  "agentRoles.matrix.actions": "Actions",
+  "agentRoles.matrix.editing": "Editing",
+  "agentRoles.matrix.blockerCount": "{count} blocker(s)",
+  "agentRoles.matrix.noBlockers": "No blockers",
+  "agentRoles.matrix.thinking": "Thinking: {thinking}",
+  "agentRoles.matrix.tokenLimits": "{input} input / {output} output",
+  "agentRoles.matrix.limitUnits": "Timeout {timeout}s · {retries} retries",
+  "agentRoles.matrix.concurrency": "Effective {effective} of {configured}",
+  "agentRoles.matrix.lastProbe": "Last probe {date}",
+  "agentRoles.matrix.neverProbed": "Never probed",
+  "agentRoles.matrix.edit": "Edit",
+  "agentRoles.matrix.readOnly": "Read-only",
+  "agentRoles.matrix.sourceNote":
+    "Enabled, default, provider, model, thinking, token, timeout, retry, concurrency, fallback and tool-pack sources come from Core's role projection. Tool packs and authority are code-owned.",
+  "agentRoles.editor.revision": "Revision {revision}",
+  "agentRoles.editor.currentUpdated": "Current revision updated",
+  "agentRoles.editor.defaultRevision": "Default revision",
+  "agentRoles.editor.defaultValues": "Default route values",
+  "agentRoles.editor.defaultHint":
+    "Reset returns exactly this revision. Default-route editing is not exposed in this slice.",
+  "agentRoles.editor.effectiveMaxConcurrency": "Effective max concurrency",
+  "agentRoles.editor.effectiveValue": "Effective: {value}",
+  "agentRoles.editor.stale":
+    "Another operator changed this revision. Reload the exact current revision before saving.",
+  "agentRoles.editor.reload": "Reload current revision",
+  "agentRoles.editor.definition.aria": "Code-owned role definition",
+  "agentRoles.definition.aria": "Code-owned role definition",
+  "agentRoles.definition.title": "Code-owned definition",
+  "agentRoles.definition.readOnly": "Read-only",
+  "agentRoles.definition.description":
+    "Role class, authority, required capabilities and tool packs are compiled by Core. The configuration API cannot widen them.",
+  "agentRoles.definition.class": "Role class",
+  "agentRoles.definition.readOnlyRole": "Read-only role",
+  "agentRoles.definition.writesArtifacts": "Writes artifacts",
+  "agentRoles.definition.structuredOutput": "Requires structured output",
+  "agentRoles.definition.toolCalls": "Requires tool calls",
+  "agentRoles.definition.allowedToolPacks": "Allowed tool packs",
+  "agentRoles.definition.defaultToolPack": "Default tool pack",
+  "agentRoles.editor.routeLegend": "Route",
+  "agentRoles.route.enabled": "Enabled",
+  "agentRoles.route.enabledHelp":
+    "A disabled role never dispatches. Enabling requires a declared, verified capability.",
+  "agentRoles.route.provider": "Provider",
+  "agentRoles.route.model": "Model",
+  "agentRoles.route.thinking": "Thinking",
+  "agentRoles.route.baseUrl": "Base URL",
+  "agentRoles.route.selectProvider": "Select a provider",
+  "agentRoles.route.selectModel": "Select a model",
+  "agentRoles.editor.limitsLegend":
+    "Token, timeout, retry and concurrency limits",
+  "agentRoles.editor.limitsHelp":
+    "Visible liveness and request bounds; they are not productivity caps. The effective value is the strictest of the configured value, the runtime policy and the verified model capability.",
+  "agentRoles.route.maxInputTokens": "Max input tokens",
+  "agentRoles.route.maxOutputTokens": "Max output tokens",
+  "agentRoles.route.timeoutSeconds": "Timeout (seconds)",
+  "agentRoles.route.maxRetries": "Max retries",
+  "agentRoles.route.maxConcurrency": "Max concurrency",
+  "agentRoles.editor.fallbackLegend": "Fallback",
+  "agentRoles.fallback.policy": "Fallback policy",
+  "agentRoles.fallback.failClosed": "Fail closed",
+  "agentRoles.fallback.declared": "Declared route",
+  "agentRoles.fallback.perRoleDeclared": "Per-role declared",
+  "agentRoles.fallback.provider": "Fallback provider",
+  "agentRoles.fallback.model": "Fallback model",
+  "agentRoles.fallback.thinking": "Fallback thinking",
+  "agentRoles.editor.toolPack": "Tool pack",
+  "agentRoles.editor.toolPackReason":
+    "Code-owned by the role definition. Configuration cannot select or widen a tool pack.",
+  "agentRoles.editor.allowedPacks": "Allowed packs: {packs}",
+  "agentRoles.editor.probeHint":
+    "Capability state: {state}. A required but unverified capability blocks dispatch with ROLE_CAPABILITY_UNVERIFIED.",
+  "agentRoles.editor.confirmDisable":
+    "Disabling this role stops every future dispatch on this route. The current revision remains in audit. Confirm the disable.",
+  "agentRoles.editor.confirmDisableAction": "Disable role and save",
+  "agentRoles.editor.save": "Save revision",
+  "agentRoles.editor.saving": "Saving…",
+  "agentRoles.editor.saved": "Role revision {revision} saved.",
+  "agentRoles.editor.reset": "Reset to default",
+  "agentRoles.editor.resetUnavailable": "Already using the default revision.",
+  "agentRoles.editor.resetHelp":
+    "Reset discards the explicit override and uses the current default revision.",
+  "agentRoles.editor.resetDone": "Role reset to the default revision.",
+  "agentRoles.editor.reloaded": "Loaded current revision {revision}.",
+  "agentRoles.editor.confirmReset":
+    "Reset {role} to default revision {revision}? The explicit override remains in audit but stops being effective.",
+  "agentRoles.editor.confirmResetAction": "Reset role",
+  "agentRoles.validation.providerRequired": "Select a provider.",
+  "agentRoles.validation.modelRequired": "Select a model.",
+  "agentRoles.validation.modelWhitespace": "Model must not contain whitespace.",
+  "agentRoles.validation.modelTooLong": "Model must be at most 128 characters.",
+  "agentRoles.validation.baseUrl":
+    "Base URL must be HTTPS, or HTTP on loopback, without credentials, query or fragment.",
+  "agentRoles.validation.range": "{field} must be between {min} and {max}.",
+  "agentRoles.validation.capabilityUnknown":
+    "No declared capability exists for {provider}/{model}. Core will reject this route.",
+  "agentRoles.validation.inputExceedsContext":
+    "Input tokens exceed the declared context of {max}.",
+  "agentRoles.validation.outputExceedsModel":
+    "Output tokens exceed the declared model maximum of {max}.",
+  "agentRoles.validation.contextOverflow":
+    "Input plus output tokens exceed the declared context of {max}.",
+  "agentRoles.validation.fallbackRequired":
+    "DECLARED_ROUTE requires a fallback provider and model.",
+  "agentRoles.validation.fallbackSame":
+    "The fallback must differ from the primary provider, model and thinking.",
+  "agentRoles.validation.fallbackCapabilityUnknown":
+    "No declared capability exists for fallback {provider}/{model}.",
+  "agentRoles.validation.supervisorTriggerRequired":
+    "An enabled Supervisor requires at least one trigger.",
+  "agentRoles.validation.supervisorInterventionsRequired":
+    "An enabled Supervisor requires a positive intervention bound.",
+  "agentRoles.validation.supervisorCooldownRequired":
+    "A bounded pause requires a positive cooldown.",
+  "agentRoles.validation.supervisorRouteBlocked":
+    "The supervisor role route is not executable. Configure and probe it before enabling supervision.",
+  "agentRoles.audit.title": "{title} ({count})",
+  "agentRoles.audit.roleTitle": "Role audit — {role}",
+  "agentRoles.audit.runtimeTitle": "Runtime policy audit",
+  "agentRoles.audit.supervisorTitle": "Supervisor policy audit",
+  "agentRoles.audit.loading": "Reading audit…",
+  "agentRoles.audit.error": "Audit could not be read: {error}",
+  "agentRoles.audit.empty": "No audit entries recorded.",
+  "agentRoles.audit.requestFailed": "Audit request failed.",
+  "agentRoles.audit.action": "Action",
+  "agentRoles.audit.actor": "Actor",
+  "agentRoles.audit.detail": "Detail",
+  "agentRoles.audit.subject": "Subject",
+  "agentRoles.audit.time": "Time",
+  "agentRoles.probe.title": "Capability and probe",
+  "agentRoles.probe.description":
+    "Declared and verified model facts come from Core. A probe performs at most two bounded calls through the configured provider credential; the credential never reaches the browser.",
+  "agentRoles.probe.run": "Run capability probe",
+  "agentRoles.probe.running": "Probing…",
+  "agentRoles.probe.noCapability":
+    "No declared capability exists for this provider and model. Configure the exact route capability before probing.",
+  "agentRoles.probe.target": "{provider}/{model}",
+  "agentRoles.probe.lastProbe": "Last probe {date}",
+  "agentRoles.probe.capabilityTable": "Capability facts for {role}",
+  "agentRoles.probe.capability": "Capability",
+  "agentRoles.probe.declared": "Declared",
+  "agentRoles.probe.verified": "Verified",
+  "agentRoles.probe.structuredOutput": "Structured output",
+  "agentRoles.probe.toolCalls": "Tool calls",
+  "agentRoles.probe.contextTokens": "Context tokens",
+  "agentRoles.probe.maxOutputTokens": "Max output tokens",
+  "agentRoles.probe.declarationSource": "Declaration source",
+  "agentRoles.probe.verificationSource": "Verification source",
+  "agentRoles.probe.evidenceRef": "Evidence reference",
+  "agentRoles.probe.notVerified": "Not verified",
+  "agentRoles.probe.noEvidence": "No applied probe evidence",
+  "agentRoles.probe.verifiedValueOnly": "Not separately projected",
+  "agentRoles.probe.status": "Probe {status}",
+  "agentRoles.probe.applied": "Applied to verification",
+  "agentRoles.probe.notApplied": "Not applied",
+  "agentRoles.probe.completed": "Completed {date}",
+  "agentRoles.probe.authorization": "Diagnostic authorization",
+  "agentRoles.probe.usage": "Measured usage",
+  "agentRoles.probe.maxCalls": "Max calls",
+  "agentRoles.probe.maxInputTokens": "Max input tokens",
+  "agentRoles.probe.maxCost": "Max cost",
+  "agentRoles.probe.issued": "Issued",
+  "agentRoles.probe.expires": "Expires",
+  "agentRoles.probe.calls": "Calls",
+  "agentRoles.probe.inputTokens": "Input tokens",
+  "agentRoles.probe.outputTokens": "Output tokens",
+  "agentRoles.probe.cost": "Cost",
+  "agentRoles.probe.usageKnown": "Usage known",
+  "agentRoles.probe.actor": "Actor",
+  "agentRoles.probe.error": "Probe failed: HTTP {status} ({code}) {message}",
+  "agentRoles.probe.redaction":
+    "The response is sanitized evidence. No provider credential is rendered or stored by Office.",
+  "agentRoles.probe.resultAria": "Capability probe result",
+  "agentRoles.runtime.title": "Runtime policy",
+  "agentRoles.runtime.description":
+    "Global concurrency, timeout, retry, handoff TTL, no-progress and fallback defaults for every role.",
+  "agentRoles.policy.sourceNote":
+    "Every field below belongs to revision {revision} ({source}), updated {date}.",
+  "agentRoles.policy.stale":
+    "Another operator changed this policy revision. Reload the exact current revision before saving.",
+  "agentRoles.runtime.defaultNote":
+    "Default revision {revision}, updated {date}.",
+  "agentRoles.runtime.maxImplementerConcurrency": "Max implementer concurrency",
+  "agentRoles.runtime.maxImplementerConcurrencyHelp":
+    "1–{max}. Applies to implementer and repairer roles.",
+  "agentRoles.runtime.maxReviewerConcurrency": "Max reviewer concurrency",
+  "agentRoles.runtime.maxReviewerConcurrencyHelp":
+    "1–{max}. Applies to every reviewer role.",
+  "agentRoles.runtime.defaultTimeoutSeconds": "Default timeout (seconds)",
+  "agentRoles.runtime.defaultTimeoutSecondsHelp":
+    "1–{max} seconds. Transport/liveness bound, not a productivity cap.",
+  "agentRoles.runtime.defaultMaxRetries": "Default max retries",
+  "agentRoles.runtime.defaultMaxRetriesHelp":
+    "0–{max} retries after the first transport attempt.",
+  "agentRoles.runtime.handoffTtlSeconds": "Handoff TTL (seconds)",
+  "agentRoles.runtime.handoffTtlSecondsHelp":
+    "1–{max} seconds before a prepared handoff expires.",
+  "agentRoles.runtime.noProgressThresholdPercent":
+    "No-progress observation threshold (%)",
+  "agentRoles.runtime.noProgressThresholdPercentHelp":
+    "1–100% observation threshold for Supervisor triggering. It cannot disable or weaken the deterministic no-progress breaker.",
+  "agentRoles.runtime.fallbackMode": "Fallback mode",
+  "agentRoles.runtime.fallbackModeHelp":
+    "FAIL_CLOSED forbids a declared fallback; PER_ROLE_DECLARED permits an exact declared fallback route.",
+  "agentRoles.runtime.livenessNote":
+    "Timeouts, retries and TTL are visible liveness/transport configuration. They are not productivity caps and never stop a call that is progressing.",
+  "agentRoles.runtime.defaultValues": "Default policy values",
+  "agentRoles.runtime.effectiveValues":
+    "Effective: implementer concurrency {maxImplementerConcurrency}, reviewer concurrency {maxReviewerConcurrency}, timeout {defaultTimeoutSeconds}s, retries {defaultMaxRetries}, handoff TTL {handoffTtlSeconds}s, no-progress {noProgressThresholdPercent}%, fallback {fallbackMode}.",
+  "agentRoles.runtime.confirmReset":
+    "Reset the runtime policy to default revision {revision}? The explicit revision remains in audit but stops being effective.",
+  "agentRoles.runtime.saved": "Runtime policy revision {revision} saved.",
+  "agentRoles.runtime.resetDone":
+    "Runtime policy reset to the default revision.",
+  "agentRoles.supervisor.title": "Supervisor policy",
+  "agentRoles.supervisor.description":
+    "The read-only operation supervisor observes and proposes. Core decides; this policy only selects triggers, bounds and intervention mode.",
+  "agentRoles.supervisor.defaultNote":
+    "Default revision {revision}, updated {date}.",
+  "agentRoles.supervisor.routeAria": "Supervisor role route",
+  "agentRoles.supervisor.route": "Supervisor route",
+  "agentRoles.supervisor.routeDetail":
+    "{provider}/{model} · thinking {thinking}",
+  "agentRoles.supervisor.enabled": "Enable the operation supervisor",
+  "agentRoles.supervisor.enabledHelp":
+    "Disabled means no supervisor calls. Enabling requires an executable supervisor route and at least one trigger.",
+  "agentRoles.supervisor.triggers": "Triggers",
+  "agentRoles.supervisor.triggersHelp":
+    "Event-driven triggers. Thresholds are bounded 1–{max}.",
+  "agentRoles.supervisor.stageTransition": "Stage transition",
+  "agentRoles.supervisor.reviewerBlocked": "Reviewer blocked",
+  "agentRoles.supervisor.failedAttempts": "Failed attempts",
+  "agentRoles.supervisor.failedAttemptsThreshold": "Failed attempts threshold",
+  "agentRoles.supervisor.repairThreshold": "Repair threshold",
+  "agentRoles.supervisor.repairThresholdValue": "Repair threshold value",
+  "agentRoles.supervisor.noProgressPercent": "No progress",
+  "agentRoles.supervisor.noProgressPercentValue": "No-progress percent",
+  "agentRoles.supervisor.thresholdHelp": "Integer 1–{max}.",
+  "agentRoles.supervisor.intervention": "Intervention bounds",
+  "agentRoles.supervisor.maxInterventions": "Max interventions per campaign",
+  "agentRoles.supervisor.maxInterventionsHelp":
+    "0 disables interventions but not findings; an enabled Supervisor requires a positive bound (max {max}).",
+  "agentRoles.supervisor.interventionMode": "Intervention mode",
+  "agentRoles.supervisor.interventionModeHelp":
+    "PROPOSAL_ONLY leaves every decision to the Owner. Bounded pause lets Core apply only a bounded pause; every other decision still needs the Owner.",
+  "agentRoles.supervisor.proposalOnly": "Proposal only (Owner decides)",
+  "agentRoles.supervisor.boundedPause": "Proposal with bounded Core pause",
+  "agentRoles.supervisor.cooldown": "Cooldown (seconds)",
+  "agentRoles.supervisor.cooldownHelp":
+    "0–{max} seconds between supervisor calls. A bounded pause requires a positive cooldown.",
+  "agentRoles.supervisor.escalate": "Escalate to the Owner",
+  "agentRoles.supervisor.authorityNote":
+    "The Supervisor is read-only. It cannot change authority, budgets, routes, leases, candidate acceptance or delivery. ESCALATE and ABORT always require the Owner.",
+  "agentRoles.supervisor.confirmEnable":
+    "Enabling the Supervisor authorizes bounded diagnostic model calls under this policy. Confirm the enable.",
+  "agentRoles.supervisor.confirmEnableAction": "Enable supervisor and save",
+  "agentRoles.supervisor.confirmReset":
+    "Reset the Supervisor policy to default revision {revision}? The explicit revision remains in audit but stops being effective.",
+  "agentRoles.supervisor.defaultValues": "Default policy values",
+  "agentRoles.supervisor.defaultTriggers":
+    "Stage {stageTransition} · failed attempts {failedAttempts} · repairs {repair} · no progress {noProgress}% · reviewer blocked {reviewerBlocked}",
+  "agentRoles.supervisor.saved": "Supervisor policy revision {revision} saved.",
+  "agentRoles.supervisor.resetDone":
+    "Supervisor policy reset to the default revision.",
+  "agentRoles.blockers.title": "Blockers from Core",
+  "agentRoles.refreshing": "Refreshing agent configuration…",
+  "agentRoles.editor.unsaved": "Unsaved changes in an editor below.",
+  "agentRoles.editor.confirmRefresh":
+    "Refresh replaces unsaved edits in the selected role editor. Continue?",
+  "agentRoles.editor.confirmRefreshAction": "Refresh and discard edits",
+  "agentRoles.supervisor.editRoute": "Edit supervisor route",
+  "agentRoles.probe.savedRouteNote":
+    "Probing the saved route {provider}/{model}; unsaved draft changes are not probed.",
+  "agentRoles.probe.configureRoute":
+    "Configure and save a provider and model before probing.",
+  "agentRoles.editor.confirmRoleSwitch":
+    "Switching to {role} discards unsaved edits in the current role editor. Continue?",
+  "agentRoles.editor.confirmRoleSwitchAction": "Switch role and discard edits",
+  "agentRoles.editor.confirmReload":
+    "Reloading the current revision discards unsaved edits in this editor. Continue?",
+  "agentRoles.editor.confirmReloadAction": "Reload and discard edits",
+  "agentRoles.probe.configureRouteShort": "Configure the route before probing.",
+  "agentRoles.probe.noCapabilityShort": "No declared capability to probe.",
 } as const;
 
 export type MessageKey = keyof typeof en;

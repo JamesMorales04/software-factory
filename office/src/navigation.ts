@@ -130,7 +130,7 @@ export const NAV_GROUPS: NavGroup[] = [
         labelKey: "nav.settings",
         icon: Settings,
         keywords:
-          "providers models credentials runtime policy profiles access devices sessions tailscale pairing",
+          "providers models credentials runtime policy profiles access devices sessions tailscale pairing agents roles supervisor fallback capability probe",
       },
     ],
   },

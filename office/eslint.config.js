@@ -60,6 +60,7 @@ export default tseslint.config(
     files: [
       "src/components/office/CandidateDiff.tsx",
       "src/components/office/CandidatePullRequest.tsx",
+      "src/components/agent-roles/AgentRoleMatrix.tsx",
       "src/views/ProjectFiles.tsx",
     ],
     rules: {

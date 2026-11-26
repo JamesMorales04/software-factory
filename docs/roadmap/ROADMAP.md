@@ -484,7 +484,7 @@ Decision: `proposed`
 - CAP-065 — Owner charter and delegated autonomy (proposed, in_progress)
 - CAP-066 — Agent fleet observability and cost (proposed, not_implemented)
 - CAP-068 — Exact licence, identity and evidence decisions (proposed, in_progress)
-- CAP-069 — Per-role agents, supervisor and complete configuration (proposed, not_implemented)
+- CAP-069 — Per-role agents, supervisor and complete configuration (proposed, in_progress)
 
 ### Deliverables
 

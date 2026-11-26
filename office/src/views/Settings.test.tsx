@@ -4,6 +4,12 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderView } from "../coreApi";
 import { I18nProvider, type Locale } from "../i18n";
+import {
+  capabilitiesFixture,
+  rolesFixture,
+  runtimePolicyFixture,
+  supervisorPolicyFixture,
+} from "../test/agentRolesFixture";
 import { Settings } from "./Settings";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +25,23 @@ const mocks = vi.hoisted(() => ({
   listExecutionProfiles: vi.fn(),
   listProjects: vi.fn(),
   getProjectExecutionProfile: vi.fn(),
+  listAgentRoles: vi.fn(),
+  getAgentRole: vi.fn(),
+  updateAgentRole: vi.fn(),
+  updateAgentRoleDefault: vi.fn(),
+  resetAgentRole: vi.fn(),
+  agentRoleAudit: vi.fn(),
+  listAgentModelCapabilities: vi.fn(),
+  probeAgentModelCapability: vi.fn(),
+  getAgentPolicies: vi.fn(),
+  updateAgentRuntimePolicy: vi.fn(),
+  updateAgentRuntimePolicyDefault: vi.fn(),
+  resetAgentRuntimePolicy: vi.fn(),
+  agentRuntimePolicyAudit: vi.fn(),
+  updateAgentSupervisorPolicy: vi.fn(),
+  updateAgentSupervisorPolicyDefault: vi.fn(),
+  resetAgentSupervisorPolicy: vi.fn(),
+  agentSupervisorPolicyAudit: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -168,6 +191,19 @@ describe("Settings", () => {
     });
     mocks.listProjects.mockReset().mockResolvedValue([]);
     mocks.getProjectExecutionProfile.mockReset().mockResolvedValue(null);
+    mocks.listAgentRoles.mockReset().mockResolvedValue({ roles: rolesFixture });
+    mocks.listAgentModelCapabilities
+      .mockReset()
+      .mockResolvedValue({ capabilities: capabilitiesFixture });
+    mocks.getAgentPolicies.mockReset().mockResolvedValue({
+      runtime: runtimePolicyFixture,
+      supervisor: supervisorPolicyFixture,
+    });
+    mocks.agentRoleAudit.mockReset().mockResolvedValue({ audit: [] });
+    mocks.agentRuntimePolicyAudit.mockReset().mockResolvedValue({ audit: [] });
+    mocks.agentSupervisorPolicyAudit
+      .mockReset()
+      .mockResolvedValue({ audit: [] });
   });
 
   it("separates catalog, credential and proven inference", async () => {
@@ -479,5 +515,22 @@ describe("Settings", () => {
         semanticReviewEnabled: true,
       }),
     );
+  });
+
+  it("discovers the Agents tab and opens it from the deep link", async () => {
+    renderSettings("/settings?tab=agents");
+    expect(
+      await screen.findByRole("heading", { name: "Agent roles and policies" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("tab", { name: "Agents" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getAllByText("Lead Coordinator").length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole("heading", { name: "Runtime policy" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Supervisor policy" }),
+    ).toBeDefined();
   });
 });
