@@ -36,7 +36,7 @@ The fixture banner is visible in every screenshot.
 | `npm test` | PASS | 60 files / 543 tests |
 | `npm run test:browser` | PASS | 4 files / 6 tests |
 | `npm run test:a11y` | PASS | real Chrome axe floor on the Office shell |
-| `npm run build` | PASS | 1,700.60 kB JS / 182.59 kB CSS production build |
+| `npm run build` | PASS | 1,701.46 kB JS / 182.59 kB CSS production build |
 | `npm run knip` | PASS (exit 0) | existing repository-wide unused-export warnings remain |
 | `scripts/ci/check-agent-runtime-generated.sh` | PASS | generated binding identical to the Rust ts-rs export |
 | `campaign-agent-runtime-acceptance.mjs` | PASS | 14 checks, axe 0 serious/critical at 1440/834/390/320 |
