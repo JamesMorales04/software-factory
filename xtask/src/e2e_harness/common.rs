@@ -222,7 +222,7 @@ pub fn validate_recovery_project(value: &str) -> Result<String> {
         || lower.starts_with("software-factory-")
         || lower.starts_with("software-factory_")
     {
-        return Err("refusing to provision the installed/product project".into());
+        return Err("refusing to provision the installed product project".into());
     }
     if lower.contains("uat") {
         return Err("refusing a UAT project for the recovery provisioner".into());
