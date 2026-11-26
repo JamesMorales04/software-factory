@@ -83,6 +83,12 @@ pub fn reviewer_role_slug(role: crate::planning::ReviewerRole) -> &'static str {
     }
 }
 
+/// Canonical compiled tool-pack revision. Core freezes this exact string into a
+/// handoff; a caller cannot select a wider pack by supplying a different value.
+pub fn tool_pack_revision(role: &str, pack: ToolPack, _route_revision: u32) -> String {
+    format!("toolpack:v1:{role}:{}", pack.as_str())
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AgentRoleError {
     #[error("unknown agent role: {0}")]
@@ -412,6 +418,27 @@ pub enum AgentRoleBlockerCode {
     FallbackUnavailable,
 }
 
+impl AgentRoleBlockerCode {
+    /// Stable fail-closed code surfaced by the runtime. The enum variant name is
+    /// an internal detail; this mapping is the contract.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::RoleDisabled => "ROLE_ROUTE_DISABLED",
+            Self::ProviderNotConfigured
+            | Self::ProviderDisabled
+            | Self::ProviderCredentialMissing => "ROLE_PROVIDER_UNAVAILABLE",
+            Self::ModelNotAdvertised => "ROLE_MODEL_UNAVAILABLE",
+            Self::ModelCapabilityUnknown => "ROLE_CAPABILITY_UNKNOWN",
+            Self::RoleCapabilityUnverified => "ROLE_CAPABILITY_UNVERIFIED",
+            Self::RoleCapabilityFailed => "ROLE_CAPABILITY_UNSUPPORTED",
+            Self::StructuredOutputUnsupported => "ROLE_OUTPUT_SCHEMA_UNSUPPORTED",
+            Self::ToolCallsUnsupported => "ROLE_TOOL_PACK_UNSUPPORTED",
+            Self::FallbackNotPermitted => "ROLE_FALLBACK_DISABLED",
+            Self::FallbackUnavailable => "ROLE_FALLBACK_INVALID",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentRoleBlocker {
@@ -456,7 +483,7 @@ pub struct AgentRoleFieldSources {
 }
 
 impl AgentRoleFieldSources {
-    fn uniform(source: AgentValueSource) -> Self {
+    pub fn uniform(source: AgentValueSource) -> Self {
         Self {
             enabled: source,
             provider: source,
@@ -947,16 +974,31 @@ pub struct AgentSupervisorTriggers {
     pub failed_attempts_threshold: Option<u32>,
     pub repair_threshold: Option<u32>,
     pub no_progress_percent: Option<u32>,
+    /// Minimum runtime stagnant checkpoints that also trigger diagnosis. The
+    /// value must be at or above the deterministic runtime floor.
+    pub no_progress_diagnose_after_checkpoints: u32,
     pub reviewer_blocked: bool,
+    pub risk_change: bool,
+    /// `0` disables the telemetry warning trigger.
+    pub budget_warning_percent: u32,
+    pub spec_ambiguity: bool,
+    /// `None` disables the repeated-provider-failure trigger.
+    pub provider_failure_threshold: Option<u32>,
+    pub owner_message: bool,
 }
 
 impl AgentSupervisorTriggers {
     pub fn any_active(&self) -> bool {
         self.stage_transition
             || self.reviewer_blocked
+            || self.risk_change
+            || self.spec_ambiguity
+            || self.owner_message
             || self.failed_attempts_threshold.is_some()
             || self.repair_threshold.is_some()
             || self.no_progress_percent.is_some()
+            || self.budget_warning_percent > 0
+            || self.provider_failure_threshold.is_some()
     }
 
     pub fn validate(&self) -> Result<(), AgentRoleError> {
@@ -967,6 +1009,10 @@ impl AgentSupervisorTriggers {
             ),
             ("triggers.repairThreshold", self.repair_threshold),
             ("triggers.noProgressPercent", self.no_progress_percent),
+            (
+                "triggers.providerFailureThreshold",
+                self.provider_failure_threshold,
+            ),
         ] {
             if let Some(value) = value
                 && !(1..=MAX_TRIGGER_THRESHOLD).contains(&value)
@@ -975,6 +1021,16 @@ impl AgentSupervisorTriggers {
                     "{field} must be between 1 and {MAX_TRIGGER_THRESHOLD}"
                 )));
             }
+        }
+        if !(1..=MAX_TRIGGER_THRESHOLD).contains(&self.no_progress_diagnose_after_checkpoints) {
+            return Err(AgentRoleError::Invalid(format!(
+                "triggers.noProgressDiagnoseAfterCheckpoints must be between 1 and {MAX_TRIGGER_THRESHOLD}"
+            )));
+        }
+        if self.budget_warning_percent > 100 {
+            return Err(AgentRoleError::Invalid(
+                "triggers.budgetWarningPercent must be between 0 and 100".into(),
+            ));
         }
         Ok(())
     }
@@ -1989,7 +2045,13 @@ mod tests {
                 failed_attempts_threshold: Some(3),
                 repair_threshold: Some(2),
                 no_progress_percent: Some(80),
+                no_progress_diagnose_after_checkpoints: 2,
                 reviewer_blocked: true,
+                risk_change: true,
+                budget_warning_percent: 80,
+                spec_ambiguity: true,
+                provider_failure_threshold: Some(3),
+                owner_message: true,
             },
             max_interventions_per_campaign: 3,
             intervention_mode: SupervisorInterventionMode::ProposalWithBoundedPause,
@@ -2006,7 +2068,13 @@ mod tests {
             failed_attempts_threshold: None,
             repair_threshold: None,
             no_progress_percent: None,
+            no_progress_diagnose_after_checkpoints: 2,
             reviewer_blocked: false,
+            risk_change: false,
+            budget_warning_percent: 0,
+            spec_ambiguity: false,
+            provider_failure_threshold: None,
+            owner_message: false,
         };
         assert!(supervisor.validate().is_err());
         supervisor.enabled = false;
@@ -2315,7 +2383,13 @@ mod tests {
                 failed_attempts_threshold: None,
                 repair_threshold: None,
                 no_progress_percent: None,
+                no_progress_diagnose_after_checkpoints: 2,
                 reviewer_blocked: false,
+                risk_change: false,
+                budget_warning_percent: 0,
+                spec_ambiguity: false,
+                provider_failure_threshold: None,
+                owner_message: false,
             },
             max_interventions_per_campaign: 3,
             intervention_mode: SupervisorInterventionMode::ProposalOnly,

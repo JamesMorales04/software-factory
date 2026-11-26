@@ -2036,6 +2036,7 @@ impl App {
             lead_policy,
             reviewer_policy,
             evaluation_policy,
+            agent_policy: evaluation_policy,
             global_policy,
             allow_loopback_http,
             bound_role: None,
@@ -2209,6 +2210,7 @@ fn model_gateway_from_env()
             lead_policy,
             reviewer_policy,
             evaluation_policy,
+            agent_policy: evaluation_policy,
             global_policy,
             allow_loopback_http,
             bound_role: None,
@@ -9999,7 +10001,7 @@ async fn model_call(
             quality_role(&app, &headers) == Some(QualityRole::Reviewer)
         }
         factory_native::db::ModelCallRole::Evaluation => authorized(&headers, &app.operator_token),
-        factory_native::db::ModelCallRole::Lead => false,
+        factory_native::db::ModelCallRole::Lead | factory_native::db::ModelCallRole::Agent => false,
     };
     if !authenticated {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -10042,6 +10044,9 @@ async fn model_call(
                 detail: "the deployment default model gateway is not configured".into(),
             }),
         factory_native::db::ModelCallRole::Lead => {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        factory_native::db::ModelCallRole::Agent => {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     };
@@ -44021,7 +44026,13 @@ mod tests {
                                     "failedAttemptsThreshold": 2,
                                     "repairThreshold": 1,
                                     "noProgressPercent": 75,
-                                    "reviewerBlocked": true
+                                    "noProgressDiagnoseAfterCheckpoints": 2,
+                                    "reviewerBlocked": true,
+                                    "riskChange": true,
+                                    "budgetWarningPercent": 80,
+                                    "specAmbiguity": true,
+                                    "providerFailureThreshold": 3,
+                                    "ownerMessage": true
                                 },
                                 "maxInterventionsPerCampaign": 4,
                                 "interventionMode": "PROPOSAL_ONLY",

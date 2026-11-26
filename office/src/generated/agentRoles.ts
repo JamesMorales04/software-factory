@@ -46,7 +46,20 @@ export type AgentRoleConfigView = { role: string, definition: AgentRoleDefinitio
 
 export type AgentRuntimePolicy = { maxImplementerConcurrency: number, maxReviewerConcurrency: number, defaultTimeoutSeconds: number, defaultMaxRetries: number, handoffTtlSeconds: number, noProgressThresholdPercent: number, fallbackMode: AgentFallbackMode, };
 
-export type AgentSupervisorTriggers = { stageTransition: boolean, failedAttemptsThreshold: number | null, repairThreshold: number | null, noProgressPercent: number | null, reviewerBlocked: boolean, };
+export type AgentSupervisorTriggers = { stageTransition: boolean, failedAttemptsThreshold: number | null, repairThreshold: number | null, noProgressPercent: number | null,
+/**
+ * Minimum runtime stagnant checkpoints that also trigger diagnosis. The
+ * value must be at or above the deterministic runtime floor.
+ */
+noProgressDiagnoseAfterCheckpoints: number, reviewerBlocked: boolean, riskChange: boolean,
+/**
+ * `0` disables the telemetry warning trigger.
+ */
+budgetWarningPercent: number, specAmbiguity: boolean,
+/**
+ * `None` disables the repeated-provider-failure trigger.
+ */
+providerFailureThreshold: number | null, ownerMessage: boolean, };
 
 export type AgentSupervisorPolicy = { enabled: boolean, triggers: AgentSupervisorTriggers, maxInterventionsPerCampaign: number, interventionMode: SupervisorInterventionMode, cooldownSeconds: number, escalateToOwner: boolean, };
 

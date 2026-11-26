@@ -1120,7 +1120,12 @@ fn is_sha256(value: &str) -> bool {
 mod access_revocation;
 mod accounting;
 mod agent_roles;
+mod agent_runtime;
 pub use agent_roles::{CapabilityProbeAuthorization, NewCapabilityProbeAuthorization};
+pub use agent_runtime::{
+    AgentHandoffRecord, AgentLease, AgentPrincipal, AgentSession, NewAgentLease, NewAgentSession,
+    NewRoleUsage, NewRoleUsageOwned, RoleVerdict,
+};
 mod authorization;
 pub use authorization::{
     CampaignAuthorizationRecord, NO_BILLABLE_ENVELOPE, NewCampaignAuthorization,

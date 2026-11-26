@@ -32,6 +32,7 @@ pub struct ModelGatewayConfig {
     pub lead_policy: ModelCallPolicy,
     pub reviewer_policy: ModelCallPolicy,
     pub evaluation_policy: ModelCallPolicy,
+    pub agent_policy: ModelCallPolicy,
     pub global_policy: ModelCallPolicy,
     pub allow_loopback_http: bool,
     /// A role-scoped gateway accepts only this role. The legacy default
@@ -144,6 +145,7 @@ impl ModelGateway {
             ModelCallRole::Lead => self.config.lead_policy,
             ModelCallRole::SemanticReviewer => self.config.reviewer_policy,
             ModelCallRole::Evaluation => self.config.evaluation_policy,
+            ModelCallRole::Agent => self.config.agent_policy,
         }
     }
 
@@ -445,6 +447,7 @@ fn validate_config(config: &ModelGatewayConfig) -> Result<(), ModelGatewayError>
         config.lead_policy,
         config.reviewer_policy,
         config.evaluation_policy,
+        config.agent_policy,
     ] {
         if policy.max_input_tokens == 0
             || policy.max_output_tokens == 0
@@ -609,6 +612,7 @@ mod tests {
             lead_policy: policy(128_000, 8_192, 300_000),
             reviewer_policy: policy(400_000, 8_192, 1_000_000),
             evaluation_policy: policy(200_000, 8_192, 2_000_000),
+            agent_policy: policy(200_000, 8_192, 2_000_000),
             global_policy: policy(2_000_000, 100_000, 10_000_000),
             allow_loopback_http: true,
             bound_role: None,
@@ -818,6 +822,11 @@ mod integration_tests {
                 max_cost_micros: 1_000_000,
             },
             evaluation_policy: ModelCallPolicy {
+                max_input_tokens: 200_000,
+                max_output_tokens: 8_192,
+                max_cost_micros: 2_000_000,
+            },
+            agent_policy: ModelCallPolicy {
                 max_input_tokens: 200_000,
                 max_output_tokens: 8_192,
                 max_cost_micros: 2_000_000,
