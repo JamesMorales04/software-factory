@@ -682,10 +682,15 @@ impl AgentRuntime {
             || session.principal_id != context.principal_id
             || session.campaign_id != context.campaign_id
             || session.operation_id != context.operation_id
+            || session.role_definition_revision != ROLE_DEFINITION_REVISION
+            || session.route_revision != route.route_revision
+            || session.tool_pack != route.route.tool_pack.as_str()
+            || session.provider != route.route.provider
+            || session.model != route.route.model
         {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: route.role.clone(),
-                message: "the call context does not match the active role session".into(),
+                message: "the call context does not match the active role session and route".into(),
             });
         }
         if let Some(snapshot) = snapshot

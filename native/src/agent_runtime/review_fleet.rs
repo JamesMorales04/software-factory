@@ -62,6 +62,8 @@ pub enum ReviewFleetError {
     TargetInvalid(String),
     #[error("review fleet is invalid: {0}")]
     FleetInvalid(String),
+    #[error("review fleet is not the exact compiled fleet: {0}")]
+    FleetUnsealed(String),
     #[error("review receipt rejected ({code}): {detail}")]
     ReceiptRejected { code: &'static str, detail: String },
     #[error(transparent)]
@@ -76,6 +78,7 @@ impl ReviewFleetError {
             Self::IndependenceRequired(_) => "REVIEWER_INDEPENDENCE_REQUIRED",
             Self::TargetInvalid(_) => "REVIEW_TARGET_INVALID",
             Self::FleetInvalid(_) => "REVIEW_FLEET_INVALID",
+            Self::FleetUnsealed(_) => "REVIEW_FLEET_UNSEALED",
             Self::ReceiptRejected { code, .. } => code,
             Self::Runtime(AgentRuntimeError::RouteBlocked { code, .. }) => code,
             Self::Runtime(error) => error.code(),
@@ -215,11 +218,7 @@ impl ReviewBundle {
             ("spec", self.spec.as_str()),
             ("workGraph", self.work_graph.as_str()),
         ] {
-            if value.trim().is_empty() || value.chars().count() > MAX_REVIEW_BUNDLE_FIELD_CHARS {
-                return Err(review_bundle_invalid(format!(
-                    "{field} is empty or exceeds its bound"
-                )));
-            }
+            validate_bundle_text(field, value)?;
         }
         if self.evidence.is_empty() || self.evidence.len() > MAX_REVIEW_BUNDLE_EVIDENCE {
             return Err(review_bundle_invalid(
@@ -235,11 +234,10 @@ impl ReviewBundle {
                     "bundle evidence sha256 must be 64 lowercase hex characters",
                 ));
             }
-            if evidence.content.trim().is_empty()
-                || evidence.content.chars().count() > MAX_REVIEW_BUNDLE_FIELD_CHARS
-            {
+            validate_bundle_text("bundleEvidenceContent", &evidence.content)?;
+            if sha256_hex(evidence.content.as_bytes()) != evidence.sha256 {
                 return Err(review_bundle_invalid(
-                    "bundle evidence content is empty or exceeds its bound",
+                    "bundle evidence content does not match its declared sha256",
                 ));
             }
             if !refs.insert((evidence.reference.as_str(), evidence.sha256.as_str())) {
@@ -437,14 +435,43 @@ pub struct FrozenReviewFleetPlan {
     pub assurance: crate::agentic::Assurance,
     pub plan: ReviewerPlan,
     pub policy_revision: u32,
+    compile_seal: String,
 }
 
 impl FrozenReviewFleetPlan {
+    pub fn new(
+        lane: PlanningLane,
+        assurance: crate::agentic::Assurance,
+        plan: ReviewerPlan,
+        policy_revision: u32,
+    ) -> Result<Self, ReviewFleetError> {
+        let mut frozen = Self {
+            lane,
+            assurance,
+            plan,
+            policy_revision,
+            compile_seal: String::new(),
+        };
+        frozen.validate_semantics()?;
+        frozen.compile_seal = frozen_plan_seal(&frozen);
+        Ok(frozen)
+    }
+
     pub fn required_floor(&self) -> ReviewerPlan {
         required_reviewers(self.lane, self.assurance)
     }
 
     pub fn validate(&self) -> Result<(), ReviewFleetError> {
+        self.validate_semantics()?;
+        if self.compile_seal.is_empty() || self.compile_seal != frozen_plan_seal(self) {
+            return Err(ReviewFleetError::FleetUnsealed(
+                "the frozen plan was altered after compilation".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_semantics(&self) -> Result<(), ReviewFleetError> {
         self.plan
             .validate()
             .map_err(ReviewFleetError::FleetInvalid)?;
@@ -469,6 +496,16 @@ impl FrozenReviewFleetPlan {
         }
         Ok(())
     }
+}
+
+fn frozen_plan_seal(frozen: &FrozenReviewFleetPlan) -> String {
+    let value = serde_json::json!({
+        "lane": frozen.lane,
+        "assurance": frozen.assurance,
+        "plan": frozen.plan,
+        "policyRevision": frozen.policy_revision,
+    });
+    sha256_hex(crate::agent_handoff::canonical_json(&value).as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,6 +565,7 @@ pub struct ReviewFleet {
     pub policy_revision: u32,
     pub members: Vec<ReviewFleetMember>,
     pub authors: ReviewAuthors,
+    compile_seal: String,
 }
 
 impl ReviewFleet {
@@ -639,8 +677,66 @@ impl ReviewFleet {
                 )));
             }
         }
+        if self.compile_seal.is_empty() || self.compile_seal != review_fleet_seal(self) {
+            return Err(ReviewFleetError::FleetUnsealed(
+                "the review fleet was altered after compilation".into(),
+            ));
+        }
         Ok(())
     }
+}
+
+fn review_fleet_seal(fleet: &ReviewFleet) -> String {
+    let members = fleet
+        .members
+        .iter()
+        .map(|member| {
+            serde_json::json!({
+                "reviewerRole": member.reviewer_role,
+                "executionRole": member.execution_role,
+                "identityId": member.identity_id,
+                "principalId": member.principal_id,
+                "sessionId": member.session_id,
+                "definitionRole": member.route.definition.role,
+                "routeRevision": member.route.route_revision,
+                "provider": member.route.route.provider,
+                "model": member.route.route.model,
+                "toolPack": member.route.route.tool_pack.as_str(),
+                "verifiedAt": member.route.verified_at,
+                "verificationSource": member.route.verification_source,
+                "evidenceRef": member.route.evidence_ref,
+            })
+        })
+        .collect::<Vec<_>>();
+    let authors = serde_json::json!({
+        "implementer": author_seal(&fleet.authors.implementer),
+        "repairer": fleet.authors.repairer.as_ref().map(author_seal),
+        "planner": author_seal(&fleet.authors.planner),
+        "specManager": author_seal(&fleet.authors.spec_manager),
+    });
+    let value = serde_json::json!({
+        "campaignId": fleet.campaign_id,
+        "operationId": fleet.operation_id,
+        "target": fleet.target,
+        "lane": fleet.lane,
+        "assurance": fleet.assurance,
+        "plan": fleet.plan,
+        "requiredFloor": fleet.required_floor,
+        "policyRevision": fleet.policy_revision,
+        "members": members,
+        "authors": authors,
+    });
+    sha256_hex(crate::agent_handoff::canonical_json(&value).as_bytes())
+}
+
+fn author_seal(author: &ReviewAuthor) -> Value {
+    serde_json::json!({
+        "role": author.role,
+        "identityId": author.identity_id,
+        "principalId": author.principal_id,
+        "sessionId": author.session_id,
+        "state": author.state,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1003,6 +1099,7 @@ pub async fn validate_receipt_for_handoff(
             detail: "the reviewer session does not use the verified effective route".into(),
         });
     }
+    validate_review_handoff_scope(handoff, &session.role, &session.session_id, &route, &target)?;
     if let Some(detail) = database
         .agent_review_author_conflict(
             &envelope.campaign_id,
@@ -1149,7 +1246,7 @@ impl AgentRuntime {
                 route,
             });
         }
-        let fleet = ReviewFleet {
+        let mut fleet = ReviewFleet {
             campaign_id: campaign_id.into(),
             operation_id: operation_id.into(),
             target: target.clone(),
@@ -1160,7 +1257,9 @@ impl AgentRuntime {
             policy_revision: frozen.policy_revision,
             members,
             authors,
+            compile_seal: String::new(),
         };
+        fleet.compile_seal = review_fleet_seal(&fleet);
         fleet.validate()?;
         for member in &fleet.members {
             ensure_reviewer_independence(&self.database, &fleet, member).await?;
@@ -1210,6 +1309,31 @@ impl AgentRuntime {
         })
     }
 
+    async fn validate_review_member_route(
+        &self,
+        member: &ReviewFleetMember,
+    ) -> Result<(), ReviewFleetError> {
+        let view = self
+            .database
+            .agent_role_view(&member.execution_role)
+            .await?;
+        let route = ExecutableAgentRoute::from_view(&view, &member.execution_role)?;
+        if route != member.route {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_FLEET_ROUTE_MISMATCH",
+                detail: "the fleet member route is not the verified effective route".into(),
+            });
+        }
+        let session = self.database.agent_session(&member.session_id).await?;
+        if !session_route_matches(&session, &view, &route) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_FLEET_ROUTE_MISMATCH",
+                detail: "the reviewer session does not use the verified effective route".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub async fn run_reviewer<
         P: crate::agent_runtime::provider::AgentProvider,
         S: ReviewBundleSource,
@@ -1228,6 +1352,7 @@ impl AgentRuntime {
             ));
         }
         ensure_reviewer_independence(&self.database, fleet, member).await?;
+        self.validate_review_member_route(member).await?;
         let handoff_id =
             context
                 .handoff_id
@@ -1395,10 +1520,26 @@ fn validate_handoff_for_fleet(
     fleet: &ReviewFleet,
     member: &ReviewFleetMember,
 ) -> Result<(), ReviewFleetError> {
+    validate_review_handoff_scope(
+        handoff,
+        &member.execution_role,
+        &member.session_id,
+        &member.route,
+        &fleet.target,
+    )
+}
+
+fn validate_review_handoff_scope(
+    handoff: &AgentHandoffRecord,
+    execution_role: &str,
+    session_id: &str,
+    route: &ExecutableAgentRoute,
+    target: &ReviewTarget,
+) -> Result<(), ReviewFleetError> {
     let envelope = &handoff.envelope;
     if envelope.task != HandoffTask::Review
-        || envelope.to_role != member.execution_role
-        || envelope.to_session_id.as_deref() != Some(member.session_id.as_str())
+        || envelope.to_role != execution_role
+        || envelope.to_session_id.as_deref() != Some(session_id)
         || envelope.expected_schema != REVIEW_RECEIPT_SCHEMA
         || !matches!(
             handoff.state,
@@ -1410,43 +1551,45 @@ fn validate_handoff_for_fleet(
             detail: "the handoff is not assigned to this reviewer session".into(),
         });
     }
-    if envelope.constraints.reviewer_role.as_deref() != Some(member.reviewer_role.as_str()) {
+    let Some(reviewer_role) = reviewer_role_from_slug(execution_role) else {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: "the handoff reviewer role does not match the fleet member".into(),
+            detail: "the handoff target is not a per-role reviewer".into(),
+        });
+    };
+    if envelope.constraints.reviewer_role.as_deref() != Some(reviewer_role.as_str()) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: "the handoff reviewer role does not match the reviewer session".into(),
         });
     }
-    if envelope.constraints.candidate_sha.as_deref() != Some(fleet.target.candidate_sha.as_str()) {
+    if envelope.constraints.candidate_sha.as_deref() != Some(target.candidate_sha.as_str()) {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_CANDIDATE_MISMATCH",
             detail: "the handoff candidate does not match the frozen review target".into(),
         });
     }
-    if envelope.constraints.spec_revision != Some(fleet.target.spec_revision) {
+    if envelope.constraints.spec_revision != Some(target.spec_revision) {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_SPEC_MISMATCH",
             detail: "the handoff specification revision does not match the frozen target".into(),
         });
     }
-    if envelope.constraints.work_graph_revision != Some(fleet.target.work_graph_revision) {
+    if envelope.constraints.work_graph_revision != Some(target.work_graph_revision) {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_PLAN_MISMATCH",
             detail: "the handoff WorkGraph revision does not match the frozen target".into(),
         });
     }
-    let expected_pack = tool_pack_revision(
-        &member.execution_role,
-        member.route.route.tool_pack,
-        member.route.route_revision,
-    );
+    let expected_pack =
+        tool_pack_revision(execution_role, route.route.tool_pack, route.route_revision);
     if envelope.constraints.tool_pack_revision != expected_pack
         || !envelope.constraints.read_only
-        || !member.route.definition.read_only
+        || !route.definition.read_only
         || envelope.lease_id.is_some()
         || envelope.lease_generation.is_some()
         || envelope.constraints.max_output_bytes == 0
-        || envelope.constraints.max_output_bytes
-            > member.route.route.max_output_tokens.saturating_mul(4)
+        || envelope.constraints.max_output_bytes > route.route.max_output_tokens.saturating_mul(4)
     {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_HANDOFF_SCOPE_INVALID",
@@ -1893,6 +2036,27 @@ fn review_bundle_invalid(detail: impl Into<String>) -> ReviewFleetError {
     }
 }
 
+fn validate_bundle_text(field: &str, value: &str) -> Result<(), ReviewFleetError> {
+    if value.trim().is_empty() || value.chars().count() > MAX_REVIEW_BUNDLE_FIELD_CHARS {
+        return Err(review_bundle_invalid(format!(
+            "{field} is empty or exceeds its bound"
+        )));
+    }
+    if value.chars().any(|character| {
+        character.is_control() && character != '\n' && character != '\r' && character != '\t'
+    }) {
+        return Err(review_bundle_invalid(format!(
+            "{field} contains a control character"
+        )));
+    }
+    if crate::environment_builder::util::redact(value) != value {
+        return Err(review_bundle_invalid(format!(
+            "{field} contains a secret-shaped value"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_evidence_ref(
     field: &str,
     reference: &ReviewEvidenceRef,
@@ -1994,15 +2158,16 @@ mod tests {
     }
 
     fn plan() -> FrozenReviewFleetPlan {
-        FrozenReviewFleetPlan {
-            lane: PlanningLane::FormalSpec,
-            assurance: crate::agentic::Assurance::Elevated,
-            plan: required_reviewers(
+        FrozenReviewFleetPlan::new(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Elevated,
+            required_reviewers(
                 PlanningLane::FormalSpec,
                 crate::agentic::Assurance::Elevated,
             ),
-            policy_revision: REVIEW_FLEET_POLICY_REVISION,
-        }
+            REVIEW_FLEET_POLICY_REVISION,
+        )
+        .unwrap()
     }
 
     fn target() -> ReviewTarget {
@@ -2013,10 +2178,18 @@ mod tests {
         }
     }
 
+    fn bundle_evidence_content() -> &'static str {
+        "verifier: PASS; command=frozen-check"
+    }
+
+    fn bundle_evidence_sha() -> String {
+        sha256_hex(bundle_evidence_content().as_bytes())
+    }
+
     fn evidence_ref() -> ReviewEvidenceRef {
         ReviewEvidenceRef {
             reference: "evidence-review-1".into(),
-            sha256: "b".repeat(64),
+            sha256: bundle_evidence_sha(),
         }
     }
 
@@ -2031,9 +2204,9 @@ mod tests {
             work_graph: r#"{"units":[{"id":"unit-1","paths":["native/src/lib.rs"]}]}"#.into(),
             evidence: vec![ReviewBundleEvidence {
                 reference: "evidence-review-1".into(),
-                sha256: "b".repeat(64),
+                sha256: bundle_evidence_sha(),
                 executed: true,
-                content: "verifier: PASS; command=frozen-check".into(),
+                content: bundle_evidence_content().into(),
             }],
         }
     }
@@ -2894,6 +3067,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_db_verdict_guard_revalidates_a_manipulated_handoff_scope() {
+        let (path, db) = temp_db("factory-review-fleet-db-handoff").await;
+        let (fleet, handoff, member) = fleet(&db).await;
+        let mut envelope = handoff.envelope.clone();
+        envelope.handoff_id = format!("handoff-{}", uuid::Uuid::new_v4());
+        envelope.idempotency_key = format!("key-{}", uuid::Uuid::new_v4());
+        envelope.constraints.tool_pack_revision = "wrong-pack".into();
+        db.insert_agent_handoff_fixture(&envelope).await.unwrap();
+        let receipt = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        let output = serde_json::to_string(&receipt).unwrap();
+        let error = db
+            .record_role_verdict(
+                &envelope.handoff_id,
+                &member.execution_role,
+                &member.session_id,
+                REVIEW_RECEIPT_SCHEMA,
+                &output,
+                "VALID",
+                "",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::db::Error::Forbidden(ref detail)
+                if detail.contains("REVIEW_HANDOFF_SCOPE_INVALID")),
+            "{error}"
+        );
+        assert!(db.role_verdict(&envelope.handoff_id).await.is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_resealed_fleet_with_a_mutated_route_cannot_reach_the_provider() {
+        let (path, db) = temp_db("factory-review-fleet-route-mutation").await;
+        let (fleet, handoff, member) = fleet(&db).await;
+        let mut fleet = fleet;
+        let index = fleet
+            .members
+            .iter()
+            .position(|candidate| candidate.reviewer_role == member.reviewer_role)
+            .unwrap();
+        let mut mutated = fleet.members[index].clone();
+        mutated.route.route.model = "mutated-model".into();
+        fleet.members[index] = mutated.clone();
+        fleet.compile_seal = review_fleet_seal(&fleet);
+        let context = AgentCallContext::new(
+            &db.agent_session(&member.session_id).await.unwrap(),
+            Some(handoff.envelope.handoff_id.clone()),
+            "project-1",
+        );
+        let provider = FakeAgentProvider::new();
+        let error = AgentRuntime::new(db.clone())
+            .run_reviewer(
+                &fleet,
+                &mutated,
+                &context,
+                &provider,
+                &bundle_source(&fleet),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_FLEET_ROUTE_MISMATCH");
+        assert!(provider.calls().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn the_core_guard_rejects_a_reviewer_session_on_a_different_route() {
         let (path, db) = temp_db("factory-review-fleet-core-route").await;
         let (fleet, _handoff, member) = fleet(&db).await;
@@ -3121,6 +3367,26 @@ mod tests {
             .retain(|role| *role != ReviewerRole::Security);
         let error = fleet.validate().unwrap_err();
         assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+
+        let direct = required_reviewers(PlanningLane::Direct, crate::agentic::Assurance::None);
+        fleet.lane = PlanningLane::Direct;
+        fleet.assurance = crate::agentic::Assurance::None;
+        fleet.plan = direct.clone();
+        fleet.required_floor = direct;
+        let required = fleet.plan.required.clone();
+        fleet
+            .members
+            .retain(|member| required.contains(&member.reviewer_role));
+        let error = fleet.validate().unwrap_err();
+        assert_eq!(error.code(), "REVIEW_FLEET_UNSEALED");
+
+        let mut consistent_plan = plan();
+        consistent_plan.lane = PlanningLane::Direct;
+        consistent_plan.assurance = crate::agentic::Assurance::None;
+        consistent_plan.plan =
+            required_reviewers(PlanningLane::Direct, crate::agentic::Assurance::None);
+        let error = consistent_plan.validate().unwrap_err();
+        assert_eq!(error.code(), "REVIEW_FLEET_UNSEALED");
         let _ = std::fs::remove_file(path);
     }
 
@@ -3145,6 +3411,34 @@ mod tests {
             1
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bundle_content_hash_and_secret_or_control_scan_are_enforced() {
+        let target = target();
+        let bundle = bundle_for(&target);
+        bundle.validate(&target).unwrap();
+
+        let mut mismatch = bundle.clone();
+        mismatch.evidence[0].content.push_str(" altered");
+        assert_eq!(
+            mismatch.validate(&target).unwrap_err().code(),
+            "REVIEW_BUNDLE_INVALID"
+        );
+
+        let mut secret = bundle.clone();
+        secret.diff = format!("+token ghp_{}", "a".repeat(30));
+        assert_eq!(
+            secret.validate(&target).unwrap_err().code(),
+            "REVIEW_BUNDLE_INVALID"
+        );
+
+        let mut control = bundle;
+        control.spec.push('\u{7}');
+        assert_eq!(
+            control.validate(&target).unwrap_err().code(),
+            "REVIEW_BUNDLE_INVALID"
+        );
     }
 
     #[test]

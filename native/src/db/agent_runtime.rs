@@ -2132,6 +2132,68 @@ impl Database {
         }))
     }
 
+    /// Test-support only: insert a persisted handoff envelope directly so a
+    /// test can prove the DB verdict guard revalidates the handoff independently
+    /// of the admission path. Never available in a release build.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn insert_agent_handoff_fixture(
+        &self,
+        envelope: &crate::agent_handoff::HandoffEnvelope,
+    ) -> Result<(), Error> {
+        let json = serde_json::to_string(envelope)
+            .map_err(|_| Error::Invalid("agent handoff envelope fixture"))?;
+        let risk = serde_json::to_value(envelope.constraints.risk)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or(Error::Invalid("agent handoff risk fixture"))?;
+        let assurance = serde_json::to_value(envelope.constraints.assurance)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or(Error::Invalid("agent handoff assurance fixture"))?;
+        let lease_generation = envelope
+            .lease_generation
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| Error::Invalid("agent handoff lease generation fixture"))?;
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT INTO agent_handoffs
+             (handoff_id,schema,campaign_id,operation_id,parent_handoff_id,correlation_id,
+              idempotency_key,request_digest,from_role,from_session_id,from_principal_id,
+              to_role,to_session_id,task,expected_schema,risk,assurance,lease_id,state,
+              envelope_json,revision,expires_at,created_at,updated_at,lease_generation)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
+                     ?18,'DISPATCHED',?19,?20,?21,?22,?22,?23)",
+        )
+        .bind(&envelope.handoff_id)
+        .bind(crate::agent_handoff::HANDOFF_SCHEMA)
+        .bind(&envelope.campaign_id)
+        .bind(&envelope.operation_id)
+        .bind(&envelope.parent_handoff_id)
+        .bind(&envelope.correlation_id)
+        .bind(&envelope.idempotency_key)
+        .bind(envelope.canonical_digest())
+        .bind(&envelope.from_role)
+        .bind(&envelope.from_session_id)
+        .bind(&envelope.from_principal_id)
+        .bind(&envelope.to_role)
+        .bind(&envelope.to_session_id)
+        .bind(envelope.task.as_str())
+        .bind(&envelope.expected_schema)
+        .bind(&risk)
+        .bind(&assurance)
+        .bind(&envelope.lease_id)
+        .bind(&json)
+        .bind(i64::from(envelope.revision))
+        .bind(&envelope.expires_at)
+        .bind(&envelope.created_at)
+        .bind(lease_generation)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
     /// Test-support only: seed the minimal campaign/action/project row set and
     /// frozen facts used by runtime-level tests. Production campaigns are
     /// created by the existing intake/lead path.

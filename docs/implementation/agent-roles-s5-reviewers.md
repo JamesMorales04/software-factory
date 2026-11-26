@@ -41,8 +41,11 @@ frozen lane and assurance. Its `validate` re-derives the deterministic
 `required_reviewers` floor and rejects a plan that omits any floor role, so a
 caller cannot reduce the fleet; risk and candidate impact feed the lane
 upstream. `ReviewFleet` stores the lane/assurance and re-derives the same floor
-in `validate`, so a reduced fleet cannot bypass `compile_review_fleet`.
-`compile_review_fleet` then:
+in `validate`, so a reduced fleet cannot bypass `compile_review_fleet`. Both the
+frozen plan and the compiled fleet carry a private canonical compilation seal;
+`validate` recomputes it and rejects any altered lane, assurance, plan, floor,
+member, route or author with `REVIEW_FLEET_UNSEALED`. `compile_review_fleet`
+then:
 
 - requires exactly one durable, active session per required role;
 - resolves each role's verified effective route and refuses a FAILED,
@@ -73,7 +76,10 @@ SHA/tree, diff, specification, WorkGraph and evidence content. If the port
 cannot return a bundle, the runtime fails closed with
 `REVIEW_BUNDLE_UNAVAILABLE` before any provider call. The bundle digest is
 frozen into the handoff inputs; the receipt echoes it and Core revalidates it.
-The prompt contains the full bundle, not just identifiers.
+The prompt contains the full bundle, not just identifiers. Every bundle evidence
+item must hash to its declared `sha256`; diff, spec, WorkGraph and evidence are
+scanned for secret-shaped values and control characters before the prompt is
+built.
 
 The handoff output bound is applied to the provider request:
 `min(route.max_output_tokens, handoff.max_output_bytes / 4)`. It is not the
@@ -108,20 +114,25 @@ rejected with `REVIEW_RECEIPT_APPROVAL_FORBIDDEN`.
 
 `Database::record_role_verdict` runs `validate_receipt_for_handoff` before it
 stores a VALID review verdict. That check re-derives the role from the reviewer
-session, compares the receipt and handoff exactly, verifies the bundle digest and
-every evidence reference, verifies the session tool pack/route revision/provider/
-model/capability against the effective route, verifies the role definition is a
-read-only reviewer, and queries the durable campaign for author and active
-write-lease conflicts (by session, identity and principal).
+session, compares the receipt and handoff exactly, revalidates the handoff scope
+(tool pack revision, read-only, no lease, output bytes), verifies the bundle
+digest and every evidence reference, verifies the session tool pack/route
+revision/provider/model/capability against the effective route, verifies the role
+definition is a read-only reviewer, and queries the durable campaign for author
+and active write-lease conflicts (by session, identity and principal).
 `validate_output_for_schema` also recognizes `factory.review_receipt.v1` so a
 future caller cannot bypass receipt shape validation.
 
-`AgentRuntime::run_reviewer` loads the frozen bundle, decodes and validates the
-model output, applies the handoff output bound, records `role_usage`, and
-returns the receipt without changing handoff state. `record_review_receipt` is a
-separate Core step that records a VALID `role_verdicts` row. Completing the
-handoff remains the existing explicit Core transition; no model output can
-complete it or approve the Gate.
+`AgentRuntime::run_reviewer` reloads the member's effective route and the active
+session/role/principal/campaign/state before the provider call, and also checks
+session tool pack, provider, model, route revision and verified capability. A
+fleet resealed with a mutated route cannot reach the provider
+(`REVIEW_FLEET_ROUTE_MISMATCH`). It then loads the frozen bundle, decodes and
+validates the model output, applies the handoff output bound, records
+`role_usage`, and returns the receipt without changing handoff state.
+`record_review_receipt` is a separate Core step that records a VALID
+`role_verdicts` row. Completing the handoff remains the existing explicit Core
+transition; no model output can complete it or approve the Gate.
 
 `AgentRuntime::aggregate_persisted_review_receipts` accepts only durable VALID
 `role_verdicts` outputs for the exact six handoffs. It reloads each handoff,
@@ -161,12 +172,15 @@ cargo check --all-targets --features test-support
 cargo clippy --all-targets --features test-support -- -D warnings
 cargo test --lib review_fleet
 cargo test --lib agent_
-cargo test --lib
+cargo test --lib -- --test-threads=8
 cargo test --test migration_agent_roles_legacy
 ```
 
-Results at this candidate: `review_fleet` 21 passed; `agent_` 121 passed;
-full library suite 1493 passed and 4 ignored; migration tests 2 passed. These are
+Results at this candidate: `review_fleet` 24 passed; `agent_` 124 passed;
+full library suite 1496 passed and 4 ignored at eight test threads; migration
+tests 2 passed. The full suite at unbounded parallelism hit the pre-existing
+`tool_gateway::tests::stdio_timeout_resets_and_kills_the_child` child-kill timing
+flake; that test passes in isolation and in the bounded run. These are
 implementer self-tests with fake providers.
 They are **not** independent verification, a Quality Gate decision, a real
 provider run, Office acceptance or a Compose/UAT run.
@@ -179,6 +193,8 @@ The tests cover:
   verified provider/model;
 - a missing required role, a reduced frozen plan and a reduced `ReviewFleet`
   failing closed with `REVIEWER_INDEPENDENCE_REQUIRED` and no provider call;
+- a consistently reduced/mutated but resealed fleet failing with
+  `REVIEW_FLEET_UNSEALED`;
 - self-review, an active reviewer write lease and a lease on another session of
   the same identity being rejected;
 - a wrong role, principal or candidate receipt being rejected before a verdict;
@@ -188,9 +204,13 @@ The tests cover:
 - the handoff output bound applied to the provider request (100 bytes → 25
   output tokens);
 - tampered handoff tool-pack, read-only or output bounds rejected by
-  `validate_handoff_for_fleet`;
+  `validate_handoff_for_fleet` and by the DB verdict guard after a direct
+  persisted-handoff insert;
+- a resealed fleet with a mutated route failing before the provider call;
 - a reviewer session on a different provider/model/route rejected by the Core
   verdict guard;
+- bundle evidence content/hash mismatch and secret/control characters in the
+  diff, spec, WorkGraph or evidence rejected;
 - a finding message containing a secret-shaped value rejected;
 - FAILED and declared-but-unverified capabilities failing before a provider
   call with `ROLE_CAPABILITY_UNSUPPORTED` / `ROLE_CAPABILITY_UNVERIFIED`;
