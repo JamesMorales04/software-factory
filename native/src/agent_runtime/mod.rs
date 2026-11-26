@@ -15,6 +15,8 @@
 //! Decision mechanisms: route resolution, capability checks, replay, schemas and
 //! domain validation are `DETERMINISTIC`; proposals are `MODEL`/`HYBRID`.
 
+pub mod api;
+pub mod campaign;
 pub mod provider;
 pub mod routing;
 pub mod supervisor;
@@ -1083,6 +1085,10 @@ pub fn lead_handoff_context(
 }
 
 /// Re-export useful routing types for callers without a second path guess.
+pub use campaign::{
+    AgentCampaignError, CampaignPreparation, CampaignPreparationConfig, freeze_campaign_from_core,
+    prepare_campaign_roles,
+};
 pub use routing::{RoutingPlan, routing_handoff};
 pub use supervisor::{
     InterventionDecision, InterventionProposal, SupervisionDecision, SupervisionDisposition,

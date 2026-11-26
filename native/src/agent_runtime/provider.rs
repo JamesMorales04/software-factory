@@ -277,3 +277,101 @@ fn map_gateway_error(error: ModelGatewayError) -> AgentProviderError {
         ModelGatewayError::Database(_) => AgentProviderError::Transport(error.to_string()),
     }
 }
+
+/// Core-owned multi-route provider for the per-role Campaign driver. Each call
+/// selects the exact provider connection named by the frozen role route, loads
+/// its credential through the existing provider-settings boundary and builds
+/// one bounded gateway. There is no fallback and no silent model substitution.
+pub struct ConfiguredAgentProvider {
+    database: crate::db::Database,
+    master_key: crate::provider_secrets::ProviderSecretKey,
+    policy: ModelCallPolicy,
+    global_policy: ModelCallPolicy,
+    allow_loopback_http: bool,
+    test_upstream_hosts: Vec<String>,
+}
+
+impl ConfiguredAgentProvider {
+    pub fn new(
+        database: crate::db::Database,
+        master_key: crate::provider_secrets::ProviderSecretKey,
+        policy: ModelCallPolicy,
+        global_policy: ModelCallPolicy,
+        allow_loopback_http: bool,
+        test_upstream_hosts: Vec<String>,
+    ) -> Self {
+        Self {
+            database,
+            master_key,
+            policy,
+            global_policy,
+            allow_loopback_http,
+            test_upstream_hosts,
+        }
+    }
+}
+
+impl AgentProvider for ConfiguredAgentProvider {
+    async fn complete(
+        &self,
+        request: AgentProviderRequest,
+    ) -> Result<AgentProviderResponse, AgentProviderError> {
+        let settings = self
+            .database
+            .provider_settings(&request.provider)
+            .await
+            .map_err(|error| {
+                AgentProviderError::Refused(format!(
+                    "the role provider connection is unavailable: {error}"
+                ))
+            })?;
+        if !settings.enabled {
+            return Err(AgentProviderError::Refused(format!(
+                "provider {} is disabled",
+                request.provider
+            )));
+        }
+        let adapter = crate::provider_adapter::ProviderAdapter::from_kind(&settings.kind)
+            .ok_or_else(|| {
+                AgentProviderError::Refused(format!(
+                    "provider {} has an unsupported adapter",
+                    request.provider
+                ))
+            })?;
+        if !adapter.supports_chat_completions() {
+            return Err(AgentProviderError::Refused(format!(
+                "provider {} does not support chat completions",
+                request.provider
+            )));
+        }
+        let credential = self
+            .master_key
+            .decrypt(&settings.credential_ciphertext, &settings.credential_nonce)
+            .map_err(|_| {
+                AgentProviderError::Refused(
+                    "the role provider credential could not be decrypted".into(),
+                )
+            })
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|_| {
+                    AgentProviderError::Refused("the role provider credential is not UTF-8".into())
+                })
+            })?;
+        crate::telemetry::register_secret(&credential);
+        let provider = GatewayAgentProvider::new(AgentGatewayMaterial {
+            database: self.database.clone(),
+            provider: request.provider.clone(),
+            model: request.model.clone(),
+            base_url: settings.base_url,
+            credential,
+            input_micros_per_million: settings.input_micros_per_million,
+            output_micros_per_million: settings.output_micros_per_million,
+            policy: self.policy,
+            global_policy: self.global_policy,
+            timeout: Duration::ZERO,
+            allow_loopback_http: self.allow_loopback_http,
+            test_upstream_hosts: self.test_upstream_hosts.clone(),
+        })?;
+        provider.complete(request).await
+    }
+}

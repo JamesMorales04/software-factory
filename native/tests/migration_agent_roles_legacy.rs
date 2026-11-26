@@ -52,6 +52,43 @@ async fn apply_through(root: &Path, maximum: u64) -> (PathBuf, sqlx_sqlite::Sqli
 }
 
 #[tokio::test]
+async fn migration_0103_seeds_scheduler_policy_and_creates_core_wiring_tables() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-runtime-migration-0103-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("factory.sqlite");
+    let db = Database::open(&path).await.unwrap();
+    let policy = db.agent_scheduler_policy().await.unwrap();
+    assert_eq!(policy.revision, 1);
+    assert_eq!(policy.source, "SEEDED_DEFAULT");
+    assert_eq!(policy.max_open_handoffs, 32);
+    assert_eq!(policy.max_handoff_depth, 8);
+    assert_eq!(policy.max_handoff_bytes, 262_144);
+    assert_eq!(policy.handoff_ttl_seconds, 900);
+    assert_eq!(policy.non_streaming_model_guard, "TRANSPORT_ALIVE");
+    assert_eq!(policy.source_manifest.len(), 10);
+    assert_eq!(policy.actor, "core-migration");
+    assert!(matches!(
+        db.agent_campaign_facts("missing").await,
+        Err(factory_native::db::Error::NotFound)
+    ));
+    assert!(matches!(
+        db.agent_campaign_spec("missing").await,
+        Err(factory_native::db::Error::NotFound)
+    ));
+    assert!(db.agent_runtime_events("missing").await.unwrap().is_empty());
+    assert!(matches!(
+        db.agent_campaign_runtime_state("missing").await,
+        Err(factory_native::db::Error::NotFound)
+    ));
+    db.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn migrations_0091_0092_0093_clear_legacy_verification_and_preserve_failed_watermark() {
     let root = std::env::temp_dir().join(format!(
         "factory-agent-roles-migration-0092-{}",

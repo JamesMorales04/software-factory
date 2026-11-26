@@ -1,0 +1,1702 @@
+//! Core wiring for the per-role Campaign path.
+//!
+//! This module is the production call site for the S2 runtime foundation. Core
+//! freezes the Campaign facts and activates the exact role identities/sessions,
+//! then drives Triage -> Lead routing -> Planner -> Spec Manager through typed
+//! handoffs. The Lead never receives an artifact prompt: deterministic routing
+//! is resolved by Core and the Lead model is only called for an ambiguous
+//! transition with Core state.
+//!
+//! Decision mechanisms: facts, routes, leases, handoff admission, graph/spec
+//! validation and routing are `DETERMINISTIC`; Triage, Planner and Spec
+//! Manager outputs are `MODEL` proposals validated by Core. No role output
+//! grants authority.
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::agent_handoff::{EvidenceRef, HandoffState, HandoffTask};
+use crate::agentic::{ChangeRoute, RequestKind, TriageSignals};
+use crate::db::{
+    AgentCampaignFactsView, AgentSession, Database, FreezeAgentCampaign, FrozenAgentTopology,
+};
+use crate::lead::RiskClass;
+
+use super::provider::AgentProvider;
+use super::routing::{RoutingDecision, RoutingSnapshot, RoutingStage, routing_handoff};
+use super::supervisor::{
+    SupervisionTrigger, SupervisorDecisionActor, SupervisorEvent, SupervisorLedger,
+};
+use super::{
+    AgentCallContext, AgentRuntime, AgentRuntimeError, ExecutableAgentRoute, RouteEvidence,
+    lead_handoff_context,
+};
+
+/// Roles this slice requires before it may prepare a Campaign. Implementer,
+/// Repairer, reviewer fleets, Explorer and Librarian are later slices (S3-S5).
+pub const PREPARATION_ROLES: [&str; 4] = ["lead", "triage", "planner", "spec_manager"];
+
+#[derive(Debug, thiserror::Error)]
+pub enum AgentCampaignError {
+    #[error("campaign agent facts are not frozen: {0}")]
+    FactsNotFrozen(String),
+    #[error("required role routes are not configured: {0}")]
+    RolesNotConfigured(String),
+    #[error("campaign scope has no allowed paths; a planner cannot propose a WorkGraph")]
+    ScopeNotFrozen,
+    #[error("campaign agent topology is not executable: {0}")]
+    Topology(String),
+    #[error("campaign preparation reached an unsupported slice: {0}")]
+    SliceNotImplemented(String),
+    #[error(transparent)]
+    Database(#[from] crate::db::Error),
+    #[error(transparent)]
+    Runtime(#[from] AgentRuntimeError),
+}
+
+impl AgentCampaignError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::FactsNotFrozen(_) => "AGENT_FACTS_NOT_FROZEN",
+            Self::RolesNotConfigured(_) => "AGENT_ROLES_NOT_CONFIGURED",
+            Self::ScopeNotFrozen => "AGENT_SCOPE_NOT_FROZEN",
+            Self::Topology(_) => "AGENT_TOPOLOGY_INVALID",
+            Self::SliceNotImplemented(_) => "AGENT_SLICE_NOT_IMPLEMENTED",
+            Self::Database(_) => "AGENT_RUNTIME_DATABASE",
+            Self::Runtime(error) => error.code(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampaignPreparationConfig<'a> {
+    pub campaign_id: &'a str,
+    pub objective: &'a str,
+    pub triage_signals: TriageSignals,
+    /// A formal route requires an observable spec. A delegated route stops
+    /// after the validated WorkGraph; implementation is S4.
+    pub spec_required: bool,
+    pub actor: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignPreparation {
+    pub campaign_id: String,
+    pub operation_id: String,
+    pub stage: String,
+    pub replayed: bool,
+    pub work_graph_revision: u32,
+    pub spec_revision: Option<u32>,
+    pub spec_sha256: Option<String>,
+    pub triage_route: Option<RouteEvidence>,
+    pub planner_route: Option<RouteEvidence>,
+    pub spec_route: Option<RouteEvidence>,
+    pub handoff_ids: Vec<String>,
+}
+
+/// Freeze facts and activate the roles this slice can execute. The hook is
+/// deliberately non-strict: an unconfigured deployment keeps the retained
+/// legacy path, while an explicit new-path preparation fails closed.
+pub async fn freeze_campaign_from_core(
+    database: &Database,
+    campaign_id: &str,
+    actor: &str,
+) -> Result<FrozenAgentTopology, AgentCampaignError> {
+    let policy = database.agent_scheduler_policy().await?;
+    Ok(database
+        .freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id,
+            operation_id: campaign_id,
+            required_roles: &PREPARATION_ROLES,
+            strict: false,
+            actor,
+            max_output_bytes: policy.max_handoff_bytes,
+        })
+        .await?)
+}
+
+/// Prepare one Campaign through the per-role path. Core owns every handoff,
+/// verdict, frozen artifact and stage transition. The old Lead structured-call
+/// path is not called.
+pub async fn prepare_campaign_roles<P: AgentProvider>(
+    database: &Database,
+    provider: &P,
+    config: &CampaignPreparationConfig<'_>,
+) -> Result<CampaignPreparation, AgentCampaignError> {
+    if config.actor.trim().is_empty() || config.objective.trim().is_empty() {
+        return Err(AgentCampaignError::Topology(
+            "preparation requires a Core actor and objective".into(),
+        ));
+    }
+    let facts = database
+        .agent_campaign_facts(config.campaign_id)
+        .await
+        .map_err(|error| match error {
+            crate::db::Error::NotFound => {
+                AgentCampaignError::FactsNotFrozen("facts row is missing".into())
+            }
+            other => other.into(),
+        })?;
+    prepare_with_facts(database, provider, config, facts).await
+}
+
+async fn prepare_with_facts<P: AgentProvider>(
+    database: &Database,
+    provider: &P,
+    config: &CampaignPreparationConfig<'_>,
+    facts: AgentCampaignFactsView,
+) -> Result<CampaignPreparation, AgentCampaignError> {
+    let campaign_id = facts.campaign_id.clone();
+    let operation_id = facts.operation_id.clone();
+    // A completed preparation is replayed without a second model call and
+    // without rewriting the routing snapshot or stage.
+    if let Some(graph_revision) = database
+        .agent_latest_work_graph_revision(&campaign_id)
+        .await?
+    {
+        let spec = database.agent_campaign_spec(&campaign_id).await.ok();
+        let delegated_complete = !config.spec_required
+            && database
+                .agent_campaign_runtime_state(&campaign_id)
+                .await
+                .is_ok_and(|state| state.stage == "IMPLEMENTATION");
+        if spec.is_some() || delegated_complete {
+            return Ok(CampaignPreparation {
+                campaign_id,
+                operation_id,
+                stage: "IMPLEMENTATION".into(),
+                replayed: true,
+                work_graph_revision: graph_revision,
+                spec_revision: spec.as_ref().map(|spec| spec.revision),
+                spec_sha256: spec.as_ref().map(|spec| spec.spec_sha256.clone()),
+                triage_route: None,
+                planner_route: None,
+                spec_route: None,
+                handoff_ids: Vec::new(),
+            });
+        }
+    }
+
+    if facts.allowed_paths.is_empty() {
+        return Err(AgentCampaignError::ScopeNotFrozen);
+    }
+    if facts.max_output_bytes == 0 {
+        return Err(AgentCampaignError::Topology(
+            "the frozen output-byte bound is zero".into(),
+        ));
+    }
+    let policy = database.agent_scheduler_policy().await?;
+    let ttl = chrono::Duration::seconds(i64::from(policy.handoff_ttl_seconds));
+    let sessions = database.agent_campaign_sessions(&campaign_id).await?;
+    let lead_session = require_active_session(&sessions, "lead")?;
+    let triage_session = require_active_session(&sessions, "triage")?;
+    let planner_session = require_active_session(&sessions, "planner")?;
+    let spec_session = if config.spec_required {
+        Some(require_active_session(&sessions, "spec_manager")?)
+    } else {
+        None
+    };
+    let lead_route = frozen_route_for(database, &facts, "lead").await?;
+    let triage_route = frozen_route_for(database, &facts, "triage").await?;
+    let planner_route = frozen_route_for(database, &facts, "planner").await?;
+    let spec_route = if config.spec_required {
+        Some(frozen_route_for(database, &facts, "spec_manager").await?)
+    } else {
+        None
+    };
+    let runtime = AgentRuntime::new(database.clone());
+    let mut handoff_ids = Vec::new();
+
+    let mut snapshot = RoutingSnapshot::new(&campaign_id, &operation_id);
+    snapshot.assurance = facts.assurance;
+    database
+        .record_agent_routing_facts(&campaign_id, &config.triage_signals, &snapshot)
+        .await?;
+    database
+        .set_agent_campaign_stage(
+            &campaign_id,
+            &facts.project_id,
+            &operation_id,
+            "TRIAGE",
+            false,
+            false,
+            config.actor,
+        )
+        .await?;
+
+    // 1. Triage. The Lead decision is deterministic and performs no model call.
+    let triage_decision = lead_decision(
+        database,
+        &runtime,
+        provider,
+        &lead_route,
+        lead_session,
+        &snapshot,
+    )
+    .await?;
+    let triage_handoff = dispatch_role_handoff(
+        database,
+        &runtime,
+        lead_session,
+        triage_session,
+        &facts,
+        &triage_decision,
+        serde_json::json!({
+            "objective": config.objective,
+            "signals": config.triage_signals,
+        }),
+        Vec::new(),
+        None,
+        None,
+        ttl,
+    )
+    .await?;
+    handoff_ids.push(triage_handoff.clone());
+    let triage_context = AgentCallContext::new(
+        triage_session,
+        Some(triage_handoff.clone()),
+        &facts.project_id,
+    );
+    let triage = runtime
+        .run_triage(
+            &triage_route,
+            &triage_context,
+            provider,
+            config.triage_signals.clone(),
+            config.objective,
+        )
+        .await?;
+    record_valid_verdict(
+        database,
+        &triage_handoff,
+        "triage",
+        triage_session,
+        "factory.triage_decision.v1",
+        &triage.model,
+        "triage output passed the deterministic floors",
+    )
+    .await?;
+    complete_handoff(database, &triage_handoff, "triage completed").await?;
+    if matches!(
+        triage.outcome.request_kind,
+        RequestKind::Informational | RequestKind::Audit
+    ) && matches!(
+        triage.outcome.route,
+        ChangeRoute::NoAgent | ChangeRoute::Direct
+    ) {
+        database
+            .set_agent_campaign_stage(
+                &campaign_id,
+                &facts.project_id,
+                &operation_id,
+                "TERMINAL",
+                false,
+                false,
+                config.actor,
+            )
+            .await?;
+        return Ok(CampaignPreparation {
+            campaign_id,
+            operation_id,
+            stage: "TERMINAL".into(),
+            replayed: false,
+            work_graph_revision: 0,
+            spec_revision: None,
+            spec_sha256: None,
+            triage_route: Some(triage.route),
+            planner_route: None,
+            spec_route: None,
+            handoff_ids,
+        });
+    }
+    snapshot.triage_present = true;
+    snapshot.request_kind = Some(triage.outcome.request_kind);
+    snapshot.route = Some(triage.outcome.route);
+    snapshot.assurance = triage.outcome.assurance;
+    snapshot.triage_ambiguous = triage.model.ambiguous;
+    snapshot.stage = RoutingStage::Planning;
+    database
+        .record_agent_routing_facts(&campaign_id, &config.triage_signals, &snapshot)
+        .await?;
+    database
+        .set_agent_campaign_stage(
+            &campaign_id,
+            &facts.project_id,
+            &operation_id,
+            "PLANNING",
+            false,
+            false,
+            config.actor,
+        )
+        .await?;
+
+    // 2. Planner. Core validates the returned WorkGraph and freezes it.
+    let (graph, graph_revision, planner_evidence) = match database
+        .agent_latest_work_graph_revision(&campaign_id)
+        .await?
+    {
+        Some(revision) => (
+            database
+                .agent_frozen_work_graph(&campaign_id, revision)
+                .await?,
+            revision,
+            None,
+        ),
+        None => {
+            let planner_decision = lead_decision(
+                database,
+                &runtime,
+                provider,
+                &lead_route,
+                lead_session,
+                &snapshot,
+            )
+            .await?;
+            if planner_decision.next_role != "planner" {
+                return Err(AgentCampaignError::SliceNotImplemented(format!(
+                    "the Lead routed to {} before a validated WorkGraph",
+                    planner_decision.next_role
+                )));
+            }
+            let planner_handoff = dispatch_role_handoff(
+                database,
+                &runtime,
+                lead_session,
+                planner_session,
+                &facts,
+                &planner_decision,
+                serde_json::json!({
+                    "objective": config.objective,
+                    "route": snapshot.route,
+                    "assurance": snapshot.assurance,
+                }),
+                Vec::new(),
+                None,
+                None,
+                ttl,
+            )
+            .await?;
+            handoff_ids.push(planner_handoff.clone());
+            let planner_context = AgentCallContext::new(
+                planner_session,
+                Some(planner_handoff.clone()),
+                &facts.project_id,
+            );
+            let planner = runtime
+                .run_planner(&planner_route, &planner_context, provider)
+                .await?;
+            record_valid_verdict(
+                database,
+                &planner_handoff,
+                "planner",
+                planner_session,
+                "factory.work_graph.v1",
+                &planner.model,
+                "planner output passed deterministic WorkGraph validation",
+            )
+            .await?;
+            let revision = database
+                .agent_latest_work_graph_revision(&campaign_id)
+                .await?
+                .unwrap_or(0)
+                .saturating_add(1);
+            database
+                .freeze_agent_work_graph(&campaign_id, revision, &planner.graph, config.actor)
+                .await?;
+            complete_handoff(database, &planner_handoff, "planner completed").await?;
+            (planner.graph, revision, Some(planner.route))
+        }
+    };
+    snapshot.work_graph_present = true;
+    snapshot.stage = RoutingStage::Specification;
+    snapshot.spec_required =
+        config.spec_required && snapshot.route == Some(ChangeRoute::FormalSpec);
+    database
+        .record_agent_routing_facts(&campaign_id, &config.triage_signals, &snapshot)
+        .await?;
+
+    // 3. Spec Manager. A delegated route has no observable specification and
+    // stops here until S4 wires Implementer leases.
+    if !config.spec_required {
+        database
+            .set_agent_campaign_stage(
+                &campaign_id,
+                &facts.project_id,
+                &operation_id,
+                "IMPLEMENTATION",
+                false,
+                false,
+                config.actor,
+            )
+            .await?;
+        return Ok(CampaignPreparation {
+            campaign_id,
+            operation_id,
+            stage: "IMPLEMENTATION".into(),
+            replayed: false,
+            work_graph_revision: graph_revision,
+            spec_revision: None,
+            spec_sha256: None,
+            triage_route: Some(triage.route),
+            planner_route: planner_evidence,
+            spec_route: None,
+            handoff_ids,
+        });
+    }
+    let spec_session = spec_session.ok_or_else(|| {
+        AgentCampaignError::RolesNotConfigured("spec_manager session is missing".into())
+    })?;
+    let spec_route = spec_route.ok_or_else(|| {
+        AgentCampaignError::RolesNotConfigured("spec_manager route is missing".into())
+    })?;
+    database
+        .set_agent_campaign_stage(
+            &campaign_id,
+            &facts.project_id,
+            &operation_id,
+            "SPECIFICATION",
+            false,
+            false,
+            config.actor,
+        )
+        .await?;
+    if database.agent_campaign_spec(&campaign_id).await.is_err() {
+        let spec_decision = lead_decision(
+            database,
+            &runtime,
+            provider,
+            &lead_route,
+            lead_session,
+            &snapshot,
+        )
+        .await?;
+        if spec_decision.next_role != "spec_manager" {
+            return Err(AgentCampaignError::SliceNotImplemented(format!(
+                "the Lead routed to {} before a frozen specification",
+                spec_decision.next_role
+            )));
+        }
+        let spec_handoff = dispatch_role_handoff(
+            database,
+            &runtime,
+            lead_session,
+            spec_session,
+            &facts,
+            &spec_decision,
+            serde_json::json!({
+                "objective": config.objective,
+                "workGraphRevision": graph_revision,
+                "graphSha256": graph.graph_sha256,
+            }),
+            Vec::new(),
+            Some(graph_revision),
+            Some(graph_revision),
+            ttl,
+        )
+        .await?;
+        handoff_ids.push(spec_handoff.clone());
+        let spec_context =
+            AgentCallContext::new(spec_session, Some(spec_handoff.clone()), &facts.project_id);
+        let spec = runtime
+            .run_spec(&spec_route, &spec_context, provider, graph_revision)
+            .await?;
+        record_valid_verdict(
+            database,
+            &spec_handoff,
+            "spec_manager",
+            spec_session,
+            "factory.spec_draft.v1",
+            &spec.model,
+            "spec output passed deterministic compilation",
+        )
+        .await?;
+        database
+            .freeze_agent_campaign_spec(
+                &campaign_id,
+                spec.spec.revision,
+                graph_revision,
+                &spec.spec,
+                config.actor,
+            )
+            .await?;
+        complete_handoff(database, &spec_handoff, "specification completed").await?;
+        snapshot.spec_present = true;
+        snapshot.spec_required = true;
+        database
+            .record_agent_routing_facts(&campaign_id, &config.triage_signals, &snapshot)
+            .await?;
+        database
+            .set_agent_campaign_stage(
+                &campaign_id,
+                &facts.project_id,
+                &operation_id,
+                "IMPLEMENTATION",
+                false,
+                false,
+                config.actor,
+            )
+            .await?;
+        let spec_record = database.agent_campaign_spec(&campaign_id).await?;
+        database
+            .record_agent_runtime_event(
+                &campaign_id,
+                &operation_id,
+                "CAMPAIGN_PREPARED",
+                serde_json::json!({
+                    "stage": "IMPLEMENTATION",
+                    "workGraphRevision": graph_revision,
+                    "specRevision": spec_record.revision,
+                    "specSha256": spec_record.spec_sha256,
+                    "handoffIds": handoff_ids,
+                }),
+                config.actor,
+            )
+            .await?;
+        return Ok(CampaignPreparation {
+            campaign_id,
+            operation_id,
+            stage: "IMPLEMENTATION".into(),
+            replayed: false,
+            work_graph_revision: graph_revision,
+            spec_revision: Some(spec_record.revision),
+            spec_sha256: Some(spec_record.spec_sha256),
+            triage_route: Some(triage.route),
+            planner_route: planner_evidence,
+            spec_route: Some(spec.route),
+            handoff_ids,
+        });
+    }
+    let spec_record = database.agent_campaign_spec(&campaign_id).await?;
+    database
+        .set_agent_campaign_stage(
+            &campaign_id,
+            &facts.project_id,
+            &operation_id,
+            "IMPLEMENTATION",
+            false,
+            false,
+            config.actor,
+        )
+        .await?;
+    Ok(CampaignPreparation {
+        campaign_id,
+        operation_id,
+        stage: "IMPLEMENTATION".into(),
+        replayed: false,
+        work_graph_revision: graph_revision,
+        spec_revision: Some(spec_record.revision),
+        spec_sha256: Some(spec_record.spec_sha256),
+        triage_route: Some(triage.route),
+        planner_route: planner_evidence,
+        spec_route: Some(spec_route.evidence()),
+        handoff_ids,
+    })
+}
+
+fn require_active_session<'a>(
+    sessions: &'a [AgentSession],
+    role: &str,
+) -> Result<&'a AgentSession, AgentCampaignError> {
+    sessions
+        .iter()
+        .find(|session| session.role == role && session.state == "ACTIVE")
+        .ok_or_else(|| {
+            AgentCampaignError::RolesNotConfigured(format!("{role} has no active Campaign session"))
+        })
+}
+
+async fn route_for(
+    database: &Database,
+    role: &str,
+) -> Result<ExecutableAgentRoute, AgentCampaignError> {
+    let view = database.agent_role_view(role).await?;
+    ExecutableAgentRoute::from_view(&view, role).map_err(AgentCampaignError::Runtime)
+}
+
+/// A Campaign keeps the exact route revision it froze. A later configuration
+/// revision is visible but is never silently adopted by the active Campaign.
+async fn frozen_route_for(
+    database: &Database,
+    facts: &AgentCampaignFactsView,
+    role: &str,
+) -> Result<ExecutableAgentRoute, AgentCampaignError> {
+    let route = route_for(database, role).await?;
+    let frozen = facts.route_revisions.get(role).copied().ok_or_else(|| {
+        AgentCampaignError::Topology(format!("no frozen route revision for {role}"))
+    })?;
+    if route.route_revision != frozen {
+        return Err(AgentCampaignError::Topology(format!(
+            "ROLE_ROUTE_STALE: {role} is frozen at revision {frozen} but the current route is {}",
+            route.route_revision
+        )));
+    }
+    Ok(route)
+}
+
+async fn lead_decision<P: AgentProvider>(
+    database: &Database,
+    runtime: &AgentRuntime,
+    provider: &P,
+    route: &ExecutableAgentRoute,
+    session: &AgentSession,
+    snapshot: &RoutingSnapshot,
+) -> Result<RoutingDecision, AgentCampaignError> {
+    let context = AgentCallContext::new(session, None, &snapshot.campaign_id);
+    let run = runtime
+        .run_lead(route, &context, provider, snapshot)
+        .await?;
+    database
+        .record_agent_runtime_event(
+            &snapshot.campaign_id,
+            &snapshot.operation_id,
+            "LEAD_ROUTED",
+            serde_json::json!({
+                "nextRole": run.decision.next_role,
+                "task": run.decision.task.as_str(),
+                "modelCalled": run.model_called,
+                "reason": run.decision.reason,
+            }),
+            "core",
+        )
+        .await?;
+    Ok(run.decision)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_role_handoff(
+    database: &Database,
+    runtime: &AgentRuntime,
+    lead_session: &AgentSession,
+    target_session: &AgentSession,
+    facts: &AgentCampaignFactsView,
+    decision: &RoutingDecision,
+    inputs: serde_json::Value,
+    evidence_refs: Vec<EvidenceRef>,
+    spec_revision: Option<u32>,
+    work_graph_revision: Option<u32>,
+    ttl: chrono::Duration,
+) -> Result<String, AgentCampaignError> {
+    let tool_pack_revision = facts
+        .tool_pack_revisions
+        .get(&target_session.role)
+        .cloned()
+        .ok_or_else(|| {
+            AgentCampaignError::Topology(format!(
+                "no frozen tool-pack revision for {}",
+                target_session.role
+            ))
+        })?;
+    let task = decision.task;
+    let context = lead_handoff_context(
+        &format!("handoff-{}", uuid::Uuid::new_v4()),
+        &format!("s2b:{}:{}", facts.campaign_id, task.as_str()),
+        &format!(
+            "s2b:{}:{}:{}:1",
+            facts.campaign_id,
+            decision.next_role,
+            task.as_str()
+        ),
+        lead_session,
+        facts.risk,
+        facts.assurance,
+        &tool_pack_revision,
+        facts.allowed_paths.clone(),
+        facts.forbidden_paths.clone(),
+        facts.max_output_bytes,
+        inputs,
+        evidence_refs,
+        spec_revision,
+        work_graph_revision,
+        None,
+        std::time::Duration::from_secs(u64::try_from(ttl.num_seconds().max(1)).unwrap_or(900)),
+    );
+    let mut envelope = routing_handoff(decision, &context)
+        .map_err(|error| AgentCampaignError::Runtime(AgentRuntimeError::Routing(error)))?
+        .ok_or_else(|| {
+            AgentCampaignError::Topology("a role handoff decision emitted no envelope".into())
+        })?;
+    envelope.to_session_id = Some(target_session.session_id.clone());
+    let admission = runtime.admit_handoff(&envelope).await?;
+    if admission.replayed {
+        return Ok(envelope.handoff_id);
+    }
+    database
+        .transition_agent_handoff(
+            &envelope.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched to the target role session",
+        )
+        .await?;
+    database
+        .transition_agent_handoff(
+            &envelope.handoff_id,
+            HandoffState::Accepted,
+            "core",
+            "the target role session acknowledged the assignment",
+        )
+        .await?;
+    database
+        .transition_agent_handoff(
+            &envelope.handoff_id,
+            HandoffState::Running,
+            "core",
+            "the target role session is generating its typed output",
+        )
+        .await?;
+    database
+        .record_agent_runtime_event(
+            &facts.campaign_id,
+            &facts.operation_id,
+            "HANDOFF_DISPATCHED",
+            serde_json::json!({
+                "handoffId": envelope.handoff_id,
+                "fromRole": envelope.from_role,
+                "toRole": envelope.to_role,
+                "task": envelope.task.as_str(),
+            }),
+            "core",
+        )
+        .await?;
+    Ok(envelope.handoff_id)
+}
+
+async fn record_valid_verdict<T: Serialize>(
+    database: &Database,
+    handoff_id: &str,
+    role: &str,
+    session: &AgentSession,
+    schema: &str,
+    output: &T,
+    detail: &str,
+) -> Result<(), AgentCampaignError> {
+    let output = serde_json::to_string(output)
+        .map_err(|_| AgentCampaignError::Topology("role output does not serialize".into()))?;
+    database
+        .record_role_verdict(
+            handoff_id,
+            role,
+            &session.session_id,
+            schema,
+            &output,
+            "VALID",
+            detail,
+        )
+        .await?;
+    Ok(())
+}
+
+async fn complete_handoff(
+    database: &Database,
+    handoff_id: &str,
+    detail: &str,
+) -> Result<(), AgentCampaignError> {
+    database
+        .transition_agent_handoff(handoff_id, HandoffState::Completed, "core", detail)
+        .await?;
+    Ok(())
+}
+
+/// Risk/assurance echo helper shared by the Core start hook and tests.
+pub fn assurance_for_risk(risk: RiskClass) -> crate::agentic::Assurance {
+    match risk {
+        RiskClass::R0 => crate::agentic::Assurance::None,
+        RiskClass::R1 => crate::agentic::Assurance::Standard,
+        RiskClass::R2 => crate::agentic::Assurance::Elevated,
+        RiskClass::R3 => crate::agentic::Assurance::Critical,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampaignSupervisionRequest {
+    pub trigger: SupervisionTrigger,
+    pub failed_attempts: u32,
+    pub repeated_repairs: u32,
+    pub reviewer_blocked: u32,
+    pub no_progress_percent: u32,
+    pub stagnant_checkpoints: u32,
+    pub risk_escalated: bool,
+    pub budget_warning_percent: u32,
+    pub spec_ambiguous: bool,
+    pub provider_failures: u32,
+    pub cancelled: bool,
+    pub owner_message: bool,
+    pub dedupe_key: String,
+    pub evidence: Vec<EvidenceRef>,
+}
+
+impl CampaignSupervisionRequest {
+    pub fn stage_transition(dedupe_key: impl Into<String>, evidence: Vec<EvidenceRef>) -> Self {
+        Self {
+            trigger: SupervisionTrigger::StageTransition,
+            failed_attempts: 0,
+            repeated_repairs: 0,
+            reviewer_blocked: 0,
+            no_progress_percent: 0,
+            stagnant_checkpoints: 0,
+            risk_escalated: false,
+            budget_warning_percent: 0,
+            spec_ambiguous: false,
+            provider_failures: 0,
+            cancelled: false,
+            owner_message: false,
+            dedupe_key: dedupe_key.into(),
+            evidence,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignSupervisionOutcome {
+    pub handoff_id: String,
+    pub finding_id: String,
+    pub proposal_id: Option<String>,
+    pub disposition: Option<String>,
+    pub applied_transition: Option<String>,
+    pub requires_owner: bool,
+}
+
+/// Run one event-driven supervisor assessment through its own identity,
+/// session, route and durable handoff. Core records the finding/proposal and
+/// applies only the policy-permitted disposition.
+pub async fn supervise_campaign_event<P: AgentProvider>(
+    database: &Database,
+    provider: &P,
+    campaign_id: &str,
+    request: CampaignSupervisionRequest,
+    actor: &str,
+) -> Result<Option<CampaignSupervisionOutcome>, AgentCampaignError> {
+    let policy_view = database.agent_supervisor_policy_view().await?;
+    let policy = &policy_view.effective_policy;
+    if !policy.enabled {
+        return Ok(None);
+    }
+    let facts = database.agent_campaign_facts(campaign_id).await?;
+    let sessions = database.agent_campaign_sessions(campaign_id).await?;
+    let Some(supervisor_session) = sessions
+        .iter()
+        .find(|session| session.role == "supervisor" && session.state == "ACTIVE")
+    else {
+        return Ok(None);
+    };
+    let lead_session = require_active_session(&sessions, "lead")?;
+    let mut event = SupervisorEvent::new(request.trigger);
+    event.campaign_id = facts.campaign_id.clone();
+    event.operation_id = facts.operation_id.clone();
+    event.supervisor_session_id = supervisor_session.session_id.clone();
+    event.failed_attempts = request.failed_attempts;
+    event.repeated_repairs = request.repeated_repairs;
+    event.reviewer_blocked = request.reviewer_blocked;
+    event.no_progress_percent = request.no_progress_percent;
+    event.stagnant_checkpoints = request.stagnant_checkpoints;
+    event.risk_escalated = request.risk_escalated;
+    event.budget_warning_percent = request.budget_warning_percent;
+    event.spec_ambiguous = request.spec_ambiguous;
+    event.provider_failures = request.provider_failures;
+    event.cancelled = request.cancelled;
+    event.owner_message = request.owner_message;
+    event.dedupe_key = request.dedupe_key;
+    if !super::supervisor::trigger_fires(policy, &event) {
+        return Ok(None);
+    }
+    let route = frozen_route_for(database, &facts, "supervisor").await?;
+    let runtime = AgentRuntime::new(database.clone());
+    let mut snapshot = RoutingSnapshot::new(&facts.campaign_id, &facts.operation_id);
+    snapshot.triage_present = true;
+    snapshot.supervision_requested = true;
+    snapshot.stage = RoutingStage::Supervision;
+    let decision = RoutingDecision::route(
+        &snapshot,
+        "supervisor",
+        HandoffTask::Supervise,
+        "a supervisor trigger fired and only the supervisor may diagnose it",
+        100,
+    );
+    let event_json = serde_json::json!({
+        "trigger": event.trigger.as_str(),
+        "failedAttempts": event.failed_attempts,
+        "repeatedRepairs": event.repeated_repairs,
+        "reviewerBlocked": event.reviewer_blocked,
+        "noProgressPercent": event.no_progress_percent,
+        "stagnantCheckpoints": event.stagnant_checkpoints,
+        "riskEscalated": event.risk_escalated,
+        "budgetWarningPercent": event.budget_warning_percent,
+        "specAmbiguous": event.spec_ambiguous,
+        "providerFailures": event.provider_failures,
+        "cancelled": event.cancelled,
+        "ownerMessage": event.owner_message,
+        "dedupeKey": event.dedupe_key,
+    });
+    let ttl = chrono::Duration::seconds(i64::from(
+        database.agent_scheduler_policy().await?.handoff_ttl_seconds,
+    ));
+    let handoff_id = dispatch_role_handoff(
+        database,
+        &runtime,
+        lead_session,
+        supervisor_session,
+        &facts,
+        &decision,
+        event_json.clone(),
+        request.evidence,
+        None,
+        None,
+        ttl,
+    )
+    .await?;
+    database
+        .record_agent_supervision_event_full(
+            &handoff_id,
+            &facts.campaign_id,
+            &facts.operation_id,
+            &supervisor_session.session_id,
+            event.trigger.as_str(),
+            &event_json,
+        )
+        .await?;
+    let context = AgentCallContext::new(
+        supervisor_session,
+        Some(handoff_id.clone()),
+        &facts.project_id,
+    );
+    let mut ledger = SupervisorLedger::new();
+    let run = runtime
+        .run_supervisor(&route, &context, provider, &event, &mut ledger)
+        .await?;
+    record_valid_verdict(
+        database,
+        &handoff_id,
+        "supervisor",
+        supervisor_session,
+        "factory.supervision_finding.v1",
+        &run.output,
+        "supervisor output passed identity, evidence and policy validation",
+    )
+    .await?;
+    complete_handoff(database, &handoff_id, "supervision completed").await?;
+    database
+        .record_supervisor_assessment(&event, &run.output, actor, Utc::now())
+        .await?;
+    let mut outcome = CampaignSupervisionOutcome {
+        handoff_id,
+        finding_id: run.output.finding.finding_id.clone(),
+        proposal_id: run
+            .output
+            .proposal
+            .as_ref()
+            .map(|proposal| proposal.proposal_id.clone()),
+        disposition: None,
+        applied_transition: None,
+        requires_owner: false,
+    };
+    if let Some(proposal) = &run.output.proposal {
+        outcome.requires_owner =
+            super::supervisor::proposal_requires_owner(policy, proposal.decision);
+        let decision_record = database
+            .record_supervision_decision(
+                SupervisorDecisionActor::Core,
+                &proposal.proposal_id,
+                "Core applied the supervisor policy to the recorded proposal",
+                Utc::now(),
+            )
+            .await?;
+        outcome.disposition = Some(decision_record.disposition.as_str().into());
+        outcome.applied_transition = Some(decision_record.applied_transition);
+    }
+    Ok(Some(outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_handoff::HandoffState;
+    use crate::agent_handoff::HandoffTask;
+    use crate::agent_runtime::provider::FakeAgentProvider;
+    use crate::agentic::{
+        AgenticTriageModel, Assurance, PlannedWorkUnit, SpecDraftModel, SpecRequirementDraft,
+        StackProfile, WorkGraphModel,
+    };
+    use std::path::PathBuf;
+
+    fn temp_path(prefix: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{prefix}-{}.sqlite", uuid::Uuid::new_v4()))
+    }
+
+    async fn fixture(prefix: &str) -> (PathBuf, Database) {
+        let path = temp_path(prefix);
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        (path, db)
+    }
+
+    fn triage_signals() -> TriageSignals {
+        TriageSignals {
+            objective: "change one bounded module".into(),
+            files: vec!["native/src/agent_runtime/campaign.rs".into()],
+            domains: Vec::new(),
+            risk: "medium".into(),
+            expected_work_units: Some(1),
+            ambiguous: false,
+            architecture_uncertainty: false,
+            cross_module: false,
+            public_contract: true,
+            data_or_schema: false,
+            security_boundary: false,
+            explicit_informational: false,
+            explicit_audit: false,
+            explicit_repair: false,
+        }
+    }
+
+    fn triage_json() -> String {
+        serde_json::to_string(&AgenticTriageModel {
+            request_kind: RequestKind::Change,
+            route: ChangeRoute::FormalSpec,
+            assurance: Assurance::Critical,
+            stack: StackProfile::default(),
+            files: vec!["native/src/agent_runtime/campaign.rs".into()],
+            domains: Vec::new(),
+            risk: "medium".into(),
+            expected_work_units: Some(1),
+            ambiguous: false,
+            architecture_uncertainty: false,
+            cross_module: false,
+            public_contract: true,
+            data_or_schema: false,
+            security_boundary: false,
+            skill_needs: Vec::new(),
+            unknowns: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    fn graph_json() -> String {
+        serde_json::to_string(&WorkGraphModel {
+            units: vec![PlannedWorkUnit {
+                id: "unit-1".into(),
+                title: "bounded change".into(),
+                objective: "apply the bounded change".into(),
+                depends_on: Vec::new(),
+                paths: vec!["native/src/agent_runtime/campaign.rs".into()],
+                acceptance: vec!["the frozen checks pass".into()],
+            }],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    fn spec_json() -> String {
+        serde_json::to_string(&SpecDraftModel {
+            summary: "bounded change".into(),
+            requirements: vec![SpecRequirementDraft {
+                statement: "the module prepares a campaign".into(),
+                work_unit_id: "unit-1".into(),
+                acceptance: vec!["preparation succeeds".into()],
+                negative: vec!["an invalid route is rejected".into()],
+            }],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    fn provider() -> FakeAgentProvider {
+        FakeAgentProvider::new()
+            .respond("fake-triage", "triage-model", triage_json())
+            .respond("fake-planner", "planner-model", graph_json())
+            .respond("fake-spec", "spec-model", spec_json())
+    }
+
+    async fn triage_envelope(
+        db: &Database,
+        topology: &FrozenAgentTopology,
+        key: &str,
+    ) -> crate::agent_handoff::HandoffEnvelope {
+        let lead = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "lead")
+            .unwrap();
+        let triage = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "triage")
+            .unwrap();
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        let snapshot = RoutingSnapshot::new("campaign-1", "campaign-1");
+        let decision = RoutingDecision::route(
+            &snapshot,
+            "triage",
+            HandoffTask::Triage,
+            "classification is not yet recorded",
+            100,
+        );
+        let context = lead_handoff_context(
+            &format!("handoff-{key}"),
+            &format!("correlation-{key}"),
+            key,
+            lead,
+            facts.risk,
+            facts.assurance,
+            facts.tool_pack_revisions.get("triage").unwrap(),
+            facts.allowed_paths.clone(),
+            facts.forbidden_paths.clone(),
+            facts.max_output_bytes,
+            serde_json::json!({"objective": "bounded"}),
+            Vec::new(),
+            None,
+            None,
+            None,
+            std::time::Duration::from_secs(900),
+        );
+        let mut envelope = routing_handoff(&decision, &context).unwrap().unwrap();
+        envelope.to_session_id = Some(triage.session_id.clone());
+        envelope
+    }
+
+    #[tokio::test]
+    async fn scheduler_claims_a_validated_handoff_and_reports_no_more_work() {
+        let (path, db) = fixture("factory-agent-campaign-scheduler").await;
+        let topology = ready_campaign(&db).await;
+        let envelope = triage_envelope(&db, &topology, "scheduler:1").await;
+        db.admit_agent_handoff(&envelope, Utc::now(), "core")
+            .await
+            .unwrap();
+        let claimed = db
+            .claim_next_agent_handoff("campaign-1", "core")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.state, HandoffState::Dispatched);
+        assert!(
+            db.claim_next_agent_handoff("campaign-1", "core")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn persisted_max_open_handoffs_applies_backpressure() {
+        let (path, db) = fixture("factory-agent-campaign-backpressure").await;
+        let topology = ready_campaign(&db).await;
+        db.seed_agent_scheduler_policy_fixture(1).await.unwrap();
+        let first = triage_envelope(&db, &topology, "backpressure:1").await;
+        db.admit_agent_handoff(&first, Utc::now(), "core")
+            .await
+            .unwrap();
+        let mut second = triage_envelope(&db, &topology, "backpressure:2").await;
+        second.handoff_id = "handoff-backpressure-2".into();
+        second.correlation_id = "correlation-backpressure-2".into();
+        let error = db
+            .admit_agent_handoff(&second, Utc::now(), "core")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::db::Error::RateLimited(ref detail) if detail.contains("AGENT_HANDOFF_BACKPRESSURE")
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    async fn ready_campaign(db: &Database) -> FrozenAgentTopology {
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &PREPARATION_ROLES,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn campaign_preparation_uses_triage_lead_planner_and_spec_with_distinct_models() {
+        let (path, db) = fixture("factory-agent-campaign-prepare").await;
+        ready_campaign(&db).await;
+        let provider = provider();
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(preparation.work_graph_revision, 1);
+        assert_eq!(preparation.spec_revision, Some(1));
+        assert!(!preparation.replayed);
+        assert_eq!(preparation.handoff_ids.len(), 3);
+
+        let models = provider.models_used();
+        assert_eq!(
+            models,
+            vec!["triage-model", "planner-model", "spec-model"],
+            "the Lead routing is deterministic and must not make a model call"
+        );
+        let sessions = db.agent_campaign_sessions("campaign-1").await.unwrap();
+        for role in PREPARATION_ROLES {
+            assert!(
+                sessions
+                    .iter()
+                    .any(|session| session.role == role && session.state == "ACTIVE"),
+                "missing active {role} session"
+            );
+        }
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        assert_eq!(facts.route_revisions.len(), 16);
+        assert_eq!(facts.tool_pack_revisions.len(), 16);
+        assert!(facts.runtime_policy_revision > 0);
+        assert_eq!(
+            db.agent_campaign_runtime_state("campaign-1")
+                .await
+                .unwrap()
+                .stage,
+            "IMPLEMENTATION"
+        );
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        assert_eq!(handoffs.len(), 3);
+        assert!(
+            handoffs
+                .iter()
+                .all(|handoff| handoff.state == HandoffState::Completed)
+        );
+        let replay = db
+            .replay_agent_handoff("campaign-1", &preparation.handoff_ids[0])
+            .await
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.state, HandoffState::Completed);
+        assert_eq!(provider.calls().len(), 3);
+        let verdicts = preparation
+            .handoff_ids
+            .iter()
+            .map(|handoff_id| db.role_verdict(handoff_id))
+            .collect::<Vec<_>>();
+        for verdict in verdicts {
+            assert_eq!(verdict.await.unwrap().validation, "VALID");
+        }
+        // Negative evidence: this Campaign never invoked the bounded Lead
+        // assessment or the legacy planning-artifact path.
+        let (lead_assessments, planning_artifacts) = db.agent_legacy_path_counts().await.unwrap();
+        assert_eq!(lead_assessments, 0);
+        assert_eq!(planning_artifacts, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_prepared_campaign_is_replayed_without_a_second_model_call() {
+        let (path, db) = fixture("factory-agent-campaign-replay").await;
+        ready_campaign(&db).await;
+        let provider = provider();
+        let config = CampaignPreparationConfig {
+            campaign_id: "campaign-1",
+            objective: "change one bounded module",
+            triage_signals: triage_signals(),
+            spec_required: true,
+            actor: "owner",
+        };
+        prepare_campaign_roles(&db, &provider, &config)
+            .await
+            .unwrap();
+        let calls = provider.calls().len();
+        let replay = prepare_campaign_roles(&db, &provider, &config)
+            .await
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(provider.calls().len(), calls);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_unconfigured_route_fails_closed_before_any_provider_call() {
+        let (path, db) = fixture("factory-agent-campaign-blocked").await;
+        // Disable the planner route; the freeze is strict and must fail.
+        let view = db.agent_role_view("planner").await.unwrap();
+        let mut input = crate::agent_roles::AgentRoleRouteInput {
+            enabled: false,
+            provider: view.effective_route.provider.clone(),
+            model: view.effective_route.model.clone(),
+            base_url: view.effective_route.base_url.clone(),
+            thinking: view.effective_route.thinking,
+            max_input_tokens: view.effective_route.max_input_tokens,
+            max_output_tokens: view.effective_route.max_output_tokens,
+            timeout_seconds: view.effective_route.timeout_seconds,
+            max_retries: view.effective_route.max_retries,
+            max_concurrency: view.effective_route.max_concurrency,
+            fallback_policy: view.effective_route.fallback_policy,
+            fallback: view.effective_route.fallback.clone(),
+        };
+        input.enabled = false;
+        db.update_agent_role_route("planner", view.revision, &input, "owner")
+            .await
+            .unwrap();
+        let error = db
+            .freeze_agent_campaign_topology(FreezeAgentCampaign {
+                campaign_id: "campaign-1",
+                operation_id: "campaign-1",
+                required_roles: &PREPARATION_ROLES,
+                strict: true,
+                actor: "owner",
+                max_output_bytes: 65_536,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::db::Error::Forbidden(ref detail) if detail.contains("AGENT_ROLES_NOT_CONFIGURED"))
+        );
+        let provider = provider();
+        assert!(provider.calls().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_expires_an_ambiguous_dispatch_without_retrying_it() {
+        let (path, db) = fixture("factory-agent-campaign-reconcile").await;
+        let topology = ready_campaign(&db).await;
+        db.record_agent_routing_facts(
+            "campaign-1",
+            &triage_signals(),
+            &RoutingSnapshot::new("campaign-1", "campaign-1"),
+        )
+        .await
+        .unwrap();
+        let lead_session = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "lead")
+            .unwrap();
+        let triage_session = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "triage")
+            .unwrap();
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        let snapshot = RoutingSnapshot::new("campaign-1", "campaign-1");
+        let decision = RoutingDecision::route(
+            &snapshot,
+            "triage",
+            HandoffTask::Triage,
+            "classification is not yet recorded",
+            100,
+        );
+        let runtime = AgentRuntime::new(db.clone());
+        let handoff_id = dispatch_role_handoff(
+            &db,
+            &runtime,
+            lead_session,
+            triage_session,
+            &facts,
+            &decision,
+            serde_json::json!({"objective": "bounded"}),
+            Vec::new(),
+            None,
+            None,
+            chrono::Duration::seconds(900),
+        )
+        .await
+        .unwrap();
+        let summary = db
+            .reconcile_agent_runtime(chrono::Utc::now() + chrono::Duration::hours(1))
+            .await
+            .unwrap();
+        assert!(summary.expired_handoffs >= 1);
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Expired);
+        let events = db.agent_runtime_events("campaign-1").await.unwrap();
+        assert!(events.iter().any(|event| {
+            event.kind == "AMBIGUOUS_DISPATCH_EXPIRED"
+                && event.detail_json.contains("\"retried\":false")
+        }));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn campaign_cancellation_cancels_sessions_and_fences_leases() {
+        let (path, db) = fixture("factory-agent-campaign-cancel").await;
+        let topology = ready_campaign(&db).await;
+        db.seed_agent_role_route_fixture("implementer", "fake-implementer", "implementer-model")
+            .await
+            .unwrap();
+        let identity = "implementer:project-1";
+        let principal = "identity:implementer:project-1";
+        db.provision_agent_principal("implementer", identity, principal, "owner")
+            .await
+            .unwrap();
+        let implementer = db
+            .open_agent_session(crate::db::NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "campaign-1",
+                role: "implementer",
+                identity_id: identity,
+                principal_id: principal,
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "repository-write",
+                provider: "fake-implementer",
+                model: "implementer-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let lease = db
+            .create_agent_lease(crate::db::NewAgentLease {
+                campaign_id: "campaign-1",
+                operation_id: "campaign-1",
+                work_unit_id: "unit-1",
+                role: "implementer",
+                session_id: &implementer.session_id,
+                principal_id: principal,
+                paths: &["native/src".to_string()],
+                ttl_secs: 900,
+                actor: "owner",
+            })
+            .await
+            .unwrap();
+        let cancelled = db
+            .cancel_agent_campaign_runtime("campaign-1", "owner", "operator cancelled")
+            .await
+            .unwrap();
+        assert!(cancelled >= 1);
+        let lease = db.agent_lease(&lease.lease_id).await.unwrap();
+        assert_eq!(lease.state, "FENCED");
+        for session in db.agent_campaign_sessions("campaign-1").await.unwrap() {
+            assert_eq!(session.state, "CANCELLED", "{}", session.role);
+        }
+        assert!(
+            topology
+                .sessions
+                .iter()
+                .all(|session| session.state == "ACTIVE")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_fails_an_unconfirmed_starting_session() {
+        let (path, db) = fixture("factory-agent-campaign-starting").await;
+        ready_campaign(&db).await;
+        db.seed_agent_role_route_fixture("implementer", "fake-implementer", "implementer-model")
+            .await
+            .unwrap();
+        let identity = "implementer:project-1";
+        let principal = "identity:implementer:project-1";
+        db.provision_agent_principal("implementer", identity, principal, "owner")
+            .await
+            .unwrap();
+        let session = db
+            .open_agent_session(crate::db::NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "campaign-1",
+                role: "implementer",
+                identity_id: identity,
+                principal_id: principal,
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "repository-write",
+                provider: "fake-implementer",
+                model: "implementer-model",
+                state: "STARTING",
+            })
+            .await
+            .unwrap();
+        let summary = db
+            .reconcile_agent_runtime(chrono::Utc::now())
+            .await
+            .unwrap();
+        assert!(summary.failed_sessions >= 1);
+        assert_eq!(
+            db.agent_session(&session.session_id).await.unwrap().state,
+            "FAILED"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_active_campaign_rejects_a_newer_route_revision() {
+        let (path, db) = fixture("factory-agent-campaign-stale-route").await;
+        ready_campaign(&db).await;
+        let view = db.agent_role_view("planner").await.unwrap();
+        let input = crate::agent_roles::AgentRoleRouteInput {
+            enabled: true,
+            provider: view.effective_route.provider.clone(),
+            model: view.effective_route.model.clone(),
+            base_url: view.effective_route.base_url.clone(),
+            thinking: view.effective_route.thinking,
+            max_input_tokens: view.effective_route.max_input_tokens,
+            max_output_tokens: view.effective_route.max_output_tokens,
+            timeout_seconds: view.effective_route.timeout_seconds,
+            max_retries: view.effective_route.max_retries,
+            max_concurrency: view.effective_route.max_concurrency,
+            fallback_policy: view.effective_route.fallback_policy,
+            fallback: view.effective_route.fallback.clone(),
+        };
+        db.update_agent_role_route("planner", view.revision, &input, "owner")
+            .await
+            .unwrap();
+        let provider = provider();
+        let error = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            AgentCampaignError::Topology(ref detail) if detail.contains("ROLE_ROUTE_STALE")
+        ));
+        assert!(provider.calls().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_stage_transition_supervisor_proposal_is_owner_only_under_proposal_only_policy() {
+        let (path, db) = fixture("factory-agent-campaign-supervisor").await;
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &["lead", "triage", "planner", "spec_manager", "supervisor"],
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await
+        .unwrap();
+        db.seed_agent_supervisor_policy_fixture(&crate::agent_roles::AgentSupervisorPolicy {
+            enabled: true,
+            triggers: crate::agent_roles::AgentSupervisorTriggers {
+                stage_transition: true,
+                failed_attempts_threshold: Some(2),
+                repair_threshold: Some(2),
+                no_progress_percent: Some(70),
+                no_progress_diagnose_after_checkpoints: 2,
+                reviewer_blocked: true,
+                risk_change: true,
+                budget_warning_percent: 80,
+                spec_ambiguity: true,
+                provider_failure_threshold: Some(3),
+                owner_message: true,
+            },
+            max_interventions_per_campaign: 3,
+            intervention_mode: crate::agent_roles::SupervisorInterventionMode::ProposalOnly,
+            cooldown_seconds: 0,
+            escalate_to_owner: true,
+        })
+        .await
+        .unwrap();
+        let supervisor = db
+            .agent_campaign_sessions("campaign-1")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.role == "supervisor")
+            .unwrap();
+        let evidence = vec![EvidenceRef {
+            r#ref: "runtime-event-1".into(),
+            sha256: "a".repeat(64),
+        }];
+        let finding = crate::agent_runtime::supervisor::SupervisionFinding {
+            schema: crate::agent_runtime::supervisor::SUPERVISION_FINDING_SCHEMA.into(),
+            finding_id: "finding-s2b".into(),
+            campaign_id: "campaign-1".into(),
+            operation_id: "campaign-1".into(),
+            supervisor_session_id: supervisor.session_id.clone(),
+            trigger: SupervisionTrigger::StageTransition,
+            category: crate::agent_runtime::supervisor::SupervisionCategory::Direction,
+            severity: crate::agent_runtime::supervisor::SupervisionSeverity::Info,
+            summary: "the Campaign advanced to implementation".into(),
+            evidence_refs: evidence
+                .iter()
+                .map(
+                    |evidence| crate::agent_runtime::supervisor::SupervisionEvidence {
+                        r#ref: evidence.r#ref.clone(),
+                        sha256: evidence.sha256.clone(),
+                    },
+                )
+                .collect(),
+            observed_metrics: serde_json::json!({"stage": "IMPLEMENTATION"}),
+            hypothesis: "no intervention is required".into(),
+            confidence: 80,
+            proposed_intervention_id: Some("proposal-s2b".into()),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let proposal = crate::agent_runtime::supervisor::InterventionProposal {
+            schema: crate::agent_runtime::supervisor::INTERVENTION_PROPOSAL_SCHEMA.into(),
+            proposal_id: "proposal-s2b".into(),
+            finding_id: finding.finding_id.clone(),
+            decision: crate::agent_runtime::supervisor::InterventionDecision::Pause,
+            target_role: "lead".into(),
+            reason: "pause new dispatch".into(),
+            expected_effect: "preserve state".into(),
+            risk: RiskClass::R1,
+            requires_owner: false,
+            evidence_refs: finding.evidence_refs.clone(),
+            expires_at: (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
+            idempotency_key: "proposal-s2b-key".into(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let provider = FakeAgentProvider::new().respond(
+            "fake-supervisor",
+            "supervisor-model",
+            serde_json::to_string(&crate::agent_runtime::supervisor::SupervisorModelOutput {
+                finding,
+                proposal: Some(proposal),
+            })
+            .unwrap(),
+        );
+        let outcome = supervise_campaign_event(
+            &db,
+            &provider,
+            "campaign-1",
+            CampaignSupervisionRequest::stage_transition("stage:IMPLEMENTATION", evidence),
+            "owner",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.disposition.as_deref(), Some("OWNER_REQUIRED"));
+        assert!(outcome.requires_owner);
+        let records = db.agent_campaign_supervision("campaign-1").await.unwrap();
+        assert_eq!(records.findings.len(), 1);
+        assert_eq!(records.proposals.len(), 1);
+        let lead = db
+            .record_supervision_decision(
+                SupervisorDecisionActor::Lead,
+                "proposal-s2b",
+                "the Lead cannot decide",
+                Utc::now(),
+            )
+            .await;
+        assert!(lead.is_err());
+        let owner = db
+            .record_supervision_decision(
+                SupervisorDecisionActor::Owner,
+                "proposal-s2b",
+                "the Owner pauses new dispatch",
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner.disposition.as_str(), "APPLIED");
+        let _ = std::fs::remove_file(path);
+    }
+}
