@@ -29,6 +29,19 @@ as `python3 scripts/e2e/scenario.py` because that workflow does not install a
 Rust toolchain. The `scripts/compose-e2e.sh` compatibility wrapper is retained
 as a thin delegating shim; there is no second scenario implementation.
 
+> **2026-11-25 Rust parity slice:** `factory-e2e` now owns host-side
+> `start`, `prepare`, `init-run`, `snapshot`, `restore`, `manifest`,
+> `diagnostics`, `cleanup`, `bind`, `provision` and the pure `recovery`
+> plan/verdict contracts. Python remains canonical; CI is unchanged. A real
+> disposable Compose project passed `start` and `start --restore` with healthy
+> runtime/supervisor, plus `bind --apply`, `snapshot`, `cleanup` and a synthetic
+> `provision --check`. Restore uses tar extraction with ownership preservation;
+> placement conditions C1–C16 and final fixture conditions R1–R9 are
+> implemented. `provision --apply` and live recovery remain unauthorized. See
+> [e2e-rust-cutover-20261125.md](../implementation/e2e-rust-cutover-20261125.md)
+> for the parity matrix, evidence and exact remaining steps. Do not delete the
+> Python runner until that matrix is green and a real stack starts healthy.
+
 `--provider fixture` is the default and uses the deterministic local model
 fixture. `--provider cassette` validates a provider cassette and mounts it as
 the model fixture's replay input; a request whose canonical body digest does not

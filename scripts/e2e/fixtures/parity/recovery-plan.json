@@ -1,0 +1,46 @@
+{
+  "allowed_paths": [
+    "src"
+  ],
+  "authorized_micros": 0,
+  "checks": [
+    {
+      "command": [
+        "python3",
+        "-c",
+        "import sys; sys.path.insert(0,'src'); import app; assert app.status() == {'service': 'factory-e2e', 'status': 'ok'}"
+      ],
+      "description": "status() returns the exact status object",
+      "expectExit": 0,
+      "id": "status",
+      "kind": "functional",
+      "timeoutSecs": 30
+    },
+    {
+      "command": [
+        "python3",
+        "-c",
+        "import sys; sys.path.insert(0,'src'); import app; assert app.version() == {'version': '1.0'}"
+      ],
+      "description": "version() returns the exact version object",
+      "expectExit": 0,
+      "id": "version",
+      "kind": "functional",
+      "timeoutSecs": 30
+    }
+  ],
+  "funding": "Core projection decides: subscription admission (no-charge) or a test-support monetary envelope; never inferred from a flag",
+  "objective": "Implement src/app.py with two functions. status() must return exactly {'service': 'factory-e2e', 'status': 'ok'} and version() must return exactly {'version': '1.0'}. Both frozen checks must pass. Use only the Python 3.12 standard library; do not add third-party dependencies. The project is MIT-licensed. Commit only the required source change.",
+  "p4": "the frozen ProgressSupervisor replay test remains the negative control",
+  "phases": [
+    "prepare disposable real-provider stack; verify the provider route and a new operator identity",
+    "use the pre-run-bound project, execution profile and grant; post the Lead intake",
+    "record the request-scoped Owner subscription admission, run the bounded assessment and approve the exact frozen plan",
+    "verify the approved ActionSpec checks against the exact contract before any intervention",
+    "wait for generation-1 status PASS; prove no generation-1 version PASS receipt exists (P2 pending)",
+    "confirm generation-1 provider turn/check quiescence from Core facts",
+    "kill the Worker, await EXPIRED, restart it, observe worker.claimed generation=2",
+    "wait for the generation-2 version PASS receipt and a candidate after the claim",
+    "run independent verifier/reviewer/gate per contract; capture evidence; clean up only copies"
+  ]
+}

@@ -15,6 +15,9 @@ use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "../e2e_harness/mod.rs"]
+mod harness;
+
 const STAGES: &[(&str, &str)] = &[
     (
         "prepare",
@@ -100,6 +103,53 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let options = parse_options(&args[1..])?;
             bootstrap_code(&options)
         }
+        Some("init-run") => {
+            let flags = parse_host_config(&args[1..])?;
+            init_run(&flags.config)
+        }
+        Some("prepare") => {
+            let flags = parse_host_config(&args[1..])?;
+            prepare_run(&flags)
+        }
+        Some("start") => {
+            let flags = parse_host_config(&args[1..])?;
+            start_run(&flags)
+        }
+        Some("prebuild") => {
+            let flags = parse_host_config(&args[1..])?;
+            prebuild_run(&flags.config)
+        }
+        Some("snapshot") => {
+            let flags = parse_host_config(&args[1..])?;
+            snapshot_run(&flags.config)
+        }
+        Some("restore") => {
+            let flags = parse_host_config(&args[1..])?;
+            restore_run(&flags.config)
+        }
+        Some("manifest") => {
+            let flags = parse_host_config(&args[1..])?;
+            manifest_run(&flags.config, &args[1..])
+        }
+        Some("diagnostics") => {
+            let flags = parse_host_config(&args[1..])?;
+            diagnostics_run(&flags.config)
+        }
+        Some("cleanup") => {
+            let flags = parse_host_config(&args[1..])?;
+            cleanup_run(&flags.config)
+        }
+        Some("bind") => {
+            harness::common::require_non_root_identity()?;
+            let options = harness::bind::BindOptions::from_flags(&args[1..])?;
+            harness::bind::run(&options)
+        }
+        Some("provision") => {
+            harness::common::require_non_root_identity()?;
+            let options = harness::provision::ProvisionOptions::from_env(&args[1..])?;
+            harness::provision::run(&options, &harness::common::RealRunner).map(|_| ())
+        }
+        Some("recovery") => recovery_command(&args[1..]),
         Some(other) => Err(format!("unknown command {other:?}")),
     }
 }
@@ -117,6 +167,18 @@ Usage:
   factory-e2e restart-core --project NAME --port PORT --run-dir DIR
   factory-e2e bootstrap-code --project NAME --port PORT --run-dir DIR
   factory-e2e status --project NAME --port PORT --run-dir DIR
+  factory-e2e init-run --project NAME --port PORT --run-dir DIR [--artifacts DIR]
+  factory-e2e prepare  --project NAME --port PORT --run-dir DIR [--cassette FILE]
+  factory-e2e start    --project NAME --port PORT --run-dir DIR [--no-build|--restore]
+  factory-e2e prebuild --project NAME --port PORT --run-dir DIR
+  factory-e2e snapshot --project NAME --port PORT --run-dir DIR [--snapshot-dir DIR]
+  factory-e2e restore  --project NAME --port PORT --run-dir DIR [--snapshot-dir DIR]
+  factory-e2e manifest --project NAME --port PORT --run-dir DIR --status STATUS
+  factory-e2e diagnostics --project NAME --port PORT --run-dir DIR
+  factory-e2e cleanup  --project NAME --port PORT --run-dir DIR [--keep]
+  factory-e2e bind     --plan|--apply --compose-project NAME ...
+  factory-e2e provision --check|--apply
+  factory-e2e recovery plan|classify|checks|execute
 
 This is development/UAT tooling, not the installed product. It never exposes a
 Podman socket to a container, never uses a privileged coordinator service and
@@ -270,33 +332,10 @@ struct RunMarker {
 }
 
 fn parse_run_marker(content: &str) -> Result<RunMarker, String> {
-    let mut project = None;
-    let mut port = None;
-    for line in content.lines().filter(|line| !line.trim().is_empty()) {
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| format!("invalid ownership line: {line:?}"))?;
-        match key {
-            "project" => {
-                if project.replace(value.to_string()).is_some() {
-                    return Err("duplicate project in ownership marker".into());
-                }
-            }
-            "port" => {
-                let parsed = value
-                    .parse::<u16>()
-                    .map_err(|_| format!("invalid ownership port: {value:?}"))?;
-                if port.replace(parsed).is_some() {
-                    return Err("duplicate port in ownership marker".into());
-                }
-            }
-            "created" => {}
-            other => return Err(format!("unknown ownership key: {other:?}")),
-        }
-    }
+    let marker = harness::common::parse_run_marker(content)?;
     Ok(RunMarker {
-        project: project.ok_or_else(|| "ownership marker missing project".to_string())?,
-        port: port.ok_or_else(|| "ownership marker missing port".to_string())?,
+        project: marker.project,
+        port: marker.port,
     })
 }
 
@@ -687,6 +726,445 @@ fn wait_ready(port: u16) -> Result<(), String> {
     Err(format!("Core port {port} did not become ready"))
 }
 
+struct HostFlags {
+    config: harness::common::Config,
+    cassette: Option<PathBuf>,
+    restore: bool,
+}
+
+fn take_value(args: &[String], index: &mut usize, name: &str) -> Result<String, String> {
+    *index += 1;
+    args.get(*index)
+        .cloned()
+        .ok_or_else(|| format!("{name} requires a value"))
+}
+
+fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
+    use harness::common::{
+        Config, DEFAULT_OPERATION_TIMEOUT_SECS, DEFAULT_READINESS_TIMEOUT_SECS, free_port,
+        project_name,
+    };
+    let mut project = None;
+    let mut port = 0u16;
+    let mut run_dir = None;
+    let mut run_id = None;
+    let mut artifacts = None;
+    let mut snapshot_dir = None;
+    let mut scenario = "compose-intake".to_string();
+    let mut from_stage = "prepare".to_string();
+    let mut to_stage = "summary".to_string();
+    let mut provider = "fixture".to_string();
+    let mut github = "fake".to_string();
+    let mut browser = "none".to_string();
+    let mut operation_timeout = DEFAULT_OPERATION_TIMEOUT_SECS;
+    let mut readiness_timeout = Some(DEFAULT_READINESS_TIMEOUT_SECS);
+    let mut run_timeout = None;
+    let mut keep = false;
+    let mut keep_snapshots = false;
+    let mut allow_credential_restore = false;
+    let mut allow_credential_snapshot = false;
+    let mut no_build = false;
+    let mut restore = false;
+    let mut cassette = None;
+    let mut root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--project" => project = Some(take_value(args, &mut index, "--project")?),
+            "--port" => {
+                let raw = take_value(args, &mut index, "--port")?;
+                port = raw
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid port: {raw:?}"))?;
+            }
+            "--run-dir" => {
+                run_dir = Some(PathBuf::from(take_value(args, &mut index, "--run-dir")?))
+            }
+            "--run-id" => run_id = Some(take_value(args, &mut index, "--run-id")?),
+            "--artifacts" => {
+                artifacts = Some(PathBuf::from(take_value(args, &mut index, "--artifacts")?))
+            }
+            "--snapshot-dir" => {
+                snapshot_dir = Some(PathBuf::from(take_value(
+                    args,
+                    &mut index,
+                    "--snapshot-dir",
+                )?))
+            }
+            "--scenario" => scenario = take_value(args, &mut index, "--scenario")?,
+            "--from" => from_stage = take_value(args, &mut index, "--from")?,
+            "--to" => to_stage = take_value(args, &mut index, "--to")?,
+            "--provider" => provider = take_value(args, &mut index, "--provider")?,
+            "--github" => github = take_value(args, &mut index, "--github")?,
+            "--browser" => browser = take_value(args, &mut index, "--browser")?,
+            "--cassette" => {
+                cassette = Some(PathBuf::from(take_value(args, &mut index, "--cassette")?))
+            }
+            "--operation-timeout" => {
+                operation_timeout = take_value(args, &mut index, "--operation-timeout")?
+                    .parse::<u64>()
+                    .map_err(|_| "invalid --operation-timeout".to_string())?;
+            }
+            "--readiness-timeout" => {
+                readiness_timeout = Some(
+                    take_value(args, &mut index, "--readiness-timeout")?
+                        .parse::<u64>()
+                        .map_err(|_| "invalid --readiness-timeout".to_string())?,
+                );
+            }
+            "--run-timeout" => {
+                run_timeout = Some(
+                    take_value(args, &mut index, "--run-timeout")?
+                        .parse::<u64>()
+                        .map_err(|_| "invalid --run-timeout".to_string())?,
+                );
+            }
+            "--keep" => keep = true,
+            "--keep-snapshots" => keep_snapshots = true,
+            "--acknowledge-credential-restore" => allow_credential_restore = true,
+            "--acknowledge-credential-snapshot" => allow_credential_snapshot = true,
+            "--no-build" => no_build = true,
+            "--restore" => restore = true,
+            "--status" | "--started-at" | "--error" | "--scenarios-ran" | "--candidate-sha"
+            | "--cleanup-status" | "--cleanup-detail" => {
+                let name = args[index].clone();
+                let _ = take_value(args, &mut index, &name)?;
+            }
+            "--root" => root = PathBuf::from(take_value(args, &mut index, "--root")?),
+            other => return Err(format!("unknown option: {other:?}")),
+        }
+        index += 1;
+    }
+    if provider != "fixture" && provider != "cassette" {
+        return Err(
+            "--provider real requires a separate owner authorization envelope and is not part of \
+             this deterministic harness; use fixture or cassette."
+                .into(),
+        );
+    }
+    if github != "fake" {
+        return Err("--github sandbox/real is not implemented by this harness; use fake.".into());
+    }
+    if browser != "none" {
+        return Err(
+            "--browser chromium is not run by this host harness. Use the canonical containerized \
+             Office lane separately."
+                .into(),
+        );
+    }
+    if provider == "cassette" && cassette.is_none() {
+        return Err("--provider cassette requires --cassette <path>".into());
+    }
+    let project = project_name(
+        project
+            .as_deref()
+            .ok_or_else(|| "missing --project".to_string())?,
+    )?;
+    let run_dir = run_dir.ok_or_else(|| "missing --run-dir".to_string())?;
+    let run_id = run_id
+        .or_else(|| {
+            run_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "factory-e2e-{}-{}",
+                harness::common::unix_seconds(),
+                std::process::id()
+            )
+        });
+    let artifacts_dir = artifacts.unwrap_or_else(|| root.join("target").join("qh").join(&run_id));
+    let snapshot_dir = snapshot_dir.unwrap_or_else(|| run_dir.join("snapshots"));
+    let port = if port == 0 { free_port()? } else { port };
+    if port == 8893 || port == 18893 {
+        return Err("port must not be 8893/18893 (reserved UAT ports)".into());
+    }
+    let timeout_or_none = |value: Option<u64>| {
+        value.and_then(|value| (value != 0).then_some(Duration::from_secs(value)))
+    };
+    let readiness_timeout = timeout_or_none(readiness_timeout);
+    let run_timeout = timeout_or_none(run_timeout);
+    Ok(HostFlags {
+        config: Config {
+            root,
+            run_id,
+            run_dir,
+            artifacts_dir,
+            snapshot_dir,
+            project,
+            port,
+            provider,
+            github,
+            browser,
+            scenario,
+            from_stage,
+            to_stage,
+            keep,
+            keep_snapshots,
+            allow_credential_restore,
+            allow_credential_snapshot,
+            no_build,
+            operation_timeout: Duration::from_secs(operation_timeout.max(1)),
+            readiness_timeout,
+            run_timeout,
+        },
+        cassette,
+        restore,
+    })
+}
+
+fn require_host_mutation(config: &harness::common::Config) -> Result<(), String> {
+    harness::common::require_non_root_identity()?;
+    harness::common::validate_run_root(&config.run_dir, &harness::common::e2e_run_root())?;
+    harness::common::require_owned_run(config)?;
+    Ok(())
+}
+
+fn init_run(config: &harness::common::Config) -> Result<(), String> {
+    harness::common::require_non_root_identity()?;
+    harness::common::validate_run_root(&config.run_dir, &harness::common::e2e_run_root())?;
+    let mut state = harness::common::State::load_or_create(&config.state_path())?;
+    let marker = harness::common::ensure_run_identity(config, &mut state)?;
+    state.save()?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&marker).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn prepare_run(flags: &HostFlags) -> Result<(), String> {
+    require_host_mutation(&flags.config)?;
+    let mut state = harness::common::State::load_or_create(&flags.config.state_path())?;
+    harness::common::ensure_run_identity(&flags.config, &mut state)?;
+    harness::prepare::prepare(&flags.config, &mut state, flags.cassette.as_deref())?;
+    println!(
+        "factory-e2e: prepare PASS run={} project={} port={}",
+        flags.config.run_id, flags.config.project, flags.config.port
+    );
+    Ok(())
+}
+
+fn start_run(flags: &HostFlags) -> Result<(), String> {
+    require_host_mutation(&flags.config)?;
+    let dirty = !harness::common::git_status(&flags.config.root)?.is_empty();
+    if dirty {
+        return Err(
+            "the worktree is dirty; a candidate-bound run requires a clean tree. Commit/stash the \
+             change before starting."
+                .into(),
+        );
+    }
+    let mut state = harness::common::State::load_or_create(&flags.config.state_path())?;
+    harness::common::ensure_run_identity(&flags.config, &mut state)?;
+    let host = harness::host::Host::new(&flags.config, &harness::common::RealRunner);
+    if let Err(error) = harness::start::start(&flags.config, &mut state, &host, flags.restore) {
+        if let Err(capture_error) =
+            host.capture_failure(&error, &["core", "runtime", "supervisor", "worker"])
+        {
+            harness::common::log(&format!(
+                "failure capture failed (original failure preserved): {capture_error}"
+            ));
+        }
+        return Err(error);
+    }
+    println!(
+        "factory-e2e: start PASS project={} port={}",
+        flags.config.project, flags.config.port
+    );
+    Ok(())
+}
+
+fn prebuild_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
+    let host = harness::host::Host::new(config, &harness::common::RealRunner);
+    let binding = host.prebuild_sequential()?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&binding).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn snapshot_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
+    let host = harness::host::Host::new(config, &harness::common::RealRunner);
+    let index = host.snapshot_volumes()?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&index).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn restore_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
+    let host = harness::host::Host::new(config, &harness::common::RealRunner);
+    let index = host.restore_volumes()?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&index).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn manifest_run(config: &harness::common::Config, args: &[String]) -> Result<(), String> {
+    require_host_mutation(config)?;
+    use harness::manifest::{ManifestRequest, write_manifest};
+    let mut status = None;
+    let mut started_at = harness::common::now_utc();
+    let mut error = None;
+    let mut scenarios_ran = None;
+    let mut candidate_sha = None;
+    let mut cleanup = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--status" => status = Some(take_value(args, &mut index, "--status")?),
+            "--started-at" => started_at = take_value(args, &mut index, "--started-at")?,
+            "--error" => error = Some(take_value(args, &mut index, "--error")?),
+            "--scenarios-ran" => {
+                scenarios_ran = Some(
+                    take_value(args, &mut index, "--scenarios-ran")?
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            "--candidate-sha" => {
+                candidate_sha = Some(take_value(args, &mut index, "--candidate-sha")?)
+            }
+            "--cleanup-status" => {
+                cleanup = Some(serde_json::json!({
+                    "status": take_value(args, &mut index, "--cleanup-status")?,
+                    "detail": "",
+                }))
+            }
+            "--cleanup-detail" => {
+                let detail = take_value(args, &mut index, "--cleanup-detail")?;
+                let entry = cleanup.get_or_insert_with(|| serde_json::json!({"status": "UNKNOWN"}));
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert("detail".into(), serde_json::Value::String(detail));
+                }
+            }
+            "--root"
+            | "--project"
+            | "--port"
+            | "--run-dir"
+            | "--run-id"
+            | "--artifacts"
+            | "--snapshot-dir"
+            | "--scenario"
+            | "--from"
+            | "--to"
+            | "--provider"
+            | "--github"
+            | "--browser"
+            | "--cassette"
+            | "--operation-timeout"
+            | "--readiness-timeout"
+            | "--run-timeout" => {
+                let name = args[index].clone();
+                let _ = take_value(args, &mut index, &name)?;
+            }
+            "--keep"
+            | "--keep-snapshots"
+            | "--acknowledge-credential-restore"
+            | "--no-build"
+            | "--restore" => {}
+            other => return Err(format!("unknown option: {other:?}")),
+        }
+        index += 1;
+    }
+    let status = status.ok_or_else(|| "missing --status".to_string())?;
+    let state = harness::common::State::load_or_create(&config.state_path())?;
+    let manifest = write_manifest(
+        config,
+        &state,
+        ManifestRequest {
+            status: &status,
+            started_at: &started_at,
+            error: error.as_deref(),
+            scenarios_ran,
+            candidate_sha: candidate_sha.as_deref(),
+            cleanup_result: cleanup.as_ref(),
+        },
+    )?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&manifest).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn diagnostics_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
+    let host = harness::host::Host::new(config, &harness::common::RealRunner);
+    host.collect_diagnostics()?;
+    println!(
+        "factory-e2e: diagnostics captured at {}",
+        config.artifacts_dir.join("diagnostics").display()
+    );
+    Ok(())
+}
+
+fn cleanup_run(config: &harness::common::Config) -> Result<(), String> {
+    require_host_mutation(config)?;
+    let host = harness::host::Host::new(config, &harness::common::RealRunner);
+    let result = host.cleanup()?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&result).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn recovery_command(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("plan") => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&harness::recovery::run_plan()).unwrap_or_default()
+            );
+            Ok(())
+        }
+        Some("classify") => {
+            let path = optional_flag(args, "--observation")
+                .ok_or_else(|| "classify requires --observation FILE".to_string())?;
+            let observation = harness::common::read_json(Path::new(&path))?;
+            let verdict = harness::recovery::run_classify(&observation);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&verdict).unwrap_or_default()
+            );
+            Ok(())
+        }
+        Some("checks") => {
+            let path = optional_flag(args, "--file")
+                .ok_or_else(|| "checks requires --file FILE".to_string())?;
+            let checks = harness::common::read_json(Path::new(&path))?;
+            let result = harness::recovery::run_validate_checks(&checks)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_default()
+            );
+            Ok(())
+        }
+        Some("execute") => Err(
+            "recovery execute is BLOCKED in this slice: it requires a fresh owner authorization \
+             envelope for paid inference and Core database reconciliation. Use `recovery plan`, \
+             `recovery checks` and `recovery classify` for the deterministic contract."
+                .into(),
+        ),
+        Some(other) => Err(format!("unknown recovery command {other:?}")),
+        None => Err("recovery requires plan|classify|checks|execute".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,6 +1281,39 @@ mod tests {
         assert!(error.contains("outside the E2E run root"), "{error}");
         let _ = fs::remove_dir_all(outside_dir);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn host_mutation_requires_a_contained_owned_run() {
+        let root = PathBuf::from("/var/tmp/factory-e2e")
+            .join(format!("factory-e2e-mutation-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let args = vec![
+            "--project".into(),
+            "software-factory-e2e-test".into(),
+            "--port".into(),
+            "19091".into(),
+            "--run-dir".into(),
+            root.to_string_lossy().into_owned(),
+        ];
+        let flags = parse_host_config(&args).unwrap();
+        let mut state = harness::common::State::load_or_create(&flags.config.state_path()).unwrap();
+        harness::common::ensure_run_identity(&flags.config, &mut state).unwrap();
+        require_host_mutation(&flags.config).unwrap();
+
+        let mut foreign_project = flags.config.clone();
+        foreign_project.project = "software-factory-e2e-other".into();
+        assert!(require_host_mutation(&foreign_project).is_err());
+
+        let mut foreign_port = flags.config.clone();
+        foreign_port.port = 19092;
+        assert!(require_host_mutation(&foreign_port).is_err());
+
+        let mut outside = flags.config.clone();
+        outside.run_dir = PathBuf::from("/tmp/factory-e2e-outside");
+        let error = require_host_mutation(&outside).unwrap_err();
+        assert!(error.contains("outside the E2E run root"), "{error}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
