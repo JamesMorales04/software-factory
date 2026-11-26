@@ -1,9 +1,9 @@
 # Campaign agent-runtime Office evidence — 2026-11-26
 
-**Tested candidate:** `ccfe843f176beca68363a314566fe2f8dcead71f`
-(`fix(office): consume S2b P1 runtime projections`, rebased onto Core
-`daf45385`).
-**Tested tree:** `80a253e7272bf9d8740a9f5c73230806993a948d`.
+**Tested candidate:** `fb3db8666ac4bc29f1924bf1044b982c4470c18b`
+(`fix(office): explain supervisor activation in prepare confirmation`,
+rebased onto Core `daf45385`).
+**Tested tree:** `5e9a5c15f421bc88ac95ce8f76310b99f55841cc`.
 The evidence commit that adds this record is a documentation-only child of the
 tested candidate.
 **Surface:** `Campaign detail → Agent runtime`
@@ -16,8 +16,8 @@ Core Campaign, a real preparation, a provider run or a Quality Gate decision.
 
 ```sh
 # From office/ in the canonical development container.
-FACTORY_CANDIDATE_SHA=ccfe843f176beca68363a314566fe2f8dcead71f \
-FACTORY_CANDIDATE_TREE=80a253e7272bf9d8740a9f5c73230806993a948d \
+FACTORY_CANDIDATE_SHA=fb3db8666ac4bc29f1924bf1044b982c4470c18b \
+FACTORY_CANDIDATE_TREE=5e9a5c15f421bc88ac95ce8f76310b99f55841cc \
   node e2e-browser/campaign-agent-runtime-acceptance.mjs
 ```
 
