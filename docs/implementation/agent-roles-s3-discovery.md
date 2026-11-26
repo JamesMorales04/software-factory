@@ -1,10 +1,11 @@
 # Per-role agent runtime — S3 Explorer and Librarian
 
 **Status:** Implemented as an internal-only runtime slice on branch
-`factory/agent-roles-discovery-20261125`, based on `24ea78f4`. There is **no
-Core production call-site**, no Core HTTP endpoint, no Office surface and no
-real-provider run in this slice. The old path is unchanged. Nothing here is
-independent verification or Quality Gate acceptance.
+`factory/agent-roles-discovery-20261125`, rebased onto S2b base `daf45385`
+(tree `38a0d2d2`). S2b's Campaign/API/Core runtime wiring is preserved. There is
+still **no Explorer/Librarian production call-site**, no Office surface for
+these packs and no real-provider run in this slice. Nothing here is independent
+verification or Quality Gate acceptance.
 
 **Authority:** [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md),
 the [agent roles contract](../contracts/agent-roles.md) (§4, §6, §9) and the
@@ -172,15 +173,17 @@ cargo test --lib db::agent_runtime
 cargo test --lib
 cargo test --test migration_agent_roles_legacy
 cargo test --features test-support --bin factory-core agent_role
+cargo test --features test-support --bin factory-core campaign
 ```
 
-Results at this candidate:
+Results at this rebased candidate:
 
 - 21 discovery tests pass;
-- full library suite: 1492 passed, 4 ignored;
-- `db::agent_runtime` tests: 15 passed;
-- migration legacy tests: 3 passed;
+- full library suite: 1512 passed, 4 ignored;
+- `db::agent_runtime` tests: 17 passed;
+- migration legacy tests: 4 passed (including S2b migration 0103);
 - Core agent-role tests: 3 passed;
+- Core campaign/API wiring tests: 7 passed;
 - the canonical all-targets check uses `--features test-support`; a
   default-feature `cargo check --all-targets` does not compile the pre-existing
   test-support-gated targets, so it is not a supported lane.
@@ -201,6 +204,16 @@ handling; and migration 0100.
 
 These are implementer self-tests only. They are not independent verification,
 acceptance, a real provider run or Office acceptance.
+
+## Rebase onto S2b
+
+The S3 branch was rebased from `24ea78f4` onto `daf45385` (S2b tree
+`38a0d2d2`). The only textual conflict was in
+`native/src/db/agent_runtime.rs`: S2b added
+`agent_latest_work_graph_revision` at the same insertion point as S3's
+`agent_campaign_path_scope`. Both methods are retained; no S2b campaign/API or
+Core method was dropped. Migrations 0094–0103 were not rewritten. S2b's
+Campaign, API, Core wiring and supervisor policy tests remain green.
 
 ## Review repairs in this candidate
 
