@@ -275,7 +275,7 @@ impl Database {
             "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
                     COALESCE(ca.allowed_tools_json,'[]'),
                     COALESCE(p.source_kind,''),COALESCE(p.source_url,''),
-                    COALESCE(p.remote_origin,''),ca.campaign_id
+                    COALESCE(p.remote_origin,''),COALESCE(ca.campaign_id,c.id)
              FROM attempts a
              JOIN runs r ON r.id=a.run_id
              JOIN campaigns c ON c.id=r.campaign_id

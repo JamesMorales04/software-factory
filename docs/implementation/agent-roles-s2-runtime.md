@@ -180,8 +180,14 @@ recorded, and two-unit progress checkpoints.
 The V3 Worker grant is persisted per Campaign/role in `agent_v3_tool_packs`
 (migration 0107, primary key `(campaign_id, role)`) and is immutable. The Owner
 may configure it through
-`POST /campaigns/{id}/agent-runtime/tool-pack` **before** materialization; after
-materialization the pack is locked with typed `AGENT_V3_TOOL_PACK_LOCKED`.
+`POST /campaigns/{id}/agent-runtime/tool-pack` **before** materialization. That
+route requires an authenticated Owner device session plus the paired CSRF
+cookie/header and rejects a bearer-only operator; it accepts only the
+`implementer` role (the `repairer` pack is not projected yet) and canonicalizes
+every gateway tool against the live role catalog, rejecting unknown tools,
+server mismatches, duplicate ids and a mutating tool falsely marked read-only.
+After materialization the pack is locked with typed
+`AGENT_V3_TOOL_PACK_LOCKED`.
 Without an Owner pack, materialization derives a default-deny `implementer`
 pack from the frozen ActionSpec: `write_file` (required for any V3 tool grant),
 `run_command` only when it has a frozen check. Adopted read-only Campaign skills
@@ -193,11 +199,18 @@ tampered or widened pack is refused instead of silently granting tools.
 
 Core never replaces a V3 pack's `gateway_tools` with the full role catalog:
 `worker_claim` intersects the declared pack with the live role catalog (and the
-GitHub scope), so a one-tool pack receives exactly that tool and an undeclared
-tool never reaches the Worker. An owner-configured pack may add a read-only
-centralized `gateway_call` tool; no model output can create or widen it. The
-Owner envelope remains V2 for billable Campaigns; V3 is the subscription
-funding envelope.
+GitHub scope), re-checks each tool's server and `read_only` against that catalog,
+and returns the catalog summary rather than trusting the persisted flag. A
+one-tool pack receives exactly that tool; an undeclared tool, an unknown tool or
+a metadata mismatch fails closed (`AGENT_V3_TOOL_PACK_UNAVAILABLE`/
+`AGENT_V3_TOOL_PACK_INVALID`). The V3 provider binding now derives its Campaign
+identity from the Campaign row when there is no V2 authorization row, so a
+gateway-enabled V3 claim can resolve its provider route. An owner-configured
+pack may add a read-only centralized `gateway_call` tool; no model output can
+create or widen it. Pack rows are immutable and FK-bound but are not
+cryptographically signed or digest-bound to an attempt grant; live catalog
+revalidation at claim is the control in this slice. The Owner envelope remains
+V2 for billable Campaigns; V3 is the subscription funding envelope.
 
 Unit write paths come from the frozen WorkGraph plan, not an Owner file list.
 `ProjectConfig.allowed_paths` and the ActionSpec are the outer boundary and may
@@ -209,7 +222,8 @@ empty configured project scope fails closed rather than inventing files.
 
 **Still open:** the new Implementer/Repairer role runners and reviewer fleets
 are S4/S5; this bridge uses the existing Worker. The derived V3 pack covers
-`write_file`/`run_command`; the `repairer` pack is not derived. The retained
+`write_file`/`run_command`; the `repairer` pack is neither derived nor accepted
+by the Owner route yet. The retained
 intake cutover and provider-stream liveness gaps remain.
 
 ## Implemented in this slice

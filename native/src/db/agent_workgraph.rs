@@ -620,7 +620,44 @@ fn validate_v3_tool_pack(
 /// by the Worker end-to-end fixture test and never compiled in production.
 #[cfg(any(test, feature = "test-support"))]
 impl Database {
+    /// Test-support only: simulate a corrupted/tampered immutable pack without
+    /// widening the production API. The production trigger is re-created only
+    /// on a fresh database; tests use an isolated file.
+    pub async fn overwrite_agent_v3_tool_pack_fixture(
+        &self,
+        campaign_id: &str,
+        role: &str,
+        allowed_tools: &[&str],
+        gateway_tools: &[crate::tool_gateway::GatewayToolSummary],
+    ) -> Result<(), Error> {
+        sqlx::query::query("DROP TRIGGER IF EXISTS agent_v3_tool_packs_immutable_update")
+            .execute(&self.pool)
+            .await?;
+        let allowed = serde_json::to_string(allowed_tools)
+            .map_err(|_| Error::Validation("fixture V3 allowed tools".into()))?;
+        let gateway = serde_json::to_string(gateway_tools)
+            .map_err(|_| Error::Validation("fixture V3 gateway tools".into()))?;
+        sqlx::query::query(
+            "UPDATE agent_v3_tool_packs SET allowed_tools_json=?1,gateway_tools_json=?2
+             WHERE campaign_id=?3 AND role=?4",
+        )
+        .bind(&allowed)
+        .bind(&gateway)
+        .bind(campaign_id)
+        .bind(role)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn seed_agent_v3_bridge_fixture(&self) -> Result<(), Error> {
+        self.seed_agent_v3_bridge_fixture_frozen().await?;
+        self.materialize_agent_work_graph("campaign-v3-e2e", "owner")
+            .await?;
+        Ok(())
+    }
+
+    pub async fn seed_agent_v3_bridge_fixture_frozen(&self) -> Result<(), Error> {
         use crate::agentic::{FrozenSpec, PlannedWorkUnit, ValidatedWorkGraph};
         use crate::db::FreezeAgentCampaign;
         self.seed_agent_campaign_wiring_fixture().await?;
@@ -783,8 +820,6 @@ impl Database {
             "owner",
         )
         .await?;
-        self.materialize_agent_work_graph("campaign-v3-e2e", "owner")
-            .await?;
         Ok(())
     }
 }
@@ -1690,7 +1725,12 @@ mod tests {
             .enabled_subscription_policy_for_campaign("campaign-1")
             .await
             .unwrap_err();
-        assert!(matches!(error, Error::SubscriptionFunding(_)));
+        assert!(matches!(
+            error,
+            Error::SubscriptionFunding(
+                crate::execution_policy::SubscriptionFundingRefusal::InvalidEvidence
+            )
+        ));
         let _ = std::fs::remove_file(path);
     }
 
@@ -2043,6 +2083,38 @@ mod tests {
             .unwrap();
         assert!(pack.allowed_tools.contains(&"write_file".into()));
         assert!(pack.allowed_tools.contains(&"run_command".into()));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn claim_assignment_rejects_a_v3_policy_digest_mismatch() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-digest-claim-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        bind_fixture_environment(&db, "campaign-v3").await;
+        sqlx::query::query("DROP TRIGGER subscription_funding_policy_identity_immutable")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "UPDATE subscription_funding_policies SET policy_sha256=?1
+             WHERE campaign_id='campaign-v3'",
+        )
+        .bind("b".repeat(64))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let error = db
+            .claim_assignment("worker-v3", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Invalid(detail) if detail.contains("subscription policy digest mismatch")
+        ));
         let _ = std::fs::remove_file(path);
     }
 
