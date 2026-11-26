@@ -34,6 +34,7 @@ pub struct AgentHandoffSummaryDto {
     pub risk: String,
     pub assurance: String,
     pub lease_id: Option<String>,
+    #[ts(type = "number | null")]
     pub lease_generation: Option<u64>,
     pub spec_revision: Option<u32>,
     pub work_graph_revision: Option<u32>,
@@ -183,6 +184,7 @@ pub struct AgentLeaseDto {
     pub session_id: String,
     pub principal_id: String,
     pub paths: Vec<String>,
+    #[ts(type = "number")]
     pub generation: u64,
     pub state: String,
     pub expires_at: String,
@@ -341,9 +343,13 @@ pub struct AgentRoleUsageDto {
     pub provider: String,
     pub model: String,
     pub purpose: String,
+    #[ts(type = "number")]
     pub input_tokens: u64,
+    #[ts(type = "number")]
     pub output_tokens: u64,
+    #[ts(type = "number")]
     pub cost_micros: u64,
+    #[ts(type = "number")]
     pub latency_ms: u64,
     pub usage_known: bool,
     pub outcome: String,
