@@ -19,9 +19,15 @@ An **internal-only S2 runtime foundation** now exists in
 `native/src/db/agent_runtime.rs`: the full `factory.handoff.v1` envelope and
 ledger, a pure Lead routing state machine, independent Triage/Planner/Spec
 Manager/Supervisor runners, effective-route capability checks, role usage and
-supervisor findings/proposals/decisions. It is not wired into a production
-campaign, has no Core HTTP API or Office surface, and does not retire the old
-path. See [agent roles S2 runtime](../implementation/agent-roles-s2-runtime.md).
+supervisor findings/proposals/decisions. S2b adds a real Core call site:
+Campaign start/authorization freezes facts and activates role sessions, an
+authenticated Core endpoint prepares a started Campaign through
+Triage → Lead → Planner → Spec Manager, and the scheduler, cancellation,
+reconciliation and stage-transition supervision paths are wired. The
+autonomous intake cutover is **not** complete; intake still authors the plan and
+spec it reviews, the old path remains live, and no Office surface or
+user-facing claim exists. See
+[agent roles S2 runtime](../implementation/agent-roles-s2-runtime.md).
 No user-facing capability is claimed.
 
 ## 1. Purpose and scope
@@ -1162,9 +1168,12 @@ Rules:
 
 ### 13.1 Proposed Core API
 
-These endpoints are **proposed** and do not exist at this candidate. Exact
-paths may change during implementation; the contract requires the capability,
-authorization and projection semantics.
+These are the target stable endpoints. The S2b internal Core API implements the
+equivalent prepare/read/replay/cancel/supervision operations under
+`/campaigns/{id}/agent-runtime`, `/campaigns/{id}/agent-handoffs` and
+`/campaigns/{id}/agent-supervision`; no Office surface consumes them yet. Exact
+paths may still change; the contract requires the capability, authorization and
+projection semantics.
 
 | Method | Path | Purpose |
 |---|---|---|

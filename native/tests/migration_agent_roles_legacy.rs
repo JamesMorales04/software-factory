@@ -52,6 +52,167 @@ async fn apply_through(root: &Path, maximum: u64) -> (PathBuf, sqlx_sqlite::Sqli
 }
 
 #[tokio::test]
+async fn migration_0103_seeds_scheduler_policy_and_creates_core_wiring_tables() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-runtime-migration-0103-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("factory.sqlite");
+    let db = Database::open(&path).await.unwrap();
+    let policy = db.agent_scheduler_policy().await.unwrap();
+    assert_eq!(policy.revision, 1);
+    assert_eq!(policy.source, "SEEDED_DEFAULT");
+    assert_eq!(policy.max_open_handoffs, 32);
+    assert_eq!(policy.max_handoff_depth, 8);
+    assert_eq!(policy.max_handoff_bytes, 262_144);
+    assert_eq!(policy.handoff_ttl_seconds, 900);
+    assert_eq!(policy.non_streaming_model_guard, "TRANSPORT_ALIVE");
+    assert_eq!(policy.source_manifest.len(), 10);
+    assert_eq!(policy.actor, "core-migration");
+    assert!(matches!(
+        db.agent_campaign_facts("missing").await,
+        Err(factory_native::db::Error::NotFound)
+    ));
+    assert!(matches!(
+        db.agent_campaign_spec("missing").await,
+        Err(factory_native::db::Error::NotFound)
+    ));
+    assert!(db.agent_runtime_events("missing").await.unwrap().is_empty());
+    assert!(matches!(
+        db.agent_campaign_runtime_state("missing").await,
+        Err(factory_native::db::Error::NotFound)
+    ));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let columns: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('agent_campaign_facts')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let columns = columns.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    for expected in [
+        "project_id",
+        "operation_id",
+        "route_revisions_json",
+        "definition_revisions_json",
+        "runtime_policy_revision",
+        "supervisor_policy_revision",
+        "prepared_at",
+    ] {
+        assert!(columns.iter().any(|name| name == expected), "{expected}");
+    }
+    let project_columns: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('project_configs')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        project_columns
+            .into_iter()
+            .any(|(name,)| name == "forbidden_paths_json")
+    );
+    let triggers: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM sqlite_master WHERE type='trigger'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let triggers = triggers.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    for expected in [
+        "agent_scheduler_policy_revisions_immutable_update",
+        "agent_scheduler_policy_revisions_immutable_delete",
+        "agent_supervision_events_immutable_update",
+        "agent_supervision_events_immutable_delete",
+        "agent_campaign_specs_immutable_update",
+        "agent_campaign_specs_immutable_delete",
+        "agent_runtime_events_immutable_update",
+        "agent_runtime_events_immutable_delete",
+    ] {
+        assert!(triggers.iter().any(|name| name == expected), "{expected}");
+    }
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_scheduler_policy_revisions SET max_open_handoffs=1 WHERE revision=1"
+        )
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query::query("DELETE FROM agent_scheduler_policy_revisions WHERE revision=1")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_scheduler_policy_revisions
+             (revision,source,schema_version,max_open_handoffs,max_handoff_depth,
+              max_handoff_bytes,handoff_ttl_seconds,lease_ttl_seconds,
+              lease_renewal_grace_seconds,session_idle_timeout_seconds,
+              streaming_model_guard_seconds,non_streaming_model_guard,cancel_grace_seconds,
+              source_manifest_json,actor,reason,created_at)
+             VALUES (2,'EXPLICIT',1,0,8,262144,900,900,60,300,300,'TRANSPORT_ALIVE',10,
+                     '{}','test','invalid','2026-11-25T00:00:00Z')"
+        )
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    sqlx::query::query(
+        "INSERT INTO agent_handoffs
+         (handoff_id,schema,campaign_id,operation_id,correlation_id,idempotency_key,
+          request_digest,from_role,from_session_id,from_principal_id,to_role,task,
+          expected_schema,risk,assurance,state,envelope_json,revision,expires_at,
+          created_at,updated_at)
+         VALUES ('event-handoff','factory.handoff.v1','campaign','operation',
+                 'correlation','key',?1,'lead','session-lead','principal-lead','triage',
+                 'triage','factory.triage_decision.v1','R1','STANDARD','VALIDATED','{}',1,
+                 '2026-11-25T00:15:00Z','2026-11-25T00:00:00Z',
+                 '2026-11-25T00:00:00Z')",
+    )
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_supervision_events
+         (handoff_id,campaign_id,operation_id,supervisor_session_id,trigger,created_at)
+         VALUES ('event-handoff','campaign','operation','session','STAGE_TRANSITION',
+                 '2026-11-25T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_supervision_events SET trigger='NO_PROGRESS'
+             WHERE handoff_id='event-handoff'"
+        )
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query::query("DELETE FROM agent_supervision_events WHERE handoff_id='event-handoff'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    pool.close().await;
+    db.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn migrations_0091_0092_0093_clear_legacy_verification_and_preserve_failed_watermark() {
     let root = std::env::temp_dir().join(format!(
         "factory-agent-roles-migration-0092-{}",

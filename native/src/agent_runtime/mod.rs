@@ -15,6 +15,8 @@
 //! Decision mechanisms: route resolution, capability checks, replay, schemas and
 //! domain validation are `DETERMINISTIC`; proposals are `MODEL`/`HYBRID`.
 
+pub mod api;
+pub mod campaign;
 pub mod provider;
 pub mod routing;
 pub mod supervisor;
@@ -52,6 +54,9 @@ use supervisor::{
 };
 
 pub const ROLE_DEFINITION_REVISION: u32 = 1;
+/// Core-owned protected paths that are never writable by a role, regardless of
+/// a project or Campaign scope. A project may add more; it cannot remove these.
+pub const CORE_FORBIDDEN_PATHS: &[&str] = &[".github/workflows", ".github/actions", "deploy"];
 pub const MAX_OBJECTIVE_CHARS: usize = 8_000;
 pub const MAX_PROVIDER_PROMPT_BYTES: usize = 512 * 1024;
 
@@ -1083,6 +1088,10 @@ pub fn lead_handoff_context(
 }
 
 /// Re-export useful routing types for callers without a second path guess.
+pub use campaign::{
+    AgentCampaignError, CampaignPreparation, CampaignPreparationConfig, freeze_campaign_from_core,
+    prepare_campaign_roles,
+};
 pub use routing::{RoutingPlan, routing_handoff};
 pub use supervisor::{
     InterventionDecision, InterventionProposal, SupervisionDecision, SupervisionDisposition,

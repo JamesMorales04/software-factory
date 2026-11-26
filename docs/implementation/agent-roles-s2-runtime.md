@@ -1,16 +1,108 @@
 # Per-role agent runtime (S2) — internal foundation
 
-**Status:** Fourth P1 review repairs implemented on branch
-`factory/agent-roles-runtime-20261125`; re-review required. Internal-only: there
-is **no Office surface**, no new Core HTTP endpoint and no cutover. The current
-product still uses the three model-backed roles and the bounded Lead structured
-calls. The old path is intentionally retained until parity, independent
-verification and the S6 removal gate.
+**Status:** S2b Core wiring slice implemented on branch
+`factory/agent-roles-wiring-20261125` (base `24ea78f4`). The runtime is now
+invoked by a real Core Campaign flow: Campaign start freezes facts and activates
+role sessions, an authenticated Core endpoint drives
+Triage → Lead routing → Planner → Spec Manager, handoffs are durable and
+scheduled with a persisted backpressure bound, cancellation fences sessions and
+leases, startup reconciliation expires ambiguous dispatches without retry, and
+a stage-transition event runs the Supervisor. The **autonomous intake cutover is
+not complete**: the retained intake path still authors the plan/spec it reviews,
+and the new path currently runs beside it for an already-started Campaign. This
+is internal-only: no Office surface and no user-facing claim has moved. The old
+path remains until the S6 removal gate.
 
 **Authority:** [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
 and the [agent roles contract](../contracts/agent-roles.md). This document
 records what the runtime foundation implements and what remains open. It is not
 acceptance evidence.
+
+## S2b — Core wiring slice
+
+Implemented in this slice:
+
+- **Migration 0103** (`agent_runtime_core_wiring`): frozen route/definition
+  revisions and runtime/supervisor policy revisions on
+  `agent_campaign_facts`; `agent_campaign_specs`; append-only
+  `agent_runtime_events`; `agent_campaign_runtime_state`; durable supervisor
+  event JSON; and `agent_scheduler_policy_revisions` seeded at revision 1 with a
+  per-field `source_manifest`. Migrations 0100-0102 remain reserved for S3-S5.
+- **Facts and identities at start/authorization.** The real
+  `start_lead_request`/`approve_lead_request`/`authorize_campaign` boundaries call
+  `freeze_campaign_from_core`. It freezes Core facts and activates
+  `lead`, `triage`, `planner` and `spec_manager` sessions with the exact route
+  revision, verified route, principal and tool-pack revision. A missing route is
+  recorded, not fabricated; an explicit new-path preparation is strict and fails
+  closed with `AGENT_ROLES_NOT_CONFIGURED`.
+- **Preparation driver.** `agent_runtime::campaign::prepare_campaign_roles` runs
+  Triage (model + deterministic floors), deterministic Lead routing, Planner
+  (WorkGraph validation and freeze) and Spec Manager (compile and freeze). Every
+  role uses its own session, principal, model and output schema; the Lead makes
+  no model call on an unambiguous route. The old bounded Lead assessment and
+  planning-artifact path is not called by this driver. A stale route revision is
+  `ROLE_ROUTE_STALE`, and a completed preparation replays with no second model
+  call.
+- **Core APIs.** Authenticated read projections for Campaign agent runtime status
+  (facts, state, sessions, leases, scheduler policy, usage, handoff count),
+  handoff list/detail, supervision findings/proposals/decisions, owner-only
+  supervision decision, handoff replay and handoff cancel; plus
+  `POST /campaigns/{id}/agent-runtime/prepare`. DTOs live in
+  `native/src/agent_runtime/api.rs` and have a ts-rs codegen test.
+- **Scheduler and lifecycle.** `claim_next_agent_handoff` claims the oldest
+  VALIDATED handoff, refuses a writer without its exact live lease generation,
+  and enforces the persisted `max_open_handoffs`; admission also applies that
+  backpressure. Campaign cancellation cancels open handoffs/sessions and fences
+  leases. Startup reconciliation expires leases, expires ambiguous
+  DISPATCHED/ACCEPTED/RUNNING handoffs without retry, fails unconfirmed STARTING
+  sessions, idles sessions with no assigned handoff after the persisted idle
+  timeout, and expires stale proposals.
+- **Supervisor event wiring.** An enabled supervisor policy adds the supervisor
+  session to the real freeze/activation set. A stage transition is recorded as
+  a durable bounded `SupervisorEvent`, run through the Supervisor's own
+  session/route/handoff, persisted as a finding/proposal, and Core applies only
+  the policy-permitted disposition. The assessment is recorded **before** the
+  handoff is completed; a failed assessment leaves it RUNNING for
+  reconciliation and never a COMPLETED handoff without a finding. Under
+  `PROPOSAL_ONLY`, the automatic Core decision is `OWNER_REQUIRED`; the Lead
+  cannot decide, and a final decision requires an authenticated device session
+  (the shared operator bearer is not the Owner principal) plus CSRF.
+- **Review repairs.** Preparation is gated by exact `AUTHORIZED` Campaign state
+  and live inference funding (active envelope or subscription admission) before
+  any context freeze or model call. The Lead ledger uses the frozen
+  `project_id`. Cancellation is one atomic transaction and the HTTP handler
+  returns a typed error instead of a false success. `max_open_handoffs`,
+  handoff/lease expiry, and the active target session are revalidated at claim
+  time. Startup reconciliation is fail-closed and expires VALIDATED handoffs and
+  releases terminal-handoff leases. Scheduler policy revisions and supervision
+  events are immutable. Project forbidden paths are loaded and merged with a
+  Core baseline. A per-Campaign preparation lock makes a concurrent prepare one
+  paid path plus one replay. Handoff detail JSON is bounded to 16 KiB per field
+  with an explicit truncation flag.
+
+Exact S2b gaps (not claimed):
+
+- **Autonomous intake cutover.** `prepare_autonomous_request` still calls the
+  old bounded Lead/Planner/Spec functions and freezes the old planning
+  artifacts. The new driver runs on an already-started Campaign; it does not yet
+  replace intake planning, so the old path remains live for new intake
+  Campaigns. The negative test proves only that the new driver itself does not
+  call `lead_assessments` or `planning_artifacts`.
+- **Provider-stream liveness.** The scheduler/liveness policy is persisted and
+  the `LivenessGuard` semantics remain unit-tested, but `GatewayAgentProvider`
+  has no streaming chunk callback. Non-streaming calls therefore run with
+  transport liveness and no elapsed-time failure; a streaming stall cannot yet
+  be observed by the blocking gateway. No deadline or retry count was invented.
+- **Other supervisor triggers.** The generic `supervise_campaign_event` accepts
+  handoff failure/rejection, attempt/repair thresholds, reviewer block,
+  no-progress, risk/budget/spec/provider/owner events, but only the
+  stage-transition event is invoked by the current Core flow. S3-S5 must call
+  the same function at their real transitions.
+- **S3-S6 remain open:** Explorer/Librarian, per-WorkUnit Implementer/Repairer
+  leases, reviewer fleets by identity, Office handoff/supervision surfaces and
+  the final old-path removal. No `PROVISION --apply`, `recovery execute` or
+  paid inference was run by this slice.
+
 
 ## Implemented in this slice
 
@@ -190,29 +282,65 @@ The tests cover:
 These are **implementer self-tests**. They are not independent verification,
 Quality Gate acceptance, a real provider run or Office acceptance.
 
+### S2b tests added
+
+```sh
+cargo test --lib --features test-support agent_runtime::campaign
+cargo test --lib --features test-support db::agent_runtime
+cargo test --test migration_agent_roles_legacy --features test-support
+cargo test --features test-support --bin factory-core agent_runtime_routes_require_auth
+cargo test --features test-support --bin factory-core supervision_owner_decision
+cargo test --features test-support --bin factory-core campaign
+cargo test --features test-support --bin factory-core lead_
+cargo test --features test-support --bin factory-core agent_role
+```
+
+The S2b tests cover: deterministic Triage → Lead → Planner → Spec preparation
+with three distinct fake models and no Lead model call; frozen route/policy
+revisions and active per-role sessions; replay with no second model call;
+concurrent prepare producing one paid path and one replay; a stale route
+revision, a non-AUTHORIZED Campaign, and missing inference authorization all
+rejected before any call; the frozen `project_id` in the Lead ledger; scheduler
+claim, handoff/lease/session validation and persisted `max_open_handoffs`;
+atomic campaign and single-handoff cancellation fencing sessions/leases;
+ambiguous/validated dispatch reconciliation without retry; unconfirmed STARTING
+session failure; enabled supervisor staffing; stage-transition supervision with
+an owner-only `PROPOSAL_ONLY` proposal and a rejected Lead decision; a failed
+assessment leaving no COMPLETED handoff; owner-session/CSRF enforcement;
+migration 0103 columns, constraints and immutability triggers; bounded detail
+JSON; and authenticated Core read routes.
+
+Full library suite: 1492 passed, 4 ignored. Core binary suite: 156 passed.
+
+
 ## Not implemented / exact gaps
 
-- **Core call-site wiring.** `native/src/bin/core.rs` still uses the bounded
-  Lead assessment/planning path. The new runtime is a library foundation with
-  durable methods; no production campaign invokes it yet. This is deliberate:
-  the old path is retained until parity and tests are reviewed. This also means
-  campaign facts must be frozen by the future Core call site before any runtime
-  handoff; the DB fails closed if they are missing.
-- **Backpressure/queue.** No scheduler/queue integration; `max_open_handoffs`
-  and provider/tool concurrency are not consumed by the runtime yet.
-- **Scheduler and liveness wiring.** The runtime has no Campaign scheduler loop,
-  queue/backpressure integration or provider-stream progress callback yet. Lease
-  records and `LivenessGuard` semantics exist, but Core dispatch does not consume
-  them.
-- **Core HTTP API and Office.** No handoff, supervision or per-role usage
-  endpoint and no Office role matrix/handoff ledger/supervision panel. The
-  Office lane owns those surfaces; this slice makes no user-facing claim.
+- **Autonomous intake call site.** `native/src/bin/core.rs` still uses the
+  bounded Lead assessment/planning path to author the plan/spec that intake
+  reviews. S2b added a real per-role preparation driver and a strict Core
+  endpoint for a started Campaign, but it did not cut intake over. The old path
+  is retained until parity and tests are reviewed.
+- **Backpressure/queue.** The persisted `max_open_handoffs` is enforced at
+  admission and by `claim_next_agent_handoff`; there is no background scheduler
+  loop that drains a queue, and provider/tool concurrency is not consumed yet.
+- **Scheduler and liveness wiring.** The runtime has no Campaign scheduler loop
+  or provider-stream progress callback. The persisted streaming guard is not
+  applied to the blocking gateway; non-streaming calls use transport liveness and
+  are never failed by elapsed time.
+- **Other supervisor triggers.** Only the stage-transition event is invoked by
+  the current Core flow; the other trigger classes are accepted by
+  `supervise_campaign_event` but must be called by their real S3-S5 transitions.
+- **Startup reconciliation.** `STARTING`/`ACTIVE` sessions, dispatched handoffs,
+  expired leases and stale proposals are reconciled at Core startup. A
+  provider-specific session probe does not exist yet, so an unconfirmed
+  STARTING session is failed rather than adopted.
+- **Core HTTP API and Office.** The read/replay/cancel/prepare endpoints exist.
+  No Office role matrix, handoff ledger or supervision panel consumes them yet;
+  the Office lane owns those surfaces and the generated ts-rs binding.
 - **Supervisor policy breadth.** Enabled, the base triggers plus risk, budget,
   specification ambiguity, provider failure, owner message and the no-progress
   checkpoint floor are persisted. Apply modes, pause scope, per-window limits
   and the remaining contract fields still need a policy revision.
-- **Startup reconciliation.** `STARTING`/`ACTIVE` sessions and dispatched
-  handoffs are persisted but Core restart reconciliation is not wired.
 - **Explorer/Librarian (S3)**, **per-WorkUnit Implementer/Repairer leases
   (S4)**, **reviewer fleets by identity (S5)** and **S6 Office completion**.
 - **Real provider run (S7).** No paid inference ran in these tests. The gateway
