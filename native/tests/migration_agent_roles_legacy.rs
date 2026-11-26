@@ -618,7 +618,7 @@ async fn migration_0100_marks_only_the_two_discovery_roles_and_keeps_immutabilit
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let (_migrations, pool) = apply_through(&root, u64::MAX).await;
+    let (_migrations, pool) = apply_through(&root, 100).await;
 
     let rows = sqlx::query::query(
         "SELECT role, requires_structured_output

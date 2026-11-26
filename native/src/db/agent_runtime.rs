@@ -1387,6 +1387,22 @@ impl Database {
         let packet_id = format!("repair-packet-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
+        // Recheck under the writer lock so a concurrent descendant or Gate
+        // revision cannot slip between derivation and insertion.
+        if self
+            .agent_gate_current(input.rejected_candidate_id)
+            .await?
+            .as_deref()
+            != Some("REPAIR_REQUIRED")
+            || !self
+                .agent_candidate_descendants(input.campaign_id, &rejected_sha)
+                .await?
+                .is_empty()
+        {
+            return Err(Error::Forbidden(
+                "repair candidate Gate changed or a descendant appeared".into(),
+            ));
+        }
         sqlx::query::query(
             "INSERT INTO agent_repair_packets
              (packet_id,campaign_id,operation_id,work_unit_id,rejected_candidate_id,
@@ -1603,6 +1619,17 @@ impl Database {
         if packet.state != "BOUND" {
             return Err(Error::Conflict(
                 "only a bound repair packet can be consumed",
+            ));
+        }
+        if self
+            .agent_gate_current(&packet.rejected_candidate_id)
+            .await?
+            .as_deref()
+            != Some("REPAIR_REQUIRED")
+        {
+            let _ = self.cancel_agent_repair_packet(packet_id).await;
+            return Err(Error::Forbidden(
+                "repair packet Gate is no longer REPAIR_REQUIRED".into(),
             ));
         }
         if result_candidate_id.trim().is_empty() {
