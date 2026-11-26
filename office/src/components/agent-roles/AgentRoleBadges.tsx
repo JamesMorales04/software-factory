@@ -28,6 +28,24 @@ const SOURCE_TONES: Record<AgentValueSource, BadgeTone> = {
   ROLE_DEFINITION: "neutral",
 };
 
+export function CellLabel({
+  children,
+  compact = false,
+}: {
+  children: ReactNode;
+  compact?: boolean;
+}) {
+  return (
+    <span
+      className={
+        compact ? "agent-role-cell-label-compact" : "agent-role-cell-label"
+      }
+    >
+      {children}
+    </span>
+  );
+}
+
 export function SourceBadge({ source }: { source: AgentValueSource }) {
   const { t } = useI18n();
   return <Badge tone={SOURCE_TONES[source]}>{t(SOURCE_KEYS[source])}</Badge>;
@@ -144,19 +162,24 @@ export function AuditList({
             <tbody>
               {entries.map((entry) => (
                 <tr key={entry.auditId}>
-                  <td data-label={t("agentRoles.audit.action")}>
+                  <td>
+                    <CellLabel>{t("agentRoles.audit.action")}</CellLabel>
                     {entry.action}
                   </td>
-                  <td data-label={t("agentRoles.audit.actor")}>
+                  <td>
+                    <CellLabel>{t("agentRoles.audit.actor")}</CellLabel>
                     {entry.actor}
                   </td>
-                  <td data-label={t("agentRoles.audit.detail")}>
+                  <td>
+                    <CellLabel>{t("agentRoles.audit.detail")}</CellLabel>
                     {entry.detail}
                   </td>
-                  <td data-label={t("agentRoles.audit.subject")}>
+                  <td>
+                    <CellLabel>{t("agentRoles.audit.subject")}</CellLabel>
                     {entry.role ?? entry.policy ?? entry.subject}
                   </td>
-                  <td className="muted" data-label={t("agentRoles.audit.time")}>
+                  <td className="muted">
+                    <CellLabel>{t("agentRoles.audit.time")}</CellLabel>
                     {formatTimestamp(entry.createdAt)}
                   </td>
                 </tr>

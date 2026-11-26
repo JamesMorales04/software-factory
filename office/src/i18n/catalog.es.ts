@@ -4788,7 +4788,7 @@ export const es: Catalog = {
   "agentRoles.route.maxConcurrency": "Máx. concurrencia",
   "agentRoles.editor.fallbackLegend": "Fallback",
   "agentRoles.fallback.policy": "Política de fallback",
-  "agentRoles.fallback.failClosed": "Fail closed",
+  "agentRoles.fallback.failClosed": "Fallo cerrado",
   "agentRoles.fallback.declared": "Ruta declarada",
   "agentRoles.fallback.perRoleDeclared": "Declarada por rol",
   "agentRoles.fallback.provider": "Proveedor de fallback",
@@ -5000,4 +5000,22 @@ export const es: Catalog = {
   "agentRoles.supervisor.resetDone":
     "Política del supervisor restablecida a la revisión default.",
   "agentRoles.blockers.title": "Bloqueos de Core",
+  "agentRoles.refreshing": "Actualizando la configuración de agentes…",
+  "agentRoles.editor.unsaved":
+    "Hay cambios sin guardar en el editor del rol seleccionado.",
+  "agentRoles.editor.confirmRefresh":
+    "Actualizar reemplaza los cambios sin guardar del editor del rol seleccionado. ¿Continuar?",
+  "agentRoles.editor.confirmRefreshAction": "Actualizar y descartar cambios",
+  "agentRoles.supervisor.editRoute": "Editar la ruta del supervisor",
+  "agentRoles.probe.savedRouteNote":
+    "Se prueba la ruta guardada {provider}/{model}; los cambios sin guardar no se prueban.",
+  "agentRoles.probe.configureRoute":
+    "Configura y guarda un proveedor y un modelo antes de probar.",
+  "agentRoles.editor.confirmRoleSwitch":
+    "Cambiar a {role} descarta los cambios sin guardar del editor del rol actual. ¿Continuar?",
+  "agentRoles.editor.confirmRoleSwitchAction":
+    "Cambiar de rol y descartar cambios",
+  "agentRoles.editor.confirmReload":
+    "Recargar la revisión actual descarta los cambios sin guardar de este editor. ¿Continuar?",
+  "agentRoles.editor.confirmReloadAction": "Recargar y descartar cambios",
 };

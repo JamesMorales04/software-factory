@@ -25,6 +25,21 @@ const candidateSha =
   execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
+const candidateTree =
+  process.env.FACTORY_CANDIDATE_TREE ||
+  (() => {
+    try {
+      return execFileSync(
+        "git",
+        ["-C", root, "rev-parse", `${candidateSha}^{tree}`],
+        {
+          encoding: "utf8",
+        },
+      ).trim();
+    } catch {
+      return "unknown";
+    }
+  })();
 
 mkdirSync(output, { recursive: true });
 
@@ -146,12 +161,8 @@ const state = {
   supervisor: null,
   capabilities: [
     capability("opencode-go", "deepseek-v4.1-flash"),
-    capability("opencode-go", "deepseek-v4-pro", {
-      declaredSupportsToolCalls: false,
-      verifiedSupportsToolCalls: false,
-    }),
     capability("codex", "gpt-6-luna", {
-      declaredSupportsToolCalls: false,
+      declaredSupportsToolCalls: true,
       verifiedSupportsToolCalls: false,
       verificationState: "UNVERIFIED",
       verifiedSupportsStructuredOutput: false,
@@ -173,6 +184,8 @@ const state = {
   ],
   failNextRoleSave: null,
   offline: false,
+  delayRolesListMs: 0,
+  rolesListRequests: 0,
   csrfHeader: null,
   lastRoleSaveBody: null,
 };
@@ -182,8 +195,13 @@ function definition(role, displayName, roleClass, sortOrder, pack) {
     role,
     displayName,
     roleClass,
-    requiresStructuredOutput: true,
-    requiresToolCalls: pack === "IMPLEMENTATION",
+    requiresStructuredOutput: ![
+      "explorer",
+      "librarian",
+      "implementer",
+      "repairer",
+    ].includes(role),
+    requiresToolCalls: true,
     writesArtifacts: pack === "IMPLEMENTATION",
     readOnly: pack !== "IMPLEMENTATION",
     isReviewer: roleClass === "REVIEW",
@@ -334,11 +352,11 @@ for (const [index, [role, label]] of [
 }
 addRole(
   "supervisor",
-  "Supervisor / Operation Manager",
+  "Supervisor",
   "SUPERVISION",
   "SUPERVISION",
-  workspace({ toolPack: "SUPERVISION", model: "deepseek-v4-pro" }),
-  { source: "DEFAULT", isDefault: true, revision: 1, sortOrder: 16 },
+  seeded("SUPERVISION"),
+  { source: "SEEDED_DEFAULT", isDefault: true, revision: 1, sortOrder: 16 },
 );
 
 state.supervisor = {
@@ -348,7 +366,7 @@ state.supervisor = {
       stageTransition: true,
       failedAttemptsThreshold: 3,
       repairThreshold: 2,
-      noProgressPercent: null,
+      noProgressPercent: 80,
       reviewerBlocked: true,
     },
     maxInterventionsPerCampaign: 3,
@@ -362,7 +380,7 @@ state.supervisor = {
       stageTransition: true,
       failedAttemptsThreshold: 3,
       repairThreshold: 2,
-      noProgressPercent: null,
+      noProgressPercent: 80,
       reviewerBlocked: true,
     },
     maxInterventionsPerCampaign: 3,
@@ -494,6 +512,12 @@ async function mockCore(route) {
 
   if (path === "/agent-roles" && request.method() === "GET") {
     if (state.offline) return json(route, { error: "fixture offline" }, 503);
+    if (state.delayRolesListMs > 0) {
+      const delay = state.delayRolesListMs;
+      state.delayRolesListMs = 0;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, delay));
+    }
+    state.rolesListRequests += 1;
     return json(route, { roles: Object.values(state.roles) });
   }
   if (path === "/agent-roles/model-capabilities")
@@ -549,23 +573,12 @@ async function mockCore(route) {
     if (request.method() === "PUT" && !roleMatch[2]) {
       if (state.failNextRoleSave === roleName) {
         state.failNextRoleSave = null;
-        return json(
-          route,
-          { error: "CSRF token missing or invalid", code: "CSRF_FAILED" },
-          403,
-        );
+        return route.fulfill({ status: 403 });
       }
       const body = request.postDataJSON();
       state.lastRoleSaveBody = body;
       if (body.expectedRevision !== role.revision) {
-        return json(
-          route,
-          {
-            error: "agent role revision is stale",
-            code: "AGENT_ROLE_REVISION_CONFLICT",
-          },
-          409,
-        );
+        return json(route, { error: "agent role revision is stale" }, 409);
       }
       role.configuredRoute = {
         ...body.route,
@@ -576,6 +589,7 @@ async function mockCore(route) {
       role.revision += 1;
       role.currentUpdatedAt = NOW;
       recompute(role);
+      if (roleName === "supervisor") state.supervisor.route = role;
       return json(route, role);
     }
     if (request.method() === "POST" && roleMatch[2] === "/reset") {
@@ -600,7 +614,7 @@ async function mockCore(route) {
           error: "the stored provider credential is required",
           code: "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED",
         },
-        403,
+        409,
       );
     }
     if (!capability) {
@@ -888,7 +902,7 @@ try {
     const rows = page.locator(".agent-roles-matrix tbody tr");
     assert.equal(await rows.count(), 16);
     await page.getByText("Implementer", { exact: true }).waitFor();
-    await page.getByText("Supervisor / Operation Manager").first().waitFor();
+    await page.getByText("Supervisor", { exact: true }).first().waitFor();
     assert.ok((await page.getByText("Seeded default").count()) > 0);
     assert.ok((await page.getByText("Implementer policy").count()) > 0);
     assert.ok((await page.getByText("Effective 1 of 2").count()) > 0);
@@ -975,9 +989,7 @@ try {
       state.failNextRoleSave = "implementer";
       await editor.getByRole("button", { name: "Save revision" }).click();
       await page
-        .getByText(
-          "Core returned HTTP 403 (CSRF_FAILED): CSRF token missing or invalid",
-        )
+        .getByText("Core returned HTTP 403 (—): Core request failed (403).")
         .waitFor();
       await editor.getByRole("button", { name: "Save revision" }).click();
       await page.getByText("Role revision 4 saved.").waitFor();
@@ -995,11 +1007,43 @@ try {
       await editor
         .getByText(/Another operator changed this revision/)
         .waitFor();
+      await page
+        .getByText("Core returned HTTP 409 (—): agent role revision is stale")
+        .waitFor();
       await editor
         .getByRole("button", { name: "Reload current revision" })
         .click();
       await page.getByText("Loaded current revision 5.").waitFor();
       await page.getByText("Revision 5", { exact: false }).first().waitFor();
+    },
+  );
+
+  await check(
+    "cross-role-feedback",
+    "does not show one role's stale error on another role",
+    async () => {
+      state.roles.implementer.revision = 6;
+      const editor = page.getByTestId("agent-role-editor");
+      await editor.getByRole("button", { name: "Save revision" }).click();
+      await editor
+        .getByText(/Another operator changed this revision/)
+        .waitFor();
+      await editRole("Lead Coordinator");
+      assert.equal(
+        await page.getByText(/Another operator changed this revision/).count(),
+        0,
+      );
+      await editRole("Implementer");
+      assert.equal(
+        await page.getByText(/Another operator changed this revision/).count(),
+        0,
+      );
+      await page.getByRole("button", { name: "Refresh" }).first().click();
+      await page.waitForTimeout(150);
+      assert.equal(
+        await page.getByText(/Another operator changed this revision/).count(),
+        0,
+      );
     },
   );
 
@@ -1024,7 +1068,7 @@ try {
     "probe-success",
     "shows bounded authorization and no credential",
     async () => {
-      await editRole("Supervisor / Operation Manager");
+      await editRole("Lead Coordinator");
       const editor = page.getByTestId("agent-role-editor");
       await editor
         .getByRole("button", { name: "Run capability probe" })
@@ -1045,13 +1089,43 @@ try {
     },
   );
 
+  await check(
+    "probe-stale",
+    "invalidates a probe result after the saved route changes",
+    async () => {
+      const editor = page.getByTestId("agent-role-editor");
+      await editor.getByLabel("Provider").selectOption("codex");
+      await editor.getByRole("button", { name: "Save revision" }).click();
+      await page.getByText(/Role revision 5 saved/).waitFor();
+      assert.equal(await page.getByText("Probe PASSED").count(), 0);
+    },
+  );
+
+  await check(
+    "probe-disabled",
+    "explains why a probe is disabled",
+    async () => {
+      await editRole("Triage");
+      const editor = page.getByTestId("agent-role-editor");
+      assert.equal(
+        await editor
+          .getByRole("button", { name: "Run capability probe" })
+          .isDisabled(),
+        true,
+      );
+      await editor
+        .getByText(/Configure and save a provider and model before probing/)
+        .waitFor();
+    },
+  );
+
   await check("probe-failure", "shows a typed probe error", async () => {
     await editRole("Explorer");
     const editor = page.getByTestId("agent-role-editor");
     await editor.getByRole("button", { name: "Run capability probe" }).click();
     await page
       .getByText(
-        "Probe failed: HTTP 403 (AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED) the stored provider credential is required",
+        "Probe failed: HTTP 409 (AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED) the stored provider credential is required",
       )
       .waitFor();
     assert.equal(await page.getByText("Probe PASSED").count(), 0);
@@ -1101,6 +1175,33 @@ try {
   );
 
   await check(
+    "supervisor-route",
+    "policy links to the supervisor route and makes it executable",
+    async () => {
+      const policy = page.getByTestId("agent-supervisor-policy");
+      await policy
+        .getByRole("button", { name: "Edit supervisor route" })
+        .click();
+      const editor = page.getByTestId("agent-role-editor");
+      await editor.getByRole("heading", { name: "Supervisor" }).waitFor();
+      await editor.getByLabel("Provider").selectOption("opencode-go");
+      await editor.getByLabel("Model").selectOption("deepseek-v4.1-flash");
+      await editor.getByRole("checkbox").check();
+      await editor.getByRole("button", { name: "Save revision" }).click();
+      await page.getByText("Role revision 2 saved.").waitFor();
+      assert.equal(state.roles.supervisor.revision, 2);
+      assert.equal(state.roles.supervisor.executable, true);
+      await editor
+        .getByRole("button", { name: "Run capability probe" })
+        .click();
+      await page.getByText("Probe PASSED").waitFor();
+      await page
+        .getByTestId("agent-supervisor-policy")
+        .scrollIntoViewIfNeeded();
+    },
+  );
+
+  await check(
     "supervisor-policy",
     "validates, confirms and saves every field",
     async () => {
@@ -1125,6 +1226,7 @@ try {
       await supervisor
         .getByLabel("Repair threshold", { exact: true })
         .uncheck();
+      await supervisor.getByLabel("No progress", { exact: true }).uncheck();
       await supervisor.getByLabel("Enable the operation supervisor").check();
       await supervisor.getByRole("button", { name: "Save revision" }).click();
       await supervisor
@@ -1190,6 +1292,24 @@ try {
   );
 
   await check(
+    "refresh-guard",
+    "a concurrent refresh does not issue a second request",
+    async () => {
+      state.rolesListRequests = 0;
+      state.delayRolesListMs = 400;
+      const refresh = page.getByRole("button", { name: "Refresh" }).first();
+      await refresh.click();
+      await page.waitForTimeout(50);
+      assert.equal(await refresh.isDisabled(), true);
+      await page.waitForTimeout(500);
+      assert.equal(state.rolesListRequests, 1);
+      await page.getByText(/Refreshing agent configuration/).waitFor({
+        state: "detached",
+      });
+    },
+  );
+
+  await check(
     "spanish",
     "renders the complete surface in Spanish",
     async () => {
@@ -1197,7 +1317,7 @@ try {
       await page
         .getByRole("heading", { name: "Roles de agente y políticas" })
         .waitFor();
-      await page.getByText("Proveedor / modelo").waitFor();
+      await page.getByText("Proveedor / modelo").first().waitFor();
       await page.getByText("Política de runtime").first().waitFor();
       await page.getByText("Política del supervisor").first().waitFor();
       await noOverflow("spanish");
@@ -1293,6 +1413,7 @@ try {
     schema: "factory-agent-roles-office-acceptance-v1",
     result: results.every((entry) => entry.result === "PASS") ? "PASS" : "FAIL",
     candidate_sha: candidateSha,
+    candidate_tree: candidateTree,
     started_at: startedAt,
     finished_at: new Date().toISOString(),
     route: "/settings?tab=agents",

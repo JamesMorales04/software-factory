@@ -1453,16 +1453,24 @@
         "confirmation",
         "reset",
         "responsive",
-        "i18n-en-es"
+        "i18n-en-es",
+        "cross-role-isolation",
+        "probe-invalidated",
+        "unsaved-edit-confirmation",
+        "role-switch-confirmation",
+        "refresh-guard",
+        "error-without-code"
       ],
       "acceptance": [
         "office/src/views/AgentRoles.test.tsx",
         "office/src/views/Settings.test.tsx",
         "office/src/views/AgentRoles.browser.test.tsx",
         "office/e2e-browser/agent-roles-acceptance.mjs",
-        "docs/evidence/agent-roles-office-2026-11-26/manifest.json"
+        "docs/evidence/agent-roles-office-2026-11-26/manifest.json",
+        "docs/evidence/agent-roles-office-2026-11-26/matrix.md",
+        "docs/evidence/agent-roles-office-2026-11-26.md"
       ],
-      "notes": "Implemented Office slice over the Core S1 role/policy API at candidate 33b81400 plus this branch's Office changes; it is not runtime agent-session, handoff-ledger or Supervisor execution. Office edits the effective role route and both effective policies and can reset to the default revision; it displays default policy values and revision metadata but does not expose editing the default revision. The capability probe is a real authenticated Core operation; the recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, provider call or credential, so live provider verification, real-Core browser acceptance, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are displayed read-only because they are code-owned. Handoff ledger rows, supervision findings/proposals, per-role usage and runtime Supervisor decisions are not implemented in this slice and are not claimed."
+      "notes": "Implemented Office slice over the Core S1 role/policy API at Core candidate 33b81400 plus the Office candidate recorded in the evidence manifest; it is not runtime agent-session, handoff-ledger or Supervisor execution. Office edits the effective role route and both effective policies and can reset to the default revision; it displays default route and policy values and revision metadata but does not expose editing the default revision. The capability probe is a real authenticated Core operation; the recorded browser journey uses a deterministic stateful /core-api fixture, not a real Core, Compose stack, provider call or credential, so live provider verification, real-Core browser acceptance, independent verification and the Quality Gate remain NOT_TESTED. Tool packs and role authority are displayed read-only because they are code-owned. Handoff ledger rows, supervision findings/proposals, per-role usage and runtime Supervisor decisions are not implemented in this slice and are not claimed. The fixture follows migration 0089 role flags and Supervisor defaults; it reproduces bodyless CSRF 403, code-less stale revision 409 and probe credential 409 and Office does not invent error codes."
     }
   },
   "deferred": [

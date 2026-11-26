@@ -9,7 +9,7 @@ import { useI18n } from "../../i18n";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Panel } from "../ui/Surface";
-import { VerificationBadge } from "./AgentRoleBadges";
+import { CellLabel, VerificationBadge } from "./AgentRoleBadges";
 
 export interface ProbeErrorView {
   message: string;
@@ -34,9 +34,16 @@ export function CapabilityProbePanel({
 }) {
   const { t, formatNumber } = useI18n();
   const headingId = useId();
+  const noteId = useId();
   const route = role.effectiveRoute;
   const canProbe =
     capability !== null && route.provider !== "" && route.model !== "";
+  const disabledReason =
+    route.provider === "" || route.model === ""
+      ? t("agentRoles.probe.configureRoute")
+      : capability === null
+        ? t("agentRoles.probe.noCapability")
+        : null;
 
   return (
     <Panel
@@ -54,11 +61,20 @@ export function CapabilityProbePanel({
           variant="primary"
           busy={busy}
           disabled={!canProbe || busy}
+          aria-describedby={noteId}
           onClick={onProbe}
         >
           {busy ? t("agentRoles.probe.running") : t("agentRoles.probe.run")}
         </Button>
       </div>
+
+      <p className="muted" id={noteId}>
+        {t("agentRoles.probe.savedRouteNote", {
+          provider: route.provider || "—",
+          model: route.model || "—",
+        })}
+        {disabledReason && <span> {disabledReason}</span>}
+      </p>
 
       {capability === null ? (
         <div className="ui-callout ui-callout--attention" role="status">
@@ -98,55 +114,79 @@ export function CapabilityProbePanel({
             <tbody>
               <tr>
                 <th scope="row">{t("agentRoles.probe.structuredOutput")}</th>
-                <td data-label={t("agentRoles.probe.declared")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.declared")}
+                  </CellLabel>
                   {yesNo(capability.declaredSupportsStructuredOutput, t)}
                 </td>
-                <td data-label={t("agentRoles.probe.verified")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.verified")}
+                  </CellLabel>
                   {yesNo(capability.verifiedSupportsStructuredOutput, t)}
                 </td>
               </tr>
               <tr>
                 <th scope="row">{t("agentRoles.probe.toolCalls")}</th>
-                <td data-label={t("agentRoles.probe.declared")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.declared")}
+                  </CellLabel>
                   {yesNo(capability.declaredSupportsToolCalls, t)}
                 </td>
-                <td data-label={t("agentRoles.probe.verified")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.verified")}
+                  </CellLabel>
                   {yesNo(capability.verifiedSupportsToolCalls, t)}
                 </td>
               </tr>
               <tr>
                 <th scope="row">{t("agentRoles.probe.contextTokens")}</th>
-                <td data-label={t("agentRoles.probe.declared")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.declared")}
+                  </CellLabel>
                   {formatNumber(capability.declaredMaxContextTokens)}
                 </td>
-                <td data-label={t("agentRoles.probe.verified")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.verified")}
+                  </CellLabel>
                   {t("agentRoles.probe.verifiedValueOnly")}
                 </td>
               </tr>
               <tr>
                 <th scope="row">{t("agentRoles.probe.maxOutputTokens")}</th>
-                <td data-label={t("agentRoles.probe.declared")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.declared")}
+                  </CellLabel>
                   {formatNumber(capability.declaredMaxOutputTokens)}
                 </td>
-                <td data-label={t("agentRoles.probe.verified")}>
+                <td>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.verified")}
+                  </CellLabel>
                   {t("agentRoles.probe.verifiedValueOnly")}
                 </td>
               </tr>
               <tr>
                 <th scope="row">{t("agentRoles.probe.declarationSource")}</th>
-                <td
-                  colSpan={2}
-                  data-label={t("agentRoles.probe.declarationSource")}
-                >
+                <td colSpan={2}>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.declarationSource")}
+                  </CellLabel>
                   <code>{capability.declarationSource}</code>
                 </td>
               </tr>
               <tr>
                 <th scope="row">{t("agentRoles.probe.verificationSource")}</th>
-                <td
-                  colSpan={2}
-                  data-label={t("agentRoles.probe.verificationSource")}
-                >
+                <td colSpan={2}>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.verificationSource")}
+                  </CellLabel>
                   {capability.verificationSource === "" ? (
                     <span className="muted">
                       {t("agentRoles.probe.notVerified")}
@@ -166,7 +206,10 @@ export function CapabilityProbePanel({
               </tr>
               <tr>
                 <th scope="row">{t("agentRoles.probe.evidenceRef")}</th>
-                <td colSpan={2} data-label={t("agentRoles.probe.evidenceRef")}>
+                <td colSpan={2}>
+                  <CellLabel compact>
+                    {t("agentRoles.probe.evidenceRef")}
+                  </CellLabel>
                   {capability.evidenceRef === "" ? (
                     <span className="muted">
                       {t("agentRoles.probe.noEvidence")}

@@ -30,12 +30,12 @@ export const verifiedCapability: AgentModelCapabilities = {
   updatedAt: NOW,
 };
 
-export const unverifiedCapability: AgentModelCapabilities = {
+const unverifiedCapability: AgentModelCapabilities = {
   ...verifiedCapability,
   provider: "codex",
   model: "gpt-6-luna",
   declaredSupportsStructuredOutput: true,
-  declaredSupportsToolCalls: false,
+  declaredSupportsToolCalls: true,
   verificationSource: "",
   verifiedAt: "",
   evidenceRef: "",
@@ -46,7 +46,7 @@ export const unverifiedCapability: AgentModelCapabilities = {
   lastProbeAt: null,
 };
 
-export const failedCapability: AgentModelCapabilities = {
+const failedCapability: AgentModelCapabilities = {
   ...verifiedCapability,
   provider: "fixture-unavailable",
   model: "fixture-model",
@@ -125,8 +125,13 @@ const definition = (
   role,
   displayName,
   roleClass,
-  requiresStructuredOutput: true,
-  requiresToolCalls: pack === "IMPLEMENTATION",
+  requiresStructuredOutput: ![
+    "explorer",
+    "librarian",
+    "implementer",
+    "repairer",
+  ].includes(role),
+  requiresToolCalls: true,
   writesArtifacts: pack === "IMPLEMENTATION",
   readOnly: pack !== "IMPLEMENTATION",
   isReviewer: roleClass === "REVIEW",
@@ -339,13 +344,13 @@ const implementations: Array<{
   },
   {
     role: "supervisor",
-    displayName: "Supervisor / Operation Manager",
+    displayName: "Supervisor",
     roleClass: "SUPERVISION",
     pack: "SUPERVISION",
-    route: route({ toolPack: "SUPERVISION", thinking: "medium" }),
-    source: "DEFAULT",
+    route: seededRoute("SUPERVISION"),
+    source: "SEEDED_DEFAULT",
     isDefault: true,
-    capability: verifiedCapability,
+    capability: null,
   },
 ];
 
@@ -391,8 +396,15 @@ export const rolesFixture: AgentRoleConfigView[] = implementations.map(
             ? "REVIEWER_POLICY"
             : "ROLE",
         executable: entry.capability?.verificationState === "VERIFIED",
-        blockers:
-          entry.capability?.verificationState === "FAILED"
+        blockers: !configured.enabled
+          ? [
+              {
+                code: "ROLE_DISABLED",
+                field: "enabled",
+                message: "the role route is disabled",
+              },
+            ]
+          : entry.capability?.verificationState === "FAILED"
             ? [
                 {
                   code: "ROLE_CAPABILITY_FAILED",
@@ -401,7 +413,16 @@ export const rolesFixture: AgentRoleConfigView[] = implementations.map(
                     "the latest applied probe failed; the role is not executable",
                 },
               ]
-            : [],
+            : entry.capability === null
+              ? [
+                  {
+                    code: "ROLE_CAPABILITY_UNVERIFIED",
+                    field: "model",
+                    message:
+                      "the role route has no declared or verified capability",
+                  },
+                ]
+              : [],
         revision: entry.isDefault ? 1 : 3,
       },
     );
@@ -435,6 +456,9 @@ export const runtimePolicyFixture: AgentRuntimePolicyView = {
   defaultUpdatedAt: "2026-11-25T09:00:00Z",
 };
 
+// Migration 0089 seeds the supervisor role disabled/unconfigured with head
+// source SEEDED_DEFAULT (the default revision), so the route is not owned by an
+// explicit operator revision and no capability is bound until one is probed.
 const supervisorRole =
   rolesFixture.find((role) => role.role === "supervisor") ??
   (rolesFixture[0] as AgentRoleConfigView);
@@ -446,7 +470,7 @@ export const supervisorPolicyFixture: AgentSupervisorPolicyView = {
       stageTransition: true,
       failedAttemptsThreshold: 3,
       repairThreshold: 2,
-      noProgressPercent: null,
+      noProgressPercent: 80,
       reviewerBlocked: true,
     },
     maxInterventionsPerCampaign: 3,
@@ -460,7 +484,7 @@ export const supervisorPolicyFixture: AgentSupervisorPolicyView = {
       stageTransition: true,
       failedAttemptsThreshold: 3,
       repairThreshold: 2,
-      noProgressPercent: null,
+      noProgressPercent: 80,
       reviewerBlocked: true,
     },
     maxInterventionsPerCampaign: 3,

@@ -12,19 +12,12 @@ import type {
 import type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type {
-  AgentCapabilityProbeStatus,
   AgentCapabilityProbeView,
   AgentCapabilityVerificationState,
   AgentConcurrencyLimitSource,
   AgentConfigAuditEntry,
-  AgentConfigSource,
   AgentFallbackMode,
-  AgentFallbackPolicy,
-  AgentFallbackRoute,
   AgentModelCapabilities,
-  AgentRoleBlocker,
-  AgentRoleBlockerCode,
-  AgentRoleClass,
   AgentRoleConfigView,
   AgentRoleDefinition,
   AgentRoleFieldSources,
@@ -34,11 +27,9 @@ export type {
   AgentRuntimePolicyView,
   AgentSupervisorPolicy,
   AgentSupervisorPolicyView,
-  AgentSupervisorTriggers,
   AgentThinking,
   AgentValueSource,
   SupervisorInterventionMode,
-  ToolPack,
 } from "./generated/agentRoles";
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 

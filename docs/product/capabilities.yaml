@@ -3474,6 +3474,7 @@ capabilities:
     - office/src/views/AgentRoles.browser.test.tsx
     - office/e2e-browser/agent-roles-acceptance.mjs
     - docs/evidence/agent-roles-office-2026-11-26/manifest.json
+    - docs/evidence/agent-roles-office-2026-11-26/matrix.md
   acceptance:
     deterministic: >-
       Each canonical model-backed role has an exact provisioned service

@@ -5,7 +5,7 @@ No runtime agent session, handoff ledger, reviewer-fleet execution, Supervisor
 runtime or live provider verification is delivered by this slice.
 
 **Base candidate:** `33b814008049ed8834ec97019b5a95547293f136`.
-**Tested source candidate:** `0386932b0c1be228f97dcf3db8628a1822073b04`.
+**Tested source candidate:** recorded in the final evidence manifest for this branch.
 **Branch:** `factory/agent-roles-office-20261125`.
 **Supersedes nothing:** the Core foundation stays described by
 [agent-roles-s1.md](agent-roles-s1.md); this document only covers the Office
@@ -22,21 +22,26 @@ surface backed only by the Core role/policy API and the generated
   effective concurrency and ceiling source, fallback, read-only tool pack,
   capability verification state and last probe;
 - selected-role editor with every writable route field, per-field
-  `fieldSources`, effective value, revision, default route values and
-  revision/time, code-owned definition facts, confirmation before disable or
-  reset, and audit;
+  `fieldSources`, effective value, revision, default route values (including
+  `baseUrl`) and revision/time, code-owned definition facts, confirmation before
+  disable, reset or role switch, first-invalid-field focus, and audit;
 - capability panel with declared/verified facts, verification source/evidence
-  and a bounded probe action. The probe result shows status, applied flag,
+  and a bounded probe action. It states that the saved route is probed (not an
+  unsaved draft), explains why the action is disabled, and drops a result when
+  the saved provider/model changes. The probe result shows status, applied flag,
   authorization calls/token bounds/cost, measured tokens/cost and
   `usageKnown`; no credential is rendered or stored by Office;
 - runtime-policy editor with all seven fields, revision/source and default
   values;
 - Supervisor-policy editor with enabled, all five triggers, intervention bound,
   intervention mode, cooldown, owner escalation, executable-route check,
-  confirmation before enable and default values;
+  confirmation before enable and default values, plus an explicit link to the
+  Supervisor role route editor;
 - role, runtime-policy and Supervisor-policy audit entries;
-- loading, empty, initial error, stale-snapshot/offline-retry, typed 4xx/CSRF,
-  stale-revision reload, inline validation and success states;
+- loading/refresh, empty, initial error, stale-snapshot/offline-retry, typed
+  4xx/CSRF, stale-revision reload, inline validation, unsaved-edit
+  confirmation (role switch and refresh), one-in-flight refresh and success
+  states;
 - English/Spanish catalogs and desktop/tablet/narrow layouts.
 
 Role definitions, authority and tool packs stay read-only because they are
@@ -73,14 +78,24 @@ never replaces a Core response.
 ## Verification
 
 - `npm run lint:typed` — PASS
-- `npm run test` — PASS (59 files, 511 tests)
+- `npm run test` — PASS (59 files, 519 tests; 28 AgentRoles tests + 15 Settings)
 - `npm run test:browser` — PASS (3 files, 4 real-Chromium component tests)
 - `npm run test:a11y` — PASS (0 axe violations on the served Office shell; the
   fixture-core Agents axe scan is the surface-specific result)
 - `npm run knip` — PASS (exit 0; existing unused-export warnings only)
-- `node e2e-browser/agent-roles-acceptance.mjs` — PASS, 19 checks, stateful
+- `node e2e-browser/agent-roles-acceptance.mjs` — PASS, 24 checks, stateful
   fixture `/core-api`, real Chromium, 1440/834/390/320 px, EN/ES, axe floor.
   Manifest: [agent-roles-office-2026-11-26/manifest.json](agent-roles-office-2026-11-26/manifest.json).
+
+The fixture follows `migrations/0089_agent_roles.sql`: every role requires tool
+calls, `explorer`/`librarian`/`implementer`/`repairer` do not require structured
+output, the Supervisor role is `Supervisor` and seeded disabled/unconfigured
+with the migration's `SEEDED_DEFAULT` head source, the Supervisor policy default
+no-progress trigger is 80%, and tool-call capability facts match the seeded
+declarations. Core error shapes are reproduced: CSRF is a bodyless 403, a stale
+revision is a 409 without a code, and the probe credential failure is a 409 with
+`AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED`. Office displays `—` when Core
+supplies no code; it does not invent one.
 
 The browser journey is **fixture-only**: it uses a deterministic stateful
 in-browser `/core-api` fixture, not a real Core, Compose stack, provider call or
@@ -100,4 +115,6 @@ browser acceptance, independent verification and the Quality Gate remain
   envelope in this slice);
 - real-Core browser acceptance for this surface (`NOT_TESTED`; fixture-core
   evidence only);
+- runtime-policy reset and audit error/empty states are implemented but not
+  covered by an explicit test (`NOT_TESTED` in the option matrix);
 - independent verification, acceptance, merge or deployment (`NOT_CLAIMED`).

@@ -1,4 +1,11 @@
-import { type ReactNode, useId, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   AgentCapabilityProbeResult,
   AgentConfigAuditEntry,
@@ -46,6 +53,7 @@ export function AgentRoleEditor({
   onReload,
   onProbe,
   onRetryAudit,
+  onDirtyChange,
 }: {
   role: AgentRoleConfigView;
   capabilities: AgentModelCapabilities[];
@@ -68,15 +76,26 @@ export function AgentRoleEditor({
   onReload: () => void;
   onProbe: () => void;
   onRetryAudit: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t, formatNumber } = useI18n();
-  const [draft, setDraft] = useState<AgentRoleDraft>(() =>
-    roleDraftFromRoute(role.configuredRoute),
+  const initialDraft = useMemo(
+    () => roleDraftFromRoute(role.configuredRoute),
+    [role.configuredRoute],
   );
+  const [draft, setDraft] = useState<AgentRoleDraft>(initialDraft);
   const [errors, setErrors] = useState<AgentRoleFieldErrors>({});
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
+  const [confirmReload, setConfirmReload] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const id = useId();
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
   const effective = role.effectiveRoute;
   const sources = role.fieldSources;
   const capability = role.capabilities;
@@ -134,10 +153,19 @@ export function AgentRoleEditor({
     );
   }
 
+  function focusFirstError() {
+    window.requestAnimationFrame(() => {
+      formRef.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
+    });
+  }
+
   function validate(): AgentRoleRouteInput | null {
     const nextErrors = validateAgentRoleDraft(draft, capabilities, t);
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
+      focusFirstError();
       return null;
     }
     return roleDraftToInput(draft);
@@ -145,9 +173,10 @@ export function AgentRoleEditor({
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (confirmDisable) return;
     const input = validate();
     if (!input) return;
-    if (!draft.enabled && role.configuredRoute.enabled && !confirmDisable) {
+    if (!draft.enabled && role.configuredRoute.enabled) {
       setConfirmDisable(true);
       return;
     }
@@ -219,9 +248,38 @@ export function AgentRoleEditor({
       {staleRevision && (
         <div className="ui-callout ui-callout--attention" role="alert">
           <p>{t("agentRoles.editor.stale")}</p>
-          <Button size="sm" onClick={onReload} disabled={busy}>
+          <Button
+            size="sm"
+            onClick={() => (dirty ? setConfirmReload(true) : onReload())}
+            disabled={busy}
+          >
             {t("agentRoles.editor.reload")}
           </Button>
+        </div>
+      )}
+      {confirmReload && (
+        <div className="ui-callout ui-callout--attention" role="alert">
+          <p>{t("agentRoles.editor.confirmReload")}</p>
+          <div className="row">
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={busy}
+              onClick={() => {
+                setConfirmReload(false);
+                onReload();
+              }}
+            >
+              {t("agentRoles.editor.confirmReloadAction")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => setConfirmReload(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+          </div>
         </div>
       )}
       {saveError && (
@@ -290,7 +348,12 @@ export function AgentRoleEditor({
         </dl>
       </section>
 
-      <form className="settings-form" onSubmit={submit} noValidate>
+      <form
+        ref={formRef}
+        className="settings-form"
+        onSubmit={submit}
+        noValidate
+      >
         <fieldset className="agent-role-fields">
           <legend>{t("agentRoles.editor.routeLegend")}</legend>
           <div className="agent-role-grid">
@@ -300,6 +363,7 @@ export function AgentRoleEditor({
               </span>
               <Checkbox
                 id={`${id}-enabled`}
+                aria-describedby={`${id}-enabled-help`}
                 label={
                   draft.enabled
                     ? t("agentRoles.state.enabled")
@@ -308,7 +372,7 @@ export function AgentRoleEditor({
                 checked={draft.enabled}
                 onChange={(event) => update({ enabled: event.target.checked })}
               />
-              <span className="ui-field-help">
+              <span className="ui-field-help" id={`${id}-enabled-help`}>
                 {t("agentRoles.route.enabledHelp")}
                 {meta("enabled", enabledEffective)}
               </span>
@@ -462,6 +526,7 @@ export function AgentRoleEditor({
                 })
               }
               help={meta("fallbackPolicy", fallbackEffective)}
+              error={errors.fallback}
             >
               <option value="FAIL_CLOSED">
                 {t("agentRoles.fallback.failClosed")}
@@ -525,11 +590,6 @@ export function AgentRoleEditor({
               </>
             )}
           </div>
-          {errors.fallback && (
-            <p className="ui-field-error" role="alert">
-              {errors.fallback}
-            </p>
-          )}
         </fieldset>
 
         <div className="agent-role-toolpack">
@@ -658,6 +718,10 @@ export function AgentRoleEditor({
             <dd>{role.defaultRoute.model || "—"}</dd>
           </div>
           <div>
+            <dt>{t("agentRoles.route.baseUrl")}</dt>
+            <dd>{role.defaultRoute.baseUrl || "—"}</dd>
+          </div>
+          <div>
             <dt>{t("agentRoles.route.thinking")}</dt>
             <dd>{role.defaultRoute.thinking}</dd>
           </div>
@@ -683,7 +747,11 @@ export function AgentRoleEditor({
           </div>
           <div>
             <dt>{t("agentRoles.fallback.policy")}</dt>
-            <dd>{role.defaultRoute.fallbackPolicy}</dd>
+            <dd>
+              {role.defaultRoute.fallbackPolicy === "DECLARED_ROUTE"
+                ? t("agentRoles.fallback.declared")
+                : t("agentRoles.fallback.failClosed")}
+            </dd>
           </div>
           <div>
             <dt>{t("agentRoles.editor.fallbackLegend")}</dt>

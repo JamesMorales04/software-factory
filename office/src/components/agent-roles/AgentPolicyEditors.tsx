@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import type {
   AgentConfigAuditEntry,
   AgentRuntimePolicy,
@@ -68,6 +68,15 @@ export function RuntimePolicyEditor({
   );
   const [errors, setErrors] = useState<RuntimePolicyErrors>({});
   const [confirmReset, setConfirmReset] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function focusFirstError() {
+    window.requestAnimationFrame(() => {
+      formRef.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
+    });
+  }
 
   function update(patch: Partial<RuntimePolicyDraft>) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -79,6 +88,7 @@ export function RuntimePolicyEditor({
     const next = validateRuntimeDraft(draft, t);
     if (Object.keys(next).length > 0) {
       setErrors(next);
+      focusFirstError();
       return;
     }
     onSave(runtimeDraftToPolicy(draft));
@@ -138,7 +148,12 @@ export function RuntimePolicyEditor({
         </p>
       )}
 
-      <form className="settings-form" onSubmit={submit} noValidate>
+      <form
+        ref={formRef}
+        className="settings-form"
+        onSubmit={submit}
+        noValidate
+      >
         <div className="agent-role-grid">
           <Input
             label={t("agentRoles.runtime.maxImplementerConcurrency")}
@@ -329,7 +344,11 @@ export function RuntimePolicyEditor({
           </div>
           <div>
             <dt>{t("agentRoles.runtime.fallbackMode")}</dt>
-            <dd>{view.defaultPolicy.fallbackMode}</dd>
+            <dd>
+              {view.defaultPolicy.fallbackMode === "FAIL_CLOSED"
+                ? t("agentRoles.fallback.failClosed")
+                : t("agentRoles.fallback.perRoleDeclared")}
+            </dd>
           </div>
         </dl>
         <p className="muted">
@@ -378,6 +397,7 @@ export function SupervisorPolicyEditor({
   onReset,
   onReload,
   onRetryAudit,
+  onEditRoute,
 }: {
   view: AgentSupervisorPolicyView;
   busy: boolean;
@@ -389,6 +409,7 @@ export function SupervisorPolicyEditor({
   onReset: () => void;
   onReload: () => void;
   onRetryAudit: () => void;
+  onEditRoute: () => void;
 }) {
   const { t, formatNumber } = useI18n();
   const [draft, setDraft] = useState<SupervisorPolicyDraft>(() =>
@@ -397,7 +418,24 @@ export function SupervisorPolicyEditor({
   const [errors, setErrors] = useState<SupervisorPolicyErrors>({});
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEnable, setConfirmEnable] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const id = useId();
   const effective = view.effectivePolicy;
+
+  function focusFirstError(next: SupervisorPolicyErrors) {
+    window.requestAnimationFrame(() => {
+      const invalid = formRef.current?.querySelector<HTMLElement>(
+        '[aria-invalid="true"]',
+      );
+      if (invalid) {
+        invalid.focus();
+      } else if (next.triggers) {
+        document.getElementById(`${id}-enabled`)?.focus();
+      } else if (next.route) {
+        document.getElementById(`${id}-edit-route`)?.focus();
+      }
+    });
+  }
 
   function update(patch: Partial<SupervisorPolicyDraft>) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -407,12 +445,14 @@ export function SupervisorPolicyEditor({
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (confirmEnable) return;
     const next = validateSupervisorDraft(draft, view, t);
     if (Object.keys(next).length > 0) {
       setErrors(next);
+      focusFirstError(next);
       return;
     }
-    if (draft.enabled && !effective.enabled && !confirmEnable) {
+    if (draft.enabled && !effective.enabled) {
       setConfirmEnable(true);
       return;
     }
@@ -489,6 +529,16 @@ export function SupervisorPolicyEditor({
             thinking: route.effectiveRoute.thinking,
           })}
         </p>
+        <div className="row">
+          <Button
+            id={`${id}-edit-route`}
+            size="sm"
+            onClick={onEditRoute}
+            disabled={busy}
+          >
+            {t("agentRoles.supervisor.editRoute")}
+          </Button>
+        </div>
         <RoleBlockerList blockers={route.blockers} />
         {errors.route && (
           <p className="ui-field-error" role="alert">
@@ -516,14 +566,23 @@ export function SupervisorPolicyEditor({
         </p>
       )}
 
-      <form className="settings-form" onSubmit={submit} noValidate>
+      <form
+        ref={formRef}
+        className="settings-form"
+        onSubmit={submit}
+        noValidate
+      >
         <div className="agent-supervisor-toggle">
           <Checkbox
+            id={`${id}-enabled`}
+            aria-describedby={`${id}-enabled-help`}
             label={t("agentRoles.supervisor.enabled")}
             checked={draft.enabled}
             onChange={(event) => update({ enabled: event.target.checked })}
           />
-          <p className="muted">{t("agentRoles.supervisor.enabledHelp")}</p>
+          <p className="muted" id={`${id}-enabled-help`}>
+            {t("agentRoles.supervisor.enabledHelp")}
+          </p>
         </div>
 
         <fieldset className="agent-role-fields">
@@ -804,7 +863,11 @@ export function SupervisorPolicyEditor({
           </div>
           <div>
             <dt>{t("agentRoles.supervisor.interventionMode")}</dt>
-            <dd>{view.defaultPolicy.interventionMode}</dd>
+            <dd>
+              {view.defaultPolicy.interventionMode === "PROPOSAL_ONLY"
+                ? t("agentRoles.supervisor.proposalOnly")
+                : t("agentRoles.supervisor.boundedPause")}
+            </dd>
           </div>
           <div>
             <dt>{t("agentRoles.supervisor.cooldown")}</dt>

@@ -6,6 +6,7 @@ import type {
   AgentCapabilityProbeResult,
   AgentModelCapabilities,
   AgentRoleConfigView,
+  AgentSupervisorPolicyView,
 } from "../coreApi";
 import { I18nProvider, type Locale } from "../i18n";
 import {
@@ -71,6 +72,38 @@ function cloneCapabilities(): AgentModelCapabilities[] {
   return JSON.parse(
     JSON.stringify(capabilitiesFixture),
   ) as AgentModelCapabilities[];
+}
+
+function configuredSupervisorPolicy(): AgentSupervisorPolicyView {
+  const base = rolesFixture.find((role) => role.role === "supervisor");
+  if (!base) throw new Error("supervisor fixture missing");
+  const configuredRoute = {
+    ...base.configuredRoute,
+    enabled: true,
+    provider: "opencode-go",
+    model: "deepseek-v4.1-flash",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    thinking: "medium" as const,
+  };
+  return {
+    ...supervisorPolicyFixture,
+    source: "EXPLICIT",
+    isDefault: false,
+    revision: 2,
+    route: {
+      ...base,
+      configuredRoute,
+      effectiveRoute: configuredRoute,
+      source: "EXPLICIT",
+      isDefault: false,
+      revision: 2,
+      capabilities: verifiedCapability,
+      executable: true,
+      blockers: [],
+      effectiveMaxConcurrency: configuredRoute.maxConcurrency,
+      concurrencyLimitSource: "ROLE",
+    },
+  };
 }
 
 function probeResult(): AgentCapabilityProbeResult {
@@ -179,7 +212,17 @@ beforeEach(() => {
     if (!current) throw new Error("unknown role");
     return { ...current, revision: current.revision + 1 };
   });
-  mocks.probeAgentModelCapability.mockResolvedValue(probeResult());
+  mocks.probeAgentModelCapability.mockImplementation(async () => {
+    const result = probeResult();
+    const roles = cloneRoles().map((role) =>
+      role.effectiveRoute.provider === result.capability.provider &&
+      role.effectiveRoute.model === result.capability.model
+        ? { ...role, capabilities: result.capability }
+        : role,
+    );
+    mocks.listAgentRoles.mockResolvedValue({ roles });
+    return result;
+  });
   mocks.updateAgentRuntimePolicy.mockResolvedValue({
     ...runtimePolicyFixture,
     revision: 4,
@@ -213,7 +256,7 @@ describe("AgentRoles", () => {
 
     expect(screen.getByText("Implementer")).toBeDefined();
     expect(screen.getAllByText("Lead Coordinator").length).toBeGreaterThan(0);
-    expect(screen.getByText("Supervisor / Operation Manager")).toBeDefined();
+    expect(screen.getByText("Supervisor")).toBeDefined();
     expect(screen.getAllByText("Explicit").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Seeded default").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Implementer policy").length).toBeGreaterThan(0);
@@ -226,6 +269,31 @@ describe("AgentRoles", () => {
     expect(
       screen.getByText(/Tool packs and authority are code-owned/),
     ).toBeDefined();
+  });
+
+  it("keeps the fixture faithful to migration role flags and supervisor defaults", () => {
+    const noStructuredOutput = new Set([
+      "explorer",
+      "librarian",
+      "implementer",
+      "repairer",
+    ]);
+    for (const role of rolesFixture) {
+      expect(role.definition.requiresToolCalls).toBe(true);
+      expect(role.definition.requiresStructuredOutput).toBe(
+        !noStructuredOutput.has(role.role),
+      );
+    }
+    const supervisor = rolesFixture.find((role) => role.role === "supervisor");
+    expect(supervisor?.definition.displayName).toBe("Supervisor");
+    expect(supervisor?.configuredRoute.enabled).toBe(false);
+    expect(supervisor?.configuredRoute.provider).toBe("");
+    expect(supervisor?.configuredRoute.model).toBe("");
+    expect(supervisor?.capabilities).toBeNull();
+    expect(supervisor?.source).toBe("SEEDED_DEFAULT");
+    expect(
+      supervisorPolicyFixture.effectivePolicy.triggers.noProgressPercent,
+    ).toBe(80);
   });
 
   it("edits every route field and never sends a tool pack", async () => {
@@ -254,10 +322,52 @@ describe("AgentRoles", () => {
     expect(
       within(editor).getAllByText("Policy ceiling").length,
     ).toBeGreaterThan(0);
+    const enabledCheckbox = within(editor).getByRole("checkbox", {
+      name: "Enabled",
+    });
+    expect(enabledCheckbox.getAttribute("aria-describedby")).toContain(
+      "-enabled-help",
+    );
 
+    await user.selectOptions(
+      within(editor).getByLabelText("Provider"),
+      "codex",
+    );
     await user.selectOptions(within(editor).getByLabelText("Thinking"), "high");
+    await user.clear(within(editor).getByLabelText("Base URL"));
+    await user.type(
+      within(editor).getByLabelText("Base URL"),
+      "https://gateway.example.com/v1",
+    );
+    await user.clear(within(editor).getByLabelText("Max input tokens"));
+    await user.type(within(editor).getByLabelText("Max input tokens"), "80000");
+    await user.clear(within(editor).getByLabelText("Max output tokens"));
+    await user.type(
+      within(editor).getByLabelText("Max output tokens"),
+      "16000",
+    );
+    await user.clear(within(editor).getByLabelText("Timeout (seconds)"));
+    await user.type(within(editor).getByLabelText("Timeout (seconds)"), "240");
     await user.clear(within(editor).getByLabelText("Max retries"));
     await user.type(within(editor).getByLabelText("Max retries"), "4");
+    await user.clear(within(editor).getByLabelText("Max concurrency"));
+    await user.type(within(editor).getByLabelText("Max concurrency"), "3");
+    await user.selectOptions(
+      within(editor).getByLabelText("Fallback policy"),
+      "DECLARED_ROUTE",
+    );
+    await user.selectOptions(
+      within(editor).getByLabelText("Fallback provider"),
+      "opencode-go",
+    );
+    await user.selectOptions(
+      within(editor).getByLabelText("Fallback model"),
+      "deepseek-v4.1-flash",
+    );
+    await user.selectOptions(
+      within(editor).getByLabelText("Fallback thinking"),
+      "low",
+    );
     await user.click(
       within(editor).getByRole("button", { name: "Save revision" }),
     );
@@ -268,13 +378,21 @@ describe("AgentRoles", () => {
     expect(revision).toBe(3);
     expect(input).toMatchObject({
       enabled: true,
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
+      provider: "codex",
+      model: "gpt-6-luna",
+      baseUrl: "https://gateway.example.com/v1",
       thinking: "high",
+      maxInputTokens: 80000,
+      maxOutputTokens: 16000,
+      timeoutSeconds: 240,
       maxRetries: 4,
-      maxConcurrency: 2,
-      fallbackPolicy: "FAIL_CLOSED",
-      fallback: null,
+      maxConcurrency: 3,
+      fallbackPolicy: "DECLARED_ROUTE",
+      fallback: {
+        provider: "opencode-go",
+        model: "deepseek-v4.1-flash",
+        thinking: "low",
+      },
     });
     expect(input).not.toHaveProperty("toolPack");
     expect(await screen.findByText(/Role revision 4 saved/)).toBeDefined();
@@ -320,13 +438,110 @@ describe("AgentRoles", () => {
     expect(mocks.updateAgentRole).not.toHaveBeenCalled();
   });
 
+  it("shows default route values and explains a disabled probe", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    await user.click(
+      within(
+        screen.getByText("Triage").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    const editor = await screen.findByTestId("agent-role-editor");
+    expect(within(editor).getByText("Default route values")).toBeDefined();
+    expect(within(editor).getAllByText("90,000").length).toBeGreaterThan(0);
+    expect(
+      (
+        within(editor).getByRole("button", {
+          name: "Run capability probe",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      within(editor).getByText(
+        /Configure and save a provider and model before probing/,
+      ),
+    ).toBeDefined();
+  });
+
+  it("moves focus to the first invalid field", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const editor = await screen.findByTestId("agent-role-editor");
+    const input = within(editor).getByLabelText("Max input tokens");
+    await user.clear(input);
+    await user.type(input, "0");
+    await user.click(
+      within(editor).getByRole("button", { name: "Save revision" }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("warns before switching roles discards unsaved edits", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.selectOptions(within(editor).getByLabelText("Thinking"), "high");
+
+    await user.click(
+      within(
+        screen.getByText("Implementer").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    expect(
+      screen.getByText(/Switching to Implementer discards unsaved edits/),
+    ).toBeDefined();
+    expect(
+      within(editor).getByRole("heading", { name: "Lead Coordinator" }),
+    ).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByText(/Switching to Implementer discards unsaved edits/),
+    ).toBeNull();
+
+    await user.click(
+      within(
+        screen.getByText("Implementer").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "Switch role and discard edits",
+      }),
+    );
+    expect(
+      within(await screen.findByTestId("agent-role-editor")).getByRole(
+        "heading",
+        { name: "Implementer" },
+      ),
+    ).toBeDefined();
+  });
+
+  it("warns before a refresh discards unsaved role edits", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.selectOptions(within(editor).getByLabelText("Thinking"), "high");
+    const calls = mocks.listAgentRoles.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByText(/Refresh replaces unsaved edits/)).toBeDefined();
+    expect(mocks.listAgentRoles.mock.calls.length).toBe(calls);
+    await user.click(
+      screen.getByRole("button", { name: "Refresh and discard edits" }),
+    );
+    await waitFor(() =>
+      expect(mocks.listAgentRoles.mock.calls.length).toBe(calls + 1),
+    );
+  });
+
   it("shows a typed CSRF failure and recovers on retry", async () => {
     const user = userEvent.setup();
     const { CoreApiError } = await import("../coreApi");
     mocks.updateAgentRole.mockRejectedValueOnce(
-      new CoreApiError(403, "CSRF token missing or invalid", {
-        code: "CSRF_FAILED",
-      }),
+      new CoreApiError(403, "Forbidden"),
     );
     renderAgentRoles();
     await screen.findByRole("heading", { name: "Agent roles and policies" });
@@ -336,9 +551,7 @@ describe("AgentRoles", () => {
       within(editor).getByRole("button", { name: "Save revision" }),
     );
     expect(
-      await screen.findByText(
-        "Core returned HTTP 403 (CSRF_FAILED): CSRF token missing or invalid",
-      ),
+      await screen.findByText("Core returned HTTP 403 (—): Forbidden"),
     ).toBeDefined();
 
     await user.click(
@@ -351,9 +564,7 @@ describe("AgentRoles", () => {
     const user = userEvent.setup();
     const { CoreApiError } = await import("../coreApi");
     mocks.updateAgentRole.mockRejectedValueOnce(
-      new CoreApiError(409, "agent role revision is stale", {
-        code: "AGENT_ROLE_REVISION_CONFLICT",
-      }),
+      new CoreApiError(409, "agent role revision is stale"),
     );
     renderAgentRoles();
     await screen.findByRole("heading", { name: "Agent roles and policies" });
@@ -370,6 +581,58 @@ describe("AgentRoles", () => {
     );
     expect(await screen.findByText("Loaded current revision 4.")).toBeDefined();
     expect(mocks.getAgentRole).toHaveBeenCalledWith("lead");
+  });
+
+  it("does not leak a stale error from another role", async () => {
+    const user = userEvent.setup();
+    const { CoreApiError } = await import("../coreApi");
+    mocks.updateAgentRole.mockRejectedValueOnce(
+      new CoreApiError(409, "agent role revision is stale"),
+    );
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+
+    await user.click(
+      within(
+        screen.getByText("Implementer").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    let editor = await screen.findByTestId("agent-role-editor");
+    await user.click(
+      within(editor).getByRole("button", { name: "Save revision" }),
+    );
+    expect(
+      await screen.findByText(/Another operator changed this revision/),
+    ).toBeDefined();
+
+    await user.click(
+      within(
+        screen
+          .getByText("Lead Coordinator")
+          .closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    editor = await screen.findByTestId("agent-role-editor");
+    expect(
+      screen.queryByText(/Another operator changed this revision/),
+    ).toBeNull();
+
+    await user.click(
+      within(
+        screen.getByText("Implementer").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    expect(
+      screen.queryByText(/Another operator changed this revision/),
+    ).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(mocks.listAgentRoles.mock.calls.length).toBeGreaterThan(1),
+    );
+    expect(
+      screen.queryByText(/Another operator changed this revision/),
+    ).toBeNull();
   });
 
   it("resets only after explicit confirmation", async () => {
@@ -406,6 +669,10 @@ describe("AgentRoles", () => {
     expect(
       screen.getByText(/Disabling this role stops every future dispatch/),
     ).toBeDefined();
+    expect(mocks.updateAgentRole).not.toHaveBeenCalled();
+    await user.click(
+      within(editor).getByRole("button", { name: "Save revision" }),
+    );
     expect(mocks.updateAgentRole).not.toHaveBeenCalled();
     await user.click(
       within(editor).getByRole("button", {
@@ -445,12 +712,33 @@ describe("AgentRoles", () => {
     ).toBeDefined();
   });
 
+  it("hides a probe result after the saved route changes", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const editor = await screen.findByTestId("agent-role-editor");
+
+    await user.click(
+      within(editor).getByRole("button", { name: "Run capability probe" }),
+    );
+    expect(await screen.findByText("Probe PASSED")).toBeDefined();
+    await user.selectOptions(
+      within(editor).getByLabelText("Provider"),
+      "codex",
+    );
+    await user.click(
+      within(editor).getByRole("button", { name: "Save revision" }),
+    );
+    expect(await screen.findByText(/Role revision 4 saved/)).toBeDefined();
+    expect(screen.queryByText("Probe PASSED")).toBeNull();
+  });
+
   it("shows a typed probe failure without inventing a result", async () => {
     const user = userEvent.setup();
     const { CoreApiError } = await import("../coreApi");
     mocks.probeAgentModelCapability.mockRejectedValueOnce(
-      new CoreApiError(429, "a capability probe is already in flight", {
-        code: "AGENT_CAPABILITY_PROBE_IN_FLIGHT",
+      new CoreApiError(409, "the stored provider credential is required", {
+        code: "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED",
       }),
     );
     renderAgentRoles();
@@ -462,7 +750,7 @@ describe("AgentRoles", () => {
     );
     expect(
       await screen.findByText(
-        "Probe failed: HTTP 429 (AGENT_CAPABILITY_PROBE_IN_FLIGHT) a capability probe is already in flight",
+        "Probe failed: HTTP 409 (AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED) the stored provider credential is required",
       ),
     ).toBeDefined();
     expect(screen.queryByText("Probe PASSED")).toBeNull();
@@ -577,6 +865,25 @@ describe("AgentRoles", () => {
     expect(
       within(supervisor).getByText(/The Supervisor is read-only/),
     ).toBeDefined();
+    const supervisorEnabled = within(supervisor).getByRole("checkbox", {
+      name: "Enable the operation supervisor",
+    });
+    expect(supervisorEnabled.getAttribute("aria-describedby")).toBeTruthy();
+  });
+
+  it("links the supervisor policy to its role route editor", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    const supervisor = await screen.findByTestId("agent-supervisor-policy");
+    await user.click(
+      within(supervisor).getByRole("button", {
+        name: "Edit supervisor route",
+      }),
+    );
+    const editor = await screen.findByTestId("agent-role-editor");
+    expect(
+      within(editor).getByRole("heading", { name: "Supervisor" }),
+    ).toBeDefined();
   });
 
   it("blocks an enabled supervisor without an active trigger", async () => {
@@ -601,6 +908,9 @@ describe("AgentRoles", () => {
       within(supervisor).getByRole("checkbox", { name: "Repair threshold" }),
     );
     await user.click(
+      within(supervisor).getByRole("checkbox", { name: "No progress" }),
+    );
+    await user.click(
       within(supervisor).getByRole("button", { name: "Save revision" }),
     );
     expect(
@@ -613,6 +923,10 @@ describe("AgentRoles", () => {
 
   it("confirms before enabling the supervisor and sends every policy field", async () => {
     const user = userEvent.setup();
+    mocks.getAgentPolicies.mockResolvedValueOnce({
+      runtime: runtimePolicyFixture,
+      supervisor: configuredSupervisorPolicy(),
+    });
     renderAgentRoles();
     const supervisor = await screen.findByTestId("agent-supervisor-policy");
     await user.click(
@@ -632,20 +946,24 @@ describe("AgentRoles", () => {
     ).toBeDefined();
     expect(mocks.updateAgentSupervisorPolicy).not.toHaveBeenCalled();
     await user.click(
+      within(supervisor).getByRole("button", { name: "Save revision" }),
+    );
+    expect(mocks.updateAgentSupervisorPolicy).not.toHaveBeenCalled();
+    await user.click(
       within(supervisor).getByRole("button", {
         name: "Enable supervisor and save",
       }),
     );
     await waitFor(() =>
       expect(mocks.updateAgentSupervisorPolicy).toHaveBeenCalledWith(
-        1,
+        2,
         expect.objectContaining({
           enabled: true,
           triggers: {
             stageTransition: true,
             failedAttemptsThreshold: 3,
             repairThreshold: 2,
-            noProgressPercent: null,
+            noProgressPercent: 80,
             reviewerBlocked: true,
           },
           maxInterventionsPerCampaign: 3,
@@ -659,24 +977,6 @@ describe("AgentRoles", () => {
 
   it("rejects enabling the supervisor when its role route is not executable", async () => {
     const user = userEvent.setup();
-    const supervisor = {
-      ...supervisorPolicyFixture,
-      route: {
-        ...supervisorPolicyFixture.route,
-        executable: false,
-        blockers: [
-          {
-            code: "ROLE_CAPABILITY_UNVERIFIED",
-            field: "model",
-            message: "the supervisor route capability is unverified",
-          },
-        ],
-      },
-    };
-    mocks.getAgentPolicies.mockResolvedValueOnce({
-      runtime: runtimePolicyFixture,
-      supervisor,
-    });
     renderAgentRoles();
     const panel = await screen.findByTestId("agent-supervisor-policy");
     await user.click(
@@ -745,9 +1045,10 @@ describe("AgentRoles", () => {
         name: "Roles de agente y políticas",
       }),
     ).toBeDefined();
-    expect(screen.getByText("Proveedor / modelo")).toBeDefined();
+    expect(screen.getAllByText("Proveedor / modelo").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Explícito").length).toBeGreaterThan(0);
     expect(screen.getByText("Política de runtime")).toBeDefined();
     expect(screen.getByText("Política del supervisor")).toBeDefined();
+    expect(screen.getAllByText("Fallo cerrado").length).toBeGreaterThan(0);
   });
 });

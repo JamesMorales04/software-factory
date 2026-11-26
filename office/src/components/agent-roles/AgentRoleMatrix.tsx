@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import {
+  CellLabel,
   ConcurrencySourceLabel,
   SourceBadge,
   VerificationBadge,
@@ -70,7 +71,8 @@ export function AgentRoleMatrix({
                     <code>{role.role}</code> · {role.definition.roleClass}
                   </span>
                 </th>
-                <td data-label={t("agentRoles.matrix.state")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.state")}</CellLabel>
                   <span className="agent-role-badges">
                     <Badge tone={route.enabled ? "success" : "neutral"}>
                       {route.enabled
@@ -99,7 +101,8 @@ export function AgentRoleMatrix({
                     <SourceBadge source={role.fieldSources.enabled} />
                   </span>
                 </td>
-                <td data-label={t("agentRoles.matrix.route")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.route")}</CellLabel>
                   {route.provider === "" && route.model === "" ? (
                     <span className="muted">
                       {t("agentRoles.state.notConfigured")}
@@ -128,7 +131,8 @@ export function AgentRoleMatrix({
                     </>
                   )}
                 </td>
-                <td data-label={t("agentRoles.matrix.limits")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.limits")}</CellLabel>
                   <span>
                     {t("agentRoles.matrix.tokenLimits", {
                       input: formatNumber(route.maxInputTokens),
@@ -152,7 +156,8 @@ export function AgentRoleMatrix({
                     ))}
                   </span>
                 </td>
-                <td data-label={t("agentRoles.matrix.runtime")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.runtime")}</CellLabel>
                   <span>
                     {t("agentRoles.matrix.concurrency", {
                       effective: formatNumber(role.effectiveMaxConcurrency),
@@ -170,7 +175,8 @@ export function AgentRoleMatrix({
                     <SourceBadge source={role.fieldSources.maxConcurrency} />
                   </span>
                 </td>
-                <td data-label={t("agentRoles.matrix.fallback")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.fallback")}</CellLabel>
                   <Badge
                     tone={
                       route.fallbackPolicy === "DECLARED_ROUTE"
@@ -194,7 +200,8 @@ export function AgentRoleMatrix({
                     <SourceBadge source={role.fieldSources.fallback} />
                   </span>
                 </td>
-                <td data-label={t("agentRoles.matrix.toolPack")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.toolPack")}</CellLabel>
                   <code>{route.toolPack}</code>
                   <span className="agent-role-note">
                     {t("agentRoles.matrix.readOnly")}
@@ -203,7 +210,8 @@ export function AgentRoleMatrix({
                     <SourceBadge source={role.fieldSources.toolPack} />
                   </span>
                 </td>
-                <td data-label={t("agentRoles.matrix.capability")}>
+                <td>
+                  <CellLabel>{t("agentRoles.matrix.capability")}</CellLabel>
                   {role.capabilities ? (
                     <>
                       <VerificationBadge
@@ -228,10 +236,8 @@ export function AgentRoleMatrix({
                     <SourceBadge source="MODEL_CAPABILITY" />
                   </span>
                 </td>
-                <td
-                  className="agent-role-row-action"
-                  data-label={t("agentRoles.matrix.actions")}
-                >
+                <td className="agent-role-row-action">
+                  <CellLabel>{t("agentRoles.matrix.actions")}</CellLabel>
                   <div className="row">
                     <Button size="sm" onClick={() => onSelect(role.role)}>
                       {t("agentRoles.matrix.edit")}

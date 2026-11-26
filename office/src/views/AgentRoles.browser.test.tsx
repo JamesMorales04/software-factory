@@ -83,8 +83,18 @@ test("keeps every role row and editor field reachable without page overflow", as
           document.querySelector(".agent-roles-matrix thead") as HTMLElement,
         ).display,
       ).toBe("none");
+      expect(
+        getComputedStyle(
+          document.querySelector(".agent-role-cell-label") as HTMLElement,
+        ).display,
+      ).toBe("block");
     } else {
       expect(display).toBe("table-row");
+      expect(
+        getComputedStyle(
+          document.querySelector(".agent-role-cell-label") as HTMLElement,
+        ).display,
+      ).toBe("none");
     }
     await expect
       .element(page.getByLabelText("Max input tokens"))
@@ -99,6 +109,11 @@ test("keeps every role row and editor field reachable without page overflow", as
   expect(
     getComputedStyle(
       document.querySelector(".agent-role-capability-table") as HTMLElement,
+    ).display,
+  ).toBe("block");
+  expect(
+    getComputedStyle(
+      document.querySelector(".agent-role-cell-label-compact") as HTMLElement,
     ).display,
   ).toBe("block");
 });

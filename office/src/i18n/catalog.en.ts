@@ -4830,6 +4830,22 @@ export const en = {
   "agentRoles.supervisor.resetDone":
     "Supervisor policy reset to the default revision.",
   "agentRoles.blockers.title": "Blockers from Core",
+  "agentRoles.refreshing": "Refreshing agent configuration…",
+  "agentRoles.editor.unsaved": "Unsaved changes in the selected role editor.",
+  "agentRoles.editor.confirmRefresh":
+    "Refresh replaces unsaved edits in the selected role editor. Continue?",
+  "agentRoles.editor.confirmRefreshAction": "Refresh and discard edits",
+  "agentRoles.supervisor.editRoute": "Edit supervisor route",
+  "agentRoles.probe.savedRouteNote":
+    "Probing the saved route {provider}/{model}; unsaved draft changes are not probed.",
+  "agentRoles.probe.configureRoute":
+    "Configure and save a provider and model before probing.",
+  "agentRoles.editor.confirmRoleSwitch":
+    "Switching to {role} discards unsaved edits in the current role editor. Continue?",
+  "agentRoles.editor.confirmRoleSwitchAction": "Switch role and discard edits",
+  "agentRoles.editor.confirmReload":
+    "Reloading the current revision discards unsaved edits in this editor. Continue?",
+  "agentRoles.editor.confirmReloadAction": "Reload and discard edits",
 } as const;
 
 export type MessageKey = keyof typeof en;

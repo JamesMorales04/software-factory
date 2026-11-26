@@ -40,15 +40,42 @@ interface RoleAuditState extends PolicyAuditState {
 
 interface ProbeState {
   role: string | null;
+  provider: string;
+  model: string;
   running: boolean;
   result: AgentCapabilityProbeResult | null;
   error: ProbeErrorView | null;
+}
+
+interface RoleFeedback {
+  role: string | null;
+  busy: boolean;
+  error: string | null;
+  notice: string | null;
+  stale: boolean;
 }
 
 const EMPTY_AUDIT: PolicyAuditState = {
   entries: null,
   error: null,
   loading: false,
+};
+
+const EMPTY_PROBE: ProbeState = {
+  role: null,
+  provider: "",
+  model: "",
+  running: false,
+  result: null,
+  error: null,
+};
+
+const EMPTY_ROLE_FEEDBACK: RoleFeedback = {
+  role: null,
+  busy: false,
+  error: null,
+  notice: null,
+  stale: false,
 };
 
 function sortRoles(roles: AgentRoleConfigView[]): AgentRoleConfigView[] {
@@ -104,10 +131,13 @@ export function AgentRoles() {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
-  const [roleBusy, setRoleBusy] = useState(false);
-  const [roleError, setRoleError] = useState<string | null>(null);
-  const [roleNotice, setRoleNotice] = useState<string | null>(null);
-  const [roleStale, setRoleStale] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [roleFeedback, setRoleFeedback] =
+    useState<RoleFeedback>(EMPTY_ROLE_FEEDBACK);
+  const [roleDirty, setRoleDirty] = useState(false);
+  const [confirmRefresh, setConfirmRefresh] = useState(false);
+  const [pendingRole, setPendingRole] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [runtimeNotice, setRuntimeNotice] = useState<string | null>(null);
@@ -124,14 +154,12 @@ export function AgentRoles() {
     useState<PolicyAuditState>(EMPTY_AUDIT);
   const [supervisorAudit, setSupervisorAudit] =
     useState<PolicyAuditState>(EMPTY_AUDIT);
-  const [probe, setProbe] = useState<ProbeState>({
-    role: null,
-    running: false,
-    result: null,
-    error: null,
-  });
+  const [probe, setProbe] = useState<ProbeState>(EMPTY_PROBE);
+  const [auditRefreshToken, setAuditRefreshToken] = useState(0);
 
   const requestedRole = useRef(searchParams.get("role"));
+  const refreshingRef = useRef(false);
+  const selectedRoleRef = useRef<string | null>(null);
 
   const loadRoleAudit = useCallback(
     async (role: string) => {
@@ -209,6 +237,9 @@ export function AgentRoles() {
   }, [t]);
 
   const load = useCallback(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
     try {
       const [roleResponse, capabilityResponse, policyResponse] =
         await Promise.all([
@@ -220,45 +251,80 @@ export function AgentRoles() {
       setRoles(sorted);
       setCapabilities(capabilityResponse.capabilities);
       setPolicies(policyResponse);
-      setSelectedRole((current) => {
-        if (current && sorted.some((role) => role.role === current)) {
-          return current;
-        }
-        return requestedRole.current &&
-          sorted.some((role) => role.role === requestedRole.current)
-          ? requestedRole.current
-          : (sorted[0]?.role ?? null);
-      });
+      const current = selectedRoleRef.current;
+      const next =
+        current && sorted.some((role) => role.role === current)
+          ? current
+          : requestedRole.current &&
+              sorted.some((role) => role.role === requestedRole.current)
+            ? requestedRole.current
+            : (sorted[0]?.role ?? null);
+      selectedRoleRef.current = next;
+      setSelectedRole(next);
+      setRoleFeedback(EMPTY_ROLE_FEEDBACK);
+      setRoleDirty(false);
+      setConfirmRefresh(false);
+      setPendingRole(null);
+      setProbe(EMPTY_PROBE);
+      setRuntimeError(null);
+      setRuntimeNotice(null);
+      setRuntimeStale(false);
+      setSupervisorError(null);
+      setSupervisorNotice(null);
+      setSupervisorStale(false);
+      setAuditRefreshToken((value) => value + 1);
+      setReloadNonce((value) => value + 1);
       setLastLoadedAt(new Date().toISOString());
       setLoaded(true);
       setLoadError(null);
+      void loadRuntimeAudit();
+      void loadSupervisorAudit();
     } catch (cause) {
       setLoadError(errorText(cause, t));
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
     }
-  }, [t]);
+  }, [t, loadRuntimeAudit, loadSupervisorAudit]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!loaded) return;
-    void loadRuntimeAudit();
-    void loadSupervisorAudit();
-  }, [loaded, loadRuntimeAudit, loadSupervisorAudit]);
+    if (!selectedRole) return;
+    void auditRefreshToken;
+    void loadRoleAudit(selectedRole);
+  }, [selectedRole, auditRefreshToken, loadRoleAudit]);
 
-  useEffect(() => {
-    if (selectedRole) void loadRoleAudit(selectedRole);
-  }, [selectedRole, loadRoleAudit]);
-
-  const selectRole = useCallback(
+  const commitRoleSelection = useCallback(
     (role: string) => {
+      const changing = role !== selectedRoleRef.current;
+      selectedRoleRef.current = role;
       setSelectedRole(role);
+      if (changing) {
+        setRoleFeedback({ ...EMPTY_ROLE_FEEDBACK, role });
+        setRoleDirty(false);
+        setConfirmRefresh(false);
+      }
+      setPendingRole(null);
       const params = new URLSearchParams(searchParams);
       params.set("role", role);
       setSearchParams(params, { replace: true });
     },
     [searchParams, setSearchParams],
+  );
+
+  const requestRoleSelection = useCallback(
+    (role: string) => {
+      if (role === selectedRoleRef.current) return;
+      if (roleDirty) {
+        setPendingRole(role);
+        return;
+      }
+      commitRoleSelection(role);
+    },
+    [commitRoleSelection, roleDirty],
   );
 
   const applyUpdatedRole = useCallback((updated: AgentRoleConfigView) => {
@@ -306,14 +372,34 @@ export function AgentRoles() {
     }
   }, [t]);
 
+  function setRoleBusy(role: string) {
+    setRoleFeedback({
+      role,
+      busy: true,
+      error: null,
+      notice: null,
+      stale: false,
+    });
+  }
+
+  function settleRoleFeedback(
+    role: string,
+    patch: Partial<Omit<RoleFeedback, "role">>,
+  ) {
+    setRoleFeedback((current) =>
+      current.role === role ? { ...current, ...patch, role } : current,
+    );
+  }
+
+  function invalidateProbe(role: string) {
+    setProbe((current) => (current.role === role ? EMPTY_PROBE : current));
+  }
+
   async function saveRole(
     view: AgentRoleConfigView,
     input: AgentRoleRouteInput,
   ) {
-    setRoleBusy(true);
-    setRoleError(null);
-    setRoleNotice(null);
-    setRoleStale(false);
+    setRoleBusy(view.role);
     try {
       const updated = await coreApi.updateAgentRole(
         view.role,
@@ -321,74 +407,97 @@ export function AgentRoles() {
         input,
       );
       applyUpdatedRole(updated);
-      setRoleNotice(
-        t("agentRoles.editor.saved", { revision: updated.revision }),
-      );
+      invalidateProbe(updated.role);
+      setRoleDirty(false);
+      settleRoleFeedback(updated.role, {
+        busy: false,
+        error: null,
+        stale: false,
+        notice: t("agentRoles.editor.saved", {
+          revision: updated.revision,
+        }),
+      });
       void loadRoleAudit(updated.role);
     } catch (cause) {
-      setRoleError(errorText(cause, t));
-      if (cause instanceof CoreApiError && cause.status === 409) {
-        setRoleStale(true);
-      }
-    } finally {
-      setRoleBusy(false);
+      settleRoleFeedback(view.role, {
+        busy: false,
+        error: errorText(cause, t),
+        stale: cause instanceof CoreApiError && cause.status === 409,
+      });
     }
   }
 
   async function resetRole(view: AgentRoleConfigView) {
-    setRoleBusy(true);
-    setRoleError(null);
-    setRoleNotice(null);
-    setRoleStale(false);
+    setRoleBusy(view.role);
     try {
       const updated = await coreApi.resetAgentRole(view.role);
       applyUpdatedRole(updated);
-      setRoleNotice(
-        t("agentRoles.editor.resetDone", { revision: updated.revision }),
-      );
+      invalidateProbe(updated.role);
+      setRoleDirty(false);
+      settleRoleFeedback(updated.role, {
+        busy: false,
+        error: null,
+        stale: false,
+        notice: t("agentRoles.editor.resetDone", {
+          revision: updated.revision,
+        }),
+      });
       void loadRoleAudit(updated.role);
     } catch (cause) {
-      setRoleError(errorText(cause, t));
-      if (cause instanceof CoreApiError && cause.status === 409) {
-        setRoleStale(true);
-      }
-    } finally {
-      setRoleBusy(false);
+      settleRoleFeedback(view.role, {
+        busy: false,
+        error: errorText(cause, t),
+        stale: cause instanceof CoreApiError && cause.status === 409,
+      });
     }
   }
 
   async function reloadRole(view: AgentRoleConfigView) {
-    setRoleBusy(true);
-    setRoleError(null);
+    setRoleBusy(view.role);
     try {
       const updated = await coreApi.getAgentRole(view.role);
       applyUpdatedRole(updated);
-      setRoleStale(false);
-      setRoleNotice(
-        t("agentRoles.editor.reloaded", { revision: updated.revision }),
-      );
+      invalidateProbe(updated.role);
+      setRoleDirty(false);
+      settleRoleFeedback(updated.role, {
+        busy: false,
+        error: null,
+        stale: false,
+        notice: t("agentRoles.editor.reloaded", {
+          revision: updated.revision,
+        }),
+      });
+      void loadRoleAudit(updated.role);
     } catch (cause) {
-      setRoleError(errorText(cause, t));
-    } finally {
-      setRoleBusy(false);
+      settleRoleFeedback(view.role, {
+        busy: false,
+        error: errorText(cause, t),
+      });
     }
   }
 
   async function runProbe(view: AgentRoleConfigView) {
-    selectRole(view.role);
+    if (roleDirty && view.role !== selectedRoleRef.current) {
+      setPendingRole(view.role);
+      return;
+    }
+    commitRoleSelection(view.role);
+    const provider = view.effectiveRoute.provider;
+    const model = view.effectiveRoute.model;
     setProbe({
       role: view.role,
+      provider,
+      model,
       running: true,
       result: null,
       error: null,
     });
     try {
-      const result = await coreApi.probeAgentModelCapability(
-        view.effectiveRoute.provider,
-        view.effectiveRoute.model,
-      );
+      const result = await coreApi.probeAgentModelCapability(provider, model);
       setProbe({
         role: view.role,
+        provider,
+        model,
         running: false,
         result,
         error: null,
@@ -407,6 +516,8 @@ export function AgentRoles() {
     } catch (cause) {
       setProbe({
         role: view.role,
+        provider,
+        model,
         running: false,
         result: null,
         error: probeError(cause, t),
@@ -542,6 +653,31 @@ export function AgentRoles() {
     }
   }
 
+  function requestRefresh() {
+    if (roleDirty) {
+      setConfirmRefresh(true);
+      return;
+    }
+    void load();
+  }
+
+  function editSupervisorRoute() {
+    if (roleDirty && selectedRoleRef.current !== "supervisor") {
+      setPendingRole("supervisor");
+      return;
+    }
+    commitRoleSelection("supervisor");
+    const reduced = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    window.requestAnimationFrame(() => {
+      document.getElementById("agent-role-editor")?.scrollIntoView?.({
+        behavior: reduced ? "auto" : "smooth",
+        block: "start",
+      });
+    });
+  }
+
   if (!loaded) {
     if (loadError) {
       return (
@@ -559,10 +695,24 @@ export function AgentRoles() {
 
   const selected =
     roles.find((role) => role.role === selectedRole) ?? roles[0] ?? null;
+  const selectedFeedback =
+    selected !== null && roleFeedback.role === selected.role
+      ? roleFeedback
+      : EMPTY_ROLE_FEEDBACK;
+  const pendingRoleName =
+    roles.find((role) => role.role === pendingRole)?.definition.displayName ??
+    pendingRole ??
+    "";
   const probeForSelected =
-    selected !== null && probe.role === selected.role
+    selected !== null &&
+    selected.capabilities !== null &&
+    probe.role === selected.role &&
+    probe.provider === selected.effectiveRoute.provider &&
+    probe.model === selected.effectiveRoute.model &&
+    (probe.result === null ||
+      probe.result.capability.evidenceRef === selected.capabilities.evidenceRef)
       ? probe
-      : { role: null, running: false, result: null, error: null };
+      : EMPTY_PROBE;
   const roleAuditForSelected =
     selected !== null && roleAudit.role === selected.role
       ? roleAudit
@@ -584,11 +734,24 @@ export function AgentRoles() {
               date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
             })}
           </span>
+          {refreshing && (
+            <span className="muted" role="status">
+              {t("agentRoles.refreshing")}
+            </span>
+          )}
+          {roleDirty && (
+            <span className="warning">{t("agentRoles.editor.unsaved")}</span>
+          )}
           <Button
             size="sm"
-            busy={roleBusy || runtimeBusy || supervisorBusy}
-            disabled={roleBusy || runtimeBusy || supervisorBusy}
-            onClick={() => void load()}
+            busy={refreshing || selectedFeedback.busy}
+            disabled={
+              refreshing ||
+              selectedFeedback.busy ||
+              runtimeBusy ||
+              supervisorBusy
+            }
+            onClick={requestRefresh}
           >
             {t("agentRoles.refresh")}
           </Button>
@@ -598,9 +761,57 @@ export function AgentRoles() {
       {loadError && (
         <div className="ui-callout ui-callout--danger" role="alert">
           <p>{t("agentRoles.error.stale", { error: loadError })}</p>
-          <Button size="sm" onClick={() => void load()}>
+          <Button size="sm" onClick={requestRefresh}>
             {t("common.retry")}
           </Button>
+        </div>
+      )}
+
+      {confirmRefresh && (
+        <div className="ui-callout ui-callout--attention" role="alert">
+          <p>{t("agentRoles.editor.confirmRefresh")}</p>
+          <div className="row">
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={refreshing}
+              onClick={() => {
+                setConfirmRefresh(false);
+                void load();
+              }}
+            >
+              {t("agentRoles.editor.confirmRefreshAction")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={refreshing}
+              onClick={() => setConfirmRefresh(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {pendingRole && (
+        <div className="ui-callout ui-callout--attention" role="alert">
+          <p>
+            {t("agentRoles.editor.confirmRoleSwitch", {
+              role: pendingRoleName,
+            })}
+          </p>
+          <div className="row">
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => commitRoleSelection(pendingRole)}
+            >
+              {t("agentRoles.editor.confirmRoleSwitchAction")}
+            </Button>
+            <Button size="sm" onClick={() => setPendingRole(null)}>
+              {t("common.cancel")}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -609,9 +820,7 @@ export function AgentRoles() {
           title={t("agentRoles.emptyTitle")}
           description={t("agentRoles.emptyDescription")}
           action={
-            <Button onClick={() => void load()}>
-              {t("agentRoles.refresh")}
-            </Button>
+            <Button onClick={requestRefresh}>{t("agentRoles.refresh")}</Button>
           }
         />
       ) : (
@@ -620,37 +829,40 @@ export function AgentRoles() {
             <AgentRoleMatrix
               roles={roles}
               selectedRole={selected?.role ?? null}
-              onSelect={selectRole}
+              onSelect={requestRoleSelection}
               onProbe={(role) => void runProbe(role)}
               probingRole={probe.running ? probe.role : null}
             />
           </Panel>
 
           {selected && (
-            <AgentRoleEditor
-              key={`${selected.role}:${selected.revision}`}
-              role={selected}
-              capabilities={capabilities}
-              busy={roleBusy}
-              saveError={roleError}
-              notice={roleNotice}
-              staleRevision={roleStale}
-              probe={{
-                running: probeForSelected.running,
-                result: probeForSelected.result,
-                error: probeForSelected.error,
-              }}
-              audit={{
-                entries: roleAuditForSelected.entries,
-                error: roleAuditForSelected.error,
-                loading: roleAuditForSelected.loading,
-              }}
-              onSave={(input) => void saveRole(selected, input)}
-              onReset={() => void resetRole(selected)}
-              onReload={() => void reloadRole(selected)}
-              onProbe={() => void runProbe(selected)}
-              onRetryAudit={() => void loadRoleAudit(selected.role)}
-            />
+            <div id="agent-role-editor">
+              <AgentRoleEditor
+                key={`${selected.role}:${selected.revision}:${reloadNonce}`}
+                role={selected}
+                capabilities={capabilities}
+                busy={selectedFeedback.busy}
+                saveError={selectedFeedback.error}
+                notice={selectedFeedback.notice}
+                staleRevision={selectedFeedback.stale}
+                probe={{
+                  running: probeForSelected.running,
+                  result: probeForSelected.result,
+                  error: probeForSelected.error,
+                }}
+                audit={{
+                  entries: roleAuditForSelected.entries,
+                  error: roleAuditForSelected.error,
+                  loading: roleAuditForSelected.loading,
+                }}
+                onSave={(input) => void saveRole(selected, input)}
+                onReset={() => void resetRole(selected)}
+                onReload={() => void reloadRole(selected)}
+                onProbe={() => void runProbe(selected)}
+                onRetryAudit={() => void loadRoleAudit(selected.role)}
+                onDirtyChange={setRoleDirty}
+              />
+            </div>
           )}
         </>
       )}
@@ -682,6 +894,7 @@ export function AgentRoles() {
             onReset={() => void resetSupervisor()}
             onReload={() => void reloadPolicies()}
             onRetryAudit={() => void loadSupervisorAudit()}
+            onEditRoute={editSupervisorRoute}
           />
         </>
       )}
