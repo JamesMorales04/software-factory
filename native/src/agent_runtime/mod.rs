@@ -310,10 +310,17 @@ impl AgentRuntime {
             });
         }
         self.validate_context(route, context, None).await?;
-        let (allowed_paths, forbidden_paths) = self
-            .database
-            .agent_campaign_scope(&context.campaign_id)
-            .await?;
+        let handoff_id =
+            context
+                .handoff_id
+                .as_deref()
+                .ok_or_else(|| AgentRuntimeError::RouteUnavailable {
+                    role: "planner".into(),
+                    message: "planner execution requires the admitted handoff".into(),
+                })?;
+        let handoff = self.database.agent_handoff(handoff_id).await?;
+        let allowed_paths = handoff.envelope.constraints.allowed_paths.clone();
+        let forbidden_paths = handoff.envelope.constraints.forbidden_paths.clone();
         let schema = work_graph_schema();
         let prompt = planner_prompt(&allowed_paths, &schema);
         let response = self
@@ -344,7 +351,9 @@ impl AgentRuntime {
         for unit in &graph.units {
             for path in &unit.paths {
                 if forbidden_paths.iter().any(|forbidden| {
-                    path == forbidden || path.starts_with(&format!("{forbidden}/"))
+                    path == forbidden
+                        || path.starts_with(&format!("{forbidden}/"))
+                        || forbidden.starts_with(&format!("{path}/"))
                 }) {
                     self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response)
                         .await?;
@@ -372,7 +381,6 @@ impl AgentRuntime {
         route: &ExecutableAgentRoute,
         context: &AgentCallContext,
         provider: &P,
-        graph: &ValidatedWorkGraph,
         revision: u32,
     ) -> Result<SpecRun, AgentRuntimeError> {
         if route.role != "spec_manager" {
@@ -382,8 +390,12 @@ impl AgentRuntime {
             });
         }
         self.validate_context(route, context, None).await?;
+        let graph = self
+            .database
+            .agent_frozen_work_graph(&context.campaign_id, revision)
+            .await?;
         let schema = spec_draft_schema();
-        let prompt = spec_prompt(graph, revision, &schema);
+        let prompt = spec_prompt(&graph, revision, &schema);
         let response = self
             .call_provider(route, context, provider, &prompt, "factory.spec_draft.v1")
             .await?;
@@ -757,7 +769,9 @@ pub fn validate_output_for_schema(
             for unit in &graph.units {
                 for path in &unit.paths {
                     if forbidden_paths.iter().any(|forbidden| {
-                        path == forbidden || path.starts_with(&format!("{forbidden}/"))
+                        path == forbidden
+                            || path.starts_with(&format!("{forbidden}/"))
+                            || forbidden.starts_with(&format!("{path}/"))
                     }) {
                         return Err(format!(
                             "work unit {} path is forbidden by the handoff scope",
@@ -808,8 +822,7 @@ pub fn validate_output_for_schema(
             let Some((event, policy)) = supervisor else {
                 return Err("supervisor verdict requires the event and policy".into());
             };
-            let mut ledger = SupervisorLedger::new();
-            admit_supervisor_output(policy, event, &mut ledger, &output, Utc::now())
+            supervisor::validate_supervision_output(policy, event, &output, Utc::now())
                 .map_err(|error| error.to_string())?;
         }
         other => return Err(format!("unsupported role output schema {other}")),
@@ -1228,6 +1241,49 @@ mod tests {
         .unwrap()
     }
 
+    async fn admit_planner_handoff(db: &Database, planner: &AgentSession) -> String {
+        let lead = session(db, "lead", "fake-lead", "lead-model").await;
+        let mut snapshot = RoutingSnapshot::new("campaign-1", "operation-1");
+        snapshot.triage_present = true;
+        snapshot.request_kind = Some(crate::agentic::RequestKind::Change);
+        snapshot.route = Some(ChangeRoute::FormalSpec);
+        let decision = RoutingDecision::route(
+            &snapshot,
+            "planner",
+            HandoffTask::Plan,
+            "needs a validated graph",
+            100,
+        );
+        let context = lead_handoff_context(
+            &format!("handoff-{}", uuid::Uuid::new_v4()),
+            "correlation-planner",
+            &format!("key-{}", uuid::Uuid::new_v4()),
+            &lead,
+            RiskClass::R1,
+            Assurance::Standard,
+            &crate::agent_roles::tool_pack_revision(
+                "planner",
+                crate::agent_roles::ToolPack::Planning,
+                1,
+            ),
+            vec!["native/src".into()],
+            vec!["native/secret".into()],
+            65_536,
+            serde_json::json!({"objective": "bounded change"}),
+            Vec::new(),
+            Some(1),
+            None,
+            None,
+            Duration::from_secs(900),
+        );
+        let mut envelope = routing_handoff(&decision, &context).unwrap().unwrap();
+        envelope.to_session_id = Some(planner.session_id.clone());
+        db.admit_agent_handoff(&envelope, Utc::now(), "core")
+            .await
+            .unwrap();
+        envelope.handoff_id
+    }
+
     fn call_context(session: &AgentSession) -> AgentCallContext {
         AgentCallContext::new(session, None, "project-1")
     }
@@ -1430,22 +1486,24 @@ mod tests {
         );
 
         let planner_route = ExecutableAgentRoute::from_view(&planner_view, "planner").unwrap();
+        let planner_handoff = admit_planner_handoff(&db, &planner_session).await;
         let planner = runtime
-            .run_planner(&planner_route, &call_context(&planner_session), &provider)
+            .run_planner(
+                &planner_route,
+                &AgentCallContext::new(&planner_session, Some(planner_handoff), "project-1"),
+                &provider,
+            )
             .await
             .unwrap();
         assert_eq!(planner.route.model, "planner-model");
         assert_eq!(planner.graph.units[0].id, "unit-1");
 
+        db.freeze_agent_work_graph("campaign-1", 1, &planner.graph, "owner")
+            .await
+            .unwrap();
         let spec_route = ExecutableAgentRoute::from_view(&spec_view, "spec_manager").unwrap();
         let spec = runtime
-            .run_spec(
-                &spec_route,
-                &call_context(&spec_session),
-                &provider,
-                &planner.graph,
-                1,
-            )
+            .run_spec(&spec_route, &call_context(&spec_session), &provider, 1)
             .await
             .unwrap();
         assert_eq!(spec.route.model, "spec-model");
@@ -1604,10 +1662,11 @@ mod tests {
         let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
         let planner_view = role_view("planner", "fake-planner", "planner-model");
         let planner_route = ExecutableAgentRoute::from_view(&planner_view, "planner").unwrap();
+        let planner_handoff = admit_planner_handoff(&db, &planner_session).await;
         let error = runtime
             .run_planner(
                 &planner_route,
-                &call_context(&planner_session),
+                &AgentCallContext::new(&planner_session, Some(planner_handoff), "project-1"),
                 &planner_provider,
             )
             .await
@@ -1621,23 +1680,52 @@ mod tests {
             &["native/src".into()],
         )
         .unwrap();
+        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+            .await
+            .unwrap();
         let spec_provider =
             FakeAgentProvider::new().respond("fake-spec", "spec-model", spec_json("unknown-unit"));
         let spec_session = session(&db, "spec_manager", "fake-spec", "spec-model").await;
         let spec_view = role_view("spec_manager", "fake-spec", "spec-model");
         let spec_route = ExecutableAgentRoute::from_view(&spec_view, "spec_manager").unwrap();
         let error = runtime
-            .run_spec(
-                &spec_route,
-                &call_context(&spec_session),
-                &spec_provider,
-                &graph,
-                1,
-            )
+            .run_spec(&spec_route, &call_context(&spec_session), &spec_provider, 1)
             .await
             .unwrap_err();
         assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn verdict_validation_rejects_forbidden_parent_and_exact_paths() {
+        let graph = r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src/secret/deep"],"acceptance":["passes"]}],"assumptions":[],"risks":[]}"#;
+        let error = validate_output_for_schema(
+            "factory.work_graph.v1",
+            graph,
+            &["native/src".into()],
+            &["native/src/secret".into()],
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("forbidden"), "{error}");
+        let exact = r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src/secret"],"acceptance":["passes"]}],"assumptions":[],"risks":[]}"#;
+        let error = validate_output_for_schema(
+            "factory.work_graph.v1",
+            exact,
+            &["native/src/secret".into()],
+            &["native/src/secret".into()],
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("forbidden"), "{error}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Per-role agent runtime (S2) — internal foundation
 
-**Status:** Second P1 review repairs implemented on branch
+**Status:** Third P1 review repairs implemented on branch
 `factory/agent-roles-runtime-20261125`; re-review required. Internal-only: there
 is **no Office surface**, no new Core HTTP endpoint and no cutover. The current
 product still uses the three model-backed roles and the bounded Lead structured
@@ -39,8 +39,11 @@ Admission does **not** trust caller-supplied facts. Core loads the campaign
 status, frozen `agent_campaign_facts`, from/to sessions, parent chain and lease
 from DB. Risk/assurance, allowed **and forbidden** paths, the canonical
 tool-pack revision and the output-byte bound are Core echoes; a missing or forged
-row fails closed. The lease generation is part of the envelope and canonical
-digest, so a stale holder is rejected after reallocation.
+row fails closed. Forbidden paths are applied with the parent/child rule, so an
+allowed parent that contains a forbidden descendant is rejected. The lease
+generation is part of the envelope and canonical digest, so a stale holder is
+rejected after reallocation. Tool-pack revisions are frozen per role, not once
+per Campaign.
 
 `RUNNING -> COMPLETED` is refused unless a durable `role_verdicts` row is
 `VALID`, matches the handoff id, target role, role session, campaign/operation
@@ -156,7 +159,7 @@ cargo test --features test-support --bin factory-core agent_role
 cargo test --features test-support --bin factory-core model_call
 ```
 
-`cargo test --lib` also ran the full library suite: 1462 passed, 4 ignored.
+`cargo test --lib` also ran the full library suite: 1466 passed, 4 ignored.
 
 The tests cover:
 
@@ -228,7 +231,8 @@ The first review required changes before Core wiring. This candidate:
 - binds session principals and lease identity/TTL/generation and adds the lease
   reaper;
 - requires a matching VALID verdict to complete a handoff and validates role
-  output before recording it;
+  output against the handoff's allowed/forbidden scope and the frozen
+  `work_graph_revision`;
 - makes supervision findings/proposals/decisions transactional and durable,
   derives owner requirements from policy, and rejects a second decision;
 - refuses a premature Lead `none`, allows supervision before triage, and keeps
@@ -241,6 +245,13 @@ The first review required changes before Core wiring. This candidate:
   validation; binds lease generation in the digest; loads the supervisor policy
   revision from DB and expires stale proposals; scopes verdict validation to the
   handoff and frozen WorkGraph; loads a durable Planner receipt for replans.
+- freezes one tool-pack revision per role; loads Planner scope from the handoff;
+  loads the exact frozen WorkGraph revision for Spec Manager; computes a new
+  lease generation under the writer lock; binds target session principals to the
+  provisioned `(role, identity)` principal; persists the Owner decision reason;
+  and validates proposal evidence hashes and trigger identity.
+- `Plan` no longer requires a spec revision, because a first plan can precede
+  specification.
 
 The second review additionally required:
 

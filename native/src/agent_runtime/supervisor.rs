@@ -367,27 +367,16 @@ pub enum SupervisorError {
     TransitionForbidden,
 }
 
-/// Validate a finding/proposal pair against policy before any record is
-/// written. The supervisor's diagnosis is evidence, never authority.
-pub fn admit_supervisor_output(
+/// Identity/evidence/proposal-shape validation used by verdict recording. It
+/// does not evaluate triggers or intervention counters.
+pub fn validate_supervision_output(
     policy: &AgentSupervisorPolicy,
     event: &SupervisorEvent,
-    ledger: &mut SupervisorLedger,
     output: &SupervisorModelOutput,
     now: DateTime<Utc>,
 ) -> Result<(), SupervisorError> {
     if !policy.enabled {
         return Err(SupervisorError::Disabled);
-    }
-    if event.campaign_id.trim().is_empty()
-        || event.operation_id.trim().is_empty()
-        || event.supervisor_session_id.trim().is_empty()
-        || event.dedupe_key.trim().is_empty()
-    {
-        return Err(SupervisorError::Invalid("event identity".into()));
-    }
-    if !trigger_fires(policy, event) {
-        return Err(SupervisorError::TriggerNotEnabled);
     }
     let finding = &output.finding;
     if finding.schema != SUPERVISION_FINDING_SCHEMA
@@ -395,6 +384,7 @@ pub fn admit_supervisor_output(
         || finding.campaign_id != event.campaign_id
         || finding.operation_id != event.operation_id
         || finding.supervisor_session_id != event.supervisor_session_id
+        || finding.trigger != event.trigger
         || finding.summary.trim().is_empty()
         || finding.summary.chars().count() > MAX_SUPERVISION_SUMMARY_CHARS
         || finding.hypothesis.chars().count() > MAX_SUPERVISION_SUMMARY_CHARS
@@ -429,6 +419,95 @@ pub fn admit_supervisor_output(
             ) && proposal.target_role != "owner")
         {
             return Err(SupervisorError::Invalid("proposal shape".into()));
+        }
+        for evidence in &proposal.evidence_refs {
+            if evidence.r#ref.trim().is_empty() || !is_sha256(&evidence.sha256) {
+                return Err(SupervisorError::EvidenceRequired);
+            }
+        }
+        if proposal.decision.requires_owner() && !proposal.requires_owner {
+            return Err(SupervisorError::Invalid(
+                "ESCALATE and ABORT always require the Owner".into(),
+            ));
+        }
+        let expires = DateTime::parse_from_rfc3339(&proposal.expires_at)
+            .map_err(|_| SupervisorError::Invalid("proposal expires_at".into()))?
+            .with_timezone(&Utc);
+        if expires <= now {
+            return Err(SupervisorError::Expired);
+        }
+    }
+    Ok(())
+}
+
+/// Validate a finding/proposal pair against policy before any record is
+/// written. The supervisor's diagnosis is evidence, never authority.
+pub fn admit_supervisor_output(
+    policy: &AgentSupervisorPolicy,
+    event: &SupervisorEvent,
+    ledger: &mut SupervisorLedger,
+    output: &SupervisorModelOutput,
+    now: DateTime<Utc>,
+) -> Result<(), SupervisorError> {
+    if !policy.enabled {
+        return Err(SupervisorError::Disabled);
+    }
+    if event.campaign_id.trim().is_empty()
+        || event.operation_id.trim().is_empty()
+        || event.supervisor_session_id.trim().is_empty()
+        || event.dedupe_key.trim().is_empty()
+    {
+        return Err(SupervisorError::Invalid("event identity".into()));
+    }
+    if !trigger_fires(policy, event) {
+        return Err(SupervisorError::TriggerNotEnabled);
+    }
+    let finding = &output.finding;
+    if finding.schema != SUPERVISION_FINDING_SCHEMA
+        || finding.finding_id.trim().is_empty()
+        || finding.campaign_id != event.campaign_id
+        || finding.operation_id != event.operation_id
+        || finding.supervisor_session_id != event.supervisor_session_id
+        || finding.trigger != event.trigger
+        || finding.summary.trim().is_empty()
+        || finding.summary.chars().count() > MAX_SUPERVISION_SUMMARY_CHARS
+        || finding.hypothesis.chars().count() > MAX_SUPERVISION_SUMMARY_CHARS
+        || finding.confidence > 100
+    {
+        return Err(SupervisorError::Invalid("finding shape".into()));
+    }
+    if finding.evidence_refs.is_empty()
+        || finding.evidence_refs.len() > MAX_EVIDENCE_REFS_PER_FINDING
+    {
+        return Err(SupervisorError::EvidenceRequired);
+    }
+    for evidence in &finding.evidence_refs {
+        if evidence.r#ref.trim().is_empty() || !is_sha256(&evidence.sha256) {
+            return Err(SupervisorError::EvidenceRequired);
+        }
+    }
+    if let Some(proposal) = &output.proposal {
+        if proposal.schema != INTERVENTION_PROPOSAL_SCHEMA
+            || proposal.proposal_id.trim().is_empty()
+            || proposal.finding_id != finding.finding_id
+            || proposal.reason.trim().is_empty()
+            || proposal.reason.chars().count() > MAX_SUPERVISION_REASON_CHARS
+            || proposal.idempotency_key.trim().is_empty()
+            || !is_canonical_target(&proposal.target_role)
+            || proposal.evidence_refs.is_empty()
+            || (proposal.decision == InterventionDecision::Replan
+                && proposal.target_role != "planner")
+            || (matches!(
+                proposal.decision,
+                InterventionDecision::Escalate | InterventionDecision::Abort
+            ) && proposal.target_role != "owner")
+        {
+            return Err(SupervisorError::Invalid("proposal shape".into()));
+        }
+        for evidence in &proposal.evidence_refs {
+            if evidence.r#ref.trim().is_empty() || !is_sha256(&evidence.sha256) {
+                return Err(SupervisorError::EvidenceRequired);
+            }
         }
         if proposal.decision.requires_owner() && !proposal.requires_owner {
             return Err(SupervisorError::Invalid(
@@ -884,6 +963,36 @@ mod tests {
                 now()
             ),
             Err(SupervisorError::Invalid("finding shape".into()))
+        );
+        let mut output = SupervisorModelOutput {
+            finding: finding(),
+            proposal: Some(proposal(InterventionDecision::Replan)),
+        };
+        output.finding.trigger = SupervisionTrigger::NoProgress;
+        assert_eq!(
+            admit_supervisor_output(
+                &policy,
+                &event(),
+                &mut SupervisorLedger::new(),
+                &output,
+                now()
+            ),
+            Err(SupervisorError::Invalid("finding shape".into()))
+        );
+        let mut output = SupervisorModelOutput {
+            finding: finding(),
+            proposal: Some(proposal(InterventionDecision::Replan)),
+        };
+        output.proposal.as_mut().unwrap().evidence_refs[0].sha256 = "not-a-sha".into();
+        assert_eq!(
+            admit_supervisor_output(
+                &policy,
+                &event(),
+                &mut SupervisorLedger::new(),
+                &output,
+                now()
+            ),
+            Err(SupervisorError::EvidenceRequired)
         );
     }
 

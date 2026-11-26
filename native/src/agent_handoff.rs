@@ -837,11 +837,6 @@ impl HandoffEnvelope {
                     return Err(HandoffError::ScopeViolation);
                 }
             }
-            HandoffTask::Plan => {
-                if self.constraints.spec_revision.is_none() {
-                    return Err(HandoffError::ScopeViolation);
-                }
-            }
             _ => {}
         }
         if self.constraints.work_graph_revision == Some(0)
@@ -1023,10 +1018,11 @@ impl HandoffEnvelope {
             {
                 return Err(HandoffError::ScopeViolation);
             }
-            if forbidden
-                .iter()
-                .any(|forbidden| path == *forbidden || path.starts_with(&format!("{forbidden}/")))
-            {
+            if forbidden.iter().any(|forbidden| {
+                path == *forbidden
+                    || path.starts_with(&format!("{forbidden}/"))
+                    || forbidden.starts_with(&format!("{path}/"))
+            }) {
                 return Err(HandoffError::ScopeViolation);
             }
         }
@@ -1516,6 +1512,13 @@ mod tests {
         value.constraints.allowed_paths = vec!["native/src/secret".into()];
         assert_eq!(
             admit_handoff(&value, None, &forbidden_facts, now()),
+            Err(HandoffError::ScopeViolation)
+        );
+        let mut value = envelope(HandoffTask::Plan, "planner");
+        value.constraints.allowed_paths = vec!["native".into()];
+        value.constraints.forbidden_paths = vec!["native/secret".into()];
+        assert_eq!(
+            admit_handoff(&value, None, &facts(), now()),
             Err(HandoffError::ScopeViolation)
         );
         let mut value = envelope(HandoffTask::Plan, "planner");

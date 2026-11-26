@@ -415,6 +415,21 @@ async fn migrations_0094_0095_create_the_runtime_ledger_and_keep_model_call_rows
     .await
     .unwrap();
     assert_eq!(final_decision_index, 1);
+    let role_packs: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('agent_campaign_facts')
+         WHERE name='tool_pack_revisions_json'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(role_packs, 1);
+    let frozen_graphs: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_frozen_work_graphs'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(frozen_graphs, 1);
     let receipts: i64 = sqlx::query_scalar::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='handoff_receipts'",
     )
