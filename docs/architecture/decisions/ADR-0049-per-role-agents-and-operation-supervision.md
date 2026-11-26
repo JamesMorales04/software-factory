@@ -4,12 +4,17 @@ status: Proposed
 date: 2026-11-25
 owner: product-owner
 supersedes: null
+partial_supersession: ADR-0037
 ---
 # ADR-0049: Per-role agents and read-only operation supervision
 
 **Status:** Proposed — 2026-11-25. This ADR requires Product Owner
 ratification before it becomes binding. It does not claim that the topology is
 implemented.
+
+**Partial supersession marker:** `partial_supersession: ADR-0037` (the machine
+marker; this ADR partially_supersedes ADR-0037 decision 2 and the bounded-Lead
+implementation, and does not fully supersede ADR-0037).
 
 **Partial supersession of:** [ADR-0037](ADR-0037-agent-topology-context-and-composition.md),
 decision 2 (the canonical role roster and the Lead/Director and Operation
@@ -27,7 +32,7 @@ reviewer-independence amendment, remain in force.
 
 ## Context and problem
 
-The current Rust product has exactly three model-backed execution roles:
+The current Rust product has exactly three model-backed roles:
 `Lead`, `Implementer` and `SemanticReviewer`; Office exposes one configured
 route for each. Planner, Semantic Triage and Spec Manager are bounded structured
 calls made by the Lead, and their outputs are validated by Core. The Repairer
@@ -151,7 +156,8 @@ state transitions are in the
    the proposal against `supervisor_policy` and applies or rejects it. A
    `REPLAN` causes Core to issue a planning handoff to the `planner` role and to
    validate the returned WorkGraph; Core never authors a WorkGraph itself and
-   never accepts a replan without a Planner receipt. In `PROPOSAL_ONLY`, only the
+   never accepts a replan without a Planner receipt. `RETRY` uses a new
+   reservation inside the same frozen monetary authorization. In `PROPOSAL_ONLY`, only the
    Owner can decide; the Lead may surface the proposal but cannot apply it. The
    Supervisor never mutates campaign state, writes artifacts, approves a
    candidate, grants authority, changes policy or calls another agent. The
@@ -200,17 +206,21 @@ state transitions are in the
    role matrix, route, model, thinking, technical limits, liveness/transport
    guards, concurrency, fallback (only on the role/route), supervisor triggers,
    intervention limits, pause mode, cooldown and no-progress values. Every
-   effective value shows its source (`EXPLICIT`, `ROLE_DEFAULT`,
-   `PROVIDER_DEFAULT`, `DEPLOYMENT_CEILING`) and the exact revision; when
-   sources conflict, the strictest value wins. A value that is read-only must
+   effective value shows its source (`EXPLICIT`, `SEEDED_DEFAULT`,
+   `POLICY_DEFAULT`, `ROLE_DEFAULT`, `PROVIDER_DEFAULT`,
+   `DEPLOYMENT_CEILING`) and the exact revision; when sources conflict, the
+   strictest value wins. Policy defaults are persisted with their source; a
+   required field without a default fails when absent. A value that is read-only must
    still be visible with its source. Saving creates a new immutable revision; an
    active campaign keeps the revisions it froze.
 
    There is no fixed model-request deadline, schema-repair count, truncation
-   retry count or output-token product cap. A liveness/transport guard resets on
-   every configured progress signal (token, tool output, heartbeat or durable
-   event), may cancel/reconcile a call that has stopped progressing, and must
-   never fail a call that is still progressing. The output bound is derived from the
+   retry count or output-token product cap. A streaming guard applies only when
+   the verified capability says `streaming=true` and resets on provider stream
+   events; a non-streaming call or a long build with no output uses process/
+   transport liveness and Provider/Worker/Core heartbeat, never elapsed time.
+   A guard may cancel/reconcile an operation that has stopped progressing and
+   must never fail one that is still progressing. The output bound is derived from the
    provider's verified capability and the role schema. The deterministic
    no-progress breaker is the only automatic productivity stop; a liveness guard
    may only terminate a call that has stopped progressing (ADR-0034).
@@ -265,7 +275,7 @@ state transitions are in the
   planning, implementation, review and supervision without changing Core code.
 - A supervisor finding is not a state change. It becomes one only through a
   Core-validated decision, and `ESCALATE`/`ABORT` remain owner-confirmed.
-- The existing three model-backed execution roles and bounded Lead planning
+- The existing three model-backed roles and bounded Lead planning
   calls remain current behavior until each cutover slice lands. During that
   period the new contract is a target, not a description of the running
   product.
@@ -275,7 +285,7 @@ state transitions are in the
 
 ## Alternatives considered
 
-- **Keep the three model-backed execution roles and add prompts per role.**
+- **Keep the three model-backed roles and add prompts per role.**
   Rejected. It cannot give each role its own identity, session, context, tool
   pack and route, and it keeps planning/specification coupled to the Lead.
 - **Let a model choose roles, tools or routes.** Rejected. It would grant
@@ -310,14 +320,14 @@ The target is verified only by the checks in the
   handoff ledger, supervisor proposals and every configuration state;
 - negative evidence that the old Lead planning/specification path, the
   `AGENTIC_LEAD_*` truncation/repair path, the role-to-route aliases and the
-  three-role-only UI are gone after cutover, with a post-cutover frozen-campaign
-  resume test;
+  three-role-only UI are gone after cutover, with separate surviving-revision
+  resume and no-old-path-resume tests;
 - candidate-bound evidence. No test, screenshot or model output in this ADR
   grants acceptance.
 
 This ADR is documentation only. At the current candidate no per-role agent
 registry, route table, handoff ledger, supervisor role or Office matrix exists.
-The existing code still exposes exactly three model-backed execution roles and
+The existing code still exposes exactly three model-backed roles and
 bounded Lead structured calls.
 
 ## Supersession
@@ -328,8 +338,9 @@ implementation choice that Triage, Planner and Spec Manager are bounded Lead
 calls. ADR-0037 decision 3 remains HYBRID triage; only its implementation moves
 to an independent Triage agent. ADR-0037 remains the authority for deterministic
 participant composition, context handling, repair, spec projection and the
-owner charter. The 2026-11-09 reviewer-independence amendment is preserved and
-extended to per-role sessions and handoffs. ADR-0037's conceptual rename of
+owner charter; the [ADR-0038](ADR-0038-owner-charter-and-delegated-autonomy.md)
+actors are preserved in decision 12. The 2026-11-09 reviewer-independence
+amendment is preserved and extended to per-role sessions and handoffs. ADR-0037's conceptual rename of
 `supervisor.rs` to Integrator is not adopted; `factory-supervisor` remains the
 sandbox Supervisor process, and the deterministic integration role in this
 contract is named `integrator`.
@@ -348,7 +359,9 @@ contract is named `integrator`.
 5. Confirm the required reviewer counts per risk/assurance class; the six
    reviewer role names remain the current `FUNCTIONAL`, `ARCHITECTURE`,
    `CODE_QUALITY`, `SECURITY`, `TESTING` and `OPERABILITY` set.
-6. Confirm the initial concurrency, backpressure and resource-governor values.
-   These are technical/resource bounds, not productivity caps.
-7. Confirm the initial per-role route/thinking/context policy. The contract
-   proposes a starting table; it is persisted, visible and not a hidden default.
+6. Confirm the initial concurrency, backpressure, resource-governor and
+   liveness-guard values. These are technical/resource bounds, not productivity
+   caps.
+7. Confirm the initial per-role route/thinking/context policy. The contract's
+   table is qualitative only; the Owner must approve exact provider/model,
+   thinking, context and technical bounds before dispatch.

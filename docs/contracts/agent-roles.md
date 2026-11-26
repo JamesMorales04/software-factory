@@ -6,8 +6,8 @@ It is **not** a description of the current product and does not claim
 implementation or acceptance.
 
 **Current implementation note:** at this candidate the Rust product has exactly
-three model-backed execution roles (`Lead`, `Implementer`, `SemanticReviewer`)
-and Office exposes one configured route for each. Planner, Semantic Triage and
+three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and Office
+exposes one configured route for each. Planner, Semantic Triage and
 Spec Manager are bounded Lead structured calls; Repairer reuses the Implementer
 route; Reviewer reuses the Semantic Reviewer route; Explorer/Librarian do not
 have their own route. The `factory-supervisor` executable is the sandbox
@@ -79,8 +79,8 @@ it were a deterministic check.
 | `spec_manager` | Spec Manager | `MODEL` | Propose a specification revision; Core freezes | `spec-read`, `evidence-read` | `factory.spec_draft.v1` |
 | `explorer` | Explorer | `MODEL`, read-only | Propose bounded evidence | `repository-read`, `search-read` | `factory.evidence_pack.v1` |
 | `librarian` | Librarian | `MODEL`, read-only | Propose ranked, sourced knowledge | `context7-read`, `source-read` | `factory.knowledge_pack.v1` |
-| `implementer` | Implementer | `MODEL` | Write only inside its WorkUnit lease | `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
-| `repairer` | Repairer | `MODEL` | Write only inside a repair lease bound to the rejected candidate | `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
+| `implementer` | Implementer | `MODEL` | Write only inside its WorkUnit lease | `spec-read`, `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
+| `repairer` | Repairer | `MODEL` | Write only inside a repair lease bound to the rejected candidate | `spec-read`, `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
 | `reviewer` | Reviewer fleet | `MODEL`, read-only | Propose a verdict for one reviewer role | `repository-read`, `evidence-read`, `gate-read` | `factory.review_receipt.v1` |
 | `supervisor` | Supervisor / Operation Manager | `HYBRID`, read-only | Diagnose and propose; Core decides and applies | `core-state-read`, `telemetry-read`, `handoff-read`, `finding-emit` | `factory.supervision_finding.v1` and `factory.intervention_proposal.v1` |
 
@@ -300,7 +300,7 @@ A `role_route` revision contains:
 | `enabled` | boolean | yes | disabled routes never dispatch |
 | `is_default` | boolean | yes | exactly one enabled default per enabled role; a disabled role may have none |
 | `revision` | integer | yes | monotonic; old revisions immutable; unique per `role_id` |
-| `source_manifest` | object | yes | field-path → `EXPLICIT`/`ROLE_DEFAULT`/`PROVIDER_DEFAULT`/`DEPLOYMENT_CEILING` |
+| `source_manifest` | object | yes | field-path → `EXPLICIT`/`SEEDED_DEFAULT`/`POLICY_DEFAULT`/`ROLE_DEFAULT`/`PROVIDER_DEFAULT`/`DEPLOYMENT_CEILING` |
 | `created_by` | principal | yes | authenticated Owner or explicitly delegated operator |
 | `created_at` | timestamp | yes | Core clock |
 | `reason` | string | yes | audit rationale |
@@ -441,10 +441,21 @@ original attempt with the fallback route.
 
 - A code constant, environment variable or provider default may supply a
   **deployment ceiling**, never a silent role selection.
-- Every effective value is displayed in Office with its source:
-  `EXPLICIT`, `ROLE_DEFAULT`, `PROVIDER_DEFAULT` or `DEPLOYMENT_CEILING`.
+- Every effective value is displayed in Office with its source. The taxonomy is:
+  - `EXPLICIT`: the Owner selected the exact value.
+  - `SEEDED_DEFAULT`: the exact initial value persisted when the first policy
+    revision is created.
+  - `POLICY_DEFAULT`: a value inherited from an explicitly referenced policy
+    revision (for example a role route using the runtime policy's default).
+  - `ROLE_DEFAULT`: a value declared by the code-owned role definition.
+  - `PROVIDER_DEFAULT`: a provider/model-declared default.
+  - `DEPLOYMENT_CEILING`: an outer deployment safety bound.
+
   Each revision stores a `source_manifest` mapping every field path to its
-  source; a missing entry is a validation error.
+  source; a missing entry is a validation error. Defaults in
+  `agent_runtime_policy` and `supervisor_policy` are persisted as
+  `SEEDED_DEFAULT`; a value inherited from another policy revision is
+  `POLICY_DEFAULT`.
 - A read-only deployment ceiling is shown with its exact name/revision. It is
   not hidden in a log or a source file.
 - When sources conflict, the **strictest value wins**: the smallest numeric
@@ -460,28 +471,30 @@ original attempt with the fallback route.
 
 ### 7.8 Initial role policy proposal
 
-This table is a starting point for the Owner, not a hidden default. Every value
-below is persisted in a `role_route` revision and shown in Office. A deployment
-may choose a different capable model; the required capabilities and the
-fail-closed rules remain.
+This table is **qualitative only** and is not a default. It does not select a
+route or an executable bound. Before dispatch, the Owner must approve an exact
+`role_route` revision with concrete provider/model, thinking budget, context
+budget and technical limits; no dispatch may use this table as a default. The
+required capabilities and fail-closed rules remain binding.
 
-| Role | Required capabilities | Suggested thinking | Suggested context | Rationale |
+| Role | Required capabilities | Thinking intent | Context intent | Rationale |
 |---|---|---|---|---|
-| `lead` | structured output | `LOW`/`MEDIUM` | small/medium | Routing only; no specialist context |
-| `triage` | structured output, tool calls | `MEDIUM` | medium | Intent, route, stack and ambiguity |
-| `planner` | structured output, tool calls, long context | `HIGH` | large | WorkGraph decomposition and path constraints |
-| `spec_manager` | structured output, long context | `HIGH` | large | Observable requirements and negative cases |
-| `explorer` | structured output, tool calls | `LOW`/`MEDIUM` | medium | Bounded read-only evidence |
-| `librarian` | structured output, tool calls, long context | `MEDIUM` | large | Ranked, sourced knowledge |
-| `implementer` | structured output, tool calls, long context | `MEDIUM`/`HIGH` | large | Coding and command execution inside a lease |
-| `repairer` | structured output, tool calls, long context | `HIGH` | large | Exact-candidate diagnosis and bounded repair |
-| `reviewer` | structured output, long context | `HIGH` | large | Independent candidate review |
-| `supervisor` | structured output | `MEDIUM` | medium | Bounded telemetry/handoff diagnosis |
+| `lead` | structured output | `LOW` | `SMALL` | Routing only; no specialist context |
+| `triage` | structured output, tool calls | `MEDIUM` | `MEDIUM` | Intent, route, stack and ambiguity |
+| `planner` | structured output, tool calls, long context | `HIGH` | `LARGE` | WorkGraph decomposition and path constraints |
+| `spec_manager` | structured output, long context | `HIGH` | `LARGE` | Observable requirements and negative cases |
+| `explorer` | structured output, tool calls | `MEDIUM` | `MEDIUM` | Bounded read-only evidence |
+| `librarian` | structured output, tool calls, long context | `MEDIUM` | `LARGE` | Ranked, sourced knowledge |
+| `implementer` | structured output, tool calls, long context | `MEDIUM` | `LARGE` | Coding and command execution inside a lease |
+| `repairer` | structured output, tool calls, long context | `HIGH` | `LARGE` | Exact-candidate diagnosis and bounded repair |
+| `reviewer` | structured output, long context | `HIGH` | `LARGE` | Independent candidate review |
+| `supervisor` | structured output | `MEDIUM` | `MEDIUM` | Bounded telemetry/handoff diagnosis |
 
 A provider/model is not eligible for a role merely because it is cheaper or
 faster. The capability check precedes any cost/latency preference. If the
-Owner wants a cheaper Lead or a more expensive reviewer, that is a visible
-route revision; it is not a prompt-only change.
+Owner wants a cheaper Lead or a more expensive reviewer, that is an exact,
+visible route revision with a persisted source; it is not a prompt-only change
+or a qualitative-table default.
 
 ## 8. Handoff contract `factory.handoff.v1`
 
@@ -580,31 +593,39 @@ Core validates in this order and stops at the first failure:
 
 1. envelope size, schema literal, required fields and unknown fields;
 2. IDs, timestamps and revision syntax (not expiry yet);
-3. canonical roles, task, edge and expected schema;
+3. role/task syntax needed to form the key (not edge authorization yet);
 4. **idempotency lookup** by
    `(campaign_id, from_role, to_role, task, idempotency_key)`:
    - if a prior handoff exists, compute the canonical request digest. A matching
      digest returns the prior durable receipt for its current state
-     (validation/dispatch/completion/failure/rejection) with
-     `core_receipt.replayed=true`, even if the prior handoff expired, its lease
-     was released or the campaign is now terminal. A different digest returns
-     `HANDOFF_DUPLICATE`.
+     (validation/dispatch/accepted/running/completion/failure/rejection/cancel/
+     expiry) with `core_receipt.replayed=true`, even if the prior handoff
+     expired, its lease was released or the campaign is now terminal. A
+     different digest returns `HANDOFF_DUPLICATE`.
    - only a new key continues to the remaining checks;
-5. parent handoff existence, same campaign, no cycle (`HANDOFF_PARENT_CYCLE`)
+5. canonical roles, edge, expected schema and retired-edge authorization for a
+   new handoff;
+6. parent handoff existence, same campaign, no cycle (`HANDOFF_PARENT_CYCLE`)
    and depth within policy;
-6. campaign/operation state and terminal cancellation;
-7. expiry;
-8. `from_session_id` ownership by `from_role`/`from_principal_id` and active
+7. campaign/operation state and terminal cancellation;
+8. expiry;
+9. `from_session_id` ownership by `from_role`/`from_principal_id` and active
    state;
-9. `to_session_id` compatibility, if supplied;
-10. lease validity, generation, fencing and one-writer rule;
-11. `constraints` against the frozen spec, allowed paths, tool pack, risk,
+10. `to_session_id` compatibility, if supplied;
+11. lease validity, generation, fencing and one-writer rule;
+12. `constraints` against the frozen spec, allowed paths, tool pack, risk,
     assurance and role authority; `risk` and `assurance` must equal the
     Core-frozen values;
-12. `inputs` and `evidence_refs` size, schema and secret/authority rejection;
-13. `context_manifest` references, hashes and compaction count;
-14. capability/route validation for the target role;
-15. persistence of the validation receipt and dispatch.
+13. `inputs` and `evidence_refs` size, schema and secret/authority rejection;
+14. `context_manifest` references, hashes and compaction count;
+15. capability/route validation for the target role;
+16. persistence of the validation receipt and dispatch.
+
+A replay is available when the prior handoff's `from_role`, `to_role` and `task`
+values are still recognized as key fields, even if the edge itself was retired.
+If a role or task enum value was removed, Core cannot form the idempotency key
+and returns `HANDOFF_ROLE_UNKNOWN` or `HANDOFF_SCHEMA_UNSUPPORTED` without a
+replay; that limitation is explicit, not a silent second effect.
 
 The canonical request digest is SHA-256 over a canonical JSON encoding (RFC 8785
 JCS or Core's equivalent canonical encoder) of the immutable request fields:
@@ -638,6 +659,12 @@ RUNNING    -> COMPLETED | FAILED | CANCELLED | EXPIRED
 - `REJECTED`: target or Core refused the handoff/output; no effect.
 - `CANCELLED`: operator/campaign cancellation or policy revocation.
 - `EXPIRED`: deadline passed before completion.
+
+Receipt states are complete and durable: `VALIDATED`, `DISPATCHED`,
+`ACCEPTED`, `RUNNING`, `COMPLETED`, `FAILED`, `REJECTED`, `CANCELLED`,
+`EXPIRED` and the replay marker `REPLAYED` (returned with the prior receipt, not
+a new handoff state). Every transition above has a receipt; a missing receipt is
+a persistence failure, not an implicit state.
 
 Only Core performs transitions. A target cannot mark itself `COMPLETED`,
 `ACCEPTED` or `CANCELLED`. A retry creates a new handoff/attempt with a new
@@ -800,7 +827,7 @@ value cannot make `ESCALATE` or `ABORT` non-owner-confirmed.
 | Decision | Meaning | Core application |
 |---|---|---|
 | `CONTINUE` | No intervention; keep the current route/state | Records the finding; no state mutation |
-| `RETRY` | Retry a typed retryable failure/attempt | Core validates retryability, lease, budget and policy; creates a new attempt/handoff with a new reservation |
+| `RETRY` | Retry a typed retryable failure/attempt | Core validates retryability, lease, budget and policy; creates a new attempt/handoff with a new reservation inside the same frozen monetary authorization |
 | `REPLAN` | The current plan direction is wrong | Core creates a planning handoff to `planner`; the Planner returns `factory.work_graph.v1`; Core validates and freezes it. Core never authors a WorkGraph and never accepts a replan without a Planner receipt; frozen spec is not silently changed; owner confirmation by default |
 | `ESCALATE` | Owner decision is required | Core opens a bounded owner decision; no state mutation beyond a hold |
 | `PAUSE` | Stop new work while preserving state | Core applies the configured pause mode; state/candidate preserved; resume is explicit |
@@ -811,12 +838,14 @@ in the enum and are rejected as `SUPERVISOR_DECISION_FORBIDDEN`.
 
 ### 10.4 `supervisor_policy` fields
 
-All fields are persisted in a revision. A missing required field is a validation
-error. The defaults below are proposed initial values, not hidden code defaults:
-saving a policy persists them, Office displays them and the revision records the
-author. A `PROJECT` scope requires `project_ids`; an `OPERATION` scope requires
-`campaign_ids`; a `CAMPAIGN` scope may use an empty `campaign_ids` only when the
-policy applies to every campaign in the deployment.
+All fields are persisted in a revision. A field with a default below is persisted
+as `SEEDED_DEFAULT` (or `POLICY_DEFAULT` when inherited from an explicit policy
+revision); for example `enabled=false` is a `SEEDED_DEFAULT`. A required field
+without a default fails when absent. Office displays the effective value and its
+source; the revision records the author. A `PROJECT`
+scope requires `project_ids`; an `OPERATION` scope requires `campaign_ids`; a
+`CAMPAIGN` scope may use an empty `campaign_ids` only when the policy applies to
+every campaign in the deployment.
 
 | Field | Type | Default | Rule |
 |---|---|---|---|
@@ -886,7 +915,9 @@ policy applies to every campaign in the deployment.
 The supervisor output bound is derived from the selected route's verified
 `max_output_tokens` and the finding/proposal schema; there is no fixed 4096
 product cap. `liveness_probe_interval_secs` probes a non-progressing supervisor
-call and resets on progress; it is not a call deadline. The supervisor route's
+call and resets on progress; it is not a call deadline. A non-streaming
+supervisor call follows `liveness.non_streaming_model_guard` (`TRANSPORT_ALIVE`
+or `EXPLICIT_CANCEL`), never elapsed time. The supervisor route's
 fallback is configured on the exact route (§7.6), not duplicated in this policy.
 It is disabled by default and must be visible with the route revision.
 
@@ -933,8 +964,12 @@ It is disabled by default and must be visible with the route revision.
 
 This policy is a revisioned Core record. It applies to all roles unless a role
 route narrows a technical bound. It does not create productivity caps. Every
-field is persisted; a missing required field fails validation, and the
-`source_manifest` records the explicit source of each value.
+field is persisted. A field with a default below is persisted as
+`SEEDED_DEFAULT` (or `POLICY_DEFAULT` when inherited from an explicit policy
+revision); for example `max_concurrent_agents_total=8` is a `SEEDED_DEFAULT`.
+A field whose default is `DEPLOYMENT_CEILING` takes the deployment value and
+records that source. A required field without a default fails when absent. The
+`source_manifest` records the exact source of each value.
 
 | Field | Type | Default | Rule |
 |---|---|---|---|
@@ -958,10 +993,13 @@ field is persisted; a missing required field fails validation, and the
 | `context.handoff_at_stable_milestone` | boolean | `true` | stable boundary |
 | `context.require_probe_after_handoff` | boolean | `true` | new session verifies |
 | `liveness.probe_interval_secs` | integer | `30` | probe an operation that has not reported progress; does not fail a progressing call |
-| `liveness.reset_on_progress` | boolean | fixed `true` | any token, tool output, heartbeat or durable progress event resets the guard |
-| `liveness.progress_signals` | array | `["TOKEN", "TOOL_OUTPUT", "HEARTBEAT", "DURABLE_EVENT"]` | signals that prove the call is progressing |
-| `liveness.model_stall_guard_secs` | integer | `300` | cancel/reconcile only after no progress for this interval; resets on every progress signal |
-| `liveness.tool_stall_guard_secs` | integer | `300` | terminate only a tool with no output/progress for this interval; resets on every progress signal |
+| `liveness.reset_on_progress` | boolean | fixed `true` | any configured progress signal resets the guard |
+| `liveness.progress_signals` | array | `["PROVIDER_STREAM_CHUNK", "TOOL_OUTPUT", "WORKER_HEARTBEAT", "CORE_SESSION_HEARTBEAT", "DURABLE_EVENT"]` | signals that prove the operation is progressing |
+| `liveness.heartbeat_sources` | array | `["PROVIDER_STREAM", "WORKER_PROCESS", "CORE_SESSION"]` | who emits a heartbeat: provider stream chunk/keepalive, Worker process/container liveness, Core session/lease liveness |
+| `liveness.heartbeat_interval_secs` | integer | `15` | Worker/Core heartbeat cadence; not an output deadline |
+| `liveness.streaming_model_guard_secs` | integer | `300` | applies **only** when `capabilities.verified.streaming=true`; cancel/reconcile after no provider stream event for this interval |
+| `liveness.non_streaming_model_guard` | enum | `TRANSPORT_ALIVE` | for non-streaming calls use `TRANSPORT_ALIVE` or `EXPLICIT_CANCEL`; never elapsed-time failure while the transport is alive |
+| `liveness.tool_process_guard` | enum | `PROCESS_ALIVE` | long tools/builds with no output use `PROCESS_ALIVE` or `EXPLICIT_CANCEL`; Worker process heartbeat, not an output deadline |
 | `session_idle_timeout_secs` | integer | `300` | close an idle session, not an active progressing call |
 | `lease_ttl_secs` | integer | `900` | fencing/lease bound |
 | `lease_renewal_grace_secs` | integer | `60` | renew before TTL; expired lease cannot write |
@@ -979,8 +1017,8 @@ field is persisted; a missing required field fails validation, and the
 | `resource_governor.high_watermark_percent` | integer | `80` | backpressure |
 | `resource_governor.low_watermark_percent` | integer | `60` | backpressure release |
 | `resource_governor.max_worktrees` | integer | `8` | resource bound |
-| `resource_governor.max_disk_bytes` | integer | deployment | resource bound |
-| `resource_governor.max_memory_bytes` | integer | deployment | resource bound |
+| `resource_governor.max_disk_bytes` | integer | `DEPLOYMENT_CEILING` | resource bound; value comes from the deployment ceiling |
+| `resource_governor.max_memory_bytes` | integer | `DEPLOYMENT_CEILING` | resource bound; value comes from the deployment ceiling |
 | `observability.record_effective_route` | boolean | fixed `true` | per call |
 | `observability.record_handoffs` | boolean | fixed `true` | per handoff |
 | `observability.record_tool_events` | boolean | fixed `true` | bounded/redacted |
@@ -998,8 +1036,9 @@ runtime policy cannot create a fallback or widen one.
 ### 11.1 Retry semantics
 
 - There is no fixed schema-repair, truncation-retry or transport-retry product
-  count. Each attempt has a new request digest and reservation; a failed attempt
-  is never reused.
+  count. Each attempt has a new request digest and reservation inside the same
+  frozen monetary authorization/envelope; a retry cannot create or widen an
+  envelope. A failed attempt is never reused.
 - A transport failure is recorded. A retry is an explicit Core/Owner/supervisor
   `RETRY` decision with a new attempt; there is no automatic retry loop.
 - A repeated identical failure does not earn progress. It advances the
@@ -1013,14 +1052,31 @@ runtime policy cannot create a fallback or widen one.
 
 **Why the remaining guards are not productivity caps.** `liveness.probe_interval_secs`,
 `liveness.reset_on_progress`, `liveness.progress_signals`,
-`liveness.model_stall_guard_secs`, `liveness.tool_stall_guard_secs`,
-`session_idle_timeout_secs`, `lease_ttl_secs` and `cancel_grace_secs` are
-operational safety/liveness bounds. The stall guards reset on every configured
-progress signal (token, tool output, heartbeat or durable event), so a slow but
-progressing call is never failed. They detect a dead/hung operation and reconcile or cancel it; they
-do not impose a total model-call deadline or a per-campaign productivity quota.
-The deterministic no-progress breaker remains the only automatic productivity
-stop; a liveness guard may only terminate a call that has stopped progressing.
+`liveness.heartbeat_sources`, `liveness.heartbeat_interval_secs`,
+`liveness.streaming_model_guard_secs`, `liveness.non_streaming_model_guard`,
+`liveness.tool_process_guard`, `session_idle_timeout_secs`, `lease_ttl_secs` and
+`cancel_grace_secs` are operational safety/liveness bounds.
+
+- `PROVIDER_STREAM` emits `PROVIDER_STREAM_CHUNK`/keepalive; `WORKER_PROCESS`
+  emits `WORKER_HEARTBEAT` while its process/container is alive even with no
+  output; `CORE_SESSION` emits `CORE_SESSION_HEARTBEAT` from the Core
+  session/lease.
+- `streaming_model_guard_secs` applies only when the verified capability says
+  `streaming=true`; it resets on every provider stream event.
+- A non-streaming model call uses `TRANSPORT_ALIVE` or `EXPLICIT_CANCEL`. It is
+  never failed by elapsed time while its transport is alive; transport loss is
+  reconciled/cancelled.
+- A long tool/build with no output uses `PROCESS_ALIVE` or `EXPLICIT_CANCEL`. It
+  is never failed by an output deadline while the Worker reports the process
+  alive; process death is reconciled/cancelled.
+- `session_idle_timeout_secs` closes an idle session, not an active call;
+  `lease_ttl_secs`/`cancel_grace_secs` are fencing/cancellation safety bounds.
+
+The guards detect a dead/hung operation and reconcile or cancel it; they do not
+impose a total model-call deadline or a per-campaign productivity quota. The
+deterministic no-progress breaker remains the only automatic productivity
+stop; a liveness guard may only terminate an operation that has stopped
+progressing.
 
 The concurrency, queue, handoff/context byte and worktree bounds are
 resource/safety bounds. They may reject or delay new work at capacity, but they
@@ -1040,7 +1096,7 @@ revision (the exact number is assigned at implementation). Proposed tables:
 | `agent_sessions` | role activation, role-definition revision, principal, route, lease, context manifest, lifecycle | unique session; one role/campaign; fenced generation |
 | `leases` | write lease, generation/fencing token, TTL, renewal and release | unique lease; one active writer per path/WorkUnit; expired lease cannot write |
 | `handoffs` | `factory.handoff.v1` envelope and state | unique `handoff_id`; unique `(campaign_id, from_role, to_role, task, idempotency_key)`; FK campaign/operation |
-| `handoff_receipts` | validation/dispatch/completion/rejection/cancel/replay receipts | append-only; unique receipt per transition; `replayed` flag |
+| `handoff_receipts` | receipts for `VALIDATED`/`DISPATCHED`/`ACCEPTED`/`RUNNING`/`COMPLETED`/`FAILED`/`REJECTED`/`CANCELLED`/`EXPIRED` plus replay | append-only; unique receipt per transition; `replayed` flag |
 | `role_verdicts` | decoded/domain-validated role outputs | unique session/handoff/schema; output hash |
 | `supervision_findings` | supervisor findings | FK session/campaign; bounded evidence |
 | `intervention_proposals` | typed `CONTINUE`–`ABORT` proposals | FK finding; decision enum; TTL |
@@ -1126,9 +1182,10 @@ authority.
   validation state and source. A "use default" choice names the exact default
   revision. Authority/tool pack/output schema are read-only.
 - **Runtime policy**: concurrency, backpressure, context/compaction, liveness
-  and transport guards (never a total model-call deadline), retry decision (no
-  automatic retry loop), fallback on the role/route, lease TTL/renewal, handoff
-  TTL, cancellation and no-progress.
+  (streaming-only stream guard; non-streaming transport/process liveness;
+  Provider/Worker/Core heartbeat sources; never a total model-call deadline),
+  retry decision (no automatic retry loop), fallback on the role/route, lease
+  TTL/renewal, handoff TTL, cancellation and no-progress.
 - **Supervisor policy**: enabled, route, triggers, thresholds, intervention
   limits, cooldown, pause mode/scope, apply mode, owner-confirmation decisions,
   no-progress values and escalation target.
@@ -1145,7 +1202,7 @@ visual density, never the value):
 |---|---|
 | Role | role id, display name, read-only mechanism, authority, tool pack and revision, output schema, definition revision, enabled/default config, revision |
 | Route | provider, model, base URL (redacted/hash where secret-bearing), thinking, thinking budget, declared/verified capabilities with `verified_at`/`verification_source`/`evidence_ref`, provider-derived input/output bounds, max in-flight, max handoff bytes, fallback route/conditions/attempts (role/route only), enabled, default, revision, validation state, source manifest |
-| Runtime | total/per-project/per-campaign/per-role concurrency, queued operations, model/tool call concurrency, parallel reviewers, writers per path, open handoffs, handoff depth/bytes/TTL, context bytes, compaction threshold/consecutive limit/stable-milestone/probe, liveness probe/stall guards (reset on progress), session/lease TTL/renewal/heartbeat/cancel bounds, retry decision (no automatic retry loop), pause mode/cooldown, no-progress thresholds/hard stop, resource high/low watermarks and worktree/disk/memory bounds, observability flags/granularity, revision, source manifest |
+| Runtime | total/per-project/per-campaign/per-role concurrency, queued operations, model/tool call concurrency, parallel reviewers, writers per path, open handoffs, handoff depth/bytes/TTL, context bytes, compaction threshold/consecutive limit/stable-milestone/probe, liveness probe, streaming-only stream guard, non-streaming transport/process liveness, Provider/Worker/Core heartbeat sources and interval, session/lease TTL/renewal/heartbeat/cancel bounds, retry decision (no automatic retry loop), pause mode/cooldown, no-progress thresholds/hard stop, resource high/low watermarks and worktree/disk/memory bounds, observability flags/granularity, revision, source manifest |
 | Supervisor | enabled, route/revision, scope/project ids/campaign ids, every trigger and threshold, trigger window, cooldown, max interventions per campaign/operation/window, intervention window, max concurrent sessions, findings/evidence/context limits, liveness probe, dedupe/proposal TTL, apply mode, auto-apply decisions, owner-confirmation decisions, pause mode/scope/max duration/auto-resume, escalation target, evidence/raw-prompt/secret/telemetry/handoff/finding toggles, redaction profile, no-progress values, revision, source manifest |
 | Campaign | role/session graph, handoff ledger and state, findings/proposals/Core decisions, effective route and fallback markers, pause state, cancellation/recovery, owner holds |
 | Agent | identity, principal, session, route revision, tool pack, context manifest, compaction count, handoff history, tool events, typed outputs, usage/latency/cost, decision reasons |
@@ -1160,10 +1217,13 @@ UI rules:
 - A route/capability validation failure shows the typed blocker and prevents
   start. It never auto-selects another route.
 - A deployment ceiling is read-only in the UI, with its source name and value.
-- No view invents state. Loading, empty, error, unauthorized, stale-revision,
-  unsupported-capability, route-unavailable, supervisor-disabled,
-  proposal-pending, owner-required, paused, cancelled and recovered states are
-  explicit.
+- No view invents state. The complete Office state set is explicit: loading,
+  empty, error, unauthorized, stale-revision, validation-passed,
+  validation-failed, unsupported-capability, capability-unverified,
+  route-unavailable, role-definition-immutable, replaying, handoff-expired,
+  lease-fenced, supervisor-disabled, proposal-pending, owner-required, applied,
+  rejected, expired, paused, no-progress-hold, cancelled, recovered,
+  internal-only and responsive.
 - Every control invokes an authenticated Core operation. A control that cannot
   act is disabled with the Core reason, not decorative.
 - Authority, tool pack, output schema and role-definition revision are read-only;
@@ -1298,6 +1358,8 @@ Core records, per role and per handoff:
 - output schema, output hash, domain validation and verdict;
 - tool pack revision and bounded/redacted tool events;
 - lease TTL, renewal, generation/fencing, expiry and release;
+- liveness heartbeat source (Provider/Worker/Core), stall/transport outcome and
+  explicit cancellation;
 - tokens, latency, cost and outcome (telemetry only);
 - supervisor trigger, finding, proposal, decision and applied transition;
 - cancellation, pause, recovery, fallback and no-progress events;
@@ -1338,16 +1400,21 @@ missing state.
 | **S3** | `explorer` and `librarian` independent read-only agents with evidence/knowledge packs and allowlists. **Office:** discovery/evidence panels and states, browser acceptance | Read-only proof; source/provenance/freshness; no write path; old discovery surface remains until replacement accepted |
 | **S4** | `implementer` and `repairer` per WorkUnit/repair lease; retire Repairer→Implementer route alias. **Office:** role/lease/repair states and browser acceptance | One writer per path; exact candidate/repair packet; old alias absent; crash/cancel tests |
 | **S5** | Reviewer fleets by role/identity; retire Reviewer→SemanticReviewer alias. **Office:** six-role fleet matrix, receipts and browser acceptance | Distinct principals; same-model independence; six frozen roles migrate without loss; missing role fails closed; fleet aggregation |
-| **S6** | Office completion, parity, docs, negative evidence, final removal of the three-role-only surface | Every role/field/state exercised; no dead route/API/type; browser evidence; post-cutover frozen-campaign resume |
+| **S6** | Office completion, parity, docs, negative evidence, final removal of the three-role-only surface | Every role/field/state exercised; no dead route/API/type; browser evidence; surviving-revision resume and no-old-path-resume |
 | **S7** | Real authorized provider run across the topology | Real test/independent verification; no mock-only claim |
 
 The order is deliberate: Triage/Planner/Spec Manager first, then the Supervisor,
-then discovery, then implementation/repair, then reviewer fleets. S2–S5 are
-Office-first: each slice includes its Office surface, every state and real
-browser acceptance, and the old UI control remains until the replacement surface
-is accepted. A slice may be declared **internal-only** instead, but then it makes
-no user-facing claim, keeps the old UI, and waits for S6; it may not remove a
-user-facing control early.
+then discovery, then implementation/repair, then reviewer fleets.
+
+- S1 is **internal/read-only**: no user-facing claim and no replacement of an
+  existing control.
+- S2–S5 are **user-facing Office-first** by default: each includes its Office
+  surface, every state and real browser acceptance. A slice may instead be
+  declared **internal-only**; then it makes no user-facing claim, keeps the old
+  UI, and waits for S6. It may not remove a user-facing control early.
+- S6 is the user-facing completion/parity slice and removes the old surface only
+  after replacement acceptance.
+- S7 is the real authorized provider acceptance run.
 
 ### 19.2 Cutover rules
 
@@ -1360,9 +1427,11 @@ user-facing control early.
   campaign cannot finish, it is explicitly cancelled/aborted with an audited
   receipt and the operator's decision; it is never silently migrated, restarted
   on the new path or left with a dead reference.
-- After draining, the old path is removed. A post-cutover resume test restarts a
-  pre-cutover frozen campaign and proves it resumes on its exact revisions; a
-  new campaign uses the new path. Both outcomes are recorded.
+- After draining, the old path is removed. Two distinct tests are recorded:
+  (a) a campaign whose frozen revisions **survive** the cutover resumes after
+  restart on its exact revisions; (b) a campaign that used the **old path**
+  either completes before removal or is explicitly cancelled/aborted with a
+  receipt and does **not** resume. A new campaign uses the new path.
 - Backfill existing three model-backed roles into explicit route revisions. The
   backfill is visible and audited. No role is left with an implicit default.
 - No dual active implementation after a slice's cutover. A temporary
@@ -1415,17 +1484,23 @@ Every cutover produces candidate-bound negative evidence:
 9. **No silent fallback:** an unavailable/incapable default route fails with the
    typed blocker and no provider call; a fallback test proves the original route
    is recorded and that fallback exists only on the role/route.
-10. **No hidden defaults:** a missing route/policy field fails validation; Office
-    shows the source/revision; an environment-only value is displayed as a
-    deployment ceiling.
-11. **Post-cutover resume:** a frozen pre-cutover campaign resumes on its exact
-    revisions after draining/restart; a new campaign uses the new path.
-12. **No dead routes:** route inventory, parity check and a 404/negative browser
+10. **No hidden defaults:** a required field without a default fails validation;
+    a field with a default is persisted with its source (`SEEDED_DEFAULT` or
+    `POLICY_DEFAULT`); Office shows the source/revision; an environment-only
+    value is displayed as a deployment ceiling.
+11. **Surviving-revision resume:** a campaign whose frozen revisions survive the
+    cutover resumes after restart on its exact revisions; a new campaign uses
+    the new path.
+12. **No old-path campaign resumes:** a campaign that used the removed old path
+    either completed before removal or was explicitly cancelled/aborted with a
+    receipt; it does **not** resume, and no new model/tool effect is produced
+    from it.
+13. **No dead routes:** route inventory, parity check and a 404/negative browser
     test for removed surfaces.
-13. **No authority leak:** handoff authority/credential fields are rejected;
+14. **No authority leak:** handoff authority/credential fields are rejected;
     supervisor output cannot mutate; a `lead` principal cannot decide a
     `PROPOSAL_ONLY` supervisor proposal; a model cannot select an unlisted tool.
-14. **Reviewer independence:** same model with distinct principals passes; same
+15. **Reviewer independence:** same model with distinct principals passes; same
     principal/role is rejected; a missing required role fails closed.
 
 The evidence must be produced by the Core lane/verifier, not by this
@@ -1442,15 +1517,20 @@ documentation. A docs-only change cannot satisfy these checks.
 - Capability verification: declared-but-unverified required capability fails
   with `ROLE_CAPABILITY_UNVERIFIED`; verified capability with metadata passes;
   output bound is provider-derived.
-- Liveness semantics: a slow but progressing model/tool call is not failed; a
-  stall guard resets on any progress event; there is no fixed model-request
-  deadline, schema/truncation retry count or output-token product cap.
+- Liveness semantics: a long non-streaming model call is not failed by elapsed
+  time while its transport is alive and Core/Worker heartbeat is present; a long
+  build/tool with no output is not failed while the Worker process is alive;
+  a streaming call uses `streaming_model_guard_secs` only when
+  `verified.streaming=true` and resets on provider chunks; a dead transport or
+  process is reconciled/cancelled. There is no fixed model-request deadline,
+  schema/truncation retry count or output-token product cap.
 - Handoff: valid/invalid schema, unknown fields, authority fields, role edges,
   session/principal mismatch, parent cycle, lease fencing, path/risk/assurance
   echo, size, expiry, duplicate/replay and corruption.
 - Replay: same key after expiry, lease release and campaign terminal returns the
-  prior receipt with `replayed=true` and no new call; modified canonical payload
-  conflicts.
+  prior receipt with `replayed=true` and no new call; a retired edge with still-
+  recognized role/task values replays; a removed role/task enum returns a typed
+  error without replay; modified canonical payload conflicts.
 - Tool pack consistency: role→edge→pack matrix; every cited pack defined; Planner
   cannot emit explore/research; no role emits without `handoff-emit`.
 - Lead purity: no planning/spec/implementation/review output; routing only; no
@@ -1467,10 +1547,12 @@ documentation. A docs-only change cannot satisfy these checks.
   no deadlock/cycle.
 - Cancellation/recovery: operator cancel, policy revoke, immediate pause,
   provider crash, Core restart, lease TTL/renewal/fencing, no orphan
-  session/handoff; post-cutover frozen-campaign resume.
-- Defaults/sources: a missing `source_manifest` entry fails validation;
-  conflicting sources choose the strictest value; an explicit value never
-  widens a deployment ceiling.
+  session/handoff; surviving-revision campaign resume and no old-path resume.
+- Defaults/sources: every default in `agent_runtime_policy`/`supervisor_policy`
+  has a `SEEDED_DEFAULT` or `POLICY_DEFAULT` source; a field with a default does
+  not fail when absent; a required field without a default fails; a missing
+  `source_manifest` entry fails validation; conflicting sources choose the
+  strictest value; an explicit value never widens a deployment ceiling.
 - Persistence: revisions immutable; `(role_id, revision)` unique; backfill
   explicit; replay idempotent; `.sqlx` metadata current.
 - Office component tests per slice: every field/state/control; no hidden value;
@@ -1489,11 +1571,17 @@ documentation. A docs-only change cannot satisfy these checks.
 - A route/capability failure or declared-but-unverified capability is shown and
   fails closed; no fallback is silently used.
 - Office browser journeys for each S2–S5 slice at 1440, 834 and 390 px in EN and
-  ES cover loading, empty, error, unauthorized, stale revision, unsupported/
-  unverified capability, proposal pending, owner required, paused, cancelled and
-  recovered states.
-- A frozen pre-cutover campaign resumes after draining/restart on its exact
-  revisions; a new campaign uses the new path.
+  ES cover the complete state set in §13.2, including loading, empty, error,
+  unauthorized, stale revision, validation, unsupported/unverified capability,
+  route unavailable, role-definition immutable, replay, handoff expiry,
+  lease fencing, proposal/owner decision, applied/rejected/expired, pause,
+  no-progress hold, cancellation, recovery and internal-only.
+- A frozen surviving-revision campaign resumes after draining/restart on its
+  exact revisions; an old-path campaign completes or is cancelled/aborted with a
+  receipt and does not resume; a new campaign uses the new path.
+- A long non-streaming model call and a long build/tool with no output are not
+  failed by elapsed time while transport/process liveness and heartbeat are
+  present; a dead transport/process is reconciled.
 - Independent verification and the deterministic Quality Gate remain the
   acceptance authority. This contract is not acceptance evidence.
 
@@ -1502,12 +1590,16 @@ documentation. A docs-only change cannot satisfy these checks.
 - The old Lead planning/specification path and the `AGENTIC_LEAD_*`
   truncation/repair path are absent after cutover.
 - The three-role-only UI, role-to-route aliases and early-removed user-facing
-  controls are absent; frozen campaigns were drained and resume-tested first.
+  controls are absent; surviving-revision campaigns were resume-tested and no
+  old-path campaign resumes after draining.
 - A configuration PUT cannot escalate authority/tool pack/output schema or
   definition revision.
 - A `REPLAN` without a Planner WorkGraph receipt is rejected; Core/supervisor
   cannot author or persist a WorkGraph.
 - A declared-but-unverified capability cannot dispatch.
+- A long non-streaming call/transport-alive or long no-output build/process-alive
+  is not failed by elapsed time; a streaming call with no provider event is
+  reconciled, not treated as progress.
 - A replayed handoff after expiry/lease release/terminal campaign does not make a
   new model call.
 - No hidden default, silent fallback, dead route, decorative action or

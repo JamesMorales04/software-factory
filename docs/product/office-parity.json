@@ -1405,7 +1405,7 @@
       "core_api": [],
       "user_actions": [
         "select a canonical role and inspect its identity, route, declared/verified capabilities and validation state",
-        "set provider, model, thinking, technical limits, liveness guards and the provider-derived output bound for a role",
+        "set provider, model, thinking, technical limits, streaming/transport/process liveness and the provider-derived output bound for a role",
         "enable or disable a role and choose the exact default revision without a silent substitute",
         "configure concurrency, backpressure, role/route fallback, cancellation and no-progress values",
         "configure supervisor triggers, intervention limits, cooldown, pause mode, apply mode and owner-confirmation decisions",
@@ -1424,6 +1424,9 @@
         "role-definition-immutable",
         "validation-passed",
         "validation-failed",
+        "replaying",
+        "handoff-expired",
+        "lease-fenced",
         "supervisor-disabled",
         "proposal-pending",
         "owner-required",
@@ -1431,12 +1434,14 @@
         "rejected",
         "expired",
         "paused",
+        "no-progress-hold",
         "cancelled",
         "recovered",
+        "internal-only",
         "responsive"
       ],
       "acceptance": [],
-      "proposed_routes": [
+      "proposed_surfaces_on_existing_routes": [
         "/runtime",
         "/campaigns/:campaignId",
         "/agents/:participantId"
@@ -1455,7 +1460,7 @@
         "GET /agents/{participantId}",
         "GET /agents/{participantId}/usage"
       ],
-      "notes": "Contract-only and not implemented under ADR-0049 and docs/contracts/agent-roles.md. The current product has exactly three model-backed execution roles and Office exposes one route for each; it has no per-role handoff, supervisor or complete runtime/supervisor policy surface. Every value must show its effective source and exact revision; every control must invoke an authenticated Core operation. This entry must not be treated as implemented or accepted."
+      "notes": "Contract-only and not implemented under ADR-0049 and docs/contracts/agent-roles.md. The current product has exactly three model-backed execution roles and Office exposes one route for each; it has no per-role handoff, supervisor or complete runtime/supervisor policy surface. Every value must show its effective source and exact revision; every control must invoke an authenticated Core operation. The listed routes are proposed surfaces on existing Office routes, not new-route or implementation claims. This entry must not be treated as implemented or accepted."
     }
   },
   "deferred": [

@@ -3467,8 +3467,10 @@ capabilities:
       cannot change authority/tool pack/output schema/definition revision; the output bound is
       derived from verified provider capability, with no fixed model-request
       deadline, schema/truncation retry count or output-token product cap;
-      liveness guards reset on the configured progress signals and never fail a
-      progressing call;
+      streaming guards apply only to verified streaming providers and reset on
+      provider chunks; non-streaming calls and long builds with no output use
+      transport/process liveness and heartbeat, never elapsed time, and are not
+      failed while progressing;
       Lead output is routing-only and cannot produce a WorkGraph,
       specification, ChangeSet or review receipt; every cross-role request is
       a validated factory.handoff.v1 envelope with session/principal/lease/path
@@ -3484,7 +3486,8 @@ capabilities:
       tests; Office exposes every route, thinking, limit, liveness guard,
       concurrency, role/route fallback, supervisor trigger, intervention limit,
       pause mode, cooldown and no-progress value with its source and exact
-      revision, and no control bypasses Core.
+      revision; policy defaults persist SEEDED_DEFAULT/POLICY_DEFAULT source,
+      and no control bypasses Core.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
       Manager, Implementer or Repairer, Reviewer and Supervisor in distinct
@@ -3495,9 +3498,12 @@ capabilities:
       PROPOSAL_ONLY proposal; a declared-but-unverified capability is visible
       and fails closed; each S2-S5 Office slice covers its complete
       configuration and supervision states at 1440, 834 and 390 px in EN and
-      ES; a frozen pre-cutover campaign resumes on its exact revisions after
-      draining; independent verification remains pending until recorded on the
-      exact candidate.
+      ES; a campaign frozen on surviving revisions resumes on its exact
+      revisions after restart; an old-path campaign completes or is explicitly
+      cancelled/aborted with a receipt and does not resume; a new campaign uses
+      the new path; a long non-streaming call and a long no-output build are not
+      failed while transport/process heartbeat is alive; independent
+      verification remains pending until recorded on the exact candidate.
   evidence:
     deterministic: []
     live_agent: []
@@ -3506,11 +3512,11 @@ capabilities:
     isolation: []
   limitations:
   - Contract-only proposal at this candidate. The Core lane has not merged a role registry, per-role route persistence, handoff ledger, supervisor role or Office matrix; implementation_status not_implemented records that no working code exists.
-  - The current product still exposes exactly three model-backed execution roles and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
+  - The current product still exposes exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
   - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate.
   blockers:
   - Product Owner ratification of ADR-0049 and the agent roles contract.
   - Core role registry, route/runtime/supervisor policy persistence, capability validation, factory.handoff.v1 ledger, role sessions and the supervisor implementation.
   - Office role matrix, handoff ledger, supervision panel, complete configuration surface and real browser acceptance.
-  - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and three-role-only UI are retired at cutover, plus replay and post-cutover frozen-campaign resume evidence.
+  - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and three-role-only UI are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.
