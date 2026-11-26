@@ -3428,7 +3428,7 @@ capabilities:
   purpose: Give every canonical role its own identity, session, context, tool pack and model route; add a read-only operation supervisor; expose every route, limit and policy in Office with no hidden defaults
   product_objective: Reliable configurable autonomy
   decision_status: proposed
-  implementation_status: not_implemented
+  implementation_status: in_progress
   verification:
     deterministic: not_tested
     live_agent: not_tested
@@ -3455,8 +3455,25 @@ capabilities:
     - docs/architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md
     contract:
     - docs/contracts/agent-roles.md
-    source: []
-    test: []
+    source:
+    - native/src/agent_roles.rs
+    - native/src/db/agent_roles.rs
+    - native/src/agent_capability_probe.rs
+    - office/src/generated/agentRoles.ts
+    - office/src/coreApi.ts
+    - office/src/views/AgentRoles.tsx
+    - office/src/views/Settings.tsx
+    - office/src/components/agent-roles/AgentRoleMatrix.tsx
+    - office/src/components/agent-roles/AgentRoleEditor.tsx
+    - office/src/components/agent-roles/AgentPolicyEditors.tsx
+    - office/src/components/agent-roles/CapabilityProbePanel.tsx
+    - docs/implementation/agent-roles-s1.md
+    test:
+    - office/src/views/AgentRoles.test.tsx
+    - office/src/views/Settings.test.tsx
+    - office/src/views/AgentRoles.browser.test.tsx
+    - office/e2e-browser/agent-roles-acceptance.mjs
+    - docs/evidence/agent-roles-office-2026-11-26/manifest.json
   acceptance:
     deterministic: >-
       Each canonical model-backed role has an exact provisioned service

@@ -1,0 +1,557 @@
+.agent-roles {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.agent-roles-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.agent-roles-head h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.agent-roles-head p {
+  max-width: 78ch;
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+
+.agent-roles-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.agent-roles-matrix-panel,
+.agent-role-editor,
+.agent-policy-editor {
+  min-width: 0;
+}
+
+.agent-roles-matrix {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.agent-roles-matrix table {
+  min-width: 0;
+}
+
+.agent-roles-matrix th {
+  white-space: normal;
+}
+
+.agent-roles-matrix th[scope="row"] {
+  min-width: 170px;
+}
+
+.agent-role-row--selected {
+  background: var(--accent-soft);
+}
+
+.agent-role-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.agent-role-role-id,
+.agent-role-note {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.agent-role-note code {
+  font-size: var(--text-xs);
+}
+
+.agent-role-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.agent-role-row-action .row {
+  flex-wrap: wrap;
+}
+
+.agent-role-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: var(--space-1);
+}
+
+.agent-roles-matrix-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-xs);
+}
+
+.agent-role-editor,
+.agent-policy-editor {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.agent-role-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.agent-role-editor-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.agent-role-editor-head p {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+}
+
+.agent-role-meta,
+.agent-role-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.agent-role-meta > div,
+.agent-role-facts > div {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.agent-role-meta dt,
+.agent-role-facts dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.agent-role-meta dd,
+.agent-role-facts dd {
+  margin: 2px 0 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.agent-role-blockers {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-5);
+}
+
+.agent-role-blockers code {
+  font-size: var(--text-xs);
+}
+
+.agent-role-definition {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+
+.agent-role-definition h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.agent-role-definition p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.agent-role-fields {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.agent-role-fields legend {
+  padding: 0 var(--space-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.agent-role-fields > p {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.agent-role-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.agent-role-field-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.agent-role-toolpack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.agent-role-toolpack h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.agent-role-toolpack p {
+  max-width: 70ch;
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+}
+
+.agent-role-toolpack-value {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+
+.agent-role-capability {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.agent-role-capability h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.agent-role-capability :where(.section-heading) p {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+}
+
+.agent-role-capability-body {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.agent-role-capability-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.agent-role-capability-table {
+  min-width: 0;
+}
+
+.agent-role-capability-table th[scope="row"] {
+  white-space: normal;
+}
+
+.agent-role-probe-result {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.agent-role-probe-result p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.agent-role-probe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.agent-role-probe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.agent-role-probe-grid h4 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.agent-role-probe-grid dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--space-3);
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.agent-role-probe-grid dt {
+  color: var(--text-muted);
+}
+
+.agent-role-probe-grid dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.agent-role-audit,
+.agent-role-defaults {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.agent-role-audit summary,
+.agent-role-defaults summary {
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.agent-role-audit > :not(summary),
+.agent-role-defaults > :not(summary) {
+  margin: var(--space-3) var(--space-4) var(--space-4);
+}
+
+.agent-role-audit > p,
+.agent-role-defaults > p {
+  font-size: var(--text-xs);
+}
+
+.agent-role-audit-table {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.agent-role-audit-table table {
+  min-width: 760px;
+}
+
+.agent-supervisor-route {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+
+.agent-supervisor-route h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.agent-supervisor-route :where(.section-heading) p {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+}
+
+.agent-supervisor-toggle {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.agent-supervisor-toggle p {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.agent-supervisor-triggers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+  align-items: start;
+}
+
+.agent-supervisor-trigger {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.agent-supervisor-trigger .ui-field {
+  gap: 4px;
+}
+
+.agent-supervisor-trigger .ui-field-label {
+  font-size: var(--text-xs);
+}
+
+.agent-policy-editor .agent-role-editor-head h2 {
+  font-size: var(--text-lg);
+}
+
+@media (max-width: 1100px) {
+  .agent-role-probe-grid,
+  .agent-supervisor-triggers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .agent-roles-matrix table,
+  .agent-role-audit-table table {
+    min-width: 0;
+  }
+
+  .agent-roles-matrix thead,
+  .agent-role-audit-table thead {
+    display: none;
+  }
+
+  .agent-roles-matrix tbody,
+  .agent-roles-matrix tr,
+  .agent-roles-matrix th,
+  .agent-roles-matrix td,
+  .agent-role-audit-table tbody,
+  .agent-role-audit-table tr,
+  .agent-role-audit-table th,
+  .agent-role-audit-table td {
+    display: block;
+  }
+
+  .agent-roles-matrix tr,
+  .agent-role-audit-table tr {
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+  }
+
+  .agent-roles-matrix tr + tr,
+  .agent-role-audit-table tr + tr {
+    margin-top: var(--space-3);
+  }
+
+  .agent-roles-matrix th[scope="row"],
+  .agent-roles-matrix td,
+  .agent-role-audit-table th[scope="row"],
+  .agent-role-audit-table td {
+    padding: var(--space-2) 0;
+    border: 0;
+  }
+
+  .agent-roles-matrix td:not(.agent-role-row-action)::before,
+  .agent-role-audit-table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
+  .agent-roles-matrix th[scope="row"] {
+    min-width: 0;
+    margin-bottom: var(--space-2);
+  }
+
+  .agent-role-row-action {
+    padding-top: var(--space-3);
+  }
+
+  .agent-role-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .agent-roles-matrix table {
+    min-width: 0;
+  }
+
+  .agent-role-capability-table,
+  .agent-role-capability-table thead,
+  .agent-role-capability-table tbody,
+  .agent-role-capability-table tr,
+  .agent-role-capability-table th,
+  .agent-role-capability-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .agent-role-capability-table thead {
+    display: none;
+  }
+
+  .agent-role-capability-table tr {
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .agent-role-capability-table th[scope="row"] {
+    padding-bottom: 0;
+    background: none;
+    color: var(--text);
+    font-size: var(--text-sm);
+  }
+
+  .agent-role-capability-table td {
+    padding: 2px 0;
+    border: 0;
+  }
+
+  .agent-role-capability-table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
+  .agent-supervisor-triggers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

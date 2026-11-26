@@ -4675,4 +4675,329 @@ export const es: Catalog = {
     "El salvamento por estancamiento R0 es elegible para el Gate y la política R0 ordinarios.",
   "delivery.salvageReviewRequired":
     "El salvamento por estancamiento R1/R2/R3 requiere revisión humana autenticada del origen final y la evidencia. Nunca se auto-mergea.",
+  "common.yes": "Sí",
+  "common.no": "No",
+  "common.cancel": "Cancelar",
+  "settings.tabs.agents": "Agentes",
+  "settings.description.agents":
+    "Configura la ruta, los límites, el fallback y la prueba de capacidad de cada rol, además de las políticas de runtime y del supervisor de operación. Core posee las definiciones de rol y la autoridad.",
+  "agentRoles.title": "Roles de agente y políticas",
+  "agentRoles.description":
+    "Inspecciona y configura cada rol canónico y las políticas de runtime y supervisor. Cada valor efectivo muestra su fuente; la autoridad y los tool packs siguen siendo propiedad del código.",
+  "agentRoles.loading": "Leyendo roles de agente…",
+  "agentRoles.unavailableTitle": "Configuración de agentes no disponible",
+  "agentRoles.refresh": "Actualizar",
+  "agentRoles.meta.roles": "{count} roles",
+  "agentRoles.meta.fetched": "Cargado {date}",
+  "agentRoles.error.stale":
+    "La configuración de agentes puede estar desactualizada. {error}",
+  "agentRoles.error.typed": "Core devolvió HTTP {status} ({code}): {message}",
+  "agentRoles.error.unknown": "Falló la petición de configuración de agentes.",
+  "agentRoles.emptyTitle": "Core no devolvió roles de agente",
+  "agentRoles.emptyDescription":
+    "Core devolvió un registro de roles vacío. Office no infiere ningún rol ni política.",
+  "agentRoles.state.enabled": "Habilitado",
+  "agentRoles.state.disabled": "Deshabilitado",
+  "agentRoles.state.usingDefault": "Usando el default",
+  "agentRoles.state.override": "Override explícito",
+  "agentRoles.state.executable": "Ejecutable",
+  "agentRoles.state.blocked": "Bloqueado",
+  "agentRoles.state.notConfigured": "Sin configurar",
+  "agentRoles.source.EXPLICIT": "Explícito",
+  "agentRoles.source.DEFAULT": "Default",
+  "agentRoles.source.SEEDED_DEFAULT": "Default sembrado",
+  "agentRoles.source.POLICY_CEILING": "Techo de política",
+  "agentRoles.source.MODEL_CAPABILITY": "Capacidad del modelo",
+  "agentRoles.source.ROLE_DEFINITION": "Definición de rol",
+  "agentRoles.capability.UNVERIFIED": "Sin verificar",
+  "agentRoles.capability.VERIFIED": "Verificado",
+  "agentRoles.capability.PARTIAL": "Parcial",
+  "agentRoles.capability.FAILED": "Fallido",
+  "agentRoles.concurrency.ROLE": "Límite del rol",
+  "agentRoles.concurrency.IMPLEMENTER_POLICY": "Política de implementadores",
+  "agentRoles.concurrency.REVIEWER_POLICY": "Política de revisores",
+  "agentRoles.thinking.default": "Por defecto",
+  "agentRoles.thinking.low": "Bajo",
+  "agentRoles.thinking.medium": "Medio",
+  "agentRoles.thinking.high": "Alto",
+  "agentRoles.matrix.caption": "Matriz de configuración de roles de agente",
+  "agentRoles.matrix.role": "Rol",
+  "agentRoles.matrix.state": "Estado",
+  "agentRoles.matrix.route": "Proveedor / modelo",
+  "agentRoles.matrix.limits": "Límites",
+  "agentRoles.matrix.runtime": "Runtime",
+  "agentRoles.matrix.fallback": "Fallback",
+  "agentRoles.matrix.toolPack": "Tool pack",
+  "agentRoles.matrix.capability": "Capacidad",
+  "agentRoles.matrix.actions": "Acciones",
+  "agentRoles.matrix.editing": "Editando",
+  "agentRoles.matrix.blockerCount": "{count} bloqueo(s)",
+  "agentRoles.matrix.noBlockers": "Sin bloqueos",
+  "agentRoles.matrix.thinking": "Thinking: {thinking}",
+  "agentRoles.matrix.tokenLimits": "{input} entrada / {output} salida",
+  "agentRoles.matrix.limitUnits": "Timeout {timeout}s · {retries} reintentos",
+  "agentRoles.matrix.concurrency": "Efectiva {effective} de {configured}",
+  "agentRoles.matrix.lastProbe": "Última prueba {date}",
+  "agentRoles.matrix.neverProbed": "Nunca probado",
+  "agentRoles.matrix.edit": "Editar",
+  "agentRoles.matrix.readOnly": "Solo lectura",
+  "agentRoles.matrix.sourceNote":
+    "Las fuentes de habilitado, default, proveedor, modelo, thinking, tokens, timeout, reintentos, concurrencia, fallback y tool pack provienen de la proyección de roles de Core. Los tool packs y la autoridad son propiedad del código.",
+  "agentRoles.editor.revision": "Revisión {revision}",
+  "agentRoles.editor.currentUpdated": "Revisión actual actualizada",
+  "agentRoles.editor.defaultRevision": "Revisión default",
+  "agentRoles.editor.defaultValues": "Valores de la ruta default",
+  "agentRoles.editor.defaultHint":
+    "Restablecer devuelve exactamente esta revisión. La edición de la ruta default no se expone en este slice.",
+  "agentRoles.editor.effectiveMaxConcurrency": "Concurrencia máxima efectiva",
+  "agentRoles.editor.effectiveValue": "Efectivo: {value}",
+  "agentRoles.editor.stale":
+    "Otro operador cambió esta revisión. Recarga la revisión actual exacta antes de guardar.",
+  "agentRoles.editor.reload": "Recargar revisión actual",
+  "agentRoles.editor.definition.aria": "Definición de rol propiedad del código",
+  "agentRoles.definition.aria": "Definición de rol propiedad del código",
+  "agentRoles.definition.title": "Definición propiedad del código",
+  "agentRoles.definition.readOnly": "Solo lectura",
+  "agentRoles.definition.description":
+    "Core compila la clase de rol, la autoridad, las capacidades requeridas y los tool packs. La API de configuración no puede ampliarlos.",
+  "agentRoles.definition.class": "Clase de rol",
+  "agentRoles.definition.readOnlyRole": "Rol de solo lectura",
+  "agentRoles.definition.writesArtifacts": "Escribe artefactos",
+  "agentRoles.definition.structuredOutput": "Requiere salida estructurada",
+  "agentRoles.definition.toolCalls": "Requiere tool calls",
+  "agentRoles.definition.allowedToolPacks": "Tool packs permitidos",
+  "agentRoles.definition.defaultToolPack": "Tool pack por defecto",
+  "agentRoles.editor.routeLegend": "Ruta",
+  "agentRoles.route.enabled": "Habilitado",
+  "agentRoles.route.enabledHelp":
+    "Un rol deshabilitado nunca despacha. Habilitarlo requiere una capacidad declarada y verificada.",
+  "agentRoles.route.provider": "Proveedor",
+  "agentRoles.route.model": "Modelo",
+  "agentRoles.route.thinking": "Thinking",
+  "agentRoles.route.baseUrl": "URL base",
+  "agentRoles.route.selectProvider": "Selecciona un proveedor",
+  "agentRoles.route.selectModel": "Selecciona un modelo",
+  "agentRoles.editor.limitsLegend":
+    "Límites de tokens, timeout, reintentos y concurrencia",
+  "agentRoles.editor.limitsHelp":
+    "Límites visibles de liveness y de petición; no son topes de productividad. El valor efectivo es el más estricto entre la configuración, la política de runtime y la capacidad verificada del modelo.",
+  "agentRoles.route.maxInputTokens": "Máx. tokens de entrada",
+  "agentRoles.route.maxOutputTokens": "Máx. tokens de salida",
+  "agentRoles.route.timeoutSeconds": "Timeout (segundos)",
+  "agentRoles.route.maxRetries": "Máx. reintentos",
+  "agentRoles.route.maxConcurrency": "Máx. concurrencia",
+  "agentRoles.editor.fallbackLegend": "Fallback",
+  "agentRoles.fallback.policy": "Política de fallback",
+  "agentRoles.fallback.failClosed": "Fail closed",
+  "agentRoles.fallback.declared": "Ruta declarada",
+  "agentRoles.fallback.perRoleDeclared": "Declarada por rol",
+  "agentRoles.fallback.provider": "Proveedor de fallback",
+  "agentRoles.fallback.model": "Modelo de fallback",
+  "agentRoles.fallback.thinking": "Thinking de fallback",
+  "agentRoles.editor.toolPack": "Tool pack",
+  "agentRoles.editor.toolPackReason":
+    "Propiedad de la definición de rol. La configuración no puede seleccionar ni ampliar un tool pack.",
+  "agentRoles.editor.allowedPacks": "Packs permitidos: {packs}",
+  "agentRoles.editor.probeHint":
+    "Estado de capacidad: {state}. Una capacidad requerida sin verificar bloquea el despacho con ROLE_CAPABILITY_UNVERIFIED.",
+  "agentRoles.editor.confirmDisable":
+    "Deshabilitar este rol detiene todo despacho futuro en esta ruta. La revisión actual permanece en auditoría. Confirma la deshabilitación.",
+  "agentRoles.editor.confirmDisableAction": "Deshabilitar rol y guardar",
+  "agentRoles.editor.save": "Guardar revisión",
+  "agentRoles.editor.saving": "Guardando…",
+  "agentRoles.editor.saved": "Revisión de rol {revision} guardada.",
+  "agentRoles.editor.reset": "Restablecer al default",
+  "agentRoles.editor.resetUnavailable": "Ya usa la revisión default.",
+  "agentRoles.editor.resetHelp":
+    "Restablecer descarta el override explícito y usa la revisión default actual.",
+  "agentRoles.editor.resetDone": "Rol restablecido a la revisión default.",
+  "agentRoles.editor.reloaded": "Revisión actual {revision} cargada.",
+  "agentRoles.editor.confirmReset":
+    "¿Restablecer {role} a la revisión default {revision}? El override explícito permanece en auditoría pero deja de ser efectivo.",
+  "agentRoles.editor.confirmResetAction": "Restablecer rol",
+  "agentRoles.validation.providerRequired": "Selecciona un proveedor.",
+  "agentRoles.validation.modelRequired": "Selecciona un modelo.",
+  "agentRoles.validation.modelWhitespace":
+    "El modelo no debe contener espacios.",
+  "agentRoles.validation.modelTooLong":
+    "El modelo debe tener como máximo 128 caracteres.",
+  "agentRoles.validation.baseUrl":
+    "La URL base debe ser HTTPS, o HTTP en loopback, sin credenciales, query ni fragmento.",
+  "agentRoles.validation.range": "{field} debe estar entre {min} y {max}.",
+  "agentRoles.validation.capabilityUnknown":
+    "No existe capacidad declarada para {provider}/{model}. Core rechazará esta ruta.",
+  "agentRoles.validation.inputExceedsContext":
+    "Los tokens de entrada superan el contexto declarado de {max}.",
+  "agentRoles.validation.outputExceedsModel":
+    "Los tokens de salida superan el máximo declarado del modelo de {max}.",
+  "agentRoles.validation.contextOverflow":
+    "Entrada más salida superan el contexto declarado de {max}.",
+  "agentRoles.validation.fallbackRequired":
+    "DECLARED_ROUTE requiere un proveedor y un modelo de fallback.",
+  "agentRoles.validation.fallbackSame":
+    "El fallback debe diferir del proveedor, modelo y thinking primarios.",
+  "agentRoles.validation.fallbackCapabilityUnknown":
+    "No existe capacidad declarada para el fallback {provider}/{model}.",
+  "agentRoles.validation.supervisorTriggerRequired":
+    "Un supervisor habilitado requiere al menos un disparador.",
+  "agentRoles.validation.supervisorInterventionsRequired":
+    "Un supervisor habilitado requiere un límite positivo de intervenciones.",
+  "agentRoles.validation.supervisorCooldownRequired":
+    "Una pausa acotada requiere un cooldown positivo.",
+  "agentRoles.validation.supervisorRouteBlocked":
+    "La ruta del rol supervisor no es ejecutable. Configúrala y pruébala antes de habilitar la supervisión.",
+  "agentRoles.audit.title": "{title} ({count})",
+  "agentRoles.audit.roleTitle": "Auditoría del rol — {role}",
+  "agentRoles.audit.runtimeTitle": "Auditoría de la política de runtime",
+  "agentRoles.audit.supervisorTitle": "Auditoría de la política del supervisor",
+  "agentRoles.audit.loading": "Leyendo auditoría…",
+  "agentRoles.audit.error": "No se pudo leer la auditoría: {error}",
+  "agentRoles.audit.empty": "No hay entradas de auditoría registradas.",
+  "agentRoles.audit.requestFailed": "Falló la petición de auditoría.",
+  "agentRoles.audit.action": "Acción",
+  "agentRoles.audit.actor": "Actor",
+  "agentRoles.audit.detail": "Detalle",
+  "agentRoles.audit.subject": "Sujeto",
+  "agentRoles.audit.time": "Hora",
+  "agentRoles.probe.title": "Capacidad y prueba",
+  "agentRoles.probe.description":
+    "Los hechos declarados y verificados del modelo provienen de Core. Una prueba realiza como máximo dos llamadas acotadas con la credencial configurada del proveedor; la credencial nunca llega al navegador.",
+  "agentRoles.probe.run": "Ejecutar prueba de capacidad",
+  "agentRoles.probe.running": "Probando…",
+  "agentRoles.probe.noCapability":
+    "No existe capacidad declarada para este proveedor y modelo. Configura la capacidad exacta de la ruta antes de probar.",
+  "agentRoles.probe.target": "{provider}/{model}",
+  "agentRoles.probe.lastProbe": "Última prueba {date}",
+  "agentRoles.probe.capabilityTable": "Hechos de capacidad de {role}",
+  "agentRoles.probe.capability": "Capacidad",
+  "agentRoles.probe.declared": "Declarado",
+  "agentRoles.probe.verified": "Verificado",
+  "agentRoles.probe.structuredOutput": "Salida estructurada",
+  "agentRoles.probe.toolCalls": "Tool calls",
+  "agentRoles.probe.contextTokens": "Tokens de contexto",
+  "agentRoles.probe.maxOutputTokens": "Máx. tokens de salida",
+  "agentRoles.probe.declarationSource": "Fuente de la declaración",
+  "agentRoles.probe.verificationSource": "Fuente de verificación",
+  "agentRoles.probe.evidenceRef": "Referencia de evidencia",
+  "agentRoles.probe.notVerified": "Sin verificar",
+  "agentRoles.probe.noEvidence": "Sin evidencia de prueba aplicada",
+  "agentRoles.probe.verifiedValueOnly": "No proyectado por separado",
+  "agentRoles.probe.status": "Prueba {status}",
+  "agentRoles.probe.applied": "Aplicada a la verificación",
+  "agentRoles.probe.notApplied": "No aplicada",
+  "agentRoles.probe.completed": "Completada {date}",
+  "agentRoles.probe.authorization": "Autorización diagnóstica",
+  "agentRoles.probe.usage": "Uso medido",
+  "agentRoles.probe.maxCalls": "Máx. llamadas",
+  "agentRoles.probe.maxInputTokens": "Máx. tokens de entrada",
+  "agentRoles.probe.maxCost": "Coste máximo",
+  "agentRoles.probe.issued": "Emitida",
+  "agentRoles.probe.expires": "Caduca",
+  "agentRoles.probe.calls": "Llamadas",
+  "agentRoles.probe.inputTokens": "Tokens de entrada",
+  "agentRoles.probe.outputTokens": "Tokens de salida",
+  "agentRoles.probe.cost": "Coste",
+  "agentRoles.probe.usageKnown": "Uso conocido",
+  "agentRoles.probe.actor": "Actor",
+  "agentRoles.probe.error": "La prueba falló: HTTP {status} ({code}) {message}",
+  "agentRoles.probe.redaction":
+    "La respuesta es evidencia saneada. Office no renderiza ni almacena ninguna credencial del proveedor.",
+  "agentRoles.probe.resultAria": "Resultado de la prueba de capacidad",
+  "agentRoles.runtime.title": "Política de runtime",
+  "agentRoles.runtime.description":
+    "Valores globales de concurrencia, timeout, reintentos, TTL de handoff, no-progress y fallback para cada rol.",
+  "agentRoles.policy.sourceNote":
+    "Cada campo pertenece a la revisión {revision} ({source}), actualizada {date}.",
+  "agentRoles.policy.stale":
+    "Otro operador cambió esta revisión de política. Recarga la revisión actual exacta antes de guardar.",
+  "agentRoles.runtime.defaultNote":
+    "Revisión default {revision}, actualizada {date}.",
+  "agentRoles.runtime.maxImplementerConcurrency":
+    "Máx. concurrencia de implementadores",
+  "agentRoles.runtime.maxImplementerConcurrencyHelp":
+    "1–{max}. Aplica a los roles implementer y repairer.",
+  "agentRoles.runtime.maxReviewerConcurrency": "Máx. concurrencia de revisores",
+  "agentRoles.runtime.maxReviewerConcurrencyHelp":
+    "1–{max}. Aplica a cada rol revisor.",
+  "agentRoles.runtime.defaultTimeoutSeconds": "Timeout por defecto (segundos)",
+  "agentRoles.runtime.defaultTimeoutSecondsHelp":
+    "1–{max} segundos. Límite de transporte/liveness, no un tope de productividad.",
+  "agentRoles.runtime.defaultMaxRetries": "Reintentos máximos por defecto",
+  "agentRoles.runtime.defaultMaxRetriesHelp":
+    "0–{max} reintentos tras el primer intento de transporte.",
+  "agentRoles.runtime.handoffTtlSeconds": "TTL de handoff (segundos)",
+  "agentRoles.runtime.handoffTtlSecondsHelp":
+    "1–{max} segundos antes de que caduque un handoff preparado.",
+  "agentRoles.runtime.noProgressThresholdPercent":
+    "Umbral de observación de no-progress (%)",
+  "agentRoles.runtime.noProgressThresholdPercentHelp":
+    "Umbral de observación del 1–100% para disparar al supervisor. No puede deshabilitar ni debilitar el breaker determinista de no-progress.",
+  "agentRoles.runtime.fallbackMode": "Modo de fallback",
+  "agentRoles.runtime.fallbackModeHelp":
+    "FAIL_CLOSED prohíbe un fallback declarado; PER_ROLE_DECLARED permite una ruta de fallback exacta y declarada.",
+  "agentRoles.runtime.livenessNote":
+    "Los timeouts, reintentos y TTL son configuración visible de liveness/transporte. No son topes de productividad y nunca detienen una llamada que progresa.",
+  "agentRoles.runtime.defaultValues": "Valores de la política default",
+  "agentRoles.runtime.effectiveValues":
+    "Efectivo: concurrencia de implementadores {maxImplementerConcurrency}, concurrencia de revisores {maxReviewerConcurrency}, timeout {defaultTimeoutSeconds}s, reintentos {defaultMaxRetries}, TTL de handoff {handoffTtlSeconds}s, no-progress {noProgressThresholdPercent}%, fallback {fallbackMode}.",
+  "agentRoles.runtime.confirmReset":
+    "¿Restablecer la política de runtime a la revisión default {revision}? La revisión explícita permanece en auditoría pero deja de ser efectiva.",
+  "agentRoles.runtime.saved":
+    "Revisión de política de runtime {revision} guardada.",
+  "agentRoles.runtime.resetDone":
+    "Política de runtime restablecida a la revisión default.",
+  "agentRoles.supervisor.title": "Política del supervisor",
+  "agentRoles.supervisor.description":
+    "El supervisor de operación de solo lectura observa y propone. Core decide; esta política solo selecciona disparadores, límites y modo de intervención.",
+  "agentRoles.supervisor.defaultNote":
+    "Revisión default {revision}, actualizada {date}.",
+  "agentRoles.supervisor.routeAria": "Ruta del rol supervisor",
+  "agentRoles.supervisor.route": "Ruta del supervisor",
+  "agentRoles.supervisor.routeDetail":
+    "{provider}/{model} · thinking {thinking}",
+  "agentRoles.supervisor.enabled": "Habilitar el supervisor de operación",
+  "agentRoles.supervisor.enabledHelp":
+    "Deshabilitado significa que no hay llamadas al supervisor. Habilitarlo requiere una ruta de supervisor ejecutable y al menos un disparador.",
+  "agentRoles.supervisor.triggers": "Disparadores",
+  "agentRoles.supervisor.triggersHelp":
+    "Disparadores por evento. Los umbrales están acotados 1–{max}.",
+  "agentRoles.supervisor.stageTransition": "Transición de etapa",
+  "agentRoles.supervisor.reviewerBlocked": "Revisor bloqueado",
+  "agentRoles.supervisor.failedAttempts": "Intentos fallidos",
+  "agentRoles.supervisor.failedAttemptsThreshold":
+    "Umbral de intentos fallidos",
+  "agentRoles.supervisor.repairThreshold": "Umbral de reparaciones",
+  "agentRoles.supervisor.repairThresholdValue":
+    "Valor del umbral de reparaciones",
+  "agentRoles.supervisor.noProgressPercent": "Sin progreso",
+  "agentRoles.supervisor.noProgressPercentValue": "Porcentaje de no-progress",
+  "agentRoles.supervisor.thresholdHelp": "Entero 1–{max}.",
+  "agentRoles.supervisor.intervention": "Límites de intervención",
+  "agentRoles.supervisor.maxInterventions": "Máx. intervenciones por campaña",
+  "agentRoles.supervisor.maxInterventionsHelp":
+    "0 deshabilita las intervenciones pero no los hallazgos; un supervisor habilitado requiere un límite positivo (máx. {max}).",
+  "agentRoles.supervisor.interventionMode": "Modo de intervención",
+  "agentRoles.supervisor.interventionModeHelp":
+    "PROPOSAL_ONLY deja toda decisión al Owner. La pausa acotada permite que Core aplique solo una pausa acotada; toda otra decisión sigue requiriendo al Owner.",
+  "agentRoles.supervisor.proposalOnly": "Solo propuesta (decide el Owner)",
+  "agentRoles.supervisor.boundedPause": "Propuesta con pausa acotada de Core",
+  "agentRoles.supervisor.cooldown": "Cooldown (segundos)",
+  "agentRoles.supervisor.cooldownHelp":
+    "0–{max} segundos entre llamadas al supervisor. Una pausa acotada requiere un cooldown positivo.",
+  "agentRoles.supervisor.escalate": "Escalar al Owner",
+  "agentRoles.supervisor.authorityNote":
+    "El supervisor es de solo lectura. No puede cambiar autoridad, presupuestos, rutas, leases, aceptación de candidatos ni entrega. ESCALATE y ABORT siempre requieren al Owner.",
+  "agentRoles.supervisor.confirmEnable":
+    "Habilitar el supervisor autoriza llamadas de diagnóstico acotadas bajo esta política. Confirma la habilitación.",
+  "agentRoles.supervisor.confirmEnableAction": "Habilitar supervisor y guardar",
+  "agentRoles.supervisor.confirmReset":
+    "¿Restablecer la política del supervisor a la revisión default {revision}? La revisión explícita permanece en auditoría pero deja de ser efectiva.",
+  "agentRoles.supervisor.defaultValues": "Valores de la política default",
+  "agentRoles.supervisor.defaultTriggers":
+    "Etapa {stageTransition} · intentos fallidos {failedAttempts} · reparaciones {repair} · sin progreso {noProgress}% · revisor bloqueado {reviewerBlocked}",
+  "agentRoles.supervisor.saved":
+    "Revisión de política del supervisor {revision} guardada.",
+  "agentRoles.supervisor.resetDone":
+    "Política del supervisor restablecida a la revisión default.",
+  "agentRoles.blockers.title": "Bloqueos de Core",
 };
