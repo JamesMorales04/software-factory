@@ -1419,12 +1419,10 @@ pub fn archive_ownership(path: &Path) -> Result<(u32, u32)> {
         file.seek(SeekFrom::Current(bytes as i64))
             .map_err(|error| format!("cannot seek snapshot archive {}: {error}", path.display()))?;
     }
-    expected.ok_or_else(|| {
-        format!(
-            "snapshot archive {} has no ownership-bearing entries",
-            path.display()
-        )
-    })
+    // An empty volume exports a tar with no entries. Rootless Podman creates
+    // the imported volume as root in the user namespace; preserve that default
+    // instead of guessing a service uid.
+    Ok(expected.unwrap_or((0, 0)))
 }
 
 pub fn validate_snapshot_index(
@@ -1628,8 +1626,13 @@ mod tests {
         let error = archive_ownership(&mixed).unwrap_err();
         assert!(error.contains("mixed ownership"), "{error}");
 
+        let empty = root.join("empty.tar");
+        fs::write(&empty, vec![0u8; 1024]).unwrap();
+        assert_eq!(archive_ownership(&empty).unwrap(), (0, 0));
         let malformed = root.join("malformed.tar");
-        fs::write(&malformed, vec![0u8; 512]).unwrap();
+        let mut bad = vec![0u8; 512];
+        bad[..5].copy_from_slice(b"data/");
+        fs::write(&malformed, bad).unwrap();
         assert!(archive_ownership(&malformed).is_err());
         let _ = fs::remove_dir_all(root);
     }
