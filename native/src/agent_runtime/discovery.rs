@@ -594,16 +594,16 @@ impl AgentRuntime {
                     "the resolved library name differs from the request".into(),
                 ));
             }
-            if !resolution.library_id.starts_with('/')
-                || resolution.library_id.len() > MAX_LIBRARY_CHARS
-            {
+            let library_id =
+                bounded_identifier("libraryId", &resolution.library_id, MAX_LIBRARY_CHARS)?;
+            if !library_id.starts_with('/') {
                 return Err(DiscoveryError::SourceMetadataInvalid(
                     "the library id is not a bounded Context7 identity".into(),
                 ));
             }
             KnowledgeBundle {
                 library: resolution.library,
-                library_id: resolution.library_id,
+                library_id: library_id.to_owned(),
                 sources: resolution.sources,
             }
         } else {
@@ -915,7 +915,10 @@ impl DiscoveryScope {
     }
 
     fn ensure_path(&self, path: &str) -> Result<(), DiscoveryError> {
-        if !is_safe_relative_path(path) || contains_secret_material(path) {
+        if !is_safe_relative_path(path)
+            || path.chars().any(char::is_control)
+            || contains_secret_material(path)
+        {
             return Err(DiscoveryError::PathForbidden(path.into()));
         }
         if !self.allowed.is_empty()
@@ -1297,6 +1300,11 @@ fn bounded_identifier<'a>(
     value: &'a str,
     max_chars: usize,
 ) -> Result<&'a str, DiscoveryError> {
+    if value.chars().any(char::is_control) {
+        return Err(DiscoveryError::InputInvalid(format!(
+            "{field} contains a control character"
+        )));
+    }
     let value = bounded_required(field, value, max_chars)?;
     if !value.bytes().all(|byte| {
         byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'/')
@@ -1330,6 +1338,12 @@ fn validate_https_url(value: &str) -> Result<(), DiscoveryError> {
     {
         return Err(DiscoveryError::SourceMetadataInvalid(
             "the source URL contains control or whitespace characters".into(),
+        ));
+    }
+    let authority_and_path = value.strip_prefix("https://").unwrap_or_default();
+    if authority_and_path.is_empty() || authority_and_path.starts_with('/') {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL has no host".into(),
         ));
     }
     let url = url::Url::parse(value).map_err(|_| {
@@ -1856,6 +1870,7 @@ impl RepositoryEvidencePort for FakeRepositoryEvidencePort {
 pub struct FakeKnowledgeSourcePort {
     documents: std::collections::BTreeMap<String, SourceDocument>,
     libraries: std::collections::BTreeMap<String, Vec<String>>,
+    library_ids: std::collections::BTreeMap<String, String>,
     resolves: std::sync::Mutex<Vec<LibraryQuery>>,
     reads: std::sync::Mutex<Vec<String>>,
 }
@@ -1876,6 +1891,11 @@ impl FakeKnowledgeSourcePort {
             library.into(),
             source_refs.iter().map(|value| (*value).into()).collect(),
         );
+        self
+    }
+
+    pub fn with_library_id(mut self, library: &str, library_id: &str) -> Self {
+        self.library_ids.insert(library.into(), library_id.into());
         self
     }
 
@@ -1912,7 +1932,11 @@ impl KnowledgeSourcePort for FakeKnowledgeSourcePort {
         }
         Ok(LibraryResolution {
             library: request.library.clone(),
-            library_id: format!("/fixtures/{}", request.library),
+            library_id: self
+                .library_ids
+                .get(&request.library)
+                .cloned()
+                .unwrap_or_else(|| format!("/fixtures/{}", request.library)),
             sources,
         })
     }
@@ -2712,6 +2736,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn librarian_rejects_unsafe_library_ids_before_the_provider_call() {
+        let (path, db) = temp_db("factory-discovery-library-id").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let session = session(&db, "librarian", "fake-librarian", "librarian-model").await;
+        let document = source_document(
+            "ctx:demo",
+            "https://docs.example.com/demo",
+            "CC-BY-4.0",
+            "official demo documentation",
+        );
+        let route = ExecutableAgentRoute::from_view(
+            &role_view("librarian", "fake-librarian", "librarian-model"),
+            "librarian",
+        )
+        .unwrap();
+        let handoff = admit_handoff(
+            &db,
+            "librarian",
+            HandoffTask::Research,
+            &session,
+            serde_json::json!({"library": "demo", "query": "how does demo work"}),
+            65_536,
+        )
+        .await;
+        let context = AgentCallContext::new(&session, Some(handoff), "project-1");
+        let provider = FakeAgentProvider::new();
+
+        let secret_port = FakeKnowledgeSourcePort::new()
+            .with_source(document.clone())
+            .with_library("demo", &["ctx:demo"])
+            .with_library_id("demo", "/fixtures/authorization:secret");
+        let error = runtime
+            .run_librarian(&route, &context, &provider, &secret_port)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
+
+        let control_port = FakeKnowledgeSourcePort::new()
+            .with_source(document)
+            .with_library("demo", &["ctx:demo"])
+            .with_library_id("demo", "/fixtures/demo\n");
+        let error = runtime
+            .run_librarian(&route, &context, &provider, &control_port)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_INPUT_INVALID");
+        assert_eq!(provider.calls().len(), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn librarian_can_rank_explicit_source_refs_without_direct_mcp() {
         let (path, db) = temp_db("factory-discovery-source-read").await;
         let runtime = AgentRuntime::new(db.clone());
@@ -3042,18 +3117,28 @@ mod tests {
     fn source_urls_reject_ssrf_and_invalid_ports() {
         for url in [
             "http://docs.example.com/demo",
+            "https://127.0.0.1/demo",
             "https://192.168.1.1/demo",
             "https://10.0.0.1/demo",
             "https://172.16.0.1/demo",
             "https://169.254.169.254/latest",
+            "https://0.0.0.0/demo",
+            "https://224.0.0.1/demo",
+            "https://255.255.255.255/demo",
+            "https://[::]/demo",
             "https://[::1]/demo",
             "https://[fd00::1]/demo",
             "https://[fe80::1]/demo",
+            "https://[ff02::1]/demo",
+            "https://[::ffff:127.0.0.1]/demo",
             "https://localhost/demo",
             "https://localhost./demo",
+            "https://foo.localhost/demo",
+            "https:///demo",
             "https://user:pass@docs.example.com/demo",
             "https://docs.example.com:bad/demo",
             "https://docs.example.com:0/demo",
+            "https://docs.example.com:65536/demo",
         ] {
             assert!(validate_https_url(url).is_err(), "{url} must be rejected");
         }

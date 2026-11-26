@@ -176,8 +176,8 @@ cargo test --features test-support --bin factory-core agent_role
 
 Results at this candidate:
 
-- 20 discovery tests pass;
-- full library suite: 1491 passed, 4 ignored;
+- 21 discovery tests pass;
+- full library suite: 1492 passed, 4 ignored;
 - `db::agent_runtime` tests: 15 passed;
 - migration legacy tests: 3 passed;
 - Core agent-role tests: 3 passed;
@@ -185,7 +185,7 @@ Results at this candidate:
   default-feature `cargo check --all-targets` does not compile the pre-existing
   test-support-gated targets, so it is not a supported lane.
 
-The 20 discovery tests cover: distinct effective routes/packs/models for the
+The 21 discovery tests cover: distinct effective routes/packs/models for the
 two roles; valid packs; a route with a wider code-owned pack; unresolvable refs;
 hash and size mismatches; prohibited and out-of-scope paths without a port
 read; oversized output; a tool outside the pack; write/authority fields; a
@@ -216,6 +216,9 @@ acceptance, a real provider run or Office acceptance.
   cannot be invented.
 - Added evidence/knowledge branches to `validate_output_for_schema` for verdict
   and `COMPLETED` recording without an unsupported-schema failure.
+- Validated the resolved Context7 `libraryId` with the same bounded identifier
+  rules (control characters, unsupported characters, secret material and
+  length) before it enters the prompt.
 - Materialized frozen forbidden paths for an empty allow-set in both admission
   and the Explorer runner.
 - Added a migration test that asserts exactly the two discovery rows changed,
