@@ -1399,15 +1399,15 @@
     "CAP-069": {
       "name": "Per-role agents, supervisor and complete configuration",
       "user_facing": false,
-      "exemption": "Proposed capability. No Office route, Core API, component test or browser acceptance exists at this candidate. This entry records the required future surface; it must become a user_facing entry with real Core APIs, routes, per-option component/browser tests and candidate-bound evidence before implementation is marked complete.",
+      "exemption": "Contract-only capability, not implemented. No Office route, Core API, component test or browser acceptance exists at this candidate. This entry records the required future surface; it must become a user_facing entry with real Core APIs, routes, per-option component/browser tests and candidate-bound evidence before implementation is marked complete.",
       "job": "Configure every canonical role with its own identity, session, context, tool pack and provider/model route; configure the read-only Supervisor and the runtime limits; inspect handoffs, supervision findings/proposals and per-role usage without hidden defaults.",
       "routes": [],
       "core_api": [],
       "user_actions": [
-        "select a canonical role and inspect its identity, route, capabilities and validation state",
-        "set provider, model, thinking, technical limits, timeouts and bounded repairs for a role",
+        "select a canonical role and inspect its identity, route, declared/verified capabilities and validation state",
+        "set provider, model, thinking, technical limits, liveness guards and the provider-derived output bound for a role",
         "enable or disable a role and choose the exact default revision without a silent substitute",
-        "configure concurrency, backpressure, fallback, cancellation and no-progress values",
+        "configure concurrency, backpressure, role/route fallback, cancellation and no-progress values",
         "configure supervisor triggers, intervention limits, cooldown, pause mode, apply mode and owner-confirmation decisions",
         "inspect the handoff ledger and supervision findings, proposals and Core decisions for a campaign",
         "inspect a role session's identity, context manifest, tool events and measured usage"
@@ -1419,7 +1419,9 @@
         "unauthorized",
         "stale-revision",
         "unsupported-capability",
+        "capability-unverified",
         "route-unavailable",
+        "role-definition-immutable",
         "validation-passed",
         "validation-failed",
         "supervisor-disabled",
@@ -1453,7 +1455,7 @@
         "GET /agents/{participantId}",
         "GET /agents/{participantId}/usage"
       ],
-      "notes": "Proposed under ADR-0049 and docs/contracts/agent-roles.md. The current Office still exposes only Lead, Implementer and Semantic Reviewer routes and has no per-role handoff, supervisor or complete runtime/supervisor policy surface. Every value must show its effective source and exact revision; every control must invoke an authenticated Core operation. This entry must not be treated as implemented or accepted."
+      "notes": "Contract-only and not implemented under ADR-0049 and docs/contracts/agent-roles.md. The current product has exactly three model-backed execution roles and Office exposes one route for each; it has no per-role handoff, supervisor or complete runtime/supervisor policy surface. Every value must show its effective source and exact revision; every control must invoke an authenticated Core operation. This entry must not be treated as implemented or accepted."
     }
   },
   "deferred": [
@@ -1466,6 +1468,11 @@
       "module": "Docs",
       "planned_slice": "Slice 5",
       "reason": "Repository-backed docs require a bounded read-only projection and provenance; editing remains governed through Actions."
+    },
+    {
+      "module": "Per-role agents, supervisor and complete configuration",
+      "planned_slice": "F1-S10 S2-S6",
+      "reason": "Contract-only and not implemented. No Core role/route API, handoff ledger, supervisor decision API or Office surface exists at this candidate. The old Office for the three model-backed execution roles remains until each S2-S5 replacement surface is accepted, or the slice is declared internal-only and waits for S6; no user-facing claim is made in the meantime."
     }
   ]
 }

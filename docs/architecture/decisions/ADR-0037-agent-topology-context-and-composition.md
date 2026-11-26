@@ -10,7 +10,9 @@ definitions in decision 2, and replaces the current bounded-Lead implementation
 of Triage, Planner and Spec Manager with independent per-role agents. Decisions
 1, 4–8, the 2026-11-09 reviewer-independence amendment, and the deterministic
 composition, context, repair, spec-projection and owner-charter invariants remain
-in force. The original rationale below is preserved.
+in force. ADR-0049 also does not adopt the conceptual rename of `supervisor.rs`
+to Integrator: `factory-supervisor` remains the sandbox Supervisor process. The
+original rationale below is preserved.
 
 ## Context
 

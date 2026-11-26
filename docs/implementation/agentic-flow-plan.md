@@ -17,8 +17,9 @@ plans with multi-reviewer Gate aggregation, the Cheap Ops interpreter, the owner
 charter and reserved decisions, and a real-model browser E2E. The context
 handler remains a typed policy (`ContextPolicy`/`HandoffSummary`) without a
 runtime compactor; delivery effects, a live two-reviewer topology, GitHub live
-publication and independent acceptance remain pending. `supervisor.rs` remains
-an Integrator, not a second authority. The Director and Operation Manager are
+publication and independent acceptance remain pending. `factory-supervisor` is
+the sandbox Supervisor process, not a semantic supervisor or a second authority.
+The Director and Operation Manager are
 typed Core records and participant projections, not yet independent model agents
 with their own routes; [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
 and the [agent roles contract](../contracts/agent-roles.md) propose that split.

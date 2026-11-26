@@ -30,10 +30,11 @@ Issue lifecycle and risk-tiered delivery have native implementations (migrations
 check binding (migration 0076) but its production runtime-broker builder wiring
 is still pending. Capability and parity states remain the source of truth.
 
-The [agent roles contract](agent-roles.md) is a **proposed** F1-S10 target. The
-current implementation still exposes three model-backed roles and performs
-Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; the
-contract does not describe current behavior.
+The [agent roles contract](agent-roles.md) is a **proposed, contract-only**
+F1-S10 target (`CAP-069` `not_implemented`). The current implementation still
+exposes three model-backed execution roles and performs Planner, Semantic Triage
+and Spec Manager as bounded Lead structured calls; the contract does not describe
+current behavior.
 
 The remaining F0 rows below (Agent Session, Quality–Delivery beyond S4-A/S4-B) are still proposed. Legacy session-identity and recovery contracts are archived; their invariants must be re-expressed against direct provider adapters when provider execution is implemented.
 

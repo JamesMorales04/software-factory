@@ -81,6 +81,14 @@ revision. A local board is the fallback when GitHub is unavailable.
 
 ## Lead structured output bounds
 
+**Current-path note:** the numeric bounds in this section are the current
+implementation of the bounded Lead path, not target product caps. ADR-0049
+replaces Triage, Planner and Spec Manager with independent per-role agents and
+forbids fixed model-request deadlines, schema/truncation retry counts and
+output-token product caps; the target uses verified provider capability,
+liveness guards that reset on progress and the deterministic no-progress stop.
+This section remains the current behavior until the cutover.
+
 Planner, Semantic Triage and Spec Manager are bounded Lead structured calls. A
 reasoning model spends `reasoning_content` inside the same `max_tokens`
 envelope, so a 4,096-token request can be exhausted before the assistant emits
