@@ -133,7 +133,14 @@ export interface SupervisorPolicyDraft {
   repairThreshold: string;
   noProgressEnabled: boolean;
   noProgressPercent: string;
+  noProgressDiagnoseAfterCheckpoints: string;
   reviewerBlocked: boolean;
+  riskChange: boolean;
+  budgetWarningPercent: string;
+  specAmbiguity: boolean;
+  providerFailureEnabled: boolean;
+  providerFailureThreshold: string;
+  ownerMessage: boolean;
   maxInterventionsPerCampaign: string;
   interventionMode: SupervisorInterventionMode;
   cooldownSeconds: string;
@@ -147,6 +154,9 @@ type SupervisorPolicyField =
   | "failedAttemptsThreshold"
   | "repairThreshold"
   | "noProgressPercent"
+  | "noProgressDiagnoseAfterCheckpoints"
+  | "budgetWarningPercent"
+  | "providerFailureThreshold"
   | "maxInterventionsPerCampaign"
   | "interventionMode"
   | "cooldownSeconds"
@@ -174,7 +184,18 @@ export function supervisorDraftFromPolicy(
     repairThreshold: thresholdText(policy.triggers.repairThreshold),
     noProgressEnabled: policy.triggers.noProgressPercent !== null,
     noProgressPercent: thresholdText(policy.triggers.noProgressPercent),
+    noProgressDiagnoseAfterCheckpoints: String(
+      policy.triggers.noProgressDiagnoseAfterCheckpoints,
+    ),
     reviewerBlocked: policy.triggers.reviewerBlocked,
+    riskChange: policy.triggers.riskChange,
+    budgetWarningPercent: String(policy.triggers.budgetWarningPercent),
+    specAmbiguity: policy.triggers.specAmbiguity,
+    providerFailureEnabled: policy.triggers.providerFailureThreshold !== null,
+    providerFailureThreshold: thresholdText(
+      policy.triggers.providerFailureThreshold,
+    ),
+    ownerMessage: policy.triggers.ownerMessage,
     maxInterventionsPerCampaign: String(policy.maxInterventionsPerCampaign),
     interventionMode: policy.interventionMode,
     cooldownSeconds: String(policy.cooldownSeconds),
@@ -223,7 +244,17 @@ export function supervisorDraftToPolicy(
       noProgressPercent: draft.noProgressEnabled
         ? Number(draft.noProgressPercent)
         : null,
+      noProgressDiagnoseAfterCheckpoints: Number(
+        draft.noProgressDiagnoseAfterCheckpoints,
+      ),
       reviewerBlocked: draft.reviewerBlocked,
+      riskChange: draft.riskChange,
+      budgetWarningPercent: Number(draft.budgetWarningPercent),
+      specAmbiguity: draft.specAmbiguity,
+      providerFailureThreshold: draft.providerFailureEnabled
+        ? Number(draft.providerFailureThreshold)
+        : null,
+      ownerMessage: draft.ownerMessage,
     },
     maxInterventionsPerCampaign: Number(draft.maxInterventionsPerCampaign),
     interventionMode: draft.interventionMode,
@@ -266,6 +297,41 @@ export function validateSupervisorDraft(
 
   if (
     parseIntegerField(
+      draft.noProgressDiagnoseAfterCheckpoints,
+      1,
+      SUPERVISOR_POLICY_LIMITS.triggerThreshold,
+    ) === null
+  ) {
+    errors.noProgressDiagnoseAfterCheckpoints = t(
+      "agentRoles.validation.range",
+      {
+        field: t("agentRoles.supervisor.noProgressDiagnoseAfter"),
+        min: 1,
+        max: SUPERVISOR_POLICY_LIMITS.triggerThreshold,
+      },
+    );
+  }
+
+  if (parseIntegerField(draft.budgetWarningPercent, 0, 100) === null) {
+    errors.budgetWarningPercent = t("agentRoles.validation.range", {
+      field: t("agentRoles.supervisor.budgetWarningPercent"),
+      min: 0,
+      max: 100,
+    });
+  }
+
+  const providerFailure = optionalThreshold(
+    draft.providerFailureEnabled,
+    draft.providerFailureThreshold,
+    t("agentRoles.supervisor.providerFailureThreshold"),
+    t,
+  );
+  if (providerFailure.error) {
+    errors.providerFailureThreshold = providerFailure.error;
+  }
+
+  if (
+    parseIntegerField(
       draft.maxInterventionsPerCampaign,
       0,
       SUPERVISOR_POLICY_LIMITS.maxInterventionsPerCampaign,
@@ -294,9 +360,14 @@ export function validateSupervisorDraft(
   const hasTrigger =
     draft.stageTransition ||
     draft.reviewerBlocked ||
+    draft.riskChange ||
+    draft.specAmbiguity ||
+    draft.ownerMessage ||
     draft.failedAttemptsEnabled ||
     draft.repairEnabled ||
-    draft.noProgressEnabled;
+    draft.noProgressEnabled ||
+    Number(draft.budgetWarningPercent) > 0 ||
+    draft.providerFailureEnabled;
   if (draft.enabled && !hasTrigger) {
     errors.triggers = t("agentRoles.validation.supervisorTriggerRequired");
   }

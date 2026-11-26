@@ -19,6 +19,7 @@ const SUCCESS = new Set([
   "AVAILABLE",
   "MERGED",
   "REVERTED",
+  "APPLIED",
 ]);
 
 const ATTENTION = new Set([
@@ -43,6 +44,11 @@ const ATTENTION = new Set([
   "OPEN",
   "ACKNOWLEDGED",
   "REVERT_PENDING",
+  "OWNER_REQUIRED",
+  "EXPIRED",
+  "VALIDATED",
+  "DISPATCHED",
+  "FENCED",
 ]);
 
 const DANGER = new Set([
@@ -96,9 +102,21 @@ const LABEL_KEYS: Record<string, MessageKey> = {
   CHANGES_REQUESTED: "status.changesRequested",
   CLEANED: "status.cleaned",
   COMPLETED: "status.completed",
+  CREATED: "status.created",
   CURRENT: "status.current",
+  DEFERRED: "status.deferred",
   DISABLED: "status.disabled",
+  DISPATCHED: "status.dispatched",
   ENABLED: "status.enabled",
+  EXPIRED: "status.expired",
+  FENCED: "status.fenced",
+  IDLE: "status.idle",
+  OWNER_REQUIRED: "status.ownerRequired",
+  RELEASED: "status.released",
+  STARTING: "status.starting",
+  VALIDATED: "status.validated",
+  APPLIED: "status.applied",
+  REJECTED: "status.rejected",
   FAILED: "status.failed",
   HEALTHY: "status.healthy",
   HUMAN_REQUIRED: "status.humanRequired",

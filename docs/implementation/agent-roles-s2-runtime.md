@@ -9,9 +9,12 @@ scheduled with a persisted backpressure bound, cancellation fences sessions and
 leases, startup reconciliation expires ambiguous dispatches without retry, and
 a stage-transition event runs the Supervisor. The **autonomous intake cutover is
 not complete**: the retained intake path still authors the plan/spec it reviews,
-and the new path currently runs beside it for an already-started Campaign. This
-is internal-only: no Office surface and no user-facing claim has moved. The old
-path remains until the S6 removal gate.
+and the new path currently runs beside it for an already-started Campaign. S6
+adds a Factory Office Campaign runtime surface over the read, prepare, handoff
+replay/cancel and owner-decision endpoints, with a generated ts-rs binding. It
+is fixture-core implementer self-test evidence only: no real-Core Campaign,
+real preparation, provider run or independent acceptance exists. The old path
+remains until the S6 removal gate.
 
 **Authority:** [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
 and the [agent roles contract](../contracts/agent-roles.md). This document
@@ -99,9 +102,11 @@ Exact S2b gaps (not claimed):
   stage-transition event is invoked by the current Core flow. S3-S5 must call
   the same function at their real transitions.
 - **S3-S6 remain open:** Explorer/Librarian, per-WorkUnit Implementer/Repairer
-  leases, reviewer fleets by identity, Office handoff/supervision surfaces and
-  the final old-path removal. No `PROVISION --apply`, `recovery execute` or
-  paid inference was run by this slice.
+  leases, reviewer fleets by identity and the final old-path removal. The S6
+  Office Campaign runtime surface now consumes the S2b endpoints, but its
+  browser evidence is fixture-core only and no real Campaign was prepared. No
+  `PROVISION --apply`, `recovery execute` or paid inference was run by this
+  slice.
 
 
 ## Implemented in this slice
@@ -334,9 +339,13 @@ Full library suite: 1492 passed, 4 ignored. Core binary suite: 156 passed.
   expired leases and stale proposals are reconciled at Core startup. A
   provider-specific session probe does not exist yet, so an unconfirmed
   STARTING session is failed rather than adopted.
-- **Core HTTP API and Office.** The read/replay/cancel/prepare endpoints exist.
-  No Office role matrix, handoff ledger or supervision panel consumes them yet;
-  the Office lane owns those surfaces and the generated ts-rs binding.
+- **Core HTTP API and Office.** The read/replay/cancel/prepare endpoints exist
+  and the S6 Office Campaign runtime surface consumes them with
+  `office/src/generated/agentRuntime.ts`. The prepare response and the
+  replay/cancel/decision receipts still lack dedicated generated DTOs; Office
+  refreshes the typed projections instead of declaring hand-written copies. The
+  browser evidence is fixture-core implementer self-test, not real-Core
+  acceptance.
 - **Supervisor policy breadth.** Enabled, the base triggers plus risk, budget,
   specification ambiguity, provider failure, owner message and the no-progress
   checkpoint floor are persisted. Apply modes, pause scope, per-window limits

@@ -7,6 +7,12 @@ import type {
   CampaignAuthorization,
   CampaignDetail as CampaignDetailData,
 } from "../coreApi";
+import { rolesFixture } from "../test/agentRolesFixture";
+import {
+  runtimeHandoffsFixture,
+  runtimeStatusFixture,
+  runtimeSupervisionFixture,
+} from "../test/agentRuntimeFixture";
 import { CampaignDetail } from "./CampaignDetail";
 
 const mocks = vi.hoisted(() => ({
@@ -24,6 +30,15 @@ const mocks = vi.hoisted(() => ({
   getProjectGitHub: vi.fn(),
   getCandidateDelivery: vi.fn(),
   getCampaignStageTelemetry: vi.fn(),
+  getCampaignAgentRuntime: vi.fn(),
+  listCampaignAgentHandoffs: vi.fn(),
+  getCampaignAgentSupervision: vi.fn(),
+  listAgentRoles: vi.fn(),
+  prepareCampaignAgentRuntime: vi.fn(),
+  getCampaignAgentHandoff: vi.fn(),
+  replayCampaignAgentHandoff: vi.fn(),
+  cancelCampaignAgentHandoff: vi.fn(),
+  decideCampaignAgentSupervision: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -203,6 +218,21 @@ describe("CampaignDetail", () => {
         status: 404,
       }),
     );
+    mocks.getCampaignAgentRuntime
+      .mockReset()
+      .mockResolvedValue(runtimeStatusFixture);
+    mocks.listCampaignAgentHandoffs
+      .mockReset()
+      .mockResolvedValue({ handoffs: runtimeHandoffsFixture });
+    mocks.getCampaignAgentSupervision
+      .mockReset()
+      .mockResolvedValue(runtimeSupervisionFixture);
+    mocks.listAgentRoles.mockReset().mockResolvedValue({ roles: rolesFixture });
+    mocks.prepareCampaignAgentRuntime.mockReset();
+    mocks.getCampaignAgentHandoff.mockReset();
+    mocks.replayCampaignAgentHandoff.mockReset();
+    mocks.cancelCampaignAgentHandoff.mockReset();
+    mocks.decideCampaignAgentSupervision.mockReset();
   });
 
   it("opens the Overview tab by default and separates lifecycle facts", async () => {
@@ -237,6 +267,26 @@ describe("CampaignDetail", () => {
       }),
     ).toBeDefined();
     expect(screen.getByTestId("location").textContent).toBe("?tab=budget");
+  });
+
+  it("opens the Agent runtime tab from the Campaign URL", async () => {
+    renderCampaign("/campaigns/c1?tab=agentRuntime");
+    expect(
+      await screen.findByRole("heading", { name: "Agent runtime" }),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByRole("tab", { name: "Agent runtime" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByRole("heading", { name: "Frozen facts" })).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Handoff ledger" }),
+    ).toBeDefined();
+    expect(screen.getByTestId("location").textContent).toBe(
+      "?tab=agentRuntime",
+    );
+    expect(mocks.getCampaignAgentRuntime).toHaveBeenCalledWith("c1");
   });
 
   it("deep-links and preserves the selected WorkGraph unit", async () => {
