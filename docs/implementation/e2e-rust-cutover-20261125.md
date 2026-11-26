@@ -43,6 +43,9 @@ inode-bound unlink.
 - Rust: `cargo test -p xtask --bin factory-e2e --locked` → **51 passed**
 - Rust: `cargo clippy -p xtask --all-targets --locked -- -D warnings` → **PASS**
 - Python parity: 5 tests → **PASS**
+- Python harness suite: `python3 -m unittest discover -s scripts/e2e/tests -p "test_*.py"` → **308 passed, 11 skipped**
+- Podman adapter: `cargo test -p factory-native --lib --locked podman_adapter::tests` → **17 passed**
+- Runtime broker libpod-info test: **1 passed**
 
 ## Real Compose validation
 
