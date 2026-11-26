@@ -15,7 +15,9 @@ use sqlx_sqlite::{SqliteConnection, SqliteRow};
 use uuid::Uuid;
 
 use super::{Database, Error};
+use crate::agent_capability_probe::CapabilityProbeOutcome;
 use crate::agent_roles::{
+    AgentCapabilityProbeStatus, AgentCapabilityProbeView, AgentCapabilityVerificationState,
     AgentConfigAuditEntry, AgentConfigSource, AgentFallbackMode, AgentFallbackPolicy,
     AgentFallbackRoute, AgentModelCapabilities, AgentProviderAvailability, AgentRoleConfigView,
     AgentRoleDefinition, AgentRoleError, AgentRoleRoute, AgentRoleRouteInput, AgentRuntimePolicy,
@@ -85,7 +87,7 @@ impl Database {
             let default = defaults
                 .get(&role)
                 .ok_or(Error::Conflict("agent role default route is missing"))?;
-            if current.head.source == AgentConfigSource::Default
+            if current.head.source.is_default()
                 && current.head.current_revision != current.head.default_revision
             {
                 return Err(Error::Conflict("agent role default head is inconsistent"));
@@ -122,9 +124,9 @@ impl Database {
                 effective_route,
                 default_route: default.route.clone(),
                 source: current.head.source,
-                is_default: current.head.source == AgentConfigSource::Default,
+                is_default: current.head.source.is_default(),
                 revision: current.head.current_revision,
-                updated_at: current.head.updated_at.clone(),
+                current_updated_at: current.head.updated_at.clone(),
                 default_revision: default.revision,
                 default_updated_at: default.created_at.clone(),
                 capabilities: model,
@@ -149,6 +151,121 @@ impl Database {
     pub async fn agent_model_capabilities(&self) -> Result<Vec<AgentModelCapabilities>, Error> {
         let mut connection = self.pool.acquire().await?;
         load_model_capabilities(&mut connection).await
+    }
+
+    pub async fn agent_capability_probes(&self) -> Result<Vec<AgentCapabilityProbeView>, Error> {
+        let rows = sqlx::query::query(
+            "SELECT probe_id,provider,model,request_digest,status,
+                    structured_output_passed,tool_calls_passed,response_digest,detail,
+                    actor,started_at,completed_at
+             FROM agent_capability_probes
+             ORDER BY rowid DESC LIMIT 100",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(probe_from_row).collect()
+    }
+
+    /// Persist one bounded probe outcome. A PASSED/PARTIAL probe sets the
+    /// verified flags and evidence identity that match its checks. A FAILED
+    /// probe clears any previous verification so a regression cannot leave a
+    /// stale verified route executable.
+    pub async fn record_agent_capability_probe(
+        &self,
+        provider: &str,
+        model: &str,
+        outcome: &CapabilityProbeOutcome,
+        actor: &str,
+    ) -> Result<AgentCapabilityProbeView, Error> {
+        validate_actor(actor)?;
+        if outcome.detail.len() > crate::agent_capability_probe::PROBE_MAX_DETAIL_CHARS {
+            return Err(Error::Invalid("agent capability probe detail"));
+        }
+        let probe_id = Uuid::new_v4().to_string();
+        let evidence_ref = format!("capability-probe:{probe_id}");
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let exists: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT provider FROM agent_model_capabilities WHERE provider=?1 AND model=?2",
+        )
+        .bind(provider)
+        .bind(model)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if exists.is_none() {
+            return Err(Error::AgentRole(AgentRoleError::CapabilityUnknown(
+                format!("model {provider}/{model} has no declared capability"),
+            )));
+        }
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,request_digest,status,
+              structured_output_passed,tool_calls_passed,response_digest,detail,
+              actor,started_at,completed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        )
+        .bind(&probe_id)
+        .bind(provider)
+        .bind(model)
+        .bind(&outcome.request_digest)
+        .bind(outcome.status.as_str())
+        .bind(i64::from(u8::from(outcome.structured_output_passed)))
+        .bind(i64::from(u8::from(outcome.tool_calls_passed)))
+        .bind(&outcome.response_digest)
+        .bind(&outcome.detail)
+        .bind(actor)
+        .bind(&outcome.started_at)
+        .bind(&outcome.completed_at)
+        .execute(&mut *transaction)
+        .await?;
+        if outcome.status == AgentCapabilityProbeStatus::Failed {
+            sqlx::query::query(
+                "UPDATE agent_model_capabilities
+                 SET verified_supports_structured_output=0,
+                     verified_supports_tool_calls=0,
+                     verified_at='', verification_source='', evidence_ref='',
+                     updated_at=?1
+                 WHERE provider=?2 AND model=?3",
+            )
+            .bind(&outcome.completed_at)
+            .bind(provider)
+            .bind(model)
+            .execute(&mut *transaction)
+            .await?;
+        } else {
+            sqlx::query::query(
+                "UPDATE agent_model_capabilities
+                 SET verified_supports_structured_output=?1,
+                     verified_supports_tool_calls=?2,
+                     verified_at=?3, verification_source='CORE_CAPABILITY_PROBE',
+                     evidence_ref=?4, updated_at=?5
+                 WHERE provider=?6 AND model=?7",
+            )
+            .bind(i64::from(u8::from(outcome.structured_output_passed)))
+            .bind(i64::from(u8::from(outcome.tool_calls_passed)))
+            .bind(&outcome.completed_at)
+            .bind(&evidence_ref)
+            .bind(&outcome.completed_at)
+            .bind(provider)
+            .bind(model)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(AgentCapabilityProbeView {
+            probe_id,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            request_digest: outcome.request_digest.clone(),
+            status: outcome.status,
+            structured_output_passed: outcome.structured_output_passed,
+            tool_calls_passed: outcome.tool_calls_passed,
+            response_digest: outcome.response_digest.clone(),
+            detail: outcome.detail.clone(),
+            actor: actor.to_owned(),
+            started_at: outcome.started_at.clone(),
+            completed_at: outcome.completed_at.clone(),
+        })
     }
 
     pub async fn update_agent_role_route(
@@ -265,7 +382,10 @@ impl Database {
         sqlx::query::query(
             "UPDATE agent_role_route_heads
              SET default_revision=?1,
-                 current_revision=CASE WHEN source='DEFAULT' THEN ?1 ELSE current_revision END,
+                 current_revision=CASE WHEN source IN ('SEEDED_DEFAULT','DEFAULT')
+                                       THEN ?1 ELSE current_revision END,
+                 source=CASE WHEN source IN ('SEEDED_DEFAULT','DEFAULT')
+                             THEN 'DEFAULT' ELSE source END,
                  updated_at=?2
              WHERE role=?3",
         )
@@ -300,12 +420,20 @@ impl Database {
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let head = load_role_head(&mut transaction, role).await?;
+        let (default_source,): (String,) = sqlx::query_as::query_as(
+            "SELECT source FROM agent_role_route_revisions WHERE role=?1 AND revision=?2",
+        )
+        .bind(role)
+        .bind(i64::from(head.default_revision))
+        .fetch_one(&mut *transaction)
+        .await?;
         let now = Utc::now().to_rfc3339();
         sqlx::query::query(
             "UPDATE agent_role_route_heads
-             SET current_revision=default_revision, source='DEFAULT', updated_at=?1
-             WHERE role=?2",
+             SET current_revision=default_revision, source=?1, updated_at=?2
+             WHERE role=?3",
         )
+        .bind(&default_source)
         .bind(&now)
         .bind(role)
         .execute(&mut *transaction)
@@ -316,7 +444,7 @@ impl Database {
             None,
             "role_route_reset",
             actor,
-            &format!("revision={} source=DEFAULT", head.default_revision),
+            &format!("revision={} source={default_source}", head.default_revision),
             &now,
         )
         .await?;
@@ -345,9 +473,9 @@ impl Database {
             effective_policy: effective,
             default_policy: default,
             source: head.source,
-            is_default: head.source == AgentConfigSource::Default,
+            is_default: head.source.is_default(),
             revision: head.current_revision,
-            updated_at: head.updated_at,
+            current_updated_at: head.updated_at,
             default_revision: head.default_revision,
             default_updated_at: default_created_at,
         })
@@ -453,13 +581,18 @@ impl Database {
         let head = load_policy_head(&mut transaction, "runtime").await?;
         let now = Utc::now().to_rfc3339();
         reset_policy_head(&mut transaction, "runtime", &now).await?;
+        let (reset_source,): (String,) = sqlx::query_as::query_as(
+            "SELECT source FROM agent_policy_heads WHERE policy='runtime'",
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
         insert_audit(
             &mut transaction,
             None,
             Some("runtime"),
             "policy_reset",
             actor,
-            &format!("revision={} source=DEFAULT", head.default_revision),
+            &format!("revision={} source={reset_source}", head.default_revision),
             &now,
         )
         .await?;
@@ -481,9 +614,9 @@ impl Database {
             effective_policy: effective,
             default_policy: default,
             source: head.source,
-            is_default: head.source == AgentConfigSource::Default,
+            is_default: head.source.is_default(),
             revision: head.current_revision,
-            updated_at: head.updated_at,
+            current_updated_at: head.updated_at,
             default_revision: head.default_revision,
             default_updated_at: default_created_at,
             route,
@@ -592,13 +725,18 @@ impl Database {
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         let now = Utc::now().to_rfc3339();
         reset_policy_head(&mut transaction, "supervisor", &now).await?;
+        let (reset_source,): (String,) = sqlx::query_as::query_as(
+            "SELECT source FROM agent_policy_heads WHERE policy='supervisor'",
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
         insert_audit(
             &mut transaction,
             None,
             Some("supervisor"),
             "policy_reset",
             actor,
-            &format!("revision={} source=DEFAULT", head.default_revision),
+            &format!("revision={} source={reset_source}", head.default_revision),
             &now,
         )
         .await?;
@@ -702,7 +840,8 @@ async fn load_current_role_routes(
 ) -> Result<BTreeMap<String, CurrentRoleRoute>, Error> {
     let rows = sqlx::query::query(
         "SELECT h.role,h.current_revision,h.default_revision,h.source AS head_source,
-                h.updated_at,r.source AS revision_source,r.enabled,r.provider,r.model,
+                r.created_at AS current_created_at,r.source AS revision_source,
+                r.enabled,r.provider,r.model,
                 r.base_url,r.thinking,r.max_input_tokens,r.max_output_tokens,
                 r.timeout_seconds,r.max_retries,r.tool_pack,r.max_concurrency,
                 r.fallback_policy,r.fallback_provider,r.fallback_model,r.fallback_thinking
@@ -734,7 +873,7 @@ async fn load_current_role_routes(
                     current_revision: revision(&row.try_get::<i64, _>("current_revision")?)?,
                     default_revision: revision(&row.try_get::<i64, _>("default_revision")?)?,
                     source: head_source,
-                    updated_at: row.try_get("updated_at")?,
+                    updated_at: row.try_get("current_created_at")?,
                 },
                 route,
             },
@@ -834,7 +973,7 @@ async fn load_role_head(connection: &mut SqliteConnection, role: &str) -> Result
         source,
         updated_at: row.try_get("updated_at")?,
     };
-    if head.source == AgentConfigSource::Default && head.current_revision != head.default_revision {
+    if head.source.is_default() && head.current_revision != head.default_revision {
         return Err(Error::Conflict("agent role default head is inconsistent"));
     }
     Ok(head)
@@ -919,6 +1058,25 @@ async fn load_agent_providers(
 async fn load_model_capabilities(
     connection: &mut SqliteConnection,
 ) -> Result<Vec<AgentModelCapabilities>, Error> {
+    let probe_rows = sqlx::query::query(
+        "SELECT probe_id,provider,model,status,completed_at
+         FROM agent_capability_probes
+         ORDER BY rowid DESC",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut latest: BTreeMap<(String, String), (String, String, AgentCapabilityProbeStatus)> =
+        BTreeMap::new();
+    for row in probe_rows.iter() {
+        let provider: String = row.try_get("provider")?;
+        let model: String = row.try_get("model")?;
+        latest.entry((provider, model)).or_insert((
+            row.try_get("probe_id")?,
+            row.try_get("completed_at")?,
+            AgentCapabilityProbeStatus::parse(&row.try_get::<String, _>("status")?)
+                .ok_or(Error::Conflict("stored probe status is invalid"))?,
+        ));
+    }
     let rows = sqlx::query::query(
         "SELECT provider,model,declared_supports_structured_output,
                 declared_supports_tool_calls,declared_max_context_tokens,
@@ -931,9 +1089,27 @@ async fn load_model_capabilities(
     .await?;
     rows.iter()
         .map(|row| {
+            let provider: String = row.try_get("provider")?;
+            let model: String = row.try_get("model")?;
+            let verified_structured =
+                row.try_get::<i64, _>("verified_supports_structured_output")? != 0;
+            let verified_tools = row.try_get::<i64, _>("verified_supports_tool_calls")? != 0;
+            let verified_at: String = row.try_get("verified_at")?;
+            let verification_source: String = row.try_get("verification_source")?;
+            let evidence_ref: String = row.try_get("evidence_ref")?;
+            let complete = !verified_at.trim().is_empty()
+                && !verification_source.trim().is_empty()
+                && !evidence_ref.trim().is_empty();
+            let probe = latest.get(&(provider.clone(), model.clone()));
+            let state = capability_verification_state(
+                complete,
+                verified_structured,
+                verified_tools,
+                probe.map(|(_, _, status)| *status),
+            );
             Ok(AgentModelCapabilities {
-                provider: row.try_get("provider")?,
-                model: row.try_get("model")?,
+                provider,
+                model,
                 declared_supports_structured_output: row
                     .try_get::<i64, _>("declared_supports_structured_output")?
                     != 0,
@@ -949,19 +1125,53 @@ async fn load_model_capabilities(
                 )
                 .map_err(|_| Error::Conflict("stored model output is invalid"))?,
                 declaration_source: row.try_get("declaration_source")?,
-                verified_supports_structured_output: row
-                    .try_get::<i64, _>("verified_supports_structured_output")?
-                    != 0,
-                verified_supports_tool_calls: row
-                    .try_get::<i64, _>("verified_supports_tool_calls")?
-                    != 0,
-                verified_at: row.try_get("verified_at")?,
-                verification_source: row.try_get("verification_source")?,
-                evidence_ref: row.try_get("evidence_ref")?,
+                verified_supports_structured_output: verified_structured,
+                verified_supports_tool_calls: verified_tools,
+                verified_at,
+                verification_source,
+                evidence_ref,
+                verification_state: state,
+                last_probe_id: probe.map(|(id, _, _)| id.clone()),
+                last_probe_at: probe.map(|(_, at, _)| at.clone()),
                 updated_at: row.try_get("updated_at")?,
             })
         })
         .collect()
+}
+
+fn capability_verification_state(
+    complete: bool,
+    verified_structured: bool,
+    verified_tools: bool,
+    last_probe: Option<AgentCapabilityProbeStatus>,
+) -> AgentCapabilityVerificationState {
+    if complete && verified_structured && verified_tools {
+        AgentCapabilityVerificationState::Verified
+    } else if complete {
+        AgentCapabilityVerificationState::Partial
+    } else if last_probe == Some(AgentCapabilityProbeStatus::Failed) {
+        AgentCapabilityVerificationState::Failed
+    } else {
+        AgentCapabilityVerificationState::Unverified
+    }
+}
+
+fn probe_from_row(row: &SqliteRow) -> Result<AgentCapabilityProbeView, Error> {
+    Ok(AgentCapabilityProbeView {
+        probe_id: row.try_get("probe_id")?,
+        provider: row.try_get("provider")?,
+        model: row.try_get("model")?,
+        request_digest: row.try_get("request_digest")?,
+        status: AgentCapabilityProbeStatus::parse(&row.try_get::<String, _>("status")?)
+            .ok_or(Error::Conflict("stored probe status is invalid"))?,
+        structured_output_passed: row.try_get::<i64, _>("structured_output_passed")? != 0,
+        tool_calls_passed: row.try_get::<i64, _>("tool_calls_passed")? != 0,
+        response_digest: row.try_get("response_digest")?,
+        detail: row.try_get("detail")?,
+        actor: row.try_get("actor")?,
+        started_at: row.try_get("started_at")?,
+        completed_at: row.try_get("completed_at")?,
+    })
 }
 
 async fn load_policy_head(
@@ -993,13 +1203,16 @@ async fn load_runtime_policy(
     let row = sqlx::query::query(
         "SELECT max_implementer_concurrency,max_reviewer_concurrency,
                 default_timeout_seconds,default_max_retries,handoff_ttl_seconds,
-                no_progress_threshold_percent,fallback_mode
+                no_progress_threshold_percent,fallback_mode,
+                created_at AS revision_created_at
          FROM agent_runtime_policy_revisions WHERE revision=?1",
     )
     .bind(i64::from(head.current_revision))
     .fetch_optional(&mut *connection)
     .await?
     .ok_or(Error::Conflict("agent runtime policy revision is missing"))?;
+    let mut head = head;
+    head.updated_at = row.try_get("revision_created_at")?;
     Ok((runtime_policy_from_row(&row)?, head))
 }
 
@@ -1053,7 +1266,7 @@ async fn load_supervisor_policy(
         "SELECT enabled,trigger_stage_transition,failed_attempts_threshold,
                 repair_threshold,no_progress_percent,trigger_reviewer_blocked,
                 max_interventions_per_campaign,intervention_mode,cooldown_seconds,
-                escalate_to_owner
+                escalate_to_owner,created_at AS revision_created_at
          FROM agent_supervisor_policy_revisions WHERE revision=?1",
     )
     .bind(i64::from(head.current_revision))
@@ -1062,6 +1275,8 @@ async fn load_supervisor_policy(
     .ok_or(Error::Conflict(
         "agent supervisor policy revision is missing",
     ))?;
+    let mut head = head;
+    head.updated_at = row.try_get("revision_created_at")?;
     Ok((supervisor_policy_from_row(&row)?, head))
 }
 
@@ -1197,7 +1412,10 @@ async fn update_policy_head(
         sqlx::query::query(
             "UPDATE agent_policy_heads
              SET default_revision=?1,
-                 current_revision=CASE WHEN source='DEFAULT' THEN ?1 ELSE current_revision END,
+                 current_revision=CASE WHEN source IN ('SEEDED_DEFAULT','DEFAULT')
+                                       THEN ?1 ELSE current_revision END,
+                 source=CASE WHEN source IN ('SEEDED_DEFAULT','DEFAULT')
+                             THEN 'DEFAULT' ELSE source END,
                  updated_at=?2
              WHERE policy=?3",
         )
@@ -1226,11 +1444,36 @@ async fn reset_policy_head(
     policy: &str,
     updated_at: &str,
 ) -> Result<(), Error> {
+    let (default_revision,): (i64,) =
+        sqlx::query_as::query_as("SELECT default_revision FROM agent_policy_heads WHERE policy=?1")
+            .bind(policy)
+            .fetch_one(&mut *connection)
+            .await?;
+    let (default_source,): (String,) = match policy {
+        "runtime" => {
+            sqlx::query_as::query_as(
+                "SELECT source FROM agent_runtime_policy_revisions WHERE revision=?1",
+            )
+            .bind(default_revision)
+            .fetch_one(&mut *connection)
+            .await?
+        }
+        "supervisor" => {
+            sqlx::query_as::query_as(
+                "SELECT source FROM agent_supervisor_policy_revisions WHERE revision=?1",
+            )
+            .bind(default_revision)
+            .fetch_one(&mut *connection)
+            .await?
+        }
+        _ => return Err(Error::Invalid("agent policy")),
+    };
     sqlx::query::query(
         "UPDATE agent_policy_heads
-         SET current_revision=default_revision, source='DEFAULT', updated_at=?1
-         WHERE policy=?2",
+         SET current_revision=default_revision, source=?1, updated_at=?2
+         WHERE policy=?3",
     )
+    .bind(&default_source)
     .bind(updated_at)
     .bind(policy)
     .execute(&mut *connection)
@@ -1337,6 +1580,39 @@ mod tests {
         .unwrap();
     }
 
+    fn probe_outcome(status: AgentCapabilityProbeStatus) -> CapabilityProbeOutcome {
+        let completed_at = match status {
+            AgentCapabilityProbeStatus::Passed => "2026-11-25T00:00:01Z",
+            AgentCapabilityProbeStatus::Partial => "2026-11-25T00:00:02Z",
+            AgentCapabilityProbeStatus::Failed => "2026-11-25T00:00:03Z",
+        };
+        CapabilityProbeOutcome {
+            request_digest: "a".repeat(64),
+            status,
+            structured_output_passed: status != AgentCapabilityProbeStatus::Failed,
+            tool_calls_passed: status == AgentCapabilityProbeStatus::Passed,
+            response_digest: "b".repeat(64),
+            detail: format!("structured={};tools={}", status.as_str(), status.as_str()),
+            started_at: "2026-11-25T00:00:00Z".into(),
+            completed_at: completed_at.into(),
+        }
+    }
+
+    async fn verify_model(db: &Database, provider: &str, model: &str) {
+        db.record_agent_capability_probe(
+            provider,
+            model,
+            &probe_outcome(AgentCapabilityProbeStatus::Passed),
+            "owner",
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn verify_target(db: &Database) {
+        verify_model(db, "opencode-go", "deepseek-v4.1-flash").await;
+    }
+
     fn enabled_route(view: &AgentRoleConfigView) -> AgentRoleRouteInput {
         AgentRoleRouteInput {
             enabled: true,
@@ -1405,8 +1681,47 @@ mod tests {
         let (path, db) = temp_db("factory-agent-roles-seed").await;
         let roles = db.agent_role_views().await.unwrap();
         assert_eq!(roles.len(), crate::agent_roles::SEEDED_ROLES.len());
+        let mut slugs = roles
+            .iter()
+            .map(|view| view.role.as_str())
+            .collect::<Vec<_>>();
+        slugs.sort_unstable();
+        let mut expected = crate::agent_roles::SEEDED_ROLES.to_vec();
+        expected.sort_unstable();
+        assert_eq!(slugs, expected);
+        for reviewer_slug in crate::agent_roles::REVIEWER_ROLE_SLUGS {
+            let reviewer = roles
+                .iter()
+                .find(|view| view.role == reviewer_slug)
+                .unwrap_or_else(|| panic!("missing reviewer {reviewer_slug}"));
+            assert!(reviewer.definition.is_reviewer);
+            assert!(reviewer.definition.read_only);
+            assert!(reviewer.definition.requires_structured_output);
+            assert!(reviewer.definition.requires_tool_calls);
+        }
+        let semantic = roles
+            .iter()
+            .find(|view| view.role == "semantic_reviewer")
+            .unwrap();
+        assert!(semantic.definition.is_reviewer);
+        assert!(!crate::agent_roles::REVIEWER_ROLE_SLUGS.contains(&semantic.role.as_str()));
+        for writer in ["implementer", "repairer"] {
+            let view = roles.iter().find(|view| view.role == writer).unwrap();
+            assert!(view.definition.writes_artifacts);
+            assert!(!view.definition.read_only);
+        }
+        let supervisor = roles.iter().find(|view| view.role == "supervisor").unwrap();
+        assert!(supervisor.definition.is_supervisor);
         for view in &roles {
-            assert_eq!(view.source, AgentConfigSource::Default);
+            assert_eq!(view.source, AgentConfigSource::SeededDefault);
+            assert_eq!(
+                view.field_sources.provider,
+                crate::agent_roles::AgentValueSource::SeededDefault
+            );
+            assert_eq!(
+                view.field_sources.tool_pack,
+                crate::agent_roles::AgentValueSource::RoleDefinition
+            );
             assert!(view.is_default);
             assert_eq!(view.revision, 1);
             assert_eq!(view.default_revision, 1);
@@ -1425,17 +1740,40 @@ mod tests {
         assert_eq!(reviewer.definition.default_tool_pack, ToolPack::Review);
 
         let runtime = db.agent_runtime_policy_view().await.unwrap();
-        assert_eq!(runtime.source, AgentConfigSource::Default);
+        assert_eq!(runtime.source, AgentConfigSource::SeededDefault);
         assert_eq!(runtime.revision, 1);
-        assert_eq!(runtime.effective_policy.max_implementer_concurrency, 1);
         assert_eq!(
-            runtime.effective_policy.fallback_mode,
-            AgentFallbackMode::FailClosed
+            runtime.effective_policy,
+            AgentRuntimePolicy {
+                max_implementer_concurrency: 1,
+                max_reviewer_concurrency: 4,
+                default_timeout_seconds: 300,
+                default_max_retries: 2,
+                handoff_ttl_seconds: 900,
+                no_progress_threshold_percent: 70,
+                fallback_mode: AgentFallbackMode::FailClosed,
+            }
         );
 
         let supervisor = db.agent_supervisor_policy_view().await.unwrap();
-        assert_eq!(supervisor.source, AgentConfigSource::Default);
-        assert!(!supervisor.effective_policy.enabled);
+        assert_eq!(supervisor.source, AgentConfigSource::SeededDefault);
+        assert_eq!(
+            supervisor.effective_policy,
+            AgentSupervisorPolicy {
+                enabled: false,
+                triggers: AgentSupervisorTriggers {
+                    stage_transition: true,
+                    failed_attempts_threshold: Some(3),
+                    repair_threshold: Some(2),
+                    no_progress_percent: Some(80),
+                    reviewer_blocked: true,
+                },
+                max_interventions_per_campaign: 3,
+                intervention_mode: SupervisorInterventionMode::ProposalOnly,
+                cooldown_seconds: 300,
+                escalate_to_owner: true,
+            }
+        );
         assert_eq!(supervisor.route.role, "supervisor");
         assert!(supervisor.route.definition.is_supervisor);
 
@@ -1445,15 +1783,119 @@ mod tests {
                 && entry.model == "deepseek-v4.1-flash"
                 && entry.declared_supports_structured_output
                 && entry.declared_supports_tool_calls
-                && entry.verified_supports_structured_output
-                && entry.verified_supports_tool_calls
-                && entry.verification_complete()
-        }));
-        assert!(capabilities.iter().any(|entry| {
-            entry.provider == "opencode"
-                && entry.model == "deepseek-v4.1-flash"
+                && !entry.verified_supports_structured_output
+                && !entry.verified_supports_tool_calls
                 && !entry.verification_complete()
+                && entry.verification_state
+                    == crate::agent_roles::AgentCapabilityVerificationState::Unverified
         }));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn target_model_is_unverified_until_a_real_probe_records_evidence() {
+        let (path, db) = temp_db("factory-agent-roles-capability-probe").await;
+        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        let triage = db.agent_role_view("triage").await.unwrap();
+        let route = enabled_route(&triage);
+        let error = db
+            .update_agent_role_route("triage", 1, &route, "owner")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::AgentRole(AgentRoleError::CapabilityUnverified(_))
+        ));
+        let cap = db
+            .agent_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(
+            cap.verification_state,
+            crate::agent_roles::AgentCapabilityVerificationState::Unverified
+        );
+        assert!(!cap.verification_complete());
+
+        let passed = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &probe_outcome(AgentCapabilityProbeStatus::Passed),
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert_eq!(passed.status, AgentCapabilityProbeStatus::Passed);
+        let cap = db
+            .agent_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(
+            cap.verification_state,
+            crate::agent_roles::AgentCapabilityVerificationState::Verified
+        );
+        assert_eq!(cap.verification_source, "CORE_CAPABILITY_PROBE");
+        assert_eq!(
+            cap.evidence_ref,
+            format!("capability-probe:{}", passed.probe_id)
+        );
+        assert_eq!(cap.verified_at, passed.completed_at);
+        assert_eq!(cap.last_probe_id.as_deref(), Some(passed.probe_id.as_str()));
+
+        let updated = db
+            .update_agent_role_route("triage", 1, &route, "owner")
+            .await
+            .unwrap();
+        assert!(updated.executable, "{:?}", updated.blockers);
+
+        let failed = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &probe_outcome(AgentCapabilityProbeStatus::Failed),
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert_eq!(failed.status, AgentCapabilityProbeStatus::Failed);
+        let cap = db
+            .agent_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(
+            cap.verification_state,
+            crate::agent_roles::AgentCapabilityVerificationState::Failed
+        );
+        assert!(!cap.verification_complete());
+        assert!(!cap.verified_supports_structured_output);
+        assert!(!cap.verified_supports_tool_calls);
+        let view = db.agent_role_view("triage").await.unwrap();
+        assert!(!view.executable);
+        assert!(view.blockers.iter().any(|blocker| {
+            blocker.code == crate::agent_roles::AgentRoleBlockerCode::RoleCapabilityUnverified
+        }));
+
+        let probes = db.agent_capability_probes().await.unwrap();
+        assert_eq!(probes.len(), 2);
+        assert!(
+            probes
+                .iter()
+                .any(|probe| probe.status == AgentCapabilityProbeStatus::Passed)
+        );
+        assert!(
+            probes
+                .iter()
+                .any(|probe| probe.status == AgentCapabilityProbeStatus::Failed)
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1461,6 +1903,7 @@ mod tests {
     async fn role_revisions_explicit_default_and_reset_are_audited() {
         let (path, db) = temp_db("factory-agent-roles-revisions").await;
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        verify_target(&db).await;
         let initial = db.agent_role_view("reviewer_functional").await.unwrap();
         let route = enabled_route(&initial);
 
@@ -1473,6 +1916,7 @@ mod tests {
         assert!(!updated.is_default);
         assert!(updated.executable, "{:?}", updated.blockers);
         assert_eq!(updated.effective_route.provider, "opencode-go");
+        let current_updated_at = updated.current_updated_at.clone();
 
         let stale = db
             .update_agent_role_route("reviewer_functional", 1, &route, "owner")
@@ -1492,6 +1936,7 @@ mod tests {
         assert_eq!(defaulted.default_revision, 3);
         assert_eq!(defaulted.source, AgentConfigSource::Explicit);
         assert!(defaulted.executable);
+        assert_eq!(defaulted.current_updated_at, current_updated_at);
 
         let reset = db
             .reset_agent_role_route("reviewer_functional", "owner")
@@ -1528,6 +1973,7 @@ mod tests {
     async fn role_validation_fails_closed_on_provider_model_and_capability() {
         let (path, db) = temp_db("factory-agent-roles-validation").await;
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        verify_target(&db).await;
 
         let triage = db.agent_role_view("triage").await.unwrap();
         let mut route = enabled_route(&triage);
@@ -1660,6 +2106,7 @@ mod tests {
         db.save_provider_settings(&settings, "test-operator")
             .await
             .unwrap();
+        verify_target(&db).await;
         db.update_agent_role_route("triage", 1, &route, "owner")
             .await
             .unwrap();
@@ -1673,6 +2120,8 @@ mod tests {
         let (path, db) = temp_db("factory-agent-roles-fallback").await;
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
         configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        verify_target(&db).await;
+        verify_model(&db, "codex", "gpt-6-luna").await;
         let reviewer = db.agent_role_view("reviewer_security").await.unwrap();
         let mut route = enabled_route(&reviewer);
         route.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
@@ -1718,6 +2167,7 @@ mod tests {
         assert_eq!(updated.revision, 2);
         assert_eq!(updated.source, AgentConfigSource::Explicit);
         assert_eq!(updated.effective_policy, policy);
+        let current_updated_at = updated.current_updated_at.clone();
 
         let stale = db
             .update_agent_runtime_policy(1, &policy, "owner")
@@ -1738,6 +2188,7 @@ mod tests {
         assert_eq!(defaulted.default_revision, 3);
         assert_eq!(defaulted.effective_policy, policy);
         assert_eq!(defaulted.default_policy.max_reviewer_concurrency, 5);
+        assert_eq!(defaulted.current_updated_at, current_updated_at);
 
         let reset = db.reset_agent_runtime_policy("owner").await.unwrap();
         assert_eq!(reset.revision, 3);
@@ -1776,6 +2227,7 @@ mod tests {
         ));
 
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        verify_target(&db).await;
         let route_view = db.agent_role_view("supervisor").await.unwrap();
         let route = enabled_route(&route_view);
         db.update_agent_role_route("supervisor", 1, &route, "owner")
@@ -1855,6 +2307,7 @@ mod tests {
     async fn effective_limits_are_visible_and_strictest_wins() {
         let (path, db) = temp_db("factory-agent-roles-effective-limits").await;
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        verify_target(&db).await;
         let mut policy = runtime_policy();
         policy.max_reviewer_concurrency = 1;
         db.update_agent_runtime_policy(1, &policy, "owner")
@@ -1938,6 +2391,18 @@ mod tests {
         .execute(&db.pool)
         .await;
         assert!(update.is_err());
+
+        let definition_update = sqlx::query::query(
+            "UPDATE agent_role_definitions SET display_name='mutated' WHERE role='lead'",
+        )
+        .execute(&db.pool)
+        .await;
+        assert!(definition_update.is_err());
+        let definition_delete =
+            sqlx::query::query("DELETE FROM agent_role_definitions WHERE role='lead'")
+                .execute(&db.pool)
+                .await;
+        assert!(definition_delete.is_err());
 
         let delete =
             sqlx::query::query("DELETE FROM agent_runtime_policy_revisions WHERE revision=1")

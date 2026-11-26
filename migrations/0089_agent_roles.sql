@@ -63,10 +63,33 @@ CREATE TABLE IF NOT EXISTS agent_model_capabilities (
   )
 );
 
+-- One bounded, auditable capability probe per executed Owner action. Only a
+-- real probe outcome may set `verified_*`; declaration or a static seed never
+-- does. The detail is a bounded, sanitized status string; no prompt, provider
+-- body or credential is stored.
+CREATE TABLE IF NOT EXISTS agent_capability_probes (
+  probe_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  request_digest TEXT NOT NULL
+    CHECK (length(request_digest) = 64 AND request_digest NOT GLOB '*[^0-9a-f]*'),
+  status TEXT NOT NULL CHECK (status IN ('PASSED', 'PARTIAL', 'FAILED')),
+  structured_output_passed INTEGER NOT NULL CHECK (structured_output_passed IN (0, 1)),
+  tool_calls_passed INTEGER NOT NULL CHECK (tool_calls_passed IN (0, 1)),
+  response_digest TEXT NOT NULL,
+  detail TEXT NOT NULL CHECK (length(detail) <= 1024),
+  actor TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  completed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS agent_capability_probes_model_idx
+  ON agent_capability_probes(provider, model, completed_at DESC);
+
 CREATE TABLE IF NOT EXISTS agent_role_route_revisions (
   role TEXT NOT NULL REFERENCES agent_role_definitions(role) ON DELETE CASCADE,
   revision INTEGER NOT NULL CHECK (revision > 0),
-  source TEXT NOT NULL CHECK (source IN ('DEFAULT', 'EXPLICIT')),
+  source TEXT NOT NULL CHECK (source IN ('SEEDED_DEFAULT', 'DEFAULT', 'EXPLICIT')),
   schema_version INTEGER NOT NULL CHECK (schema_version = 1),
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   provider TEXT NOT NULL,
@@ -103,7 +126,7 @@ CREATE TABLE IF NOT EXISTS agent_role_route_heads (
   role TEXT PRIMARY KEY REFERENCES agent_role_definitions(role) ON DELETE CASCADE,
   current_revision INTEGER NOT NULL CHECK (current_revision > 0),
   default_revision INTEGER NOT NULL CHECK (default_revision > 0),
-  source TEXT NOT NULL CHECK (source IN ('DEFAULT', 'EXPLICIT')),
+  source TEXT NOT NULL CHECK (source IN ('SEEDED_DEFAULT', 'DEFAULT', 'EXPLICIT')),
   updated_at TEXT NOT NULL,
   FOREIGN KEY (role, current_revision)
     REFERENCES agent_role_route_revisions(role, revision),
@@ -113,7 +136,7 @@ CREATE TABLE IF NOT EXISTS agent_role_route_heads (
 
 CREATE TABLE IF NOT EXISTS agent_runtime_policy_revisions (
   revision INTEGER PRIMARY KEY CHECK (revision > 0),
-  source TEXT NOT NULL CHECK (source IN ('DEFAULT', 'EXPLICIT')),
+  source TEXT NOT NULL CHECK (source IN ('SEEDED_DEFAULT', 'DEFAULT', 'EXPLICIT')),
   schema_version INTEGER NOT NULL CHECK (schema_version = 1),
   max_implementer_concurrency INTEGER NOT NULL CHECK (max_implementer_concurrency > 0),
   max_reviewer_concurrency INTEGER NOT NULL CHECK (max_reviewer_concurrency > 0),
@@ -129,7 +152,7 @@ CREATE TABLE IF NOT EXISTS agent_runtime_policy_revisions (
 
 CREATE TABLE IF NOT EXISTS agent_supervisor_policy_revisions (
   revision INTEGER PRIMARY KEY CHECK (revision > 0),
-  source TEXT NOT NULL CHECK (source IN ('DEFAULT', 'EXPLICIT')),
+  source TEXT NOT NULL CHECK (source IN ('SEEDED_DEFAULT', 'DEFAULT', 'EXPLICIT')),
   schema_version INTEGER NOT NULL CHECK (schema_version = 1),
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   trigger_stage_transition INTEGER NOT NULL CHECK (trigger_stage_transition IN (0, 1)),
@@ -149,7 +172,7 @@ CREATE TABLE IF NOT EXISTS agent_policy_heads (
   policy TEXT PRIMARY KEY CHECK (policy IN ('runtime', 'supervisor')),
   current_revision INTEGER NOT NULL CHECK (current_revision > 0),
   default_revision INTEGER NOT NULL CHECK (default_revision > 0),
-  source TEXT NOT NULL CHECK (source IN ('DEFAULT', 'EXPLICIT')),
+  source TEXT NOT NULL CHECK (source IN ('SEEDED_DEFAULT', 'DEFAULT', 'EXPLICIT')),
   updated_at TEXT NOT NULL
 );
 
@@ -214,6 +237,12 @@ BEGIN SELECT RAISE(ABORT, 'agent role route revisions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS agent_role_route_revisions_immutable_delete
 BEFORE DELETE ON agent_role_route_revisions
 BEGIN SELECT RAISE(ABORT, 'agent role route revisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS agent_role_definitions_immutable_update
+BEFORE UPDATE ON agent_role_definitions
+BEGIN SELECT RAISE(ABORT, 'agent role definitions are code-owned and immutable'); END;
+CREATE TRIGGER IF NOT EXISTS agent_role_definitions_immutable_delete
+BEFORE DELETE ON agent_role_definitions
+BEGIN SELECT RAISE(ABORT, 'agent role definitions are code-owned and immutable'); END;
 CREATE TRIGGER IF NOT EXISTS agent_runtime_policy_revisions_immutable_update
 BEFORE UPDATE ON agent_runtime_policy_revisions
 BEGIN SELECT RAISE(ABORT, 'agent runtime policy revisions are immutable'); END;
@@ -281,17 +310,13 @@ INSERT INTO agent_model_capabilities
    verified_at, verification_source, evidence_ref, updated_at)
 VALUES
   ('opencode-go', 'deepseek-v4.1-flash', 1, 1, 128000, 32768,
-   'TESTED_ROUTE_REGISTRY', 1, 1, '2026-10-24',
-   'LIVE_PROVIDER_SMOKE+LIVE_WORKER_UAT',
-   'docs/evidence/provider-live-smoke-2026-10-24-opencode-go.json;docs/evidence/f1-s4c-deterministic-2026-10-21.json',
+   'TESTED_ROUTE_REGISTRY', 0, 0, '', '', '',
    '2026-11-25T00:00:00Z'),
   ('opencode', 'deepseek-v4.1-flash', 1, 1, 128000, 32768,
    'TESTED_ROUTE_REGISTRY', 0, 0, '', '', '',
    '2026-11-25T00:00:00Z'),
   ('codex', 'gpt-6-luna', 1, 1, 200000, 32768,
-   'TESTED_ROUTE_REGISTRY', 1, 1, '2026-10-26',
-   'LIVE_PROVIDER_SMOKE+LIVE_UAT',
-   'docs/evidence/provider-live-smoke-2026-10-24-codex.json;docs/evidence/codex-gpt6-luna-live-uat-2026-10-26.json',
+   'TESTED_ROUTE_REGISTRY', 0, 0, '', '', '',
    '2026-11-25T00:00:00Z');
 
 -- Explicit default route per role. Defaults are disabled and unconfigured so
@@ -302,7 +327,7 @@ INSERT INTO agent_role_route_revisions
    thinking, max_input_tokens, max_output_tokens, timeout_seconds, max_retries,
    tool_pack, max_concurrency, fallback_policy, fallback_provider, fallback_model,
    fallback_thinking, actor, created_at)
-SELECT role, 1, 'DEFAULT', 1, 0, '', '', '', 'DEFAULT', 100000, 32768, 300, 2,
+SELECT role, 1, 'SEEDED_DEFAULT', 1, 0, '', '', '', 'DEFAULT', 90000, 32768, 300, 2,
        default_tool_pack,
        CASE
          WHEN role IN ('implementer', 'repairer') THEN 1
@@ -313,7 +338,7 @@ SELECT role, 1, 'DEFAULT', 1, 0, '', '', '', 'DEFAULT', 100000, 32768, 300, 2,
 FROM agent_role_definitions;
 
 INSERT INTO agent_role_route_heads (role, current_revision, default_revision, source, updated_at)
-SELECT role, 1, 1, 'DEFAULT', '2026-11-25T00:00:00Z'
+SELECT role, 1, 1, 'SEEDED_DEFAULT', '2026-11-25T00:00:00Z'
 FROM agent_role_definitions;
 
 INSERT INTO agent_runtime_policy_revisions
@@ -321,7 +346,7 @@ INSERT INTO agent_runtime_policy_revisions
    max_reviewer_concurrency, default_timeout_seconds, default_max_retries,
    handoff_ttl_seconds, no_progress_threshold_percent, fallback_mode, actor, created_at)
 VALUES
-  (1, 'DEFAULT', 1, 1, 4, 300, 2, 900, 70, 'FAIL_CLOSED', 'migration',
+  (1, 'SEEDED_DEFAULT', 1, 1, 4, 300, 2, 900, 70, 'FAIL_CLOSED', 'migration',
    '2026-11-25T00:00:00Z');
 
 INSERT INTO agent_supervisor_policy_revisions
@@ -330,10 +355,10 @@ INSERT INTO agent_supervisor_policy_revisions
    trigger_reviewer_blocked, max_interventions_per_campaign, intervention_mode,
    cooldown_seconds, escalate_to_owner, actor, created_at)
 VALUES
-  (1, 'DEFAULT', 1, 0, 1, 3, 2, 80, 1, 3, 'PROPOSAL_ONLY', 300, 1,
+  (1, 'SEEDED_DEFAULT', 1, 0, 1, 3, 2, 80, 1, 3, 'PROPOSAL_ONLY', 300, 1,
    'migration', '2026-11-25T00:00:00Z');
 
 INSERT INTO agent_policy_heads (policy, current_revision, default_revision, source, updated_at)
 VALUES
-  ('runtime', 1, 1, 'DEFAULT', '2026-11-25T00:00:00Z'),
-  ('supervisor', 1, 1, 'DEFAULT', '2026-11-25T00:00:00Z');
+  ('runtime', 1, 1, 'SEEDED_DEFAULT', '2026-11-25T00:00:00Z'),
+  ('supervisor', 1, 1, 'SEEDED_DEFAULT', '2026-11-25T00:00:00Z');

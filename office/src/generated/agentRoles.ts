@@ -12,7 +12,7 @@ export type AgentFallbackPolicy = "FAIL_CLOSED" | "DECLARED_ROUTE";
 
 export type AgentFallbackMode = "FAIL_CLOSED" | "PER_ROLE_DECLARED";
 
-export type AgentConfigSource = "DEFAULT" | "EXPLICIT";
+export type AgentConfigSource = "SEEDED_DEFAULT" | "DEFAULT" | "EXPLICIT";
 
 export type SupervisorInterventionMode = "PROPOSAL_ONLY" | "PROPOSAL_WITH_BOUNDED_PAUSE";
 
@@ -20,7 +20,7 @@ export type AgentConcurrencyLimitSource = "ROLE" | "IMPLEMENTER_POLICY" | "REVIE
 
 export type AgentRoleBlockerCode = "ROLE_DISABLED" | "PROVIDER_NOT_CONFIGURED" | "PROVIDER_DISABLED" | "PROVIDER_CREDENTIAL_MISSING" | "MODEL_NOT_ADVERTISED" | "MODEL_CAPABILITY_UNKNOWN" | "ROLE_CAPABILITY_UNVERIFIED" | "STRUCTURED_OUTPUT_UNSUPPORTED" | "TOOL_CALLS_UNSUPPORTED" | "FALLBACK_NOT_PERMITTED" | "FALLBACK_UNAVAILABLE";
 
-export type AgentValueSource = "EXPLICIT" | "DEFAULT" | "POLICY_CEILING" | "MODEL_CAPABILITY" | "ROLE_DEFINITION";
+export type AgentValueSource = "EXPLICIT" | "DEFAULT" | "SEEDED_DEFAULT" | "POLICY_DEFAULT" | "POLICY_CEILING" | "MODEL_CAPABILITY" | "ROLE_DEFINITION";
 
 export type AgentRoleBlocker = { code: AgentRoleBlockerCode, field: string, message: string, };
 
@@ -34,9 +34,15 @@ export type AgentRoleRoute = { enabled: boolean, provider: string, model: string
 
 export type AgentRoleRouteInput = { enabled: boolean, provider: string, model: string, baseUrl: string, thinking: AgentThinking, maxInputTokens: number, maxOutputTokens: number, timeoutSeconds: number, maxRetries: number, maxConcurrency: number, fallbackPolicy: AgentFallbackPolicy, fallback: AgentFallbackRoute | null, };
 
-export type AgentModelCapabilities = { provider: string, model: string, declaredSupportsStructuredOutput: boolean, declaredSupportsToolCalls: boolean, declaredMaxContextTokens: number, declaredMaxOutputTokens: number, declarationSource: string, verifiedSupportsStructuredOutput: boolean, verifiedSupportsToolCalls: boolean, verifiedAt: string, verificationSource: string, evidenceRef: string, updatedAt: string, };
+export type AgentCapabilityProbeStatus = "PASSED" | "PARTIAL" | "FAILED";
 
-export type AgentRoleConfigView = { role: string, definition: AgentRoleDefinition, configuredRoute: AgentRoleRoute, effectiveRoute: AgentRoleRoute, defaultRoute: AgentRoleRoute, source: AgentConfigSource, isDefault: boolean, revision: number, updatedAt: string, defaultRevision: number, defaultUpdatedAt: string, capabilities: AgentModelCapabilities | null, fieldSources: AgentRoleFieldSources, executable: boolean, blockers: Array<AgentRoleBlocker>, effectiveMaxConcurrency: number, concurrencyLimitSource: AgentConcurrencyLimitSource, };
+export type AgentCapabilityVerificationState = "UNVERIFIED" | "VERIFIED" | "PARTIAL" | "FAILED";
+
+export type AgentCapabilityProbeView = { probeId: string, provider: string, model: string, requestDigest: string, status: AgentCapabilityProbeStatus, structuredOutputPassed: boolean, toolCallsPassed: boolean, responseDigest: string, detail: string, actor: string, startedAt: string, completedAt: string, };
+
+export type AgentModelCapabilities = { provider: string, model: string, declaredSupportsStructuredOutput: boolean, declaredSupportsToolCalls: boolean, declaredMaxContextTokens: number, declaredMaxOutputTokens: number, declarationSource: string, verifiedSupportsStructuredOutput: boolean, verifiedSupportsToolCalls: boolean, verifiedAt: string, verificationSource: string, evidenceRef: string, verificationState: AgentCapabilityVerificationState, lastProbeId: string | null, lastProbeAt: string | null, updatedAt: string, };
+
+export type AgentRoleConfigView = { role: string, definition: AgentRoleDefinition, configuredRoute: AgentRoleRoute, effectiveRoute: AgentRoleRoute, defaultRoute: AgentRoleRoute, source: AgentConfigSource, isDefault: boolean, revision: number, currentUpdatedAt: string, defaultRevision: number, defaultUpdatedAt: string, capabilities: AgentModelCapabilities | null, fieldSources: AgentRoleFieldSources, executable: boolean, blockers: Array<AgentRoleBlocker>, effectiveMaxConcurrency: number, concurrencyLimitSource: AgentConcurrencyLimitSource, };
 
 export type AgentRuntimePolicy = { maxImplementerConcurrency: number, maxReviewerConcurrency: number, defaultTimeoutSeconds: number, defaultMaxRetries: number, handoffTtlSeconds: number, noProgressThresholdPercent: number, fallbackMode: AgentFallbackMode, };
 
@@ -50,8 +56,8 @@ export type SupervisorInterventionActor = "OWNER" | "CORE" | "LEAD";
 
 export type SupervisorInterventionApplication = "OWNER_DECISION_REQUIRED" | "CORE_BOUNDED_PAUSE";
 
-export type AgentRuntimePolicyView = { effectivePolicy: AgentRuntimePolicy, defaultPolicy: AgentRuntimePolicy, source: AgentConfigSource, isDefault: boolean, revision: number, updatedAt: string, defaultRevision: number, defaultUpdatedAt: string, };
+export type AgentRuntimePolicyView = { effectivePolicy: AgentRuntimePolicy, defaultPolicy: AgentRuntimePolicy, source: AgentConfigSource, isDefault: boolean, revision: number, currentUpdatedAt: string, defaultRevision: number, defaultUpdatedAt: string, };
 
-export type AgentSupervisorPolicyView = { effectivePolicy: AgentSupervisorPolicy, defaultPolicy: AgentSupervisorPolicy, source: AgentConfigSource, isDefault: boolean, revision: number, updatedAt: string, defaultRevision: number, defaultUpdatedAt: string, route: AgentRoleConfigView, };
+export type AgentSupervisorPolicyView = { effectivePolicy: AgentSupervisorPolicy, defaultPolicy: AgentSupervisorPolicy, source: AgentConfigSource, isDefault: boolean, revision: number, currentUpdatedAt: string, defaultRevision: number, defaultUpdatedAt: string, route: AgentRoleConfigView, };
 
 export type AgentConfigAuditEntry = { auditId: string, subject: string, role: string | null, policy: string | null, action: string, actor: string, detail: string, createdAt: string, };

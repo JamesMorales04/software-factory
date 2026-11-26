@@ -66,6 +66,8 @@ pub enum HandoffError {
     InvalidSchema,
     #[error("handoff idempotency key was already used with a different request digest")]
     IdempotencyConflict,
+    #[error("handoff receipt identity does not match the envelope")]
+    ReceiptMismatch,
     #[error("handoff has expired")]
     Expired,
     #[error("handoff lease is unavailable")]
@@ -100,6 +102,11 @@ pub fn admit_handoff(
     }
     let digest = envelope.canonical_digest()?;
     if let Some(existing) = existing {
+        if existing.campaign_id != envelope.campaign_id
+            || existing.idempotency_key != envelope.idempotency_key
+        {
+            return Err(HandoffError::ReceiptMismatch);
+        }
         if existing.request_digest != digest {
             return Err(HandoffError::IdempotencyConflict);
         }
@@ -240,6 +247,30 @@ mod tests {
         assert_eq!(
             admit_handoff(&envelope, Some(&receipt), 1_500, true, true),
             Err(HandoffError::IdempotencyConflict)
+        );
+    }
+
+    #[test]
+    fn a_receipt_from_another_campaign_or_key_is_rejected() {
+        let envelope = envelope();
+        let digest = envelope.canonical_digest().unwrap();
+        let mut receipt = HandoffReceipt {
+            handoff_id: "handoff-id".into(),
+            campaign_id: "other-campaign".into(),
+            idempotency_key: envelope.idempotency_key.clone(),
+            request_digest: digest.clone(),
+            state: "PENDING".into(),
+            created_at_ms: 1_000,
+        };
+        assert_eq!(
+            admit_handoff(&envelope, Some(&receipt), 1_500, true, true),
+            Err(HandoffError::ReceiptMismatch)
+        );
+        receipt.campaign_id = envelope.campaign_id.clone();
+        receipt.idempotency_key = "other-key".into();
+        assert_eq!(
+            admit_handoff(&envelope, Some(&receipt), 1_500, true, true),
+            Err(HandoffError::ReceiptMismatch)
         );
     }
 

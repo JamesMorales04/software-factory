@@ -3,6 +3,7 @@
 # lint/browser checks. It does not start Compose, a model or GitHub.
 #
 # Environment:
+#   QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED=1  skip the Rust DTO drift check
 #   QUALITY_HARNESS_SKIP_BROWSER=1  skip the real-Chromium component lane
 #   QUALITY_HARNESS_SKIP_A11Y=1     skip the axe floor
 #   QUALITY_HARNESS_BROWSER_REPEAT  browser-component repeats (default 1; CI uses 20)
@@ -23,6 +24,20 @@ done
 
 log "Python scenario-runner unit tests"
 python3 -m unittest discover -s scripts/e2e/tests -v
+
+if [[ "${QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED:-0}" != "1" ]]; then
+  log "Agent role DTO drift"
+  if command -v cargo >/dev/null 2>&1; then
+    TS_RS_EXPORT_DIR="$ROOT/office/src/generated" \
+      cargo test --locked -p factory-native --lib export_agent_role_bindings
+    git diff --exit-code -- office/src/generated/agentRoles.ts
+  elif command -v podman >/dev/null 2>&1 \
+    && podman image exists "${FACTORY_DEV_IMAGE:-localhost/software-factory-dev:local}"; then
+    bash scripts/ci/check-agent-roles-generated.sh
+  else
+    printf 'NOT_TESTED: agent role DTO drift requires cargo or the development image\n' >&2
+  fi
+fi
 
 log "Scenario runner interface smoke"
 python3 scripts/e2e/scenario.py --list >/dev/null

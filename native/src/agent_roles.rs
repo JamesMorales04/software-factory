@@ -105,6 +105,12 @@ pub enum AgentRoleError {
     FallbackInvalid(String),
     #[error("agent supervisor route is not executable")]
     SupervisorRouteNotExecutable,
+    #[error("agent capability probe is unavailable: {0}")]
+    CapabilityProbeUnavailable(String),
+    #[error("agent capability probe requires a stored provider credential and master key")]
+    CapabilityProbeCredentialRequired,
+    #[error("agent capability probe does not support this provider transport: {0}")]
+    CapabilityProbeUnsupportedTransport(String),
     #[error("the Lead cannot apply a Supervisor intervention")]
     SupervisorLeadMayNotApply,
     #[error("the Owner must decide this Supervisor intervention")]
@@ -126,6 +132,11 @@ impl AgentRoleError {
             Self::FallbackNotPermitted => "AGENT_FALLBACK_NOT_PERMITTED",
             Self::FallbackInvalid(_) => "AGENT_FALLBACK_INVALID",
             Self::SupervisorRouteNotExecutable => "AGENT_SUPERVISOR_ROUTE_NOT_EXECUTABLE",
+            Self::CapabilityProbeUnavailable(_) => "AGENT_CAPABILITY_PROBE_UNAVAILABLE",
+            Self::CapabilityProbeCredentialRequired => "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED",
+            Self::CapabilityProbeUnsupportedTransport(_) => {
+                "AGENT_CAPABILITY_PROBE_UNSUPPORTED_TRANSPORT"
+            }
             Self::SupervisorLeadMayNotApply => "AGENT_SUPERVISOR_LEAD_CANNOT_APPLY",
             Self::SupervisorOwnerDecisionRequired => "AGENT_SUPERVISOR_OWNER_DECISION_REQUIRED",
             Self::SupervisorActionRequiresOwner => "AGENT_SUPERVISOR_ACTION_REQUIRES_OWNER",
@@ -318,6 +329,9 @@ impl AgentFallbackMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AgentConfigSource {
+    /// The exact value persisted by the initial data migration.
+    SeededDefault,
+    /// A default revision written later by the Owner.
     Default,
     Explicit,
 }
@@ -325,6 +339,7 @@ pub enum AgentConfigSource {
 impl AgentConfigSource {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "SEEDED_DEFAULT" => Some(Self::SeededDefault),
             "DEFAULT" => Some(Self::Default),
             "EXPLICIT" => Some(Self::Explicit),
             _ => None,
@@ -333,9 +348,14 @@ impl AgentConfigSource {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::SeededDefault => "SEEDED_DEFAULT",
             Self::Default => "DEFAULT",
             Self::Explicit => "EXPLICIT",
         }
+    }
+
+    pub fn is_default(self) -> bool {
+        matches!(self, Self::SeededDefault | Self::Default)
     }
 }
 
@@ -404,7 +424,12 @@ pub struct AgentRoleBlocker {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AgentValueSource {
     Explicit,
+    /// A default revision written later by the Owner.
     Default,
+    /// The exact value persisted by the initial data migration.
+    SeededDefault,
+    /// A value inherited from the global agent runtime policy.
+    PolicyDefault,
     PolicyCeiling,
     ModelCapability,
     RoleDefinition,
@@ -679,6 +704,63 @@ impl AgentRoleRoute {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AgentCapabilityProbeStatus {
+    Passed,
+    Partial,
+    Failed,
+}
+
+impl AgentCapabilityProbeStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "PASSED" => Some(Self::Passed),
+            "PARTIAL" => Some(Self::Partial),
+            "FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "PASSED",
+            Self::Partial => "PARTIAL",
+            Self::Failed => "FAILED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AgentCapabilityVerificationState {
+    /// Declared only; no probe evidence exists.
+    Unverified,
+    /// A probe passed every required capability.
+    Verified,
+    /// A probe ran but at least one capability failed.
+    Partial,
+    /// The latest probe failed before either capability was verified.
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AgentCapabilityProbeView {
+    pub probe_id: String,
+    pub provider: String,
+    pub model: String,
+    pub request_digest: String,
+    pub status: AgentCapabilityProbeStatus,
+    pub structured_output_passed: bool,
+    pub tool_calls_passed: bool,
+    pub response_digest: String,
+    pub detail: String,
+    pub actor: String,
+    pub started_at: String,
+    pub completed_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentModelCapabilities {
@@ -694,6 +776,9 @@ pub struct AgentModelCapabilities {
     pub verified_at: String,
     pub verification_source: String,
     pub evidence_ref: String,
+    pub verification_state: AgentCapabilityVerificationState,
+    pub last_probe_id: Option<String>,
+    pub last_probe_at: Option<String>,
     pub updated_at: String,
 }
 
@@ -788,7 +873,7 @@ pub struct AgentRoleConfigView {
     pub source: AgentConfigSource,
     pub is_default: bool,
     pub revision: u32,
-    pub updated_at: String,
+    pub current_updated_at: String,
     pub default_revision: u32,
     pub default_updated_at: String,
     pub capabilities: Option<AgentModelCapabilities>,
@@ -934,7 +1019,7 @@ pub struct AgentRuntimePolicyView {
     pub source: AgentConfigSource,
     pub is_default: bool,
     pub revision: u32,
-    pub updated_at: String,
+    pub current_updated_at: String,
     pub default_revision: u32,
     pub default_updated_at: String,
 }
@@ -947,7 +1032,7 @@ pub struct AgentSupervisorPolicyView {
     pub source: AgentConfigSource,
     pub is_default: bool,
     pub revision: u32,
-    pub updated_at: String,
+    pub current_updated_at: String,
     pub default_revision: u32,
     pub default_updated_at: String,
     pub route: AgentRoleConfigView,
@@ -977,6 +1062,16 @@ pub fn validate_role_route(
     fallback_mode: AgentFallbackMode,
 ) -> Result<(), AgentRoleError> {
     route.validate_shape(definition)?;
+    if route.fallback_policy == AgentFallbackPolicy::DeclaredRoute {
+        if fallback_mode != AgentFallbackMode::PerRoleDeclared {
+            return Err(AgentRoleError::FallbackNotPermitted);
+        }
+        let fallback = route
+            .fallback
+            .as_ref()
+            .ok_or_else(|| AgentRoleError::FallbackInvalid("fallback route is missing".into()))?;
+        validate_fallback_route(definition, route, fallback, providers, capabilities)?;
+    }
     if route.provider.is_empty() {
         return Ok(());
     }
@@ -997,37 +1092,44 @@ pub fn validate_role_route(
         ))
     })?;
     validate_capability(definition, route, model)?;
-    match (route.fallback_policy, &route.fallback) {
-        (AgentFallbackPolicy::FailClosed, None) => {}
-        (AgentFallbackPolicy::DeclaredRoute, Some(fallback)) => {
-            if fallback_mode != AgentFallbackMode::PerRoleDeclared {
-                return Err(AgentRoleError::FallbackNotPermitted);
-            }
-            let provider = require_provider(providers, &fallback.provider)?;
-            if !provider.enabled {
-                return Err(AgentRoleError::FallbackInvalid(format!(
-                    "fallback provider {} is disabled",
-                    fallback.provider
-                )));
-            }
-            if !provider.models.iter().any(|model| model == &fallback.model) {
-                return Err(AgentRoleError::FallbackInvalid(format!(
-                    "fallback model {}/{} is not advertised",
-                    fallback.provider, fallback.model
-                )));
-            }
-            let model =
-                capability(capabilities, &fallback.provider, &fallback.model).ok_or_else(|| {
-                    AgentRoleError::FallbackInvalid(format!(
-                        "fallback model {}/{} has no declared capability",
-                        fallback.provider, fallback.model
-                    ))
-                })?;
-            validate_capability(definition, route, model)?;
-        }
-        _ => {}
-    }
     Ok(())
+}
+
+fn validate_fallback_route(
+    definition: &AgentRoleDefinition,
+    route: &AgentRoleRoute,
+    fallback: &AgentFallbackRoute,
+    providers: &[AgentProviderAvailability],
+    capabilities: &[AgentModelCapabilities],
+) -> Result<(), AgentRoleError> {
+    let provider = providers
+        .iter()
+        .find(|provider| provider.provider == fallback.provider)
+        .ok_or_else(|| {
+            AgentRoleError::FallbackInvalid(format!(
+                "fallback provider {} is not configured",
+                fallback.provider
+            ))
+        })?;
+    if !provider.enabled {
+        return Err(AgentRoleError::FallbackInvalid(format!(
+            "fallback provider {} is disabled",
+            fallback.provider
+        )));
+    }
+    if !provider.models.iter().any(|model| model == &fallback.model) {
+        return Err(AgentRoleError::FallbackInvalid(format!(
+            "fallback model {}/{} is not advertised",
+            fallback.provider, fallback.model
+        )));
+    }
+    let model = capability(capabilities, &fallback.provider, &fallback.model).ok_or_else(|| {
+        AgentRoleError::FallbackInvalid(format!(
+            "fallback model {}/{} has no declared capability",
+            fallback.provider, fallback.model
+        ))
+    })?;
+    validate_capability(definition, route, model)
 }
 
 /// Evaluate a stored route against current provider facts. The result is
@@ -1048,6 +1150,16 @@ pub fn evaluate_role_route(
             AgentRoleBlockerCode::RoleDisabled,
             "enabled",
             "the role is disabled",
+        );
+    }
+    if route.fallback_policy == AgentFallbackPolicy::DeclaredRoute {
+        evaluate_fallback_route(
+            definition,
+            route,
+            providers,
+            capabilities,
+            fallback_mode,
+            &mut blockers,
         );
     }
     if route.provider.is_empty() {
@@ -1112,59 +1224,115 @@ pub fn evaluate_role_route(
         ),
         Some(model) => evaluate_capability(definition, route, model, &mut blockers),
     }
-    if route.fallback_policy == AgentFallbackPolicy::DeclaredRoute {
-        if fallback_mode != AgentFallbackMode::PerRoleDeclared {
-            push_blocker(
-                &mut blockers,
-                AgentRoleBlockerCode::FallbackNotPermitted,
-                "fallbackPolicy",
-                "the runtime policy forbids per-role fallback routes",
-            );
-        }
-        if let Some(fallback) = &route.fallback {
-            match providers
-                .iter()
-                .find(|provider| provider.provider == fallback.provider)
-            {
-                None => push_blocker(
-                    &mut blockers,
-                    AgentRoleBlockerCode::FallbackUnavailable,
-                    "fallback",
-                    &format!("fallback provider {} is not configured", fallback.provider),
-                ),
-                Some(provider) => {
-                    if !provider.enabled
-                        || !provider.models.iter().any(|model| model == &fallback.model)
-                    {
-                        push_blocker(
-                            &mut blockers,
-                            AgentRoleBlockerCode::FallbackUnavailable,
-                            "fallback",
-                            &format!(
-                                "fallback route {}/{} is not available",
-                                fallback.provider, fallback.model
-                            ),
-                        );
-                    }
-                    if let Some(model) =
-                        capability(capabilities, &fallback.provider, &fallback.model)
-                    {
-                        let mut fallback_blockers = Vec::new();
-                        evaluate_capability(definition, route, model, &mut fallback_blockers);
-                        if !fallback_blockers.is_empty() {
-                            push_blocker(
-                                &mut blockers,
-                                AgentRoleBlockerCode::FallbackUnavailable,
-                                "fallback",
-                                "the fallback model does not satisfy the role capability",
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
     (blockers.is_empty(), blockers)
+}
+
+fn evaluate_fallback_route(
+    definition: &AgentRoleDefinition,
+    route: &AgentRoleRoute,
+    providers: &[AgentProviderAvailability],
+    capabilities: &[AgentModelCapabilities],
+    fallback_mode: AgentFallbackMode,
+    blockers: &mut Vec<AgentRoleBlocker>,
+) {
+    if fallback_mode != AgentFallbackMode::PerRoleDeclared {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackNotPermitted,
+            "fallbackPolicy",
+            "the runtime policy forbids per-role fallback routes",
+        );
+    }
+    let Some(fallback) = &route.fallback else {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            "the fallback route is missing",
+        );
+        return;
+    };
+    let Some(provider) = providers
+        .iter()
+        .find(|provider| provider.provider == fallback.provider)
+    else {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            &format!("fallback provider {} is not configured", fallback.provider),
+        );
+        return;
+    };
+    if !provider.enabled || !provider.has_credential {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            &format!(
+                "fallback provider {} is disabled or has no credential",
+                fallback.provider
+            ),
+        );
+    }
+    if !provider.models.iter().any(|model| model == &fallback.model) {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            &format!(
+                "fallback model {}/{} is not advertised",
+                fallback.provider, fallback.model
+            ),
+        );
+    }
+    let Some(model) = capability(capabilities, &fallback.provider, &fallback.model) else {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            &format!(
+                "fallback model {}/{} has no declared capability",
+                fallback.provider, fallback.model
+            ),
+        );
+        return;
+    };
+    if (definition.requires_structured_output || definition.requires_tool_calls)
+        && !model.verification_complete()
+    {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            "the fallback model capability is unverified",
+        );
+        return;
+    }
+    let mut capability_blockers = Vec::new();
+    evaluate_capability(definition, route, model, &mut capability_blockers);
+    if !capability_blockers.is_empty() {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            "the fallback model does not satisfy the role capability",
+        );
+    }
+    let total = route
+        .max_input_tokens
+        .saturating_add(route.max_output_tokens);
+    if route.max_input_tokens > model.declared_max_context_tokens
+        || route.max_output_tokens > model.declared_max_output_tokens
+        || total > model.declared_max_context_tokens
+    {
+        push_blocker(
+            blockers,
+            AgentRoleBlockerCode::FallbackUnavailable,
+            "fallback",
+            "the configured token limits exceed the fallback model capability",
+        );
+    }
 }
 
 fn evaluate_capability(
@@ -1252,6 +1420,18 @@ fn validate_capability(
             route.max_output_tokens, model.declared_max_output_tokens
         )));
     }
+    let total = route
+        .max_input_tokens
+        .checked_add(route.max_output_tokens)
+        .ok_or_else(|| {
+            AgentRoleError::CapabilityUnsupported("input/output token sum overflow".into())
+        })?;
+    if total > model.declared_max_context_tokens {
+        return Err(AgentRoleError::CapabilityUnsupported(format!(
+            "maxInputTokens + maxOutputTokens ({total}) exceeds declared total model context {}",
+            model.declared_max_context_tokens
+        )));
+    }
     Ok(())
 }
 
@@ -1336,18 +1516,29 @@ pub fn resolve_effective_route(
     let base = match source {
         AgentConfigSource::Explicit => AgentValueSource::Explicit,
         AgentConfigSource::Default => AgentValueSource::Default,
+        AgentConfigSource::SeededDefault => AgentValueSource::SeededDefault,
     };
     let mut effective = configured.clone();
     let mut sources = AgentRoleFieldSources::uniform(base);
     effective.tool_pack = definition.default_tool_pack;
     if let Some(model) = model {
-        if effective.max_input_tokens > model.declared_max_context_tokens {
-            effective.max_input_tokens = model.declared_max_context_tokens;
-            sources.max_input_tokens = AgentValueSource::ModelCapability;
-        }
         if effective.max_output_tokens > model.declared_max_output_tokens {
             effective.max_output_tokens = model.declared_max_output_tokens;
             sources.max_output_tokens = AgentValueSource::ModelCapability;
+        }
+        if model.declared_max_context_tokens > 1
+            && effective.max_output_tokens >= model.declared_max_context_tokens
+        {
+            effective.max_output_tokens = model.declared_max_context_tokens - 1;
+            sources.max_output_tokens = AgentValueSource::ModelCapability;
+        }
+        let available_input = model
+            .declared_max_context_tokens
+            .saturating_sub(effective.max_output_tokens)
+            .max(1);
+        if effective.max_input_tokens > available_input {
+            effective.max_input_tokens = available_input;
+            sources.max_input_tokens = AgentValueSource::ModelCapability;
         }
     }
     let (effective_max_concurrency, concurrency_limit_source) =
@@ -1509,7 +1700,7 @@ mod tests {
             model: "deepseek-v4.1-flash".into(),
             base_url: String::new(),
             thinking: AgentThinking::Medium,
-            max_input_tokens: 100_000,
+            max_input_tokens: 90_000,
             max_output_tokens: 32_768,
             timeout_seconds: 300,
             max_retries: 2,
@@ -1542,9 +1733,12 @@ mod tests {
             declaration_source: "TESTED_ROUTE_REGISTRY".into(),
             verified_supports_structured_output: true,
             verified_supports_tool_calls: true,
-            verified_at: "2026-10-24".into(),
-            verification_source: "LIVE_PROVIDER_SMOKE".into(),
-            evidence_ref: "docs/evidence/provider-live-smoke-2026-10-24-opencode-go.json".into(),
+            verified_at: "2026-11-25T00:00:00Z".into(),
+            verification_source: "CORE_CAPABILITY_PROBE".into(),
+            evidence_ref: "capability-probe:test".into(),
+            verification_state: AgentCapabilityVerificationState::Verified,
+            last_probe_id: Some("test".into()),
+            last_probe_at: Some("2026-11-25T00:00:00Z".into()),
             updated_at: "2026-11-25T00:00:00Z".into(),
         }
     }
@@ -1835,7 +2029,7 @@ mod tests {
             source: AgentConfigSource::Explicit,
             is_default: false,
             revision: 2,
-            updated_at: "2026-11-25T00:00:00Z".into(),
+            current_updated_at: "2026-11-25T00:00:00Z".into(),
             default_revision: 1,
             default_updated_at: "2026-11-25T00:00:00Z".into(),
             capabilities: Some(capability()),
@@ -1897,7 +2091,7 @@ mod tests {
             model: "deepseek-v4.1-flash".into(),
             base_url: String::new(),
             thinking: AgentThinking::Default,
-            max_input_tokens: 100_000,
+            max_input_tokens: 90_000,
             max_output_tokens: 32_768,
             timeout_seconds: 300,
             max_retries: 2,
@@ -1908,6 +2102,110 @@ mod tests {
         let route = input.into_route(&role);
         assert_eq!(route.tool_pack, role.default_tool_pack);
         assert_eq!(route.tool_pack, ToolPack::Review);
+    }
+
+    #[test]
+    fn fallback_without_capability_or_with_excess_limits_is_unavailable() {
+        let role = definition("reviewer_testing");
+        let mut value = route();
+        value.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
+        value.fallback = Some(AgentFallbackRoute {
+            provider: "codex".into(),
+            model: "gpt-6-luna".into(),
+            thinking: AgentThinking::Medium,
+        });
+        let mut codex = provider();
+        codex.provider = "codex".into();
+        codex.kind = "codex".into();
+        codex.models = vec!["gpt-6-luna".into()];
+        let (executable, blockers) = evaluate_role_route(
+            &role,
+            &value,
+            &[provider(), codex.clone()],
+            &[capability()],
+            AgentFallbackMode::PerRoleDeclared,
+        );
+        assert!(!executable);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.code == AgentRoleBlockerCode::FallbackUnavailable)
+        );
+
+        let mut codex_model = capability();
+        codex_model.provider = "codex".into();
+        codex_model.model = "gpt-6-luna".into();
+        codex_model.declared_max_output_tokens = 16_000;
+        value.max_output_tokens = 20_000;
+        let (executable, blockers) = evaluate_role_route(
+            &role,
+            &value,
+            &[provider(), codex],
+            &[capability(), codex_model],
+            AgentFallbackMode::PerRoleDeclared,
+        );
+        assert!(!executable);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.code == AgentRoleBlockerCode::FallbackUnavailable)
+        );
+    }
+
+    #[test]
+    fn fallback_mode_is_checked_before_the_primary_route_early_return() {
+        let role = definition("reviewer_testing");
+        let mut value = route();
+        value.enabled = false;
+        value.provider.clear();
+        value.model.clear();
+        value.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
+        value.fallback = Some(AgentFallbackRoute {
+            provider: "codex".into(),
+            model: "gpt-6-luna".into(),
+            thinking: AgentThinking::Medium,
+        });
+        assert!(matches!(
+            validate_role_route(&role, &value, &[], &[], AgentFallbackMode::FailClosed),
+            Err(AgentRoleError::FallbackNotPermitted)
+        ));
+        let (executable, blockers) =
+            evaluate_role_route(&role, &value, &[], &[], AgentFallbackMode::FailClosed);
+        assert!(!executable);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.code == AgentRoleBlockerCode::FallbackNotPermitted)
+        );
+    }
+
+    #[test]
+    fn context_limit_is_the_total_of_input_and_output() {
+        let role = definition("planner");
+        let mut value = route();
+        value.max_input_tokens = 100_000;
+        value.max_output_tokens = 32_768;
+        let mut model = capability();
+        model.declared_max_context_tokens = 128_000;
+        assert!(matches!(
+            validate_role_route(
+                &role,
+                &value,
+                &[provider()],
+                &[model],
+                AgentFallbackMode::FailClosed
+            ),
+            Err(AgentRoleError::CapabilityUnsupported(_))
+        ));
+        value.max_input_tokens = 90_000;
+        validate_role_route(
+            &role,
+            &value,
+            &[provider()],
+            &[capability()],
+            AgentFallbackMode::FailClosed,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2041,6 +2339,29 @@ mod bindings {
     use ts_rs::{Config, TS};
 
     #[test]
+    fn committed_agent_role_bindings_match_codegen_and_drift_is_detected() {
+        let directory = std::env::temp_dir().join(format!(
+            "factory-agent-roles-drift-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        write_bindings(&directory);
+        let generated =
+            std::fs::read_to_string(directory.join("agentRoles.ts")).expect("generated bindings");
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("factory-native is inside the repository");
+        let committed =
+            std::fs::read_to_string(repository.join("office/src/generated/agentRoles.ts"))
+                .expect("committed agent role bindings");
+        assert_eq!(generated, committed);
+        let mut drifted = generated;
+        drifted.push_str("// deliberate drift\n");
+        assert_ne!(drifted, committed);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn export_agent_role_bindings() {
         let (directory, temporary) = export_directory();
         write_bindings(&directory);
@@ -2086,6 +2407,9 @@ mod bindings {
             AgentFallbackRoute::decl(&cfg),
             AgentRoleRoute::decl(&cfg),
             AgentRoleRouteInput::decl(&cfg),
+            AgentCapabilityProbeStatus::decl(&cfg),
+            AgentCapabilityVerificationState::decl(&cfg),
+            AgentCapabilityProbeView::decl(&cfg),
             AgentModelCapabilities::decl(&cfg),
             AgentRoleConfigView::decl(&cfg),
             AgentRuntimePolicy::decl(&cfg),

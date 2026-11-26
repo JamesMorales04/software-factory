@@ -1216,6 +1216,14 @@ fn office_api_router(app: Arc<App>) -> Router {
             get(agent_model_capabilities),
         )
         .route(
+            "/agent-roles/model-capabilities/probe",
+            post(probe_agent_model_capability),
+        )
+        .route(
+            "/agent-roles/model-capabilities/probes",
+            get(agent_capability_probes),
+        )
+        .route(
             "/agent-roles/{role}",
             get(agent_role_detail).put(update_agent_role),
         )
@@ -1613,6 +1621,14 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/agent-roles/model-capabilities",
             get(agent_model_capabilities),
+        )
+        .route(
+            "/agent-roles/model-capabilities/probe",
+            post(probe_agent_model_capability),
+        )
+        .route(
+            "/agent-roles/model-capabilities/probes",
+            get(agent_capability_probes),
         )
         .route(
             "/agent-roles/{role}",
@@ -2640,6 +2656,9 @@ fn api_error(error: Error) -> Response {
         Error::Sqlx(_) | Error::Migrate(_) | Error::File(_) => StatusCode::INTERNAL_SERVER_ERROR,
         Error::AgentRole(ref error) => match error {
             factory_native::agent_roles::AgentRoleError::UnknownRole(_) => StatusCode::NOT_FOUND,
+            factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired => {
+                StatusCode::CONFLICT
+            }
             _ => StatusCode::BAD_REQUEST,
         },
     };
@@ -24352,6 +24371,13 @@ struct AgentRoleDefaultRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentCapabilityProbeRequest {
+    provider: String,
+    model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct AgentRuntimePolicyRequest {
     expected_revision: u32,
     policy: factory_native::agent_roles::AgentRuntimePolicy,
@@ -24414,6 +24440,143 @@ async fn agent_model_capabilities(State(app): State<Arc<App>>, headers: HeaderMa
         Ok(capabilities) => Json(json!({"capabilities": capabilities})).into_response(),
         Err(error) => api_error(error),
     }
+}
+
+async fn agent_capability_probes(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_capability_probes().await {
+        Ok(probes) => Json(json!({"probes": probes})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn probe_agent_model_capability(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentCapabilityProbeRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let provider = input.provider.trim();
+    let model = input.model.trim();
+    if provider.is_empty() || model.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "provider and model are required",
+                "code": "AGENT_CAPABILITY_PROBE_UNAVAILABLE",
+            })),
+        )
+            .into_response();
+    }
+    let settings = match app.db.provider_settings(provider).await {
+        Ok(settings) => settings,
+        Err(factory_native::db::Error::NotFound) => {
+            return api_error(Error::AgentRole(
+                factory_native::agent_roles::AgentRoleError::ProviderNotConfigured(provider.into()),
+            ));
+        }
+        Err(error) => return api_error(error),
+    };
+    let capability = match app.db.agent_model_capabilities().await {
+        Ok(capabilities) => capabilities
+            .into_iter()
+            .find(|entry| entry.provider == provider && entry.model == model),
+        Err(error) => return api_error(error),
+    };
+    if capability.is_none() {
+        return api_error(Error::AgentRole(
+            factory_native::agent_roles::AgentRoleError::CapabilityUnknown(format!(
+                "model {provider}/{model} has no declared capability"
+            )),
+        ));
+    }
+    if !settings.enabled {
+        return api_error(Error::AgentRole(
+            factory_native::agent_roles::AgentRoleError::ProviderDisabled(provider.into()),
+        ));
+    }
+    match factory_native::provider_adapter::ProviderAdapter::from_kind(&settings.kind) {
+        Some(adapter) if adapter.supports_chat_completions() => {}
+        _ => {
+            return api_error(Error::AgentRole(
+                factory_native::agent_roles::AgentRoleError::CapabilityProbeUnsupportedTransport(
+                    settings.kind.clone(),
+                ),
+            ));
+        }
+    }
+    let Some(master_key) = app.master_key.as_ref() else {
+        return api_error(Error::AgentRole(
+            factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
+        ));
+    };
+    if settings.credential_ciphertext.is_empty() || settings.credential_nonce.is_empty() {
+        return api_error(Error::AgentRole(
+            factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
+        ));
+    }
+    let credential =
+        match master_key.decrypt(&settings.credential_ciphertext, &settings.credential_nonce) {
+            Ok(credential) => credential,
+            Err(_) => {
+                return api_error(Error::AgentRole(
+                    factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
+                        "stored credential could not be decrypted".into(),
+                    ),
+                ));
+            }
+        };
+    let credential = match String::from_utf8(credential) {
+        Ok(credential) => credential,
+        Err(_) => {
+            return api_error(Error::AgentRole(
+                factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
+                    "stored credential is not valid text".into(),
+                ),
+            ));
+        }
+    };
+    factory_native::telemetry::register_secret(&credential);
+    let config = factory_native::agent_capability_probe::CapabilityProbeConfig {
+        provider: provider.into(),
+        model: model.into(),
+        base_url: settings.base_url.clone(),
+        credential,
+        timeout: factory_native::agent_capability_probe::PROBE_TIMEOUT,
+        allow_loopback_http: env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1")
+            || cfg!(test),
+        test_upstream_hosts: test_upstream_hosts(),
+    };
+    let outcome = match factory_native::agent_capability_probe::run_capability_probe(&config).await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => return api_error(Error::AgentRole(error)),
+    };
+    let actor = agent_actor(session);
+    let probe = match app
+        .db
+        .record_agent_capability_probe(provider, model, &outcome, &actor)
+        .await
+    {
+        Ok(probe) => probe,
+        Err(error) => return api_error(error),
+    };
+    let capability = app
+        .db
+        .agent_model_capabilities()
+        .await
+        .ok()
+        .and_then(|capabilities| {
+            capabilities
+                .into_iter()
+                .find(|entry| entry.provider == provider && entry.model == model)
+        });
+    Json(json!({"probe": probe, "capability": capability})).into_response()
 }
 
 async fn update_agent_role(
@@ -26314,6 +26477,403 @@ mod tests {
             ),
             autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         })
+    }
+
+    #[tokio::test]
+    async fn agent_capability_probe_requires_credential_and_exposes_state() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-probe-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db
+            .save_provider_settings(
+                &factory_native::db::ProviderSettingsWrite {
+                    provider: "opencode-go".into(),
+                    kind: "opencode".into(),
+                    model: "deepseek-v4.1-flash".into(),
+                    base_url: "https://provider.example/v1".into(),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: "ciphertext".into(),
+                    credential_nonce: "nonce".into(),
+                    credential_fingerprint: "fingerprint".into(),
+                    enabled: true,
+                    is_default: true,
+                    max_turns: 4,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1000,
+                    output_micros_per_million: 2000,
+                },
+                "test-operator",
+            )
+            .await
+            .unwrap();
+        let router = build_router(app);
+
+        let capabilities = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/model-capabilities")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capabilities.status(), StatusCode::OK);
+        let capabilities: Value = serde_json::from_slice(
+            &axum::body::to_bytes(capabilities.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(capabilities["capabilities"].as_array().unwrap().iter().any(
+            |entry| entry["provider"] == "opencode-go"
+                && entry["model"] == "deepseek-v4.1-flash"
+                && entry["verificationState"] == "UNVERIFIED"
+        ));
+
+        let unknown = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/model-capabilities/probe")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "opencode-go",
+                            "model": "undeclared-model",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        let unknown: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unknown.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unknown["code"], "AGENT_MODEL_CAPABILITY_UNKNOWN");
+
+        let no_credential = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/model-capabilities/probe")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "opencode-go",
+                            "model": "deepseek-v4.1-flash",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_credential.status(), StatusCode::CONFLICT);
+        let no_credential: Value = serde_json::from_slice(
+            &axum::body::to_bytes(no_credential.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            no_credential["code"],
+            "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED"
+        );
+
+        let probes = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/model-capabilities/probes")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(probes.status(), StatusCode::OK);
+        let probes: Value = serde_json::from_slice(
+            &axum::body::to_bytes(probes.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(probes["probes"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn agent_capability_probe_verifies_target_model_with_local_fake_upstream() {
+        use tower::ServiceExt;
+
+        async fn chat(axum::Json(body): axum::Json<Value>) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            if body.get("tools").is_some() {
+                return axum::Json(serde_json::json!({
+                    "choices": [{"message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_probe",
+                            "type": "function",
+                            "function": {
+                                "name": "factory_capability_probe",
+                                "arguments": "{\"token\":\"ok\"}"
+                            }
+                        }]
+                    }}]
+                }))
+                .into_response();
+            }
+            axum::Json(serde_json::json!({
+                "choices": [{"message": {
+                    "role": "assistant",
+                    "content": "{\"status\":\"ok\"}"
+                }}]
+            }))
+            .into_response()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = axum::Router::new().route("/v1/chat/completions", post(chat));
+        tokio::spawn(async move {
+            axum::serve(listener, server).await.unwrap();
+        });
+
+        let key_path = std::env::temp_dir().join(format!(
+            "factory-core-agent-probe-key-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&key_path, "11".repeat(32)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let key =
+            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
+        let encrypted = key.encrypt(b"test-credential-1234567890").unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-probe-success-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app_with_master_key(&path, Some(key)).await;
+        app.db
+            .save_provider_settings(
+                &factory_native::db::ProviderSettingsWrite {
+                    provider: "opencode-go".into(),
+                    kind: "opencode".into(),
+                    model: "deepseek-v4.1-flash".into(),
+                    base_url: format!("http://{address}/v1"),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: encrypted.ciphertext,
+                    credential_nonce: encrypted.nonce,
+                    credential_fingerprint: encrypted.fingerprint,
+                    enabled: true,
+                    is_default: true,
+                    max_turns: 4,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1000,
+                    output_micros_per_million: 2000,
+                },
+                "test-operator",
+            )
+            .await
+            .unwrap();
+        let router = build_router(app);
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/model-capabilities/probe")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "opencode-go",
+                            "model": "deepseek-v4.1-flash",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["probe"]["status"], "PASSED");
+        assert_eq!(body["capability"]["verificationState"], "VERIFIED");
+        assert_eq!(
+            body["capability"]["verificationSource"],
+            "CORE_CAPABILITY_PROBE"
+        );
+
+        let capabilities = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/model-capabilities")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let capabilities: Value = serde_json::from_slice(
+            &axum::body::to_bytes(capabilities.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(capabilities["capabilities"].as_array().unwrap().iter().any(
+            |entry| entry["provider"] == "opencode-go"
+                && entry["model"] == "deepseek-v4.1-flash"
+                && entry["verificationState"] == "VERIFIED"
+        ));
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(key_path);
+    }
+
+    #[tokio::test]
+    async fn agent_role_and_policy_writes_enforce_browser_csrf() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-roles-csrf-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        let session_token = "a".repeat(32);
+        let csrf_token = "b".repeat(32);
+        let now = chrono::Utc::now().timestamp_millis();
+        let session_hash = factory_native::device_session::sha256_hex(&session_token);
+        let csrf_hash = factory_native::device_session::sha256_hex(&csrf_token);
+        app.db
+            .create_device_session(factory_native::db::NewDeviceSession {
+                id: "agent-role-csrf-session",
+                name: "Agent role CSRF test",
+                session_token_sha256: &session_hash,
+                csrf_token_sha256: &csrf_hash,
+                now_ms: now,
+                expires_at_ms: now + 3_600_000,
+                created_by: "test",
+            })
+            .await
+            .unwrap();
+        let router = build_router(app);
+        let cookie = format!("factory_session={session_token}; factory_csrf={csrf_token}");
+        let route_body = serde_json::json!({
+            "expectedRevision": 1,
+            "route": {
+                "enabled": false,
+                "provider": "",
+                "model": "",
+                "baseUrl": "",
+                "thinking": "default",
+                "maxInputTokens": 90000,
+                "maxOutputTokens": 32768,
+                "timeoutSeconds": 300,
+                "maxRetries": 2,
+                "maxConcurrency": 1,
+                "fallbackPolicy": "FAIL_CLOSED",
+                "fallback": null
+            }
+        });
+
+        let denied = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-roles/reviewer_functional")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&route_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        let allowed = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-roles/reviewer_functional")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&route_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+
+        let denied_reset = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-policies/runtime/reset")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_reset.status(), StatusCode::FORBIDDEN);
+
+        let allowed_reset = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-policies/runtime/reset")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_reset.status(), StatusCode::OK);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
@@ -42720,7 +43280,7 @@ mod tests {
             "model": model,
             "baseUrl": "",
             "thinking": "default",
-            "maxInputTokens": 100000,
+            "maxInputTokens": 90000,
             "maxOutputTokens": 32768,
             "timeoutSeconds": 300,
             "maxRetries": 2,
@@ -42782,10 +43342,12 @@ mod tests {
         let roles = body["roles"].as_array().unwrap();
         assert_eq!(roles.len(), factory_native::agent_roles::SEEDED_ROLES.len());
         for role in roles {
-            assert_eq!(role["source"], "DEFAULT");
+            assert_eq!(role["source"], "SEEDED_DEFAULT");
             assert_eq!(role["isDefault"], true);
             assert!(role["effectiveRoute"].is_object());
             assert!(role["defaultRoute"].is_object());
+            assert!(role["currentUpdatedAt"].is_string());
+            assert!(role["defaultUpdatedAt"].is_string());
             assert!(
                 role["blockers"]
                     .as_array()
@@ -42833,7 +43395,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(policies["runtime"]["source"], "DEFAULT");
+        assert_eq!(policies["runtime"]["source"], "SEEDED_DEFAULT");
         assert_eq!(policies["supervisor"]["effectivePolicy"]["enabled"], false);
         assert_eq!(policies["supervisor"]["route"]["role"], "supervisor");
 
@@ -42848,6 +43410,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(capabilities.status(), StatusCode::OK);
+        let capabilities: Value = serde_json::from_slice(
+            &axum::body::to_bytes(capabilities.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let target = capabilities["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| {
+                entry["provider"] == "opencode-go" && entry["model"] == "deepseek-v4.1-flash"
+            })
+            .unwrap();
+        assert_eq!(target["declaredSupportsStructuredOutput"], true);
+        assert_eq!(target["declaredSupportsToolCalls"], true);
+        assert_eq!(target["verifiedSupportsStructuredOutput"], false);
+        assert_eq!(target["verifiedSupportsToolCalls"], false);
+        assert_eq!(target["verifiedAt"], "");
+        assert_eq!(target["verificationSource"], "");
+        assert_eq!(target["evidenceRef"], "");
+        assert_eq!(target["verificationState"], "UNVERIFIED");
         let _ = std::fs::remove_file(path);
     }
 
@@ -42880,6 +43464,24 @@ mod tests {
                     output_micros_per_million: 2000,
                 },
                 "test-operator",
+            )
+            .await
+            .unwrap();
+        app.db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &factory_native::agent_capability_probe::CapabilityProbeOutcome {
+                    request_digest: "a".repeat(64),
+                    status: factory_native::agent_roles::AgentCapabilityProbeStatus::Passed,
+                    structured_output_passed: true,
+                    tool_calls_passed: true,
+                    response_digest: "b".repeat(64),
+                    detail: "structured=PASSED;tools=PASSED".into(),
+                    started_at: "2026-11-25T00:00:00Z".into(),
+                    completed_at: "2026-11-25T00:00:01Z".into(),
+                },
+                "owner",
             )
             .await
             .unwrap();
@@ -42941,7 +43543,7 @@ mod tests {
                                 "model": "deepseek-v4.1-flash",
                                 "baseUrl": "",
                                 "thinking": "default",
-                                "maxInputTokens": 100000,
+                                "maxInputTokens": 90000,
                                 "maxOutputTokens": 32768,
                                 "timeoutSeconds": 300,
                                 "maxRetries": 2,
@@ -42999,7 +43601,7 @@ mod tests {
                                 "model": "",
                                 "baseUrl": "",
                                 "thinking": "default",
-                                "maxInputTokens": 100000,
+                                "maxInputTokens": 90000,
                                 "maxOutputTokens": 32768,
                                 "timeoutSeconds": 300,
                                 "maxRetries": 2,

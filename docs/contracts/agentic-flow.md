@@ -120,38 +120,48 @@ bounds, timeout, retries, tool pack, concurrency, fallback policy and an
 optional declared fallback. `agent_role_route_heads` selects the effective
 revision and the explicit default revision. A reset repoints the head; it never
 deletes history. Every read returns `configuredRoute`, `effectiveRoute`,
-`defaultRoute`, `source` (`DEFAULT`/`EXPLICIT`), `isDefault`, revisions,
-per-field `fieldSources`, resolved model capabilities, `executable` and typed
-blockers. The tool pack and role authority are code-owned; the Owner route API
-has no field that can change them. Effective limits are the strictest of the
-configured value, the global policy ceiling and the declared model limit, and
-the stricter source is named explicitly.
+`defaultRoute`, `source` (`SEEDED_DEFAULT`/`DEFAULT`/`EXPLICIT`), `isDefault`,
+`currentUpdatedAt`, `defaultUpdatedAt`, per-field `fieldSources`, resolved model
+capabilities with `verificationState`, `executable` and typed blockers. Field
+sources distinguish `SEEDED_DEFAULT`, `DEFAULT`, `POLICY_DEFAULT`,
+`POLICY_CEILING`, `MODEL_CAPABILITY` and `ROLE_DEFINITION`. The tool pack and
+role authority are code-owned; the Owner route API has no field that can change
+them. Effective limits are the strictest of the configured value, the global
+policy ceiling and the declared model limit, and the stricter source is named
+explicitly. `declaredMaxContextTokens` is the total input+output context budget;
+the sum must fit it.
 
-A route is executable only when its provider connection exists, is enabled, has
-a stored credential, advertises the model, and the model's **verified**
-capability satisfies the role's structured-output/tool-call requirements.
-Declaration alone is insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails closed.
-Core never substitutes another route on read or dispatch. A fallback is used
-only when the global runtime policy is `PER_ROLE_DECLARED`, the role declares a
-distinct available fallback, and the fallback capability is verified and
-satisfies the role.
+Role definitions are immutable at the database layer. A route is executable
+only when its provider connection exists, is enabled, has a stored credential,
+advertises the model, and the model's **probe-verified** capability satisfies
+the role's structured-output/tool-call requirements. Declaration, static seeds
+or historical evidence are insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails
+closed until the bounded Core-owned probe records evidence. A failed probe
+clears prior verification. Core never substitutes another route on read or
+dispatch. A fallback is used only when the global runtime policy is
+`PER_ROLE_DECLARED`, the role declares a distinct available fallback, and the
+fallback provider is enabled, credentialed, advertises the model, has a
+verified capability and enough token capacity.
 
 Global `agent_runtime_policy` bounds implementer/reviewer concurrency, default
 timeout/retries, the handoff TTL, the no-progress observation threshold and the
 fallback mode. These are liveness/transport values, not productivity stops; the
-deterministic no-progress breaker remains the hard stop. `supervisor_policy`
-configures enabled triggers, intervention bound, mode, cooldown and owner
-escalation; enabling it requires an executable `supervisor` role route. The
-Supervisor only diagnoses and proposes. Under `PROPOSAL_ONLY`, only the Owner
-decides; the Lead never applies a proposal. A bounded-pause mode lets Core apply
-a pause only.
+deterministic no-progress breaker remains the hard stop. No model/tool stall
+guard is implemented in S1; later runtime work must use streaming/heartbeat
+liveness, process/transport liveness and explicit cancellation, never a total
+deadline on a progressing non-streaming call. `supervisor_policy` configures
+enabled triggers, intervention bound, mode, cooldown and owner escalation;
+enabling it requires an executable `supervisor` role route. The Supervisor only
+diagnoses and proposes. Under `PROPOSAL_ONLY`, only the Owner decides; the Lead
+never applies a proposal. A bounded-pause mode lets Core apply a pause only.
 
 Handoff replay is validated as: schema first, then
 `(campaign_id, idempotency_key)` and canonical digest, then expiry/lease/state.
-A matching digest returns the previous receipt with `replayed=true`; a different
-digest is a conflict. `risk` and `assurance` are Core echoes. A REPLAN is
-Core-started as a Planner handoff; Core never authors a WorkGraph and no plan is
-accepted without a Planner receipt.
+A matching receipt whose campaign, idempotency key and digest match returns
+`replayed=true`; a different digest or a crossed receipt is a conflict. `risk`
+and `assurance` are Core echoes. A REPLAN is Core-started as a Planner handoff;
+Core never authors a WorkGraph and no plan is accepted without a Planner
+receipt.
 
 The S1 Core surface is specified in
 [agent-per-role Core foundation](../implementation/agent-roles-s1.md). Agent

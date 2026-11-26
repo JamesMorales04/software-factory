@@ -33,8 +33,24 @@ This slice incorporates the P1 review without widening S1 scope:
   contract are prepared; no runtime is claimed.
 - The runtime policy carries the handoff TTL; risk/assurance are Core echoes.
 - Every effective route field has a source, and limits use strictest-wins
-  visibility (`POLICY_CEILING` / `MODEL_CAPABILITY`).
+  visibility (`SEEDED_DEFAULT`, `DEFAULT`, `POLICY_DEFAULT`,
+  `POLICY_CEILING`, `MODEL_CAPABILITY`, `ROLE_DEFINITION`).
 - The `supervisor` agent role does not rename the `factory-supervisor` service.
+- Role definitions are immutable at the database layer, not only through the
+  API.
+- Capability verification is written only by a bounded Core-owned probe; all
+  seeded capability rows start declared and unverified.
+- Fallback routes require declared, verified capability and enough token
+  capacity; otherwise the role is not executable.
+- The DTO drift check is wired into the native Rust workflow and the quality
+  harness; a committed-codegen equality test also fails on drift.
+- No model/tool stall guard is implemented in S1. The only non-streaming bound
+  is the explicit diagnostic probe timeout; runtime calls must use
+  streaming-aware liveness later.
+- `currentUpdatedAt` identifies the effective revision; editing the default
+  revision does not change it.
+- Handoff replay also verifies the receipt's campaign and idempotency key, not
+  only its digest.
 
 ## Purpose
 
@@ -55,9 +71,9 @@ Decision mechanisms:
 ## Canonical role registry
 
 Roles are data rows in `agent_role_definitions`, not Rust enum variants. Adding
-a role is a data migration: insert the definition, a first `DEFAULT` route
+a role is a data migration: insert the definition, a first `SEEDED_DEFAULT` route
 revision and a head row. Runtime behaviour derives from the row's capabilities
-and tool pack.
+and tool pack. Definitions are protected by immutable DB triggers.
 
 Seeded roles:
 
@@ -88,29 +104,43 @@ requires `CODE_QUALITY`; the handoff's five reviewer names are all present.
 | Table | Meaning |
 |---|---|
 | `agent_role_definitions` | Canonical role identity, class, capability flags, allowed/default tool packs, sort order. |
-| `agent_model_capabilities` | Core-declared `(provider, model)` capability facts plus separate verification (`verified_at`, `verification_source`, `evidence_ref`). A required capability is executable only when verified. |
-| `agent_role_route_revisions` | Immutable revision per role with all effective route values and `source` (`DEFAULT`/`EXPLICIT`). Tool packs are code-owned and never caller-selected. |
-| `agent_role_route_heads` | Current effective revision, explicit default revision, source and update time. A reset repoints the head to the default revision. |
+| `agent_model_capabilities` | Core-declared `(provider, model)` capability facts plus separate probe verification (`verified_at`, `verification_source`, `evidence_ref`). No seed is verified. |
+| `agent_capability_probes` | Append-only bounded probe evidence: status, structured/tool checks, request/response digests, sanitized detail, actor and timestamps. |
+| `agent_role_route_revisions` | Immutable revision per role with all effective route values and `source` (`SEEDED_DEFAULT`/`DEFAULT`/`EXPLICIT`). Tool packs are code-owned and never caller-selected. |
+| `agent_role_route_heads` | Current effective revision, explicit default revision, source and update time. A reset repoints the head to the default revision and preserves its source. |
 | `agent_runtime_policy_revisions` | Immutable global runtime policy revisions, including the handoff TTL. |
 | `agent_supervisor_policy_revisions` | Immutable Supervisor policy revisions. |
 | `agent_policy_heads` | Current/default revision for `runtime` and `supervisor`. |
 | `agent_handoffs` | Prepared replay identity table. S1 writes no handoff; the unique `(campaign_id, idempotency_key)` and canonical digest contract are ready for the runtime lanes. |
 | `agent_config_audit` | Append-only audit of role/policy changes. |
 
-Revisions and audit are protected by SQLite triggers; a direct `UPDATE`/`DELETE`
-on a revision or audit row aborts. No credential or secret enters these tables.
+Revisions, definitions and audit are protected by SQLite triggers; a direct
+`UPDATE`/`DELETE` on a definition, revision or audit row aborts. No credential or
+secret enters these tables.
 
 ### Explicit defaults
 
-Every role has a seeded `DEFAULT` revision and every policy has a seeded default
-revision. The defaults are data, visible through the API and editable through
-dedicated default endpoints. There are no hidden constants for provider, model,
-base URL, limits, retries, fallback, concurrency or trigger values.
+Every role has a seeded `SEEDED_DEFAULT` revision and every policy has a seeded
+default revision. The defaults are data, visible through the API and editable
+through dedicated default endpoints. An Owner-edited default revision is
+`DEFAULT`; the original seed remains `SEEDED_DEFAULT`. There are no hidden
+constants for provider, model, base URL, limits, retries, fallback, concurrency
+or trigger values.
 
 Seeded role defaults are deliberately disabled and unconfigured
-(`enabled = false`, empty provider/model/base URL). Core does not assume a
-provider, model or credential. Editing a default is audited; resetting an
-override returns exactly the current default revision.
+(`enabled = false`, empty provider/model/base URL, `maxInputTokens = 90000`,
+`maxOutputTokens = 32768`, timeout 300 s, retries 2, fallback `FAIL_CLOSED`).
+Core does not assume a provider, model or credential. Editing a default is
+audited; resetting an override returns exactly the current default revision and
+preserves whether it is seeded or Owner-edited.
+
+The runtime policy seeds exactly: implementer concurrency 1, reviewer
+concurrency 4, timeout 300 s, retries 2, handoff TTL 900 s, no-progress
+observation 70%, fallback `FAIL_CLOSED`. The Supervisor policy seeds disabled,
+stage transition and reviewer-blocked triggers on, failed-attempts threshold 3,
+repair threshold 2, no-progress 80%, max interventions 3, `PROPOSAL_ONLY`,
+cooldown 300 s and owner escalation on. The exact values are returned with
+`source = SEEDED_DEFAULT`.
 
 ## Route values
 
@@ -135,12 +165,13 @@ Every read returns:
   configured value, the global policy ceiling and the declared model limits;
 - `defaultRoute` — the explicit fallback revision a reset returns;
 - `source` / `isDefault` — whether the effective revision is an explicit
-  override or the stored default;
+  override, an Owner-edited default or a seeded default;
 - `fieldSources` — per-field provenance (`EXPLICIT`, `DEFAULT`,
-  `POLICY_CEILING`, `MODEL_CAPABILITY`, `ROLE_DEFINITION`); no derived or
-  tightened value is hidden;
-- `revision`, `defaultRevision`, timestamps;
-- resolved `capabilities` with declared and verified facts;
+  `SEEDED_DEFAULT`, `POLICY_DEFAULT`, `POLICY_CEILING`, `MODEL_CAPABILITY`,
+  `ROLE_DEFINITION`); no derived or tightened value is hidden;
+- `revision`, `currentUpdatedAt`, `defaultRevision`, `defaultUpdatedAt`;
+- resolved `capabilities` with declared and verified facts, verification state
+  and last probe identity;
 - `executable` plus typed `blockers`;
 - `effectiveMaxConcurrency` and `concurrencyLimitSource`.
 
@@ -148,7 +179,9 @@ A stored route is never rewritten on read. If a provider is later disabled or a
 credential removed, the route becomes non-executable with explicit blockers.
 Token limits and concurrency use `strictest wins`: the visible `effectiveRoute`
 is capped by the declared model limit or global policy ceiling, and
-`fieldSources` names the stricter source.
+`fieldSources` names the stricter source. `declaredMaxContextTokens` is the total
+context budget: `maxInputTokens + maxOutputTokens` must fit it. The seed uses
+90,000 input + 32,768 output for a 128,000-token model.
 
 ## Validation (fail-closed)
 
@@ -162,13 +195,16 @@ Writes reject:
 - a `(provider, model)` with no declared capability;
 - a required capability that is declared but not verified, or verified as
   unsupported (`ROLE_CAPABILITY_UNVERIFIED` / capability unsupported);
-- input/output bounds above the declared model capability;
+- input/output bounds above the declared model capability, including
+  `maxInputTokens + maxOutputTokens` above the total context;
 - zero/out-of-range limits, timeout, retries or concurrency;
 - a malformed/non-HTTPS base URL (loopback HTTP is allowed);
 - `FAIL_CLOSED` with a fallback route, or `DECLARED_ROUTE` without one;
 - a fallback identical to the primary route;
-- a declared fallback when the global runtime policy is `FAIL_CLOSED`;
-- an unavailable fallback provider/model/capability.
+- a declared fallback when the global runtime policy is `FAIL_CLOSED` (checked
+  before the primary-route early return);
+- an unavailable fallback provider/model/capability, unverified fallback
+  capability, missing credential or insufficient fallback token capacity.
 
 Reads evaluate current provider facts and return `blockers` rather than silently
 choosing another route. Typed API error codes include
@@ -179,12 +215,30 @@ choosing another route. Typed API error codes include
 `ROLE_CAPABILITY_UNVERIFIED` and
 `AGENT_SUPERVISOR_ROUTE_NOT_EXECUTABLE`.
 
-Capability verification is separate from declaration. A row may declare
-structured output/tool calls and still be non-executable until a non-empty
-`verified_at`, `verification_source` and `evidence_ref` exist. The seeded
-`opencode` row is intentionally declared but unverified; it fails closed with
-`ROLE_CAPABILITY_UNVERIFIED`. The verified seeds cite the existing live smoke
-and Worker UAT evidence files.
+Capability verification is separate from declaration. **No seeded row is
+verified.** A row may declare structured output/tool calls and still be
+non-executable until a real Core-owned probe writes a non-empty `verified_at`,
+`verification_source` and `evidence_ref`. The target
+`opencode-go/deepseek-v4.1-flash` fails closed with
+`ROLE_CAPABILITY_UNVERIFIED` before its Owner-run probe. Historical evidence is
+provenance only and is not cited as live verification.
+
+The probe (`POST /agent-roles/model-capabilities/probe`) is a bounded
+Owner action:
+
+- requires an enabled, configured provider with a decryptable stored credential;
+- requires a declared capability row for the exact `(provider, model)`;
+- supports OpenAI-compatible chat-completions transports only;
+- performs one structured-output call and one forced tool-call probe, with no
+  retry;
+- records a durable `agent_capability_probes` row with PASSED/PARTIAL/FAILED,
+  request/response digests, sanitized detail, actor and timestamps;
+- sets verified flags and `evidence_ref = capability-probe:<id>` only from the
+  observed result; a FAILED probe clears prior verification.
+
+The real credentialed probe against OpenCode Go is **NOT_TESTED** until the
+Owner executes it. The test suite proves the path with a local fake upstream and
+proves the unverified state before any probe.
 
 ## Global runtime policy
 
@@ -206,6 +260,14 @@ observation/Supervisor triggering; it cannot disable or weaken the breaker.
 Effective concurrency is `min(role.maxConcurrency, policy bound)` for
 implementers/repairers and reviewers, and is returned explicitly with its
 source.
+
+No `model_stall_guard_secs` or `tool_stall_guard_secs` is implemented in S1.
+The only non-streaming bound is the explicit diagnostic probe timeout, which is
+an Owner action rather than a runtime model-call deadline. The probe test with a
+delayed non-streaming response proves it is not failed by an arbitrary short
+stall guard. Runtime calls must later use streaming/heartbeat-aware liveness,
+process/transport liveness and explicit cancellation, never a total deadline on
+a progressing non-streaming call.
 
 ## Supervisor policy
 
@@ -245,7 +307,9 @@ operator principal.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/agent-roles` | All role views. |
-| GET | `/agent-roles/model-capabilities` | Declared and verified model capabilities. |
+| GET | `/agent-roles/model-capabilities` | Declared/verified model capabilities with verification state and last probe. |
+| POST | `/agent-roles/model-capabilities/probe` | Run the bounded Owner capability probe; body `{provider, model}`. |
+| GET | `/agent-roles/model-capabilities/probes` | Last 100 probe evidence rows. |
 | GET | `/agent-roles/{role}` | One role view. |
 | PUT | `/agent-roles/{role}` | Append an explicit route revision; body `{expectedRevision, route}`. `route` is `AgentRoleRouteInput` and has no `toolPack`. |
 | PUT | `/agent-roles/{role}/default` | Append a default route revision; body `{expectedDefaultRevision, route}`. |
@@ -269,11 +333,12 @@ always comes from the role definition.
 The handoff replay contract is prepared but has no API or runtime in S1. A
 runtime must validate `factory.handoff.v1`, then look up
 `(campaignId, idempotencyKey)` before expiry/lease/state checks, return the
-previous receipt with `replayed=true` on a matching canonical digest, and reject
-a different digest under the same key. `agent_handoffs` enforces the unique
-`(campaign_id, idempotency_key)`; `risk`/`assurance` are Core echoes. REPLAN is
-a Core-started transition that creates a Planner handoff; Core never authors a
-WorkGraph and no plan is accepted without a Planner receipt.
+previous receipt with `replayed=true` only when the receipt's campaign,
+idempotency key and canonical digest all match the envelope, and reject a
+different digest or a crossed receipt under the same lookup. `agent_handoffs`
+enforces the unique `(campaign_id, idempotency_key)`; `risk`/`assurance` are Core
+echoes. REPLAN is a Core-started transition that creates a Planner handoff; Core
+never authors a WorkGraph and no plan is accepted without a Planner receipt.
 
 ## DTOs for Office
 
@@ -285,9 +350,17 @@ cargo test -p factory-native --lib export_agent_role_bindings
 scripts/ci/check-agent-roles-generated.sh
 ```
 
+Drift is gated in `.github/workflows/native-rust.yml`, in
+`scripts/ci/quality-harness.sh` when Cargo or the development image is
+available, and by the `committed_agent_role_bindings_match_codegen_and_drift_is_detected`
+Rust test. The test fails when the committed file differs and demonstrates that
+a mutation is detected.
+
 Office must render the role matrix, effective/default values, capability,
-blockers, revisions and audit from these DTOs. No field is write-only except the
-existing provider credential, which remains outside this API.
+verification state, last probe, blockers, revisions, `currentUpdatedAt` and
+audit from these DTOs. `AgentCapabilityProbeView` exposes the sanitized probe
+evidence. No field is write-only except the existing provider credential, which
+remains outside this API.
 
 ## Interface for the next lanes
 
@@ -320,11 +393,15 @@ The database and typed API are ready for those lanes.
 - `cargo check --locked`
 - `cargo clippy --all-targets --features test-support --locked -- -D warnings`
 - `cargo test --lib agent_roles`
+- `cargo test --lib agent_capability_probe`
 - `cargo test --lib agent_handoff`
 - `cargo test --lib db::agent_roles`
 - `cargo test --features test-support --bin factory-core agent_role`
+- `cargo test --features test-support --bin factory-core agent_capability_probe`
 - `scripts/ci/check-agent-roles-generated.sh`
 
 These are implementer self-tests against the branch candidate. They are not
 independent verification, Quality Gate acceptance, a live provider test or a
-browser acceptance result.
+browser acceptance result. The real credentialed capability probe against
+OpenCode Go remains `NOT_TESTED` until the Owner runs
+`POST /agent-roles/model-capabilities/probe` with the target provider/model.
