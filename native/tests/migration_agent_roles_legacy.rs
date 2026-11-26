@@ -610,3 +610,56 @@ async fn migrations_0094_0095_create_the_runtime_ledger_and_keep_model_call_rows
     assert_eq!(receipts, 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn migration_0100_marks_only_the_two_discovery_roles_and_keeps_immutability() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-discovery-migration-0100-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_migrations, pool) = apply_through(&root, u64::MAX).await;
+
+    let rows = sqlx::query::query(
+        "SELECT role, requires_structured_output
+         FROM agent_role_definitions ORDER BY role",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut flags = std::collections::BTreeMap::new();
+    for row in rows {
+        flags.insert(
+            row.try_get::<String, _>("role").unwrap(),
+            row.try_get::<i64, _>("requires_structured_output").unwrap(),
+        );
+    }
+    assert_eq!(flags.len(), 16);
+    for role in ["explorer", "librarian"] {
+        assert_eq!(flags.get(role), Some(&1), "{role} must be structured");
+    }
+    for role in ["implementer", "repairer"] {
+        assert_eq!(flags.get(role), Some(&0), "{role} must stay unchanged");
+    }
+    assert_eq!(flags.values().filter(|value| **value == 1).count(), 14);
+
+    let update = sqlx::query::query(
+        "UPDATE agent_role_definitions SET display_name='changed' WHERE role='explorer'",
+    )
+    .execute(&pool)
+    .await;
+    assert!(update.is_err(), "the definition update trigger must remain");
+    let delete = sqlx::query::query("DELETE FROM agent_role_definitions WHERE role='explorer'")
+        .execute(&pool)
+        .await;
+    assert!(delete.is_err(), "the definition delete trigger must remain");
+    let exists: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM agent_role_definitions
+         WHERE role='explorer' AND display_name='Explorer'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(exists, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
