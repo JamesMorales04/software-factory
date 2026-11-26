@@ -335,6 +335,180 @@ fn validate_unit_scope(
     Ok(())
 }
 
+/// Test-support only: build one V3 subscription Campaign with an ENABLED policy,
+/// a frozen one-unit WorkGraph/spec and materialized Worker attempts. It is used
+/// by the Worker end-to-end fixture test and never compiled in production.
+#[cfg(any(test, feature = "test-support"))]
+impl Database {
+    pub async fn seed_agent_v3_bridge_fixture(&self) -> Result<(), Error> {
+        use crate::agentic::{FrozenSpec, PlannedWorkUnit, ValidatedWorkGraph};
+        use crate::db::FreezeAgentCampaign;
+        self.seed_agent_campaign_wiring_fixture().await?;
+        let now_text = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO campaigns(id,action_id,status,created_at)
+             VALUES ('campaign-v3-e2e','action-1','BLOCKED_AUTHORIZATION',?1)",
+        )
+        .bind(&now_text)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO inference_campaign_modes
+             (campaign_id,mode,classified_at_ms,evidence_sha256)
+             VALUES ('campaign-v3-e2e','SUBSCRIPTION',?1,?2)",
+        )
+        .bind(Utc::now().timestamp_millis())
+        .bind("a".repeat(64))
+        .execute(&self.pool)
+        .await?;
+        let settings = self
+            .save_provider_settings(
+                &crate::db::ProviderSettingsWrite {
+                    provider: "opencode-go".into(),
+                    kind: "opencode".into(),
+                    model: "model".into(),
+                    base_url: "https://opencode.ai/inference/go/openai/v1".into(),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: "ciphertext".into(),
+                    credential_nonce: "nonce".into(),
+                    credential_fingerprint: "fingerprint".into(),
+                    enabled: true,
+                    is_default: false,
+                    max_turns: 4,
+                    max_input_tokens: 128_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1_000,
+                    output_micros_per_million: 2_000,
+                },
+                "owner",
+            )
+            .await?;
+        use crate::execution_policy::{
+            ExecutionPolicyV3, FundingPolicy, OperationLimits, OwnerBillingAssumption,
+            OwnerControlledExtraUsage, ProgressPolicy, ProviderEntitlement, QuotaObservation,
+            SubscriptionAdmissionBasis, SubscriptionBinding, SubscriptionRoute,
+        };
+        let now = Utc::now().timestamp_millis();
+        let binding = SubscriptionBinding {
+            route: SubscriptionRoute::OpenCodeGo,
+            entitlement: ProviderEntitlement::Unknown {
+                reason: "fixture route".into(),
+            },
+            provider_account_id: String::new(),
+            plan_id: "OWNER_CONFIRMED".into(),
+            model_id: "model".into(),
+            settings_revision: settings.revision.to_string(),
+            entitlement_verified: false,
+            no_charge_route_verified: false,
+            extra_usage_disabled: true,
+            api_key_route_disabled: true,
+            quota: QuotaObservation::Unknown {
+                observed_at_ms: now,
+                reason: "fixture quota".into(),
+            },
+            admission_basis: SubscriptionAdmissionBasis::OwnerConfirmedConfiguration {
+                assumption: OwnerBillingAssumption {
+                    assumption_id: "fixture-assumption".into(),
+                    confirmed_by: "owner".into(),
+                    confirmed_at_ms: now.saturating_sub(10),
+                    valid_until_ms: now.saturating_add(3_600_000),
+                    extra_usage: OwnerControlledExtraUsage::Disabled,
+                    statement: "Owner confirms Extra Usage is disabled for this route".into(),
+                },
+            },
+        };
+        let binding_json = serde_json::to_string(&binding)
+            .map_err(|_| Error::Validation("fixture V3 binding encoding".into()))?;
+        let policy = ExecutionPolicyV3 {
+            policy_id: "subscription:fixture-authorization".into(),
+            authorization_id: "fixture-authorization".into(),
+            authorization_revision: 1,
+            funding: FundingPolicy::Subscription {
+                grant_id: "owner-admission:fixture".into(),
+                binding_sha256: super::sha256_hex(binding_json.as_bytes()),
+                binding: Box::new(binding),
+            },
+            scope_sha256: "a".repeat(64),
+            progress: ProgressPolicy {
+                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
+                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
+                observation_timeout_secs: std::num::NonZeroU32::new(3_600).unwrap(),
+                autonomy: Default::default(),
+            },
+            operations: OperationLimits {
+                model_request_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+                tool_call_timeout_secs: std::num::NonZeroU32::new(600).unwrap(),
+                max_request_bytes: std::num::NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_response_bytes: std::num::NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_generation_tokens: std::num::NonZeroU32::new(32_768).unwrap(),
+                max_in_flight_operations: std::num::NonZeroU32::new(1).unwrap(),
+            },
+        };
+        let policy_json = serde_json::to_string(&policy)
+            .map_err(|_| Error::Validation("fixture V3 policy encoding".into()))?;
+        let digest = super::sha256_hex(policy_json.as_bytes());
+        sqlx::query::query(
+            "INSERT INTO subscription_funding_policies
+             (campaign_id,authorization_id,policy_json,policy_sha256,state,reason,
+              observed_at_ms,resets_at_ms,created_at_ms,updated_at_ms)
+             VALUES ('campaign-v3-e2e','fixture-authorization',?1,?2,'ENABLED',
+                     'fixture-admission',?3,NULL,?3,?3)",
+        )
+        .bind(&policy_json)
+        .bind(&digest)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query("UPDATE campaigns SET status='AUTHORIZED' WHERE id='campaign-v3-e2e'")
+            .execute(&self.pool)
+            .await?;
+        self.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-v3-e2e",
+            operation_id: "campaign-v3-e2e",
+            required_roles: &crate::agent_runtime::campaign::PREPARATION_ROLES,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 65_536,
+        })
+        .await?;
+        let graph = ValidatedWorkGraph {
+            units: vec![PlannedWorkUnit {
+                id: "unit-v3-e2e".into(),
+                title: "v3 e2e".into(),
+                objective: "v3 e2e objective".into(),
+                depends_on: Vec::new(),
+                paths: vec!["native/src/v3_e2e.rs".into()],
+                acceptance: vec!["v3 e2e".into()],
+            }],
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            topological_order: vec!["unit-v3-e2e".into()],
+            graph_sha256: "a".repeat(64),
+        };
+        self.freeze_agent_work_graph("campaign-v3-e2e", 1, &graph, "owner")
+            .await?;
+        self.freeze_agent_campaign_spec(
+            "campaign-v3-e2e",
+            1,
+            1,
+            &FrozenSpec {
+                revision: 1,
+                summary: "v3 e2e spec".into(),
+                requirements: Vec::new(),
+                assumptions: Vec::new(),
+                risks: Vec::new(),
+                spec_sha256: "b".repeat(64),
+            },
+            "owner",
+        )
+        .await?;
+        self.materialize_agent_work_graph("campaign-v3-e2e", "owner")
+            .await?;
+        Ok(())
+    }
+}
+
 fn work_unit_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<AgentWorkUnitRecord, Error> {
     let paths_json: String = row.try_get("paths_json")?;
     let depends_json: String = row.try_get("depends_on_json")?;

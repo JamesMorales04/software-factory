@@ -8523,6 +8523,122 @@ mod tests {
         assert_eq!(limits.model_request_timeout_secs.get(), 123);
     }
 
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn worker_claims_v3_bridge_assignment_and_executes_fixture_candidate() {
+        use axum::Json;
+        use axum::routing::post;
+        async fn operation() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"grant": "grant"}))
+        }
+        async fn allocate() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "workspaceId": "ws",
+                "attemptId": "attempt",
+                "baseCommit": "a".repeat(40),
+                "generation": 1,
+                "status": "ALLOCATED",
+                "candidate": null,
+                "capability": "capability"
+            }))
+        }
+        async fn execute() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "exitCode": 0,
+                "stdout": "",
+                "stderr": "",
+                "stdoutTruncated": false,
+                "stderrTruncated": false,
+                "candidate": {"commitSha": "c".repeat(40), "treeSha": "d".repeat(40)},
+                "snapshotSha256": "e".repeat(64),
+                "workspace": {
+                    "workspaceId": "ws",
+                    "attemptId": "attempt",
+                    "baseCommit": "a".repeat(40),
+                    "generation": 1,
+                    "status": "COMPLETED",
+                    "candidate": {"commitSha": "c".repeat(40), "treeSha": "d".repeat(40)},
+                    "capability": "capability"
+                },
+                "confinement": {
+                    "mountKind": "test",
+                    "hostWorkspaceMounted": false,
+                    "network": "none",
+                    "readOnlyRoot": true,
+                    "capabilitiesDropped": true,
+                    "noNewPrivileges": true,
+                    "image": "test/image:1"
+                }
+            }))
+        }
+        async fn cleanup() -> axum::http::StatusCode {
+            axum::http::StatusCode::NO_CONTENT
+        }
+        let router = axum::Router::new()
+            .route("/worker/workspace_operation", post(operation))
+            .route("/v1/workspaces", post(allocate))
+            .route("/v1/workspaces/ws/execute", post(execute))
+            .route("/v1/workspaces/ws", axum::routing::delete(cleanup));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let base = reqwest::Url::parse(&format!("http://{address}")).unwrap();
+        let db_path = std::env::temp_dir().join(format!(
+            "factory-worker-v3-e2e-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = factory_native::db::Database::open(&db_path).await.unwrap();
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let claimed = db
+            .claim_assignment(
+                "worker-v3-e2e",
+                chrono::Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("V3 bridge assignment");
+        assert_eq!(claimed.work_item_id, "unit-v3-e2e");
+        assert!(matches!(
+            claimed.execution_policy,
+            Some(FrozenExecutionPolicy::V3(_))
+        ));
+        let mut assignment: Assignment =
+            serde_json::from_value(serde_json::to_value(&claimed).unwrap()).unwrap();
+        // The deterministic fake transport is the Worker's fixture execution
+        // path; it still carries the claimed V3 policy and exact unit spec.
+        assignment.execution_mode = "FIXTURE".into();
+        assignment.allowed_tools.clear();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let supervisor = Supervisor {
+            client: client.clone(),
+            base: base.clone(),
+            token: "supervisor-token".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let candidate = execute_assignment(
+            &client,
+            &base,
+            "session-token",
+            "worker-v3-e2e",
+            &assignment,
+            &supervisor,
+        )
+        .await
+        .expect("claimed V3 assignment produces a fixture candidate");
+        assert_eq!(candidate.commit_sha, "c".repeat(40));
+        assert_eq!(
+            assignment.action_spec.allowed_paths,
+            vec!["native/src/v3_e2e.rs"]
+        );
+        server.abort();
+        let _ = std::fs::remove_file(db_path);
+    }
+
     #[tokio::test]
     async fn v3_assignment_fixture_execution_produces_a_candidate() {
         use axum::Json;
