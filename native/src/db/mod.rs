@@ -1124,10 +1124,10 @@ mod agent_runtime;
 pub use agent_roles::{CapabilityProbeAuthorization, NewCapabilityProbeAuthorization};
 pub use agent_runtime::{
     AgentCampaignFactsView, AgentCampaignRuntimeState, AgentCampaignSpec, AgentHandoffReceiptView,
-    AgentHandoffRecord, AgentLease, AgentPrincipal, AgentReconciliationSummary, AgentRuntimeEvent,
-    AgentSchedulerPolicy, AgentSession, AgentStoredFinding, AgentStoredProposal,
+    AgentHandoffRecord, AgentLease, AgentPrincipal, AgentReconciliationSummary, AgentRepairPacket,
+    AgentRuntimeEvent, AgentSchedulerPolicy, AgentSession, AgentStoredFinding, AgentStoredProposal,
     AgentSupervisionRecords, FreezeAgentCampaign, FrozenAgentTopology, NewAgentLease,
-    NewAgentSession, NewRoleUsage, NewRoleUsageOwned, RoleVerdict,
+    NewAgentRepairPacket, NewAgentSession, NewRoleUsage, NewRoleUsageOwned, RoleVerdict,
 };
 mod authorization;
 pub use authorization::{
