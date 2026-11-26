@@ -4423,18 +4423,24 @@ impl Database {
             None => {
                 // V3 subscription funding stores its policy in the dedicated
                 // table; the checkpoint still uses its frozen progress policy.
-                let row: Option<(String, String)> = sqlx::query_as::query_as(
-                    "SELECT policy_json,policy_sha256 FROM subscription_funding_policies
-                     WHERE campaign_id=?1 AND state='ENABLED'",
+                let row: Option<(String, String, String)> = sqlx::query_as::query_as(
+                    "SELECT policy_json,policy_sha256,state FROM subscription_funding_policies
+                     WHERE campaign_id=?1",
                 )
                 .bind(campaign_id)
                 .fetch_optional(&mut *transaction)
                 .await?;
-                let Some((policy_json, digest)) = row else {
+                let Some((policy_json, digest, state)) = row else {
                     return Err(Error::Forbidden(
                         "progress checkpoint requires a frozen V2 or V3 Campaign policy".into(),
                     ));
                 };
+                if state != "ENABLED" {
+                    return Err(Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_INACTIVE: the subscription funding policy is not ENABLED"
+                            .into(),
+                    ));
+                }
                 if digest.len() != 64 || sha256_hex(policy_json.as_bytes()) != digest {
                     return Err(Error::Invalid("stored subscription policy digest mismatch"));
                 }

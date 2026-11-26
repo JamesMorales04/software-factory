@@ -153,7 +153,8 @@ with the exact frozen paths, no old `lead_assessments`/`planning_artifacts`/
 failed execution-check receipts for two units; concurrent materialization;
 terminal/informational prepare; newer-revision refusal; transitive dependent
 cancellation; legacy cancellation/refusal; migrations 0105/0106 columns, FKs,
-unique indexes, checks and delete protection.
+unique indexes, checks, delete protection and the V3 tool-pack table,
+immutability triggers and Campaign foreign key.
 
 **V3 subscription assignment (implemented).** `claim_assignment` accepts a
 Campaign whose funding is an ENABLED V3 subscription policy in
@@ -171,16 +172,28 @@ Worker accepts V3 in `execute_provider_assignment`, `start_provider_runtime`
 and `operation_limits`, and derives `assigned_provider_binding` from the V3
 route without a V2 authorization or delegation. Full tests cover V2
 authorization + environment binding + MCP/skills, V3 claim/worker execution
-with a fake provider producing a candidate, and two-unit progress checkpoints.
-The Owner envelope remains V2 for billable Campaigns; V3 is the subscription
-funding envelope. The V3 claim currently projects empty `allowed_tools`,
-`gateway_tools` and `skills` because no persisted V3 tool policy exists; this is
-an explicit remaining gap for a real provider run that needs write/run tools.
+with a fake provider running `write_file` + a frozen check and producing a
+candidate, rejected unauthorized tools, MCP/skill projection when a pack is
+recorded, and two-unit progress checkpoints.
+
+The V3 Worker grant is persisted per Campaign/role in `agent_v3_tool_packs`
+(migration 0107) and is immutable. Materialization derives a default-deny
+`implementer` pack from the frozen ActionSpec: `write_file` only when the
+ActionSpec has authorized paths, `run_command` only when it has a frozen check.
+Adopted read-only Campaign skills are included only when every skill tool is
+already in that pack. `agent_v3_tool_pack` fails with
+`AGENT_V3_TOOL_PACK_REQUIRED` when no pack exists, and `claim_assignment`
+revalidates the pack against the frozen ActionSpec so a tampered or widened
+pack is refused instead of silently granting tools. An owner-configured pack
+may add a read-only centralized `gateway_call` tool; no model output can create
+or widen it. The Owner envelope remains V2 for billable Campaigns; V3 is the
+subscription funding envelope.
 
 **Still open:** the new Implementer/Repairer role runners and reviewer fleets
-are S4/S5; this bridge uses the existing Worker. V3 tool/skill projection is
-empty (no persisted V3 tool policy yet). The retained intake cutover and
-provider-stream liveness gaps remain.
+are S4/S5; this bridge uses the existing Worker. The derived V3 pack covers
+`write_file`/`run_command`; a V3 `gateway_call` pack requires an owner-facing
+Core action that is not wired yet, and the `repairer` pack is not derived. The
+retained intake cutover and provider-stream liveness gaps remain.
 
 ## Implemented in this slice
 

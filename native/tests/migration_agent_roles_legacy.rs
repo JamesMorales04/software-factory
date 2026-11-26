@@ -936,3 +936,87 @@ async fn migration_0106_deduplicates_pre_0104_handoff_bindings_and_enforces_fk()
     pool.close().await;
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn migration_0107_creates_an_immutable_v3_tool_pack() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-workgraph-migration-0107-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_, pool) = apply_through(&root, 106).await;
+    pool.close().await;
+    let (_, pool) = apply_through(&root, 107).await;
+    let now = "2026-11-25T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO projects(id,repository,base_commit,created_at)
+         VALUES ('project-0107','/tmp/project-0107',?1,?2)",
+    )
+    .bind("a".repeat(40))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO actions
+         (id,project_id,objective,provider,model,risk,status,objective_sha256,created_at)
+         VALUES ('action-0107','project-0107','objective','fake','model','R0','DRAFT',?1,?2)",
+    )
+    .bind("b".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO campaigns(id,action_id,status,created_at)
+         VALUES ('campaign-0107','action-0107','AUTHORIZED',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_v3_tool_packs
+         (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+          created_by,created_at)
+         VALUES ('campaign-0107','implementer','[\"write_file\"]','[]','[]',
+                 'FROZEN_ACTION_SPEC','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_v3_tool_packs SET source='OWNER_CONFIGURED'
+             WHERE campaign_id='campaign-0107'",
+        )
+        .execute(&pool)
+        .await
+        .is_err(),
+        "a persisted V3 tool pack must be immutable"
+    );
+    assert!(
+        sqlx::query::query("DELETE FROM agent_v3_tool_packs WHERE campaign_id='campaign-0107'")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "a persisted V3 tool pack must never be deleted"
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_v3_tool_packs
+             (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+              created_by,created_at)
+             VALUES ('unknown-campaign','implementer','[\"write_file\"]','[]','[]',
+                     'FROZEN_ACTION_SPEC','owner',?1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err(),
+        "an unknown Campaign must be rejected by the foreign key"
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}

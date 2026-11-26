@@ -8608,7 +8608,8 @@ mod tests {
         // The deterministic fake transport is the Worker's fixture execution
         // path; it still carries the claimed V3 policy and exact unit spec.
         assignment.execution_mode = "FIXTURE".into();
-        assignment.allowed_tools.clear();
+        assert!(assignment.allowed_tools.contains(&"write_file".into()));
+        assert!(assignment.allowed_tools.contains(&"run_command".into()));
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
@@ -8637,6 +8638,60 @@ mod tests {
         );
         server.abort();
         let _ = std::fs::remove_file(db_path);
+    }
+
+    #[tokio::test]
+    async fn v3_subscription_assignment_runs_write_and_frozen_check_to_a_candidate() {
+        use std::sync::atomic::Ordering;
+        let check = stagnation_check();
+        let mut harness = AutoCheckHarness::start(
+            vec![auto_check_write_action(), auto_check_final_action()],
+            vec![(Some(0), "built\n".into(), String::new())],
+            vec![check.clone()],
+        )
+        .await;
+        harness.assignment.execution_policy = Some(v3_subscription_policy());
+        harness.assignment.delegation_id.clear();
+        harness.assignment.provider_mode = "SUBSCRIPTION".into();
+        let run = harness
+            .run_with_provenance()
+            .await
+            .expect("a V3 subscription assignment writes and runs its frozen check");
+        assert_eq!(run.candidate.commit_sha.len(), 40);
+        assert_eq!(
+            run.final_source,
+            factory_native::quality::CandidateFinalSource::ModelFinal
+        );
+        assert_eq!(
+            *harness.runs.lock().unwrap(),
+            vec![(check.command.clone(), check.timeout_secs as u64)],
+            "V3 may execute only the exact frozen check argv"
+        );
+        assert_eq!(harness.finalize_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn provider_tools_reject_an_unauthorized_tool_and_a_pack_without_write() {
+        assert!(
+            super::validate_provider_tools(&[
+                "write_file".into(),
+                "run_command".into(),
+                "delete_all".into()
+            ])
+            .is_err()
+        );
+        assert!(super::validate_provider_tools(&["run_command".into()]).is_err());
+        assert!(
+            super::validate_provider_tools(&["write_file".into(), "write_file".into()]).is_err()
+        );
+        assert!(
+            super::validate_provider_tools(&[
+                "write_file".into(),
+                "run_command".into(),
+                "gateway_call".into()
+            ])
+            .is_ok()
+        );
     }
 
     #[tokio::test]

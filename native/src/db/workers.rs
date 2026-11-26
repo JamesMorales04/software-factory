@@ -39,6 +39,65 @@ fn validate_assignment_provider_route(
     Ok(())
 }
 
+fn validate_v3_assignment_tools(
+    spec: &ActionSpec,
+    pack: &crate::db::AgentV3ToolPack,
+) -> Result<(), Error> {
+    if pack.allowed_tools.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a writer assignment requires at least one tool".into(),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if pack.allowed_tools.iter().any(|tool| {
+        !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
+            || !seen.insert(tool.as_str())
+    }) {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: unsupported or duplicate Worker tool".into(),
+        ));
+    }
+    if pack.allowed_tools.iter().any(|tool| tool == "write_file") && spec.allowed_paths.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: write_file is outside the frozen ActionSpec".into(),
+        ));
+    }
+    if pack.allowed_tools.iter().any(|tool| tool == "run_command") && spec.checks.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: run_command has no frozen check".into(),
+        ));
+    }
+    if pack.allowed_tools.iter().any(|tool| tool == "gateway_call") && pack.gateway_tools.is_empty()
+    {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: gateway_call has no centralized MCP tool".into(),
+        ));
+    }
+    if pack
+        .gateway_tools
+        .iter()
+        .any(|tool| tool.id.trim().is_empty() || tool.server.trim().is_empty() || !tool.read_only)
+    {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a gateway tool must be read-only and identified".into(),
+        ));
+    }
+    if pack.skills.iter().any(|skill| {
+        skill.id.trim().is_empty()
+            || skill.instructions.trim().is_empty()
+            || skill
+                .tools
+                .iter()
+                .any(|tool| !pack.allowed_tools.iter().any(|allowed| allowed == tool))
+    }) {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a skill is invalid or requires an unauthorized tool"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Database {
     pub async fn register_worker_session(
         &self,
@@ -275,7 +334,9 @@ impl Database {
                 crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex".into(),
             };
             model = binding.model_id.clone();
-            allowed_tools = "[]".into();
+            let pack = self.agent_v3_tool_pack(&campaign_id, "implementer").await?;
+            allowed_tools = serde_json::to_string(&pack.allowed_tools)
+                .map_err(|_| Error::Invalid("agent V3 allowed tools encoding"))?;
         }
         Ok((
             provider,
@@ -558,6 +619,7 @@ impl Database {
                 "AGENT_SUBSCRIPTION_INVALID: the V3 policy is not subscription funded".into(),
             ));
         }
+        let has_subscription_policy = subscription_policy.is_some();
         let (provider, model, provider_mode, delegation_id) =
             if let Some((provider, model)) = subscription_route {
                 (provider, model, "SUBSCRIPTION".to_string(), String::new())
@@ -633,6 +695,15 @@ impl Database {
             });
         }
         let skills = self.adopted_skills_for_campaign(&campaign_id).await?;
+        let v3_tool_pack = if has_subscription_policy {
+            Some(self.agent_v3_tool_pack(&campaign_id, "implementer").await?)
+        } else {
+            None
+        };
+        if has_subscription_policy {
+            let pack = v3_tool_pack.as_ref().expect("checked above");
+            validate_v3_assignment_tools(&spec, pack)?;
+        }
         Ok(WorkerAssignment {
             lease: lease.clone(),
             campaign_id,
@@ -650,11 +721,20 @@ impl Database {
             provider_mode,
             delegation_id,
             execution_policy: Some(execution_policy),
-            allowed_tools: serde_json::from_str(&allowed_tools)
-                .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
-            gateway_tools: Vec::new(),
+            allowed_tools: match &v3_tool_pack {
+                Some(pack) => pack.allowed_tools.clone(),
+                None => serde_json::from_str(&allowed_tools)
+                    .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
+            },
+            gateway_tools: v3_tool_pack
+                .as_ref()
+                .map(|pack| pack.gateway_tools.clone())
+                .unwrap_or_default(),
             attempt_grant: String::new(),
-            skills,
+            skills: v3_tool_pack
+                .as_ref()
+                .map(|pack| pack.skills.clone())
+                .unwrap_or(skills),
             environment,
             environment_execution,
         })

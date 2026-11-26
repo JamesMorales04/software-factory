@@ -36,6 +36,30 @@ pub struct AgentWorkUnitRecord {
     pub updated_at: String,
 }
 
+/// Explicit owner/frozen-spec request to persist a V3 tool pack. A single
+/// struct keeps the immutability inputs together and avoids positional
+/// confusion between the grant, gateway and skill lists.
+pub struct AgentV3ToolPackWrite<'a> {
+    pub campaign_id: &'a str,
+    pub role: &'a str,
+    pub allowed_tools: &'a [String],
+    pub gateway_tools: &'a [crate::tool_gateway::GatewayToolSummary],
+    pub skills: &'a [crate::db::AssignmentSkill],
+    pub source: &'a str,
+    pub actor: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentV3ToolPack {
+    pub campaign_id: String,
+    pub role: String,
+    pub allowed_tools: Vec<String>,
+    pub gateway_tools: Vec<crate::tool_gateway::GatewayToolSummary>,
+    pub skills: Vec<crate::db::AssignmentSkill>,
+    pub source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentWorkGraphMaterialization {
@@ -47,6 +71,101 @@ pub struct AgentWorkGraphMaterialization {
 }
 
 impl Database {
+    pub async fn agent_v3_tool_pack(
+        &self,
+        campaign_id: &str,
+        role: &str,
+    ) -> Result<AgentV3ToolPack, Error> {
+        let row: Option<(String, String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT role,allowed_tools_json,gateway_tools_json,skills_json,source
+             FROM agent_v3_tool_packs WHERE campaign_id=?1 AND role=?2",
+        )
+        .bind(campaign_id)
+        .bind(role)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((role, allowed_json, gateway_json, skills_json, source)) = row else {
+            return Err(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_REQUIRED: subscription assignment has no persisted tool pack"
+                    .into(),
+            ));
+        };
+        Ok(AgentV3ToolPack {
+            campaign_id: campaign_id.into(),
+            role,
+            allowed_tools: serde_json::from_str(&allowed_json)
+                .map_err(|_| Error::Validation("agent V3 allowed tools".into()))?,
+            gateway_tools: serde_json::from_str(&gateway_json)
+                .map_err(|_| Error::Validation("agent V3 gateway tools".into()))?,
+            skills: serde_json::from_str(&skills_json)
+                .map_err(|_| Error::Validation("agent V3 skills".into()))?,
+            source,
+        })
+    }
+
+    pub async fn record_agent_v3_tool_pack(
+        &self,
+        write: AgentV3ToolPackWrite<'_>,
+    ) -> Result<AgentV3ToolPack, Error> {
+        let AgentV3ToolPackWrite {
+            campaign_id,
+            role,
+            allowed_tools,
+            gateway_tools,
+            skills,
+            source,
+            actor,
+        } = write;
+        if actor.trim().is_empty() || !matches!(role, "implementer" | "repairer") {
+            return Err(Error::Invalid("agent V3 tool pack identity"));
+        }
+        if !matches!(source, "FROZEN_ACTION_SPEC" | "OWNER_CONFIGURED") {
+            return Err(Error::Invalid("agent V3 tool pack source"));
+        }
+        let campaign = self.campaign(campaign_id).await?;
+        let action = self.action(&campaign.action_id).await?;
+        validate_v3_tool_pack(&action.spec, allowed_tools, gateway_tools, skills)?;
+        let allowed_json = serde_json::to_string(allowed_tools)
+            .map_err(|_| Error::Validation("agent V3 allowed tools".into()))?;
+        let gateway_json = serde_json::to_string(gateway_tools)
+            .map_err(|_| Error::Validation("agent V3 gateway tools".into()))?;
+        let skills_json = serde_json::to_string(skills)
+            .map_err(|_| Error::Validation("agent V3 skills".into()))?;
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT role FROM agent_v3_tool_packs WHERE campaign_id=?1 AND role=?2",
+        )
+        .bind(campaign_id)
+        .bind(role)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if existing.is_some() {
+            return Err(Error::Conflict(
+                "agent V3 tool pack is already persisted for this Campaign/role",
+            ));
+        }
+        sqlx::query::query(
+            "INSERT INTO agent_v3_tool_packs
+             (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+              created_by,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        )
+        .bind(campaign_id)
+        .bind(role)
+        .bind(&allowed_json)
+        .bind(&gateway_json)
+        .bind(&skills_json)
+        .bind(source)
+        .bind(actor)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.agent_v3_tool_pack(campaign_id, role).await
+    }
+
     pub async fn agent_work_units(
         &self,
         campaign_id: &str,
@@ -128,6 +247,7 @@ impl Database {
             None if subscription_mode => action.spec.allowed_paths.clone(),
             None => Vec::new(),
         };
+        let adopted_skills = self.adopted_skills_for_campaign(campaign_id).await?;
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -269,6 +389,35 @@ impl Database {
             .await?;
             sequence = sequence.saturating_add(1);
         }
+        if subscription_mode {
+            // The V3 subscription Campaign has no V2 allowed_tools_json. Derive
+            // a minimal default-deny pack from the frozen ActionSpec: writes
+            // require allowed paths, commands require a frozen check. No model
+            // output or implicit broad tool is accepted.
+            let mut allowed_tools = vec!["write_file".to_string()];
+            if !action.spec.checks.is_empty() {
+                allowed_tools.push("run_command".to_string());
+            }
+            validate_v3_tool_pack(&action.spec, &allowed_tools, &[], &adopted_skills)?;
+            let allowed_json = serde_json::to_string(&allowed_tools)
+                .map_err(|_| Error::Validation("agent V3 allowed tools".into()))?;
+            let skills_json = serde_json::to_string(&adopted_skills)
+                .map_err(|_| Error::Validation("agent V3 skills".into()))?;
+            sqlx::query::query(
+                "INSERT INTO agent_v3_tool_packs
+                 (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+                  created_by,created_at)
+                 VALUES (?1,'implementer',?2,'[]',?3,'FROZEN_ACTION_SPEC',?4,?5)
+                 ON CONFLICT(campaign_id) DO NOTHING",
+            )
+            .bind(campaign_id)
+            .bind(&allowed_json)
+            .bind(&skills_json)
+            .bind(actor)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
         schedule_ready_agent_units_tx(&mut tx, campaign_id).await?;
         tx.commit().await?;
         let units = self.agent_work_units(campaign_id).await?;
@@ -330,6 +479,74 @@ fn validate_unit_scope(
             return Err(Error::Forbidden(format!(
                 "AGENT_WORKGRAPH_SCOPE: unit {unit_id} path is forbidden"
             )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_v3_tool_pack(
+    spec: &crate::db::ActionSpec,
+    allowed_tools: &[String],
+    gateway_tools: &[crate::tool_gateway::GatewayToolSummary],
+    skills: &[crate::db::AssignmentSkill],
+) -> Result<(), Error> {
+    if allowed_tools.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a writer assignment requires at least one tool".into(),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for tool in allowed_tools {
+        if !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
+            || !seen.insert(tool.as_str())
+        {
+            return Err(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_INVALID: unsupported or duplicate tool".into(),
+            ));
+        }
+        match tool.as_str() {
+            "write_file" if spec.allowed_paths.is_empty() => {
+                return Err(Error::Forbidden(
+                    "AGENT_V3_TOOL_PACK_INVALID: write_file has no ActionSpec path scope".into(),
+                ));
+            }
+            "run_command" if spec.checks.is_empty() => {
+                return Err(Error::Forbidden(
+                    "AGENT_V3_TOOL_PACK_INVALID: run_command has no frozen check".into(),
+                ));
+            }
+            "gateway_call" if gateway_tools.is_empty() => {
+                return Err(Error::Forbidden(
+                    "AGENT_V3_TOOL_PACK_INVALID: gateway_call has no gateway tool".into(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    for tool in gateway_tools {
+        if tool.id.trim().is_empty() || tool.server.trim().is_empty() || !tool.read_only {
+            return Err(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_INVALID: a gateway tool must be read-only and identified"
+                    .into(),
+            ));
+        }
+    }
+    for skill in skills {
+        if skill.id.trim().is_empty() || skill.instructions.trim().is_empty() {
+            return Err(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_INVALID: a skill is not identified or has no instructions"
+                    .into(),
+            ));
+        }
+        if skill
+            .tools
+            .iter()
+            .any(|tool| !allowed_tools.iter().any(|allowed| allowed == tool))
+        {
+            return Err(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_INVALID: an adopted skill requires a tool outside the V3 pack"
+                    .into(),
+            ));
         }
     }
     Ok(())
@@ -881,6 +1098,7 @@ mod tests {
                 observed_at_ms: now,
                 reason: "test quota".into(),
             },
+            "ENABLED",
         )
         .await
     }
@@ -891,6 +1109,7 @@ mod tests {
         authorization_id: &str,
         assumption_valid_until_ms: i64,
         quota: crate::execution_policy::QuotaObservation,
+        state: &str,
     ) -> crate::execution_policy::ExecutionPolicyV3 {
         use crate::execution_policy::{
             ExecutionPolicyV3, FundingPolicy, OperationLimits, OwnerBillingAssumption,
@@ -987,12 +1206,14 @@ mod tests {
             "INSERT INTO subscription_funding_policies
              (campaign_id,authorization_id,policy_json,policy_sha256,state,reason,
               observed_at_ms,resets_at_ms,created_at_ms,updated_at_ms)
-             VALUES (?1,?2,?3,?4,'ENABLED','test-admission',?5,NULL,?5,?5)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?7,?7)",
         )
         .bind(campaign_id)
         .bind(authorization_id)
         .bind(&policy_json)
         .bind(&digest)
+        .bind(state)
+        .bind((state != "DISABLED").then_some("test-admission"))
         .bind(now)
         .execute(&db.pool)
         .await
@@ -1161,6 +1382,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn progress_checkpoint_rejects_a_disabled_v3_subscription_policy() {
+        use crate::execution_policy::ProgressCheckpoint;
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-v3-progress-disabled-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        new_subscription_campaign(&db, "campaign-v3-disabled").await;
+        let now = Utc::now().timestamp_millis();
+        seed_v3_subscription_policy_with(
+            &db,
+            "campaign-v3-disabled",
+            "fixture-authorization",
+            now.saturating_add(3_600_000),
+            crate::execution_policy::QuotaObservation::Unknown {
+                observed_at_ms: now,
+                reason: "test".into(),
+            },
+            "DISABLED",
+        )
+        .await;
+        let checkpoint = ProgressCheckpoint {
+            checkpoint_id: "checkpoint-v3".into(),
+            work_item_id: "campaign-v3-disabled".into(),
+            operation_id: "operation-v3".into(),
+            evidence_ids: Vec::new(),
+            outcome_sha256: "a".repeat(64),
+        };
+        let error = db
+            .record_progress_checkpoint("campaign-v3-disabled", &checkpoint, &[], None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Forbidden(ref detail) if detail.contains("AGENT_SUBSCRIPTION_ADMISSION_INACTIVE")
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn full_claim_assignment_projects_v2_authorization_environment_and_bridge_unit() {
         let path = std::env::temp_dir().join(format!(
             "factory-agent-workgraph-assignment-{}.sqlite",
@@ -1271,6 +1533,7 @@ mod tests {
                 observed_at_ms: now,
                 reason: "test".into(),
             },
+            "ENABLED",
         )
         .await;
         let error = db
@@ -1300,6 +1563,7 @@ mod tests {
                 observed_at_ms: now,
                 resets_at_ms: None,
             },
+            "ENABLED",
         )
         .await;
         let error = db
@@ -1367,7 +1631,8 @@ mod tests {
         assert_eq!(assigned.authorization_id, "fixture-authorization");
         assert_eq!(assignment.lease.attempt_id, assignment.lease.attempt_id);
         assert!(assignment.environment.is_some());
-        assert!(assignment.allowed_tools.is_empty());
+        assert!(assignment.allowed_tools.contains(&"write_file".into()));
+        assert!(assignment.allowed_tools.contains(&"run_command".into()));
         assert!(assignment.gateway_tools.is_empty());
         assert!(assignment.skills.is_empty());
         let _ = std::fs::remove_file(path);
@@ -1469,6 +1734,81 @@ mod tests {
             error,
             Error::Forbidden(ref detail) if detail.contains("AGENT_SUBSCRIPTION_INVALID")
         ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn v3_tool_pack_rejects_an_unauthorized_tool() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-tool-unauthorized-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        let error = db
+            .record_agent_v3_tool_pack(AgentV3ToolPackWrite {
+                campaign_id: "campaign-1",
+                role: "implementer",
+                allowed_tools: &["delete_all".into()],
+                gateway_tools: &[],
+                skills: &[],
+                source: "OWNER_CONFIGURED",
+                actor: "owner",
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Forbidden(ref detail) if detail.contains("AGENT_V3_TOOL_PACK_INVALID")
+        ));
+        assert!(matches!(
+            db.agent_v3_tool_pack("campaign-1", "implementer").await,
+            Err(Error::Forbidden(ref detail)) if detail.contains("AGENT_V3_TOOL_PACK_REQUIRED")
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn v3_tool_pack_projects_a_centralized_gateway_tool() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-tool-gateway-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        let gateway = crate::tool_gateway::GatewayToolSummary {
+            id: "context7.query-docs".into(),
+            server: "context7".into(),
+            read_only: true,
+            hint: "{\"query\": string}".into(),
+        };
+        let skill = crate::db::AssignmentSkill {
+            id: "skill-1".into(),
+            name: "review".into(),
+            instructions: "Review the change.".into(),
+            tools: vec!["write_file".into()],
+        };
+        let pack = db
+            .record_agent_v3_tool_pack(AgentV3ToolPackWrite {
+                campaign_id: "campaign-1",
+                role: "implementer",
+                allowed_tools: &[
+                    "write_file".into(),
+                    "run_command".into(),
+                    "gateway_call".into(),
+                ],
+                gateway_tools: std::slice::from_ref(&gateway),
+                skills: std::slice::from_ref(&skill),
+                source: "OWNER_CONFIGURED",
+                actor: "owner",
+            })
+            .await
+            .unwrap();
+        assert_eq!(pack.gateway_tools, vec![gateway]);
+        assert_eq!(pack.skills.len(), 1);
+        assert_eq!(pack.skills[0].id, "skill-1");
+        assert_eq!(pack.skills[0].tools, vec!["write_file".to_string()]);
+        assert!(pack.allowed_tools.contains(&"gateway_call".into()));
         let _ = std::fs::remove_file(path);
     }
 
