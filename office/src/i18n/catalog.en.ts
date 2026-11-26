@@ -4919,12 +4919,14 @@ export const en = {
   "agentRuntime.error.typed": "{status} {code}: {message}",
 
   "agentRuntime.prepare.title": "Preparation",
-  "agentRuntime.prepare.handoffCount": "{count} handoff(s) recorded",
+  "agentRuntime.prepare.openHandoffCount": "{count} open handoff(s)",
   "agentRuntime.prepare.campaignStatus": "Campaign status",
   "agentRuntime.prepare.stage": "Core stage",
   "agentRuntime.prepare.facts": "Frozen facts",
   "agentRuntime.prepare.factsFrozenAt": "Frozen {date}",
   "agentRuntime.prepare.factsNotFrozen": "Not frozen",
+  "agentRuntime.prepare.factsWillFreeze":
+    "Core freezes the facts and activates the role sessions on a successful prepare.",
   "agentRuntime.prepare.runtime": "Runtime state",
   "agentRuntime.prepare.paused": "Paused",
   "agentRuntime.prepare.running": "Running",
@@ -4942,15 +4944,13 @@ export const en = {
     "Core dispatches Triage → Lead → Planner → Spec Manager handoffs (a formal-spec route adds the Spec Manager). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
   "agentRuntime.prepare.confirmCost":
     "No fixed token or cost cap is shown: Core applies provider-derived bounds and the existing authorization, and records per-role usage as telemetry.",
+  "agentRuntime.prepare.confirmGates":
+    "Core requires an AUTHORIZED Campaign and a live inference envelope or subscription admission; a missing admission fails closed before any model call.",
   "agentRuntime.prepare.confirmNoAuthority":
     "This action grants no new authority, changes no role route and approves no candidate.",
   "agentRuntime.prepare.confirmAction": "Confirm and prepare",
   "agentRuntime.prepare.disabled.status":
     "Preparation requires an AUTHORIZED Campaign. Current status: {status}.",
-  "agentRuntime.prepare.disabled.facts":
-    "Core has not frozen this Campaign's role facts. Start or authorize the Campaign before preparing.",
-  "agentRuntime.prepare.disabled.state":
-    "Core has no runtime state for this Campaign.",
   "agentRuntime.prepare.disabled.stopped":
     "Preparation is disabled while the runtime is paused or stopped ({reason}).",
   "agentRuntime.prepare.disabled.stage":
@@ -5057,6 +5057,8 @@ export const en = {
     "{count} validated factory.handoff.v1 envelope(s). Core alone transitions them.",
   "agentRuntime.handoffs.replayNote":
     "Replay returns the prior durable receipt. It does not admit a new handoff, change state or call a model.",
+  "agentRuntime.handoffs.truncated":
+    "This browser projection is truncated. The durable Core envelope remains complete.",
   "agentRuntime.handoffs.emptyTitle": "No handoffs",
   "agentRuntime.handoffs.emptyDescription":
     "No cross-role handoff is recorded for this Campaign.",

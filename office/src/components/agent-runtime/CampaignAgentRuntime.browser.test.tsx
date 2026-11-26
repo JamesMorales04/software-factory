@@ -36,7 +36,11 @@ vi.mock("../../coreApi", () => {
 function prepareMocks(handoffs = runtimeHandoffsFixture) {
   mocks.getCampaignAgentRuntime.mockResolvedValue({
     ...runtimeStatusFixture,
-    handoffCount: handoffs.length,
+    openHandoffCount: handoffs.filter((entry) =>
+      ["CREATED", "VALIDATED", "DISPATCHED", "ACCEPTED", "RUNNING"].includes(
+        entry.state,
+      ),
+    ).length,
   });
   mocks.listCampaignAgentHandoffs.mockResolvedValue({ handoffs });
   mocks.getCampaignAgentSupervision.mockResolvedValue(

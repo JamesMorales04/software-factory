@@ -3537,8 +3537,9 @@ capabilities:
       and no control bypasses Core. The Campaign Agent runtime tab renders only
       the generated S2b DTOs, scopes partial failures, keeps the last
       projection on offline/stale refreshes, requires confirmation plus a reason
-      for prepare/cancel/owner-decision, exposes every scheduler source and
-      marks unmeasured usage without estimation; its fixture-core browser and
+      for prepare/cancel/owner-decision, shows the open-handoff count and Core's
+      handoff-detail truncation flags, exposes every scheduler source and marks
+      unmeasured usage without estimation; its fixture-core browser and
       component tests are implementer self-tests, not acceptance.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
@@ -3563,7 +3564,7 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call or independent acceptance exists. implementation_status in_progress is not a completion claim.
+  - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. Prepare requires an AUTHORIZED Campaign plus a live inference envelope or subscription admission; a supervision decision requires an authenticated Owner device session. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection, including the open-handoff count and Core's handoff-detail truncation flags. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call, Owner-session decision or independent acceptance exists. implementation_status in_progress is not a completion claim.
   - The current product still exposes exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
   - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate. Implementer self-tests are not independent verification or acceptance.

@@ -5094,12 +5094,14 @@ export const es: Catalog = {
   "agentRuntime.error.typed": "{status} {code}: {message}",
 
   "agentRuntime.prepare.title": "Preparación",
-  "agentRuntime.prepare.handoffCount": "{count} handoff(s) registrados",
+  "agentRuntime.prepare.openHandoffCount": "{count} handoff(s) abiertos",
   "agentRuntime.prepare.campaignStatus": "Estado de la Campaña",
   "agentRuntime.prepare.stage": "Etapa de Core",
   "agentRuntime.prepare.facts": "Hechos congelados",
   "agentRuntime.prepare.factsFrozenAt": "Congelados {date}",
   "agentRuntime.prepare.factsNotFrozen": "No congelados",
+  "agentRuntime.prepare.factsWillFreeze":
+    "Core congela los hechos y activa las sesiones por rol cuando la preparación tiene éxito.",
   "agentRuntime.prepare.runtime": "Estado del runtime",
   "agentRuntime.prepare.paused": "En pausa",
   "agentRuntime.prepare.running": "En ejecución",
@@ -5117,15 +5119,13 @@ export const es: Catalog = {
     "Core despacha handoffs Triage → Lead → Planner → Spec Manager (una ruta con especificación formal añade el Spec Manager). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
   "agentRuntime.prepare.confirmCost":
     "No se muestra un tope fijo de tokens o coste: Core aplica los límites derivados del proveedor y la autorización existente, y registra el uso por rol como telemetría.",
+  "agentRuntime.prepare.confirmGates":
+    "Core requiere una Campaña AUTHORIZED y una envolvente de inferencia o admisión de suscripción vigente; si falta la admisión, falla cerrado antes de cualquier llamada al modelo.",
   "agentRuntime.prepare.confirmNoAuthority":
     "Esta acción no concede autoridad nueva, no cambia la ruta de ningún rol y no aprueba ningún candidato.",
   "agentRuntime.prepare.confirmAction": "Confirmar y preparar",
   "agentRuntime.prepare.disabled.status":
     "La preparación requiere una Campaña AUTHORIZED. Estado actual: {status}.",
-  "agentRuntime.prepare.disabled.facts":
-    "Core no ha congelado los hechos de rol de esta Campaña. Inicia o autoriza la Campaña antes de preparar.",
-  "agentRuntime.prepare.disabled.state":
-    "Core no tiene estado de runtime para esta Campaña.",
   "agentRuntime.prepare.disabled.stopped":
     "La preparación está deshabilitada mientras el runtime está en pausa o detenido ({reason}).",
   "agentRuntime.prepare.disabled.stage":
@@ -5236,6 +5236,8 @@ export const es: Catalog = {
     "{count} envelope(s) validados de factory.handoff.v1. Solo Core los transiciona.",
   "agentRuntime.handoffs.replayNote":
     "Replay devuelve el recibo durable anterior. No admite un handoff nuevo, no cambia el estado y no llama a un modelo.",
+  "agentRuntime.handoffs.truncated":
+    "Esta proyección para el navegador está truncada. El envelope durable de Core permanece completo.",
   "agentRuntime.handoffs.emptyTitle": "Sin handoffs",
   "agentRuntime.handoffs.emptyDescription":
     "No hay ningún handoff entre roles registrado para esta Campaña.",

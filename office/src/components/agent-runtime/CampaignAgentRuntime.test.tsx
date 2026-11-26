@@ -87,7 +87,7 @@ function mockHappyPath() {
 
 function mockPreparableCampaign() {
   mocks.getCampaignAgentRuntime.mockResolvedValue(
-    statusWith({ handoffCount: 0 }),
+    statusWith({ openHandoffCount: 0 }),
   );
   mocks.listCampaignAgentHandoffs.mockResolvedValue({ handoffs: [] });
 }
@@ -158,6 +158,27 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.getByText(/requires an AUTHORIZED Campaign/i)).toBeDefined();
   });
 
+  it("allows preparation before facts or runtime state exist", async () => {
+    mockPreparableCampaign();
+    mocks.getCampaignAgentRuntime.mockResolvedValue(
+      statusWith({
+        facts: null,
+        state: null,
+        openHandoffCount: 0,
+      }),
+    );
+    renderRuntime();
+    const prepare = await screen.findByRole("button", {
+      name: "Prepare role runtime",
+    });
+    expect((prepare as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/Core freezes the facts/i)).toBeDefined();
+    await userEvent.setup().click(prepare);
+    expect(
+      screen.getByText(/requires an AUTHORIZED Campaign and a live inference/i),
+    ).toBeDefined();
+  });
+
   it("disables preparation after the runtime stage advanced", async () => {
     mocks.getCampaignAgentRuntime.mockResolvedValue(
       statusWith({
@@ -205,6 +226,7 @@ describe("CampaignAgentRuntime", () => {
     ).toBeDefined();
     expect(screen.getByText(/"objective": "fixture objective"/)).toBeDefined();
     expect(screen.getByText("handoff admitted")).toBeDefined();
+    expect(screen.getByText(/browser projection is truncated/i)).toBeDefined();
 
     await user.click(screen.getAllByRole("button", { name: "Replay" })[0]);
     await waitFor(() =>
@@ -374,7 +396,7 @@ describe("CampaignAgentRuntime", () => {
         state: null,
         sessions: [],
         leases: [],
-        handoffCount: 0,
+        openHandoffCount: 0,
         roleUsage: [],
       }),
     );

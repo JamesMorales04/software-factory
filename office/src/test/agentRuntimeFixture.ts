@@ -176,7 +176,7 @@ export const runtimeStatusFixture: AgentRuntimeStatusDto = {
   sessions: runtimeSessionsFixture,
   leases: runtimeLeasesFixture,
   schedulerPolicy: runtimePolicyFixture,
-  handoffCount: 2,
+  openHandoffCount: 2,
   roleUsage: runtimeUsageFixture,
 };
 
@@ -238,10 +238,14 @@ export const runtimeHandoffsFixture: AgentHandoffSummaryDto[] = [
 export const runtimeHandoffDetailFixture: AgentHandoffDetailDto = {
   handoff: runtimeHandoffsFixture[0],
   inputsJson: '{"objective":"fixture objective"}',
+  inputsTruncated: false,
   constraintsJson:
     '{"risk":"R1","assurance":"STANDARD","specRevision":null,"workGraphRevision":null}',
+  constraintsTruncated: false,
   evidenceRefsJson: '[{"ref":"event-1","sha256":"abc"}]',
+  evidenceRefsTruncated: false,
   contextManifestJson: '{"bytes":128,"sources":["campaign"]}',
+  contextManifestTruncated: true,
   receipts: [
     {
       receiptId: "receipt-1",

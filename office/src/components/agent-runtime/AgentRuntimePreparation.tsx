@@ -30,7 +30,7 @@ export function AgentRuntimePreparation({
   campaignStatus,
   facts,
   state,
-  handoffCount,
+  openHandoffCount,
   blockedReason,
   confirming,
   busy,
@@ -43,7 +43,7 @@ export function AgentRuntimePreparation({
   campaignStatus: string;
   facts: AgentFactsDto | null;
   state: AgentRuntimeStateDto | null;
-  handoffCount: number;
+  openHandoffCount: number;
   blockedReason: string | null;
   confirming: boolean;
   busy: boolean;
@@ -67,7 +67,9 @@ export function AgentRuntimePreparation({
       <div className="section-heading">
         <h2>{t("agentRuntime.prepare.title")}</h2>
         <span className="muted">
-          {t("agentRuntime.prepare.handoffCount", { count: handoffCount })}
+          {t("agentRuntime.prepare.openHandoffCount", {
+            count: openHandoffCount,
+          })}
         </span>
       </div>
       <dl className="agent-runtime-facts agent-runtime-facts--compact">
@@ -97,8 +99,13 @@ export function AgentRuntimePreparation({
                 })}
               </span>
             ) : (
-              <span className="muted">
-                {t("agentRuntime.prepare.factsNotFrozen")}
+              <span>
+                <span className="muted">
+                  {t("agentRuntime.prepare.factsNotFrozen")}
+                </span>
+                <span className="agent-runtime-note">
+                  {t("agentRuntime.prepare.factsWillFreeze")}
+                </span>
               </span>
             )}
           </dd>
@@ -160,6 +167,7 @@ export function AgentRuntimePreparation({
           <h3>{t("agentRuntime.prepare.confirmTitle")}</h3>
           <p>{t("agentRuntime.prepare.confirmBody")}</p>
           <p className="muted">{t("agentRuntime.prepare.confirmCost")}</p>
+          <p className="muted">{t("agentRuntime.prepare.confirmGates")}</p>
           <p className="muted">
             {t("agentRuntime.prepare.confirmNoAuthority")}
           </p>

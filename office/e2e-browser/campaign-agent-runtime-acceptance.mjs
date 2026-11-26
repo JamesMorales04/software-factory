@@ -326,7 +326,11 @@ function runtimeStatus() {
     sessions,
     leases: [],
     schedulerPolicy,
-    handoffCount: state.handoffs.length,
+    openHandoffCount: state.handoffs.filter((entry) =>
+      ["CREATED", "VALIDATED", "DISPATCHED", "ACCEPTED", "RUNNING"].includes(
+        entry.state,
+      ),
+    ).length,
     roleUsage: usage,
   };
 }
@@ -430,12 +434,20 @@ async function mockCore(routeHandler) {
   if (path === "/setup/status")
     return json(routeHandler, { required: false, version: "fixture" });
   if (path === "/auth/session")
-    return json(routeHandler, {
-      authenticated: true,
-      status: "ACTIVE",
-      bootstrapAvailable: false,
-      csrfToken: CSRF,
-      device: { id: "fixture-device", name: "Fixture Owner" },
+    return routeHandler.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: {
+        "set-cookie":
+          "factory_device=fixture-owner; Path=/; SameSite=Lax; HttpOnly",
+      },
+      body: JSON.stringify({
+        authenticated: true,
+        status: "ACTIVE",
+        bootstrapAvailable: false,
+        csrfToken: CSRF,
+        device: { id: "fixture-device", name: "Fixture Owner" },
+      }),
     });
   if (path === "/health")
     return json(routeHandler, { healthy: true, version: "fixture" });
@@ -490,10 +502,14 @@ async function mockCore(routeHandler) {
       return json(routeHandler, {
         handoff,
         inputsJson: '{"objective":"fixture objective"}',
+        inputsTruncated: false,
         constraintsJson:
           '{"risk":"R1","assurance":"STANDARD","specRevision":null,"workGraphRevision":null}',
+        constraintsTruncated: false,
         evidenceRefsJson: '[{"ref":"event-1","sha256":"abc"}]',
+        evidenceRefsTruncated: false,
         contextManifestJson: '{"bytes":128,"sources":["campaign"]}',
+        contextManifestTruncated: false,
         receipts: [
           {
             receiptId: "receipt-1",
@@ -552,6 +568,21 @@ async function mockCore(routeHandler) {
   if (decisionMatch && method === "POST") {
     const csrf = requireCsrf(request, routeHandler);
     if (csrf) return csrf;
+    if (
+      !(request.headers()["cookie"] ?? "").includes(
+        "factory_device=fixture-owner",
+      )
+    ) {
+      return json(
+        routeHandler,
+        {
+          error:
+            "a final supervision decision requires an authenticated Owner device session",
+          code: "SUPERVISOR_OWNER_SESSION_REQUIRED",
+        },
+        403,
+      );
+    }
     const body = JSON.parse(request.postData() || "{}");
     if (typeof body.reason !== "string" || body.reason.trim() === "") {
       return json(routeHandler, { error: "reason required" }, 400);
@@ -763,6 +794,7 @@ try {
   assert.equal(state.prepareCalls, 1);
   assert.equal(state.csrfSeen, true);
   await page.getByText("lead → triage").waitFor();
+  await page.getByText("1 open handoff(s)").waitFor();
   assert.equal(await prepare.isDisabled(), true);
   assert.equal(await page.getByText(/already reached stage TRIAGE/).count(), 1);
   record(
@@ -801,6 +833,7 @@ try {
   await page.getByText(/recorded the handoff cancellation receipt/).waitFor();
   assert.equal(state.cancelCalls, 1);
   await page.getByText("Cancelled").first().waitFor();
+  await page.getByText("0 open handoff(s)").waitFor();
   record(
     "handoff-cancel",
     "cancel requires a reason, invokes Core and refreshes the terminal ledger state",
@@ -907,6 +940,8 @@ try {
       paid_inference: false,
       credential: "not present",
       csrf: "x-factory-csrf required on every fixture mutation",
+      owner_session:
+        "supervision decision requires the fixture Owner device cookie",
     },
     evidence: {
       level: "IMPLEMENTER_SELF_TEST",

@@ -26,13 +26,17 @@ The Campaign detail page gains an `Agent runtime` tab. It reads:
 It invokes exactly four authenticated Core mutations:
 
 - `POST /campaigns/{id}/agent-runtime/prepare` (explicit confirmation and
-  cost/effect explanation; only an AUTHORIZED Campaign at `INTAKE` with frozen
-  facts, no pause/hard stop and no existing handoff);
+  cost/effect explanation). Office enables it only for an AUTHORIZED Campaign
+  with no pause/hard stop, no existing handoff and a runtime stage of `INTAKE`
+  or no runtime state yet. Core additionally requires a live inference envelope
+  or subscription admission and fails closed before any model call. Core
+  freezes facts and activates sessions when they do not exist yet.
 - `POST /campaigns/{id}/agent-handoffs/{handoffId}/replay` (prior receipt only);
 - `POST /campaigns/{id}/agent-handoffs/{handoffId}/cancel` (non-terminal
   states only, with a required reason);
 - `POST /campaigns/{id}/agent-supervision/{proposalId}/decision`
-  (owner-only, with a required reason).
+  (owner-only, with a required reason and an authenticated Owner device
+  session; the shared operator token is not an Owner principal).
 
 The tab also reads `GET /agent-roles` for the code-owned role definition
 (tool pack, role class, read-only/write flags). If that request fails, the
@@ -41,9 +45,9 @@ unavailable; no definition is invented.
 
 ## Visible state and sources
 
-- Preparation: Campaign status, Core stage, facts-frozen time, runtime
-  running/paused/hard-stop state, handoff count and the exact reason a disabled
-  Prepare control cannot act.
+- Preparation: Campaign status, Core stage, facts-frozen time (or the explicit
+  "will freeze" note), runtime running/paused/hard-stop state, open handoff
+  count and the exact reason a disabled Prepare control cannot act.
 - Frozen facts: campaign/project/operation, risk, assurance, allowed and
   forbidden paths, output-byte bound, runtime/supervisor policy revisions,
   actor/timestamps and the per-role tool-pack, route and definition revision
@@ -55,13 +59,16 @@ unavailable; no definition is invented.
 - Handoffs: route, task/schema, state, risk/assurance, spec/graph revision,
   reviewer role, lease/generation, timing and actions. The detail shows the
   envelope inputs, constraints, evidence references, context manifest and every
-  receipt; raw prompts and credentials are not part of the projection.
+  receipt. Core bounds each detail JSON to 16 KiB and the projection carries an
+  explicit truncation flag; Office shows the truncation warning. Raw prompts
+  and credentials are not part of the projection.
 - Supervision: findings (trigger, category, severity, summary, confidence,
   policy revision), proposals (decision, target role, reason, risk,
   owner-requirement, state, expiry) and decisions (disposition, applied
   transition, actor, reason, policy revision). `OWNER_REQUIRED`, `PENDING`,
   `APPLIED`, `REJECTED`, `DEFERRED` and `EXPIRED` are rendered from Core state.
-- Scheduler limits: every DTO field with its per-field source from
+- Scheduler limits: every DTO field, including the open-handoff backpressure
+  bound, with its per-field source from
   `sourceManifest`, plus revision, actor and reason. Streaming and
   non-streaming guards are labelled as liveness bounds, not call deadlines.
 - Usage: per-role measured tokens/cost/latency/outcome and an explicit
@@ -98,7 +105,7 @@ projections instead of declaring hand-written copies.
 
 - `npm run typecheck`
 - `npm run lint`, `npm run lint:typed`, `npm run knip`
-- `npm test` (60 files / 540 tests)
+- `npm test` (60 files / 543 tests)
 - `npm run test:browser` (4 files / 6 tests)
 - `npm run build`
 - `node e2e-browser/campaign-agent-runtime-acceptance.mjs` — real Chromium over
@@ -111,7 +118,8 @@ projections instead of declaring hand-written copies.
 
 - Real Core: **NOT_TESTED**. The browser journey uses a deterministic fixture.
 - Real Campaign and `POST /agent-runtime/prepare`: **NOT_TESTED**. No Core
-  Campaign was created or prepared.
+  Campaign was created or prepared, so the new AUTHORIZED/inference-admission
+  gate and the Owner device-session gate were not exercised against real Core.
 - Provider/model call and credential: **NOT_TESTED**. No paid inference ran.
 - Independent verification, independent browser acceptance and the Quality
   Gate: **NOT_TESTED / NOT_CLAIMED**.

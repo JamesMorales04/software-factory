@@ -341,11 +341,7 @@ export function CampaignAgentRuntime({
     prepareBlockedReason = t("agentRuntime.prepare.disabled.status", {
       status: campaignStatus,
     });
-  } else if (facts === null) {
-    prepareBlockedReason = t("agentRuntime.prepare.disabled.facts");
-  } else if (state === null) {
-    prepareBlockedReason = t("agentRuntime.prepare.disabled.state");
-  } else if (state.paused || state.hardStop) {
+  } else if (state !== null && (state.paused || state.hardStop)) {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.stopped", {
       reason:
         state.pauseReason ||
@@ -353,11 +349,11 @@ export function CampaignAgentRuntime({
           ? t("agentRuntime.prepare.hardStop")
           : t("agentRuntime.prepare.paused")),
     });
-  } else if (state.stage !== "INTAKE") {
+  } else if (state !== null && state.stage !== "INTAKE") {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.stage", {
       stage: state.stage,
     });
-  } else if (handoffs.length > 0 || data.status.handoffCount > 0) {
+  } else if (handoffs.length > 0 || data.status.openHandoffCount > 0) {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.handoffs");
   }
 
@@ -412,7 +408,7 @@ export function CampaignAgentRuntime({
         campaignStatus={campaignStatus}
         facts={facts}
         state={state}
-        handoffCount={data.status.handoffCount}
+        openHandoffCount={data.status.openHandoffCount}
         blockedReason={prepareBlockedReason}
         confirming={prepareConfirming}
         busy={prepareBusy}

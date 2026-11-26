@@ -92,25 +92,38 @@ function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
         </div>
       </dl>
       {[
-        ["inputs", t("agentRuntime.handoffs.inputs"), detail.inputsJson],
+        [
+          "inputs",
+          t("agentRuntime.handoffs.inputs"),
+          detail.inputsJson,
+          detail.inputsTruncated,
+        ],
         [
           "constraints",
           t("agentRuntime.handoffs.constraints"),
           detail.constraintsJson,
+          detail.constraintsTruncated,
         ],
         [
           "evidence",
           t("agentRuntime.handoffs.evidenceRefs"),
           detail.evidenceRefsJson,
+          detail.evidenceRefsTruncated,
         ],
         [
           "context",
           t("agentRuntime.handoffs.contextManifest"),
           detail.contextManifestJson,
+          detail.contextManifestTruncated,
         ],
-      ].map(([key, label, value]) => (
-        <details className="agent-runtime-details" key={key}>
+      ].map(([key, label, value, truncated]) => (
+        <details className="agent-runtime-details" key={String(key)}>
           <summary>{label}</summary>
+          {truncated && (
+            <p className="warning agent-runtime-json-warning">
+              {t("agentRuntime.handoffs.truncated")}
+            </p>
+          )}
           <pre className="agent-runtime-json">{prettyJson(String(value))}</pre>
         </details>
       ))}
