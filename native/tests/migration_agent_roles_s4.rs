@@ -88,5 +88,28 @@ async fn migration_0101_creates_s4_writer_scope_tables_and_immutability() {
     .unwrap();
     assert_eq!(bound_index, 1);
 
+    for role in ["implementer", "repairer"] {
+        let structured: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT requires_structured_output FROM agent_role_definitions WHERE role=?1",
+        )
+        .bind(role)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(structured, 1, "{role}");
+    }
+
+    let columns: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('agent_repair_packets')
+         WHERE name IN (
+           'parent_candidate_sha','allowed_commands_json','expires_at',
+           'result_candidate_id','result_candidate_sha','closed_at','closed_by'
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(columns, 7);
+
     let _ = std::fs::remove_dir_all(root);
 }

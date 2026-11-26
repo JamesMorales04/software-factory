@@ -32,11 +32,14 @@ retire the existing Implementer route or claim S4 completion.
 `AgentRuntime::run_implementer` requires:
 
 - an executable effective route whose code-owned definition is class
-  `IMPLEMENTATION`, non-read-only, artifact-writing and bound to the
-  `IMPLEMENTATION` tool pack;
-- the exact admitted `implement` handoff, target session, campaign and
-  operation;
-- the provisioned role principal on an `ACTIVE` session;
+  `IMPLEMENTATION`, non-read-only, artifact-writing, structured-output and
+  tool-call capable, with `IMPLEMENTATION` in its allowed and default tool packs;
+- the exact admitted `implement` handoff in `DISPATCHED`, `ACCEPTED` or
+  `RUNNING`, unexpired, target session, campaign and operation;
+- the provisioned role principal on an `ACTIVE` session whose tool pack is
+  `IMPLEMENTATION`;
+- the exact session route revision, provider and model, with a verified
+  structured-output/tool-call capability record;
 - the exact `lease_id` and `lease_generation`, an `ACTIVE` unexpired lease, the
   same campaign, operation, WorkUnit, role, session and principal, and handoff
   paths inside the lease;
@@ -45,6 +48,7 @@ retire the existing Implementer route or claim S4 completion.
 - the exact project base commit; candidate ordinal `1` and no parent/repair
   packet;
 - a non-empty frozen command allowlist for the WorkUnit;
+- a provider response whose provider/model exactly match the effective route;
 - a change set whose paths, tests, commands, base and candidate identity all
   match those Core facts.
 
@@ -58,41 +62,71 @@ the handoff remains `DISPATCHED` and no candidate exists.
 `REPAIR` role semantics and additionally requires:
 
 - `candidate_sha` and `repair_packet_id` on the repair handoff;
-- a durable repair packet bound to this exact handoff, WorkUnit, campaign,
-  operation and candidate;
-- the candidate's Gate outcome to have been `REPAIR_REQUIRED` when the packet
-  was created;
+- a durable repair packet derived from Core state and bound to this exact
+  handoff, WorkUnit, campaign, operation and candidate;
 - base = the rejected candidate C, candidate ordinal = C+1 and parent = C;
-- repair-packet paths inside the campaign scope, handoff paths inside the
-  packet, and forbidden paths merged from campaign and packet;
-- fresh handoff evidence: no reference from the packet's rejected-evidence set
-  may be reused;
-- a single-use packet: a second handoff cannot bind it.
+- repair-packet paths inside the campaign/WorkUnit/Attempt scope, handoff paths
+  inside the packet, and forbidden paths merged from campaign and packet;
+- fresh handoff evidence: no rejected evidence may reappear under a different
+  ref but the same Core-computed SHA-256;
+- a single-use packet: a second handoff cannot bind it. A bound packet becomes
+  `CONSUMED` after C+1 is recorded, or terminal as `CANCELLED`/`EXPIRED`.
 
 Implementer and Repairer routes are not interchangeable; each runner rejects the
-other role's class and route.
+other role's class, definition and route.
+
+### Repair packet derivation (Core-owned)
+
+`create_agent_repair_packet` accepts only `campaign_id` and
+`rejected_candidate_id`. It derives:
+
+- the exact candidate commit, lineage, C ordinal, C parent and C+1 ordinal;
+- the `REPAIR_REQUIRED` Gate decision;
+- the WorkUnit from the failed execution-check receipt, and verifies it against
+  the highest frozen WorkGraph revision that contains it;
+- allowed paths as the intersection of the WorkGraph unit paths, the frozen
+  Attempt spec paths and the campaign scope — never the caller's choice;
+- forbidden paths from the frozen campaign scope;
+- allowed commands from the failed frozen checks, verified against the frozen
+  Attempt spec;
+- failed-check and finding evidence references with Core-computed SHA-256 over
+  their durable row content;
+- the operation id from the durable progress checkpoint for that
+  campaign/WorkUnit;
+- risk/assurance from the frozen campaign facts.
+
+There is no caller-supplied path, WorkUnit, operation, evidence ref, finding,
+command or actor. The packet records `created_by = core`.
 
 ### Core validation and persistence
 
 Migration `0101_agent_runtime_writer_leases.sql` adds:
 
-- `agent_repair_packets`: exact rejected candidate, C/C+1 ordinals, risk,
-  assurance, allowed/forbidden paths, rejected evidence, failed checks,
-  findings, `OPEN`/`BOUND`/`CONSUMED`/`CANCELLED`, immutable identity and a
-  unique bound handoff;
-- `agent_frozen_commands`: the only commands a writer change set may declare per
-  campaign and WorkUnit, immutable and append-only.
+- `agent_repair_packets`: exact rejected candidate, parent/C/C+1 ordinals,
+  scope, commands, hashed evidence refs, lifecycle
+  `OPEN`/`BOUND`/`CONSUMED`/`CANCELLED`/`EXPIRED`, bound handoff, expiry,
+  result candidate and close audit, immutable identity and a unique bound
+  handoff;
+- `agent_frozen_commands`: the only commands an implementer change set may
+  declare per campaign and WorkUnit, immutable and append-only;
+- one controlled code-owned definition correction setting
+  `requires_structured_output = 1` for `implementer` and `repairer`, with the
+  immutability trigger restored.
 
 `native/src/db/agent_runtime.rs` adds the durable operations for frozen command
-scope, campaign base/scope, repair-packet creation and one-time binding.
-`record_role_verdict` now routes `factory.change_set.v1` through the same
-lease/base/candidate/path/command domain validator before a `VALID` verdict is
-persisted, so a handoff cannot complete with a stale or widened change set.
+scope, campaign base/scope, repair-packet derivation/binding/consume/cancel/
+expiry, exact route revisions and the test-only durable repair context. Leases
+now reject any path overlap with another active lease in the same
+campaign/operation, not only a shared WorkUnit.
+
+`record_role_verdict` routes `factory.change_set.v1` through the same
+lease/base/candidate/path/command domain validator and revalidates the writer
+session route before a `VALID` verdict is persisted.
 
 ### Route, capability and ledger behavior
 
-- A FAILED or declared-but-unverified route is rejected by
-  `ExecutableAgentRoute::from_view` before the runner or provider is called.
+- A FAILED or declared-but-unverified route is rejected before the runner or
+  provider is called; the runner rechecks the current capability record.
 - The runner uses the existing `AgentProvider` seam. Real use is the existing
   `GatewayAgentProvider`/`ModelGateway` and the shared call/usage ledger; tests
   use `FakeAgentProvider` and run no paid inference.
@@ -105,8 +139,8 @@ persisted, so a handoff cannot complete with a stale or widened change set.
 
 ```sh
 cargo fmt --all -- --check
-cargo check --lib --features test-support
-cargo clippy --lib --all-targets --features test-support -- -D warnings
+cargo check --all-targets --features test-support
+cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --lib agent_runtime::implementation --features test-support
 cargo test --lib agent_ --features test-support
 cargo test --test migration_agent_roles_legacy --features test-support
@@ -115,32 +149,43 @@ cargo test --test migration_agent_roles_s4 --features test-support
 
 Observed on this candidate:
 
-- 11 S4 tests passed.
-- 109 agent/database runtime tests passed.
+- 17 S4 tests passed.
+- 116 agent/database runtime tests passed.
+- The full library suite passed single-threaded: 1489 passed, 4 ignored.
 - 2 legacy migration upgrade tests and 1 S4 migration test passed.
-- The full library suite passed: 1483 passed, 4 ignored.
-- `cargo check --all-targets`, `cargo fmt --all -- --check` and
+- `cargo check --all-targets` and
   `cargo clippy --all-targets --all-features --locked -- -D warnings` passed.
 
 The S4 tests cover:
 
-- a valid implementer lease, base, route, usage and no auto-acceptance;
+- a valid implementer lease, route/session/capability, base, usage and no
+  auto-acceptance;
 - an expired lease, another campaign/WorkUnit/session/principal, a stale
   generation and a widened path;
 - a forbidden change path, wrong candidate ordinal, wrong parent candidate,
   wrong repair packet and a command outside the frozen allowlist;
 - an invalid change set with an authority field and an output exceeding
   `max_output_bytes`, each rejected after exactly one provider call;
-- FAILED/unverified writer capability with zero provider calls;
-- a valid repair from C to C+1, single-use packet binding and unchanged
-  candidate count;
-- wrong repair candidate, reused rejected evidence and mismatched packet;
+- FAILED/unverified writer capability with zero provider calls, including the
+  runner recheck after the route was constructed;
+- derived repair packet fields: operation, WorkUnit, narrow paths, commands,
+  base, parent, C/C+1, hashed failed-check evidence and `created_by=core`;
+- a packet widened from the caller's Attempt scope is not accepted; the packet
+  only carries the WorkGraph unit paths;
+- wrong repair candidate, same rejected evidence under a different ref, wrong
+  packet and a different WorkUnit;
+- bind guards for handoff path, lease expiry/generation/session and
+  `VALIDATED` vs `DISPATCHED` state, with the packet left `OPEN` after failure;
+- packet lifecycle to `CONSUMED`, `CANCELLED` and `EXPIRED`;
+- packet uniqueness per candidate and immutable identity;
+- one active writer per path across WorkUnits;
 - Implementer and Repairer route non-interchangeability;
+- an expired writer handoff rejected before the provider;
 - strict change-set verdict validation, handoff completion only after a VALID
   verdict, and `record_role_verdict` rejecting a wrong base;
 - closed/provider-compatible schema without authority or tool-selection fields;
 - repair-packet creation refusing a non-`REPAIR_REQUIRED` candidate and a
-  WorkUnit without frozen commands.
+  frozen command set that cannot be widened.
 
 These are implementer self-tests, not independent verification, Quality Gate
 acceptance, real provider inference or Office acceptance.
@@ -152,22 +197,20 @@ acceptance, real provider inference or Office acceptance.
   intentionally not modified by this lane.
 - **Candidate application.** The runner returns a validated change set. Applying
   it to a worktree, computing the C+1 commit/tree SHA, invalidating C evidence
-  and re-running checks is not part of this slice.
+  and re-running checks is not part of this slice. `consume_agent_repair_packet`
+  exists for Core to call after it records C+1.
 - **Repair scheduling.** A Gate `REPAIR_REQUIRED` does not yet create a repair
   packet, session, lease or handoff automatically.
 - **Office.** No role/lease/repair state projection, control or browser
   acceptance exists. The Office lane owns those surfaces.
 - **Scheduler/backpressure.** `max_open_handoffs`, per-path writer concurrency
-  and the runtime resource governor are not consumed by the writers.
-- **Startup reconciliation.** Dispatched writer handoffs and active leases are
-  durable, but restart reconciliation is not wired.
+  beyond the lease check and the runtime resource governor are not consumed by
+  the writers.
+- **Startup reconciliation.** Dispatched writer handoffs, active leases and
+  bound repair packets are durable; `expire_agent_leases` and
+  `expire_agent_repair_packets` exist, but Core restart scheduling is not wired.
 - **Real provider run (S7).** No paid inference ran. The gateway path compiles
   and uses the existing ledger; this is not live evidence.
-- **Role definition flag gap.** The seeded `implementer`/`repairer` definition
-  has `requires_structured_output=0`, so route validation does not itself force
-  provider structured output. The S4 runner always decodes the strict change-set
-  schema, so an unusable structured response fails closed, but the role
-  definition should be reconciled in a later definition revision.
 - **Docs/registry.** Shared status files (`capabilities.yaml`,
   `office-parity.json`, `ROADMAP.md`) were intentionally not changed by this
   lane to avoid conflicting with the integration and Office lanes.
@@ -180,6 +223,10 @@ acceptance, real provider inference or Office acceptance.
   creation exists in either runner.
 - A model cannot widen paths (lease/packet/campaign intersection), choose a
   command outside the frozen allowlist, change the base, reuse candidate C or
-  reuse rejected evidence.
+  reuse rejected evidence under another ref.
+- A repair packet cannot be created from an accepted candidate, another
+  WorkUnit, a missing failed check, a widened caller scope or invented evidence.
 - An Implementer route cannot run as Repairer and vice versa.
 - A FAILED/unverified route performs no provider call.
+- A bound repair packet cannot remain indefinite: expiry closes it and consume
+  requires the exact C+1 lineage.
