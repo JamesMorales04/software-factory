@@ -1210,6 +1210,54 @@ fn office_api_router(app: Arc<App>) -> Router {
             "/projects/{id}/execution-profile",
             get(project_execution_profile),
         )
+        .route("/agent-roles", get(agent_roles_list))
+        .route(
+            "/agent-roles/model-capabilities",
+            get(agent_model_capabilities),
+        )
+        .route(
+            "/agent-roles/{role}",
+            get(agent_role_detail).put(update_agent_role),
+        )
+        .route(
+            "/agent-roles/{role}/default",
+            axum::routing::put(update_agent_role_default),
+        )
+        .route("/agent-roles/{role}/reset", post(reset_agent_role))
+        .route("/agent-roles/{role}/audit", get(agent_role_audit))
+        .route("/agent-policies", get(agent_policies))
+        .route(
+            "/agent-policies/runtime",
+            axum::routing::put(update_agent_runtime_policy),
+        )
+        .route(
+            "/agent-policies/runtime/default",
+            axum::routing::put(update_agent_runtime_policy_default),
+        )
+        .route(
+            "/agent-policies/runtime/reset",
+            post(reset_agent_runtime_policy),
+        )
+        .route(
+            "/agent-policies/runtime/audit",
+            get(agent_runtime_policy_audit),
+        )
+        .route(
+            "/agent-policies/supervisor",
+            axum::routing::put(update_agent_supervisor_policy),
+        )
+        .route(
+            "/agent-policies/supervisor/default",
+            axum::routing::put(update_agent_supervisor_policy_default),
+        )
+        .route(
+            "/agent-policies/supervisor/reset",
+            post(reset_agent_supervisor_policy),
+        )
+        .route(
+            "/agent-policies/supervisor/audit",
+            get(agent_supervisor_policy_audit),
+        )
         .route("/actions", get(actions).post(create_action))
         .route("/office/overview", get(office_overview))
         .route("/office/decisions", get(office_decisions))
@@ -1560,6 +1608,54 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/projects/{id}/execution-profile",
             get(project_execution_profile),
+        )
+        .route("/agent-roles", get(agent_roles_list))
+        .route(
+            "/agent-roles/model-capabilities",
+            get(agent_model_capabilities),
+        )
+        .route(
+            "/agent-roles/{role}",
+            get(agent_role_detail).put(update_agent_role),
+        )
+        .route(
+            "/agent-roles/{role}/default",
+            axum::routing::put(update_agent_role_default),
+        )
+        .route("/agent-roles/{role}/reset", post(reset_agent_role))
+        .route("/agent-roles/{role}/audit", get(agent_role_audit))
+        .route("/agent-policies", get(agent_policies))
+        .route(
+            "/agent-policies/runtime",
+            axum::routing::put(update_agent_runtime_policy),
+        )
+        .route(
+            "/agent-policies/runtime/default",
+            axum::routing::put(update_agent_runtime_policy_default),
+        )
+        .route(
+            "/agent-policies/runtime/reset",
+            post(reset_agent_runtime_policy),
+        )
+        .route(
+            "/agent-policies/runtime/audit",
+            get(agent_runtime_policy_audit),
+        )
+        .route(
+            "/agent-policies/supervisor",
+            axum::routing::put(update_agent_supervisor_policy),
+        )
+        .route(
+            "/agent-policies/supervisor/default",
+            axum::routing::put(update_agent_supervisor_policy_default),
+        )
+        .route(
+            "/agent-policies/supervisor/reset",
+            post(reset_agent_supervisor_policy),
+        )
+        .route(
+            "/agent-policies/supervisor/audit",
+            get(agent_supervisor_policy_audit),
         )
         .route("/actions", get(actions).post(create_action))
         .route("/actions/{id}/classify", post(classify_action))
@@ -2542,7 +2638,18 @@ fn api_error(error: Error) -> Response {
         ) => StatusCode::FORBIDDEN,
         Error::SubscriptionFunding(_) => StatusCode::SERVICE_UNAVAILABLE,
         Error::Sqlx(_) | Error::Migrate(_) | Error::File(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Error::AgentRole(ref error) => match error {
+            factory_native::agent_roles::AgentRoleError::UnknownRole(_) => StatusCode::NOT_FOUND,
+            _ => StatusCode::BAD_REQUEST,
+        },
     };
+    if let Error::AgentRole(error) = &error {
+        return (
+            status,
+            Json(json!({"error": error.to_string(), "code": error.code()})),
+        )
+            .into_response();
+    }
     if let Error::SubscriptionFunding(refusal) = &error {
         return (
             status,
@@ -24229,6 +24336,310 @@ async fn project_execution_profile(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentRoleRouteRequest {
+    expected_revision: u32,
+    route: factory_native::agent_roles::AgentRoleRouteInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentRoleDefaultRequest {
+    expected_default_revision: u32,
+    route: factory_native::agent_roles::AgentRoleRouteInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentRuntimePolicyRequest {
+    expected_revision: u32,
+    policy: factory_native::agent_roles::AgentRuntimePolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentRuntimePolicyDefaultRequest {
+    expected_default_revision: u32,
+    policy: factory_native::agent_roles::AgentRuntimePolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentSupervisorPolicyRequest {
+    expected_revision: u32,
+    policy: factory_native::agent_roles::AgentSupervisorPolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentSupervisorPolicyDefaultRequest {
+    expected_default_revision: u32,
+    policy: factory_native::agent_roles::AgentSupervisorPolicy,
+}
+
+fn agent_actor(session: Option<Extension<factory_native::db::DeviceSessionRecord>>) -> String {
+    authenticated_operator(session.as_ref().map(|Extension(device)| device)).0
+}
+
+async fn agent_roles_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_role_views().await {
+        Ok(roles) => Json(json!({"roles": roles})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_role_detail(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(role): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_role_view(&role).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_model_capabilities(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_model_capabilities().await {
+        Ok(capabilities) => Json(json!({"capabilities": capabilities})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_agent_role(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(role): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentRoleRouteRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .update_agent_role_route(&role, input.expected_revision, &input.route, &actor)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_agent_role_default(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(role): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentRoleDefaultRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .update_agent_role_default(&role, input.expected_default_revision, &input.route, &actor)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn reset_agent_role(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(role): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app.db.reset_agent_role_route(&role, &actor).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_role_audit(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(role): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_role_audit(&role).await {
+        Ok(audit) => Json(json!({"audit": audit})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_policies(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let runtime = match app.db.agent_runtime_policy_view().await {
+        Ok(view) => view,
+        Err(error) => return api_error(error),
+    };
+    let supervisor = match app.db.agent_supervisor_policy_view().await {
+        Ok(view) => view,
+        Err(error) => return api_error(error),
+    };
+    Json(json!({"runtime": runtime, "supervisor": supervisor})).into_response()
+}
+
+async fn update_agent_runtime_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentRuntimePolicyRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .update_agent_runtime_policy(input.expected_revision, &input.policy, &actor)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_agent_runtime_policy_default(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentRuntimePolicyDefaultRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .update_agent_runtime_policy_default(input.expected_default_revision, &input.policy, &actor)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn reset_agent_runtime_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app.db.reset_agent_runtime_policy(&actor).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_runtime_policy_audit(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_runtime_policy_audit().await {
+        Ok(audit) => Json(json!({"audit": audit})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_agent_supervisor_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentSupervisorPolicyRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .update_agent_supervisor_policy(input.expected_revision, &input.policy, &actor)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_agent_supervisor_policy_default(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<AgentSupervisorPolicyDefaultRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .update_agent_supervisor_policy_default(
+            input.expected_default_revision,
+            &input.policy,
+            &actor,
+        )
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn reset_agent_supervisor_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let actor = agent_actor(session);
+    match app.db.reset_agent_supervisor_policy(&actor).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn agent_supervisor_policy_audit(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.agent_supervisor_policy_audit().await {
+        Ok(audit) => Json(json!({"audit": audit})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42301,6 +42712,440 @@ mod tests {
             router.oneshot(request).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+    fn agent_route_body(provider: &str, model: &str, _tool_pack: &str) -> Value {
+        serde_json::json!({
+            "enabled": true,
+            "provider": provider,
+            "model": model,
+            "baseUrl": "",
+            "thinking": "default",
+            "maxInputTokens": 100000,
+            "maxOutputTokens": 32768,
+            "timeoutSeconds": 300,
+            "maxRetries": 2,
+            "maxConcurrency": 2,
+            "fallbackPolicy": "FAIL_CLOSED",
+            "fallback": null
+        })
+    }
+
+    fn agent_runtime_policy_body() -> Value {
+        serde_json::json!({
+            "maxImplementerConcurrency": 2,
+            "maxReviewerConcurrency": 3,
+            "defaultTimeoutSeconds": 240,
+            "defaultMaxRetries": 1,
+            "handoffTtlSeconds": 900,
+            "noProgressThresholdPercent": 60,
+            "fallbackMode": "FAIL_CLOSED"
+        })
+    }
+
+    #[tokio::test]
+    async fn agent_role_reads_require_operator_auth_and_expose_defaults() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-roles-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        let router = build_router(app);
+
+        let unauthorized = axum::http::Request::builder()
+            .uri("/agent-roles")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(unauthorized).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let roles = body["roles"].as_array().unwrap();
+        assert_eq!(roles.len(), factory_native::agent_roles::SEEDED_ROLES.len());
+        for role in roles {
+            assert_eq!(role["source"], "DEFAULT");
+            assert_eq!(role["isDefault"], true);
+            assert!(role["effectiveRoute"].is_object());
+            assert!(role["defaultRoute"].is_object());
+            assert!(
+                role["blockers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|blocker| blocker["code"] == "ROLE_DISABLED")
+            );
+        }
+
+        let unknown = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/not_a_role")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        let unknown: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unknown.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unknown["code"], "AGENT_ROLE_UNKNOWN");
+
+        let policies = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-policies")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(policies.status(), StatusCode::OK);
+        let policies: Value = serde_json::from_slice(
+            &axum::body::to_bytes(policies.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(policies["runtime"]["source"], "DEFAULT");
+        assert_eq!(policies["supervisor"]["effectivePolicy"]["enabled"], false);
+        assert_eq!(policies["supervisor"]["route"]["role"], "supervisor");
+
+        let capabilities = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/model-capabilities")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capabilities.status(), StatusCode::OK);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn agent_role_and_policy_writes_are_versioned_and_audited() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-roles-writes-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db
+            .save_provider_settings(
+                &factory_native::db::ProviderSettingsWrite {
+                    provider: "opencode-go".into(),
+                    kind: "opencode".into(),
+                    model: "deepseek-v4.1-flash".into(),
+                    base_url: "https://provider.example/v1".into(),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: "ciphertext".into(),
+                    credential_nonce: "nonce".into(),
+                    credential_fingerprint: "fingerprint".into(),
+                    enabled: true,
+                    is_default: true,
+                    max_turns: 4,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1000,
+                    output_micros_per_million: 2000,
+                },
+                "test-operator",
+            )
+            .await
+            .unwrap();
+        let router = build_router(app);
+
+        let put_role = |revision: u32| {
+            axum::http::Request::builder()
+                .method("PUT")
+                .uri("/agent-roles/reviewer_functional")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer operator-token")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "expectedRevision": revision,
+                        "route": agent_route_body(
+                            "opencode-go",
+                            "deepseek-v4.1-flash",
+                            "REVIEW"
+                        )
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap()
+        };
+        let response = router.clone().oneshot(put_role(1)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated["revision"], 2);
+        assert_eq!(updated["source"], "EXPLICIT");
+        assert_eq!(updated["executable"], true);
+        assert_eq!(updated["effectiveRoute"]["provider"], "opencode-go");
+        assert_eq!(updated["effectiveRoute"]["toolPack"], "REVIEW");
+        assert_eq!(updated["fieldSources"]["toolPack"], "ROLE_DEFINITION");
+        assert_eq!(updated["fieldSources"]["provider"], "EXPLICIT");
+        assert_eq!(updated["configuredRoute"]["provider"], "opencode-go");
+
+        let stale = router.clone().oneshot(put_role(1)).await.unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+        let elevated_tool_pack = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-roles/reviewer_functional")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "expectedRevision": 2,
+                            "route": {
+                                "enabled": true,
+                                "provider": "opencode-go",
+                                "model": "deepseek-v4.1-flash",
+                                "baseUrl": "",
+                                "thinking": "default",
+                                "maxInputTokens": 100000,
+                                "maxOutputTokens": 32768,
+                                "timeoutSeconds": 300,
+                                "maxRetries": 2,
+                                "toolPack": "IMPLEMENTATION",
+                                "maxConcurrency": 2,
+                                "fallbackPolicy": "FAIL_CLOSED",
+                                "fallback": null
+                            }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            elevated_tool_pack.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let unchanged = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/reviewer_functional")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unchanged.status(), StatusCode::OK);
+        let unchanged: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unchanged.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unchanged["revision"], 2);
+        assert_eq!(unchanged["effectiveRoute"]["toolPack"], "REVIEW");
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-roles/reviewer_functional/default")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "expectedDefaultRevision": 1,
+                            "route": {
+                                "enabled": false,
+                                "provider": "",
+                                "model": "",
+                                "baseUrl": "",
+                                "thinking": "default",
+                                "maxInputTokens": 100000,
+                                "maxOutputTokens": 32768,
+                                "timeoutSeconds": 300,
+                                "maxRetries": 2,
+                                "maxConcurrency": 2,
+                                "fallbackPolicy": "FAIL_CLOSED",
+                                "fallback": null
+                            }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let defaulted: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(defaulted["revision"], 2);
+        assert_eq!(defaulted["defaultRevision"], 3);
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/reviewer_functional/reset")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let reset: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reset["revision"], 3);
+        assert_eq!(reset["source"], "DEFAULT");
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/agent-roles/reviewer_functional/audit")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let audit: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let actions = audit["audit"].as_array().unwrap();
+        for action in [
+            "role_route_updated",
+            "role_default_updated",
+            "role_route_reset",
+        ] {
+            assert!(
+                actions
+                    .iter()
+                    .any(|entry| entry["action"].as_str() == Some(action)),
+                "{action}"
+            );
+        }
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-policies/runtime")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "expectedRevision": 1,
+                            "policy": agent_runtime_policy_body()
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let policy: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(policy["revision"], 2);
+        assert_eq!(policy["source"], "EXPLICIT");
+
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-policies/supervisor")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "expectedRevision": 1,
+                            "policy": {
+                                "enabled": true,
+                                "triggers": {
+                                    "stageTransition": true,
+                                    "failedAttemptsThreshold": 2,
+                                    "repairThreshold": 1,
+                                    "noProgressPercent": 75,
+                                    "reviewerBlocked": true
+                                },
+                                "maxInterventionsPerCampaign": 4,
+                                "interventionMode": "PROPOSAL_ONLY",
+                                "cooldownSeconds": 120,
+                                "escalateToOwner": true
+                            }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let denied: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(denied["code"], "AGENT_SUPERVISOR_ROUTE_NOT_EXECUTABLE");
+        let _ = std::fs::remove_file(path);
     }
 }
 

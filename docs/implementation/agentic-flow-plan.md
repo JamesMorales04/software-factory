@@ -20,6 +20,13 @@ runtime compactor; delivery effects, a live two-reviewer topology, GitHub live
 publication and independent acceptance remain pending. `supervisor.rs` remains
 an Integrator, not a second authority.
 
+The approved agent-per-role topology adds a separate S1 Core foundation: a
+durable canonical role registry, versioned per-role model routes with explicit
+defaults, model-capability validation, global runtime policy, Supervisor policy
+and audit. That configuration surface is implemented in
+[agent-roles-s1.md](agent-roles-s1.md); it does not yet execute agent sessions,
+handoffs, the Lead state machine or the Supervisor runtime.
+
 ## Target flow
 
 ```text
