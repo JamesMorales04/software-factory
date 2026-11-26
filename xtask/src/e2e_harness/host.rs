@@ -820,6 +820,10 @@ impl<'a> Host<'a> {
             // preserved by the --same-owner extraction below.
             self.validate_snapshot_archive(&entry.archive)?;
         }
+        log(&format!(
+            "restore: validated {} snapshot archives",
+            entries.len()
+        ));
         for entry in &entries {
             let name = entry.name.clone();
             let existing = self.podman_timeout(
@@ -895,11 +899,20 @@ impl<'a> Host<'a> {
                 ));
             }
             created_volumes.push(entry.name.clone());
+            log(&format!(
+                "restore: extracting {} from {}",
+                entry.name,
+                entry.archive.display()
+            ));
             if let Err(error) = self.extract_snapshot_volume(&entry.name, &entry.archive) {
                 self.rollback_restore_volumes(&created_volumes);
                 return Err(error);
             }
         }
+        log(&format!(
+            "restore: imported {} volumes",
+            created_volumes.len()
+        ));
         Ok(index)
     }
 
