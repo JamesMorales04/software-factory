@@ -7,6 +7,15 @@
 
 ALTER TABLE model_call_reservations RENAME TO model_call_reservations_s2_legacy;
 
+-- The legacy indexes keep their names while the table is renamed. Drop them
+-- explicitly so the new table's indexes are actually created and the DROP
+-- TABLE cannot take the new definitions with it.
+DROP INDEX IF EXISTS model_call_settled_identity_idx;
+DROP INDEX IF EXISTS model_call_unresolved_identity_idx;
+DROP INDEX IF EXISTS model_call_scope_idx;
+DROP INDEX IF EXISTS model_call_objective_idx;
+DROP INDEX IF EXISTS model_call_ledger_reservation_idx;
+
 CREATE TABLE model_call_reservations (
   reservation_id TEXT PRIMARY KEY,
   role TEXT NOT NULL CHECK (role IN ('LEAD','SEMANTIC_REVIEWER','EVALUATION','AGENT')),

@@ -342,6 +342,26 @@ async fn migrations_0094_0095_create_the_runtime_ledger_and_keep_model_call_rows
         .await
         .unwrap();
 
+    let indexes: Vec<(String,)> = sqlx::query_as::query_as(
+        "SELECT name FROM pragma_index_list('model_call_reservations') ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let names: Vec<String> = indexes.into_iter().map(|(name,)| name).collect();
+    for expected in [
+        "model_call_settled_identity_idx",
+        "model_call_unresolved_identity_idx",
+        "model_call_scope_idx",
+        "model_call_objective_idx",
+        "model_call_ledger_reservation_idx",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "missing index {expected}: {names:?}"
+        );
+    }
+
     let kept: (String, i64) = sqlx::query_as::query_as(
         "SELECT role,cost_micros FROM model_call_reservations WHERE reservation_id='legacy-reservation'",
     )

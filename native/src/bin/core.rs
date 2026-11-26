@@ -44026,7 +44026,13 @@ mod tests {
                                     "failedAttemptsThreshold": 2,
                                     "repairThreshold": 1,
                                     "noProgressPercent": 75,
-                                    "reviewerBlocked": true
+                                    "noProgressDiagnoseAfterCheckpoints": 2,
+                                    "reviewerBlocked": true,
+                                    "riskChange": true,
+                                    "budgetWarningPercent": 80,
+                                    "specAmbiguity": true,
+                                    "providerFailureThreshold": 3,
+                                    "ownerMessage": true
                                 },
                                 "maxInterventionsPerCampaign": 4,
                                 "interventionMode": "PROPOSAL_ONLY",

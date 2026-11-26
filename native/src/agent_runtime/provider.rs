@@ -44,6 +44,7 @@ pub struct AgentProviderResponse {
     pub output_tokens: u64,
     pub cost_micros: u64,
     pub latency_ms: u64,
+    pub usage_known: bool,
 }
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
@@ -146,6 +147,7 @@ impl AgentProvider for FakeAgentProvider {
             output_tokens: 1,
             cost_micros: 0,
             latency_ms: 0,
+            usage_known: true,
         })
     }
 }
@@ -223,6 +225,7 @@ impl AgentProvider for GatewayAgentProvider {
     ) -> Result<AgentProviderResponse, AgentProviderError> {
         let purpose = format!("agent:{}:{}", request.role, request.expected_schema);
         let purpose = purpose.chars().take(64).collect::<String>();
+        let started = std::time::Instant::now();
         let result = self
             .gateway
             .call(
@@ -245,6 +248,7 @@ impl AgentProvider for GatewayAgentProvider {
                 },
             )
             .await;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let result = result.map_err(map_gateway_error)?;
         Ok(AgentProviderResponse {
             content: result.content,
@@ -253,7 +257,8 @@ impl AgentProvider for GatewayAgentProvider {
             input_tokens: result.input_tokens,
             output_tokens: result.output_tokens,
             cost_micros: result.cost_micros,
-            latency_ms: 0,
+            latency_ms,
+            usage_known: result.usage_known,
         })
     }
 }

@@ -81,6 +81,20 @@ pub enum SupervisionCategory {
     Policy,
 }
 
+impl SupervisionCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direction => "DIRECTION",
+            Self::Loop => "LOOP",
+            Self::Specification => "SPECIFICATION",
+            Self::Provider => "PROVIDER",
+            Self::Review => "REVIEW",
+            Self::Budget => "BUDGET",
+            Self::Policy => "POLICY",
+        }
+    }
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -90,6 +104,17 @@ pub enum SupervisionSeverity {
     Warning,
     Blocking,
     Critical,
+}
+
+impl SupervisionSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "INFO",
+            Self::Warning => "WARNING",
+            Self::Blocking => "BLOCKING",
+            Self::Critical => "CRITICAL",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -196,11 +221,15 @@ pub struct SupervisorModelOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupervisorEvent {
+    pub campaign_id: String,
+    pub operation_id: String,
+    pub supervisor_session_id: String,
     pub trigger: SupervisionTrigger,
     pub failed_attempts: u32,
     pub repeated_repairs: u32,
     pub reviewer_blocked: u32,
     pub no_progress_percent: u32,
+    pub stagnant_checkpoints: u32,
     pub risk_escalated: bool,
     pub budget_warning_percent: u32,
     pub spec_ambiguous: bool,
@@ -213,11 +242,15 @@ pub struct SupervisorEvent {
 impl SupervisorEvent {
     pub fn new(trigger: SupervisionTrigger) -> Self {
         Self {
+            campaign_id: String::new(),
+            operation_id: String::new(),
+            supervisor_session_id: String::new(),
             trigger,
             failed_attempts: 0,
             repeated_repairs: 0,
             reviewer_blocked: 0,
             no_progress_percent: 0,
+            stagnant_checkpoints: 0,
             risk_escalated: false,
             budget_warning_percent: 0,
             spec_ambiguous: false,
@@ -251,16 +284,26 @@ pub fn trigger_fires(policy: &AgentSupervisorPolicy, event: &SupervisorEvent) ->
         SupervisionTrigger::ReviewerBlocked => {
             policy.triggers.reviewer_blocked && event.reviewer_blocked > 0
         }
-        SupervisionTrigger::NoProgress => policy
+        SupervisionTrigger::NoProgress => {
+            policy
+                .triggers
+                .no_progress_percent
+                .is_some_and(|threshold| event.no_progress_percent >= threshold)
+                || event.stagnant_checkpoints
+                    >= policy.triggers.no_progress_diagnose_after_checkpoints
+        }
+        SupervisionTrigger::RiskChange => policy.triggers.risk_change && event.risk_escalated,
+        SupervisionTrigger::BudgetWarning => {
+            policy.triggers.budget_warning_percent > 0
+                && event.budget_warning_percent >= policy.triggers.budget_warning_percent
+        }
+        SupervisionTrigger::SpecAmbiguity => policy.triggers.spec_ambiguity && event.spec_ambiguous,
+        SupervisionTrigger::ProviderFailure => policy
             .triggers
-            .no_progress_percent
-            .is_some_and(|threshold| event.no_progress_percent >= threshold),
-        SupervisionTrigger::RiskChange => event.risk_escalated,
-        SupervisionTrigger::BudgetWarning => event.budget_warning_percent >= 80,
-        SupervisionTrigger::SpecAmbiguity => event.spec_ambiguous,
-        SupervisionTrigger::ProviderFailure => event.provider_failures >= 3,
+            .provider_failure_threshold
+            .is_some_and(|threshold| event.provider_failures >= threshold),
         SupervisionTrigger::Cancellation => event.cancelled && policy.triggers.stage_transition,
-        SupervisionTrigger::OwnerMessage => event.owner_message,
+        SupervisionTrigger::OwnerMessage => policy.triggers.owner_message && event.owner_message,
     }
 }
 
@@ -335,15 +378,22 @@ pub fn admit_supervisor_output(
     if !policy.enabled {
         return Err(SupervisorError::Disabled);
     }
+    if event.campaign_id.trim().is_empty()
+        || event.operation_id.trim().is_empty()
+        || event.supervisor_session_id.trim().is_empty()
+        || event.dedupe_key.trim().is_empty()
+    {
+        return Err(SupervisorError::Invalid("event identity".into()));
+    }
     if !trigger_fires(policy, event) {
         return Err(SupervisorError::TriggerNotEnabled);
     }
     let finding = &output.finding;
     if finding.schema != SUPERVISION_FINDING_SCHEMA
         || finding.finding_id.trim().is_empty()
-        || finding.campaign_id.trim().is_empty()
-        || finding.operation_id.trim().is_empty()
-        || finding.supervisor_session_id.trim().is_empty()
+        || finding.campaign_id != event.campaign_id
+        || finding.operation_id != event.operation_id
+        || finding.supervisor_session_id != event.supervisor_session_id
         || finding.summary.trim().is_empty()
         || finding.summary.chars().count() > MAX_SUPERVISION_SUMMARY_CHARS
         || finding.hypothesis.chars().count() > MAX_SUPERVISION_SUMMARY_CHARS
@@ -372,7 +422,7 @@ pub fn admit_supervisor_output(
         {
             return Err(SupervisorError::Invalid("proposal shape".into()));
         }
-        if proposal.requires_owner != proposal.decision.requires_owner() {
+        if proposal.decision.requires_owner() && !proposal.requires_owner {
             return Err(SupervisorError::Invalid(
                 "ESCALATE and ABORT always require the Owner".into(),
             ));
@@ -566,13 +616,45 @@ pub fn apply_supervisor_proposal(
 }
 
 /// A REPLAN only starts a Planner handoff. Accepting a returned WorkGraph needs
-/// the Planner's own validated receipt; Core never authors one.
-pub fn accept_replan_work_graph(planner_receipt_present: bool) -> Result<(), SupervisorError> {
-    if planner_receipt_present {
-        Ok(())
-    } else {
-        Err(SupervisorError::PlannerReceiptRequired)
+/// the Planner's own validated receipt; Core never authors one. The caller must
+/// pass the durable handoff and the exact `role_verdicts` row, not a boolean.
+/// The durable proposal's owner requirement is derived by Core policy, never
+/// trusted from the model.
+pub fn proposal_requires_owner(
+    policy: &AgentSupervisorPolicy,
+    decision: InterventionDecision,
+) -> bool {
+    if policy.intervention_mode == SupervisorInterventionMode::ProposalOnly {
+        return true;
     }
+    match decision {
+        InterventionDecision::Pause | InterventionDecision::Continue => false,
+        InterventionDecision::Retry
+        | InterventionDecision::Replan
+        | InterventionDecision::Escalate
+        | InterventionDecision::Abort => true,
+    }
+}
+
+pub fn accept_replan_work_graph(
+    handoff: &crate::db::AgentHandoffRecord,
+    verdict: &crate::db::RoleVerdict,
+) -> Result<(), SupervisorError> {
+    let expected_schema = crate::agent_handoff::role_output_schema("planner")
+        .ok_or(SupervisorError::PlannerReceiptRequired)?;
+    if handoff.envelope.to_role != "planner"
+        || handoff.envelope.task != crate::agent_handoff::HandoffTask::Plan
+        || handoff.envelope.expected_schema != expected_schema
+        || handoff.state != crate::agent_handoff::HandoffState::Completed
+        || verdict.handoff_id != handoff.envelope.handoff_id
+        || verdict.role != "planner"
+        || verdict.schema != expected_schema
+        || verdict.validation != "VALID"
+        || verdict.session_id.trim().is_empty()
+    {
+        return Err(SupervisorError::PlannerReceiptRequired);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -611,13 +693,9 @@ pub fn supervisor_policy_respects_floor(
     policy: &AgentSupervisorPolicy,
     runtime_diagnose_after_stagnant_checkpoints: u32,
 ) -> bool {
-    if runtime_diagnose_after_stagnant_checkpoints == 0 {
-        return false;
-    }
-    match policy.triggers.no_progress_percent {
-        Some(percent) => percent > 0,
-        None => true,
-    }
+    runtime_diagnose_after_stagnant_checkpoints > 0
+        && policy.triggers.no_progress_diagnose_after_checkpoints
+            >= runtime_diagnose_after_stagnant_checkpoints
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,7 +732,13 @@ mod tests {
                 failed_attempts_threshold: Some(2),
                 repair_threshold: Some(2),
                 no_progress_percent: Some(70),
+                no_progress_diagnose_after_checkpoints: 2,
                 reviewer_blocked: true,
+                risk_change: true,
+                budget_warning_percent: 80,
+                spec_ambiguity: true,
+                provider_failure_threshold: Some(3),
+                owner_message: true,
             },
             max_interventions_per_campaign: 3,
             intervention_mode: mode,
@@ -716,6 +800,9 @@ mod tests {
 
     fn event() -> SupervisorEvent {
         let mut event = SupervisorEvent::new(SupervisionTrigger::RepeatedRepair);
+        event.campaign_id = "campaign-1".into();
+        event.operation_id = "operation-1".into();
+        event.supervisor_session_id = "session-supervisor".into();
         event.repeated_repairs = 2;
         event.dedupe_key = "repair:same-root".into();
         event
@@ -772,6 +859,26 @@ mod tests {
     }
 
     #[test]
+    fn finding_and_proposal_identity_must_match_the_event() {
+        let policy = policy(SupervisorInterventionMode::ProposalOnly);
+        let mut output = SupervisorModelOutput {
+            finding: finding(),
+            proposal: Some(proposal(InterventionDecision::Replan)),
+        };
+        output.finding.campaign_id = "other-campaign".into();
+        assert_eq!(
+            admit_supervisor_output(
+                &policy,
+                &event(),
+                &mut SupervisorLedger::new(),
+                &output,
+                now()
+            ),
+            Err(SupervisorError::Invalid("finding shape".into()))
+        );
+    }
+
+    #[test]
     fn a_finding_without_evidence_is_rejected() {
         let policy = policy(SupervisorInterventionMode::ProposalOnly);
         let mut output = SupervisorModelOutput {
@@ -817,11 +924,6 @@ mod tests {
                 .unwrap();
         assert_eq!(owner.disposition, SupervisionDisposition::Applied);
         assert_eq!(owner.applied_transition, "CREATE_PLANNER_HANDOFF");
-        assert_eq!(
-            accept_replan_work_graph(false),
-            Err(SupervisorError::PlannerReceiptRequired)
-        );
-        accept_replan_work_graph(true).unwrap();
     }
 
     #[test]
@@ -949,6 +1051,10 @@ mod tests {
         assert!(supervisor_policy_respects_floor(
             &policy(SupervisorInterventionMode::ProposalOnly),
             2
+        ));
+        assert!(!supervisor_policy_respects_floor(
+            &policy(SupervisorInterventionMode::ProposalOnly),
+            3
         ));
         assert!(!supervisor_policy_respects_floor(
             &policy(SupervisorInterventionMode::ProposalOnly),

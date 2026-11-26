@@ -256,6 +256,7 @@ impl AgentRuntime {
                 message: format!("the selected route is for {}", route.role),
             });
         }
+        self.validate_context(route, context, None).await?;
         let schema = agentic_triage_schema();
         let prompt = triage_prompt(objective, &deterministic_signals, &schema);
         let response = self
@@ -309,6 +310,7 @@ impl AgentRuntime {
                 message: format!("the selected route is for {}", route.role),
             });
         }
+        self.validate_context(route, context, None).await?;
         let schema = work_graph_schema();
         let prompt = planner_prompt(allowed_paths, &schema);
         let response = self
@@ -359,6 +361,7 @@ impl AgentRuntime {
                 message: format!("the selected route is for {}", route.role),
             });
         }
+        self.validate_context(route, context, None).await?;
         let schema = spec_draft_schema();
         let prompt = spec_prompt(graph, revision, &schema);
         let response = self
@@ -428,6 +431,8 @@ impl AgentRuntime {
                 message: format!("the selected route is for {}", route.role),
             });
         }
+        self.validate_context(route, context, Some(snapshot))
+            .await?;
         match plan_route(snapshot) {
             routing::RoutingPlan::Deterministic(decision) => {
                 validate_routing_decision(snapshot, &decision)?;
@@ -484,6 +489,16 @@ impl AgentRuntime {
                 message: format!("the selected route is for {}", route.role),
             });
         }
+        self.validate_context(route, context, None).await?;
+        if event.campaign_id != context.campaign_id
+            || event.operation_id != context.operation_id
+            || event.supervisor_session_id != context.session_id
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: route.role.clone(),
+                message: "the supervisor event belongs to another campaign/session".into(),
+            });
+        }
         let prompt = supervisor_prompt(policy, event);
         let response = self
             .call_provider(
@@ -530,11 +545,10 @@ impl AgentRuntime {
     pub async fn admit_handoff(
         &self,
         envelope: &crate::agent_handoff::HandoffEnvelope,
-        facts: &crate::agent_handoff::HandoffFacts,
     ) -> Result<crate::agent_handoff::HandoffAdmission, AgentRuntimeError> {
         Ok(self
             .database
-            .admit_agent_handoff(envelope, facts, Utc::now(), "core")
+            .admit_agent_handoff(envelope, Utc::now(), "core")
             .await?)
     }
 
@@ -551,6 +565,36 @@ impl AgentRuntime {
 
     pub async fn agent_lease(&self, lease_id: &str) -> Result<AgentLease, AgentRuntimeError> {
         Ok(self.database.agent_lease(lease_id).await?)
+    }
+
+    async fn validate_context(
+        &self,
+        route: &ExecutableAgentRoute,
+        context: &AgentCallContext,
+        snapshot: Option<&RoutingSnapshot>,
+    ) -> Result<(), AgentRuntimeError> {
+        let session = self.database.agent_session(&context.session_id).await?;
+        if session.state != "ACTIVE"
+            || session.role != route.role
+            || session.principal_id != context.principal_id
+            || session.campaign_id != context.campaign_id
+            || session.operation_id != context.operation_id
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: route.role.clone(),
+                message: "the call context does not match the active role session".into(),
+            });
+        }
+        if let Some(snapshot) = snapshot
+            && (snapshot.campaign_id != session.campaign_id
+                || snapshot.operation_id != session.operation_id)
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: route.role.clone(),
+                message: "the routing snapshot belongs to another campaign/operation".into(),
+            });
+        }
+        Ok(())
     }
 
     async fn call_provider<P: AgentProvider>(
@@ -614,6 +658,7 @@ impl AgentRuntime {
                 output_tokens: response.output_tokens,
                 cost_micros: response.cost_micros,
                 latency_ms: response.latency_ms,
+                usage_known: response.usage_known,
                 outcome,
             })
             .await?;
@@ -653,6 +698,61 @@ pub struct LeadRun {
 pub struct SupervisorRun {
     pub output: SupervisorModelOutput,
     pub route: RouteEvidence,
+}
+
+/// Deterministic output validation used before a VALID role verdict is
+/// recorded. The schema name selects the same decoder/domain validator the
+/// role runner used; an unknown schema fails closed.
+pub fn validate_output_for_schema(
+    schema: &str,
+    output_json: &str,
+    allowed_paths: &[String],
+    spec_revision: u32,
+) -> Result<(), String> {
+    match schema {
+        "factory.triage_decision.v1" => {
+            decode_agentic_triage(output_json.as_bytes()).map_err(|error| error.to_string())?;
+        }
+        "factory.work_graph.v1" => {
+            let model =
+                decode_work_graph(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            validate_work_graph(&model, allowed_paths)?;
+        }
+        "factory.spec_draft.v1" => {
+            let model =
+                decode_spec_draft(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            if model
+                .requirements
+                .iter()
+                .any(|requirement| requirement.work_unit_id.trim().is_empty())
+            {
+                return Err("spec requirement must name a validated WorkGraph unit".into());
+            }
+            compile_spec(&model, spec_revision)?;
+        }
+        "factory.routing_decision.v1" => {
+            let decision: RoutingDecision =
+                serde_json::from_str(output_json).map_err(|error| error.to_string())?;
+            if decision.schema != routing::ROUTING_SCHEMA {
+                return Err("routing decision schema".into());
+            }
+            if decision.next_role != "owner"
+                && decision.next_role != "none"
+                && !crate::agent_handoff::allowed_edge("lead", &decision.next_role, decision.task)
+            {
+                return Err("routing decision edge".into());
+            }
+        }
+        "factory.supervision_finding.v1" => {
+            let value: SupervisorModelOutput =
+                serde_json::from_str(output_json).map_err(|error| error.to_string())?;
+            if value.finding.schema != supervisor::SUPERVISION_FINDING_SCHEMA {
+                return Err("supervision finding schema".into());
+            }
+        }
+        other => return Err(format!("unsupported role output schema {other}")),
+    }
+    Ok(())
 }
 
 pub fn route_rank(route: ChangeRoute) -> u8 {
@@ -875,7 +975,7 @@ pub use supervisor::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_handoff::{HandoffFacts, HandoffState, HandoffTask};
+    use crate::agent_handoff::{HandoffState, HandoffTask};
     use crate::agent_roles::{
         AgentCapabilityVerificationState, AgentConcurrencyLimitSource, AgentConfigSource,
         AgentFallbackPolicy, AgentModelCapabilities, AgentRoleBlocker, AgentRoleClass,
@@ -897,6 +997,7 @@ mod tests {
     async fn temp_db(prefix: &str) -> (PathBuf, Database) {
         let path = temp_path(prefix);
         let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_fixture().await.unwrap();
         (path, db)
     }
 
@@ -1166,7 +1267,7 @@ mod tests {
         .unwrap()
     }
 
-    fn supervisor_json() -> String {
+    fn supervisor_json(supervisor_session_id: &str) -> String {
         let evidence = vec![supervisor::SupervisionEvidence {
             r#ref: "handoff-1".into(),
             sha256: "a".repeat(64),
@@ -1177,7 +1278,7 @@ mod tests {
                 finding_id: "finding-1".into(),
                 campaign_id: "campaign-1".into(),
                 operation_id: "operation-1".into(),
-                supervisor_session_id: "session-supervisor".into(),
+                supervisor_session_id: supervisor_session_id.into(),
                 trigger: supervisor::SupervisionTrigger::RepeatedRepair,
                 category: supervisor::SupervisionCategory::Loop,
                 severity: supervisor::SupervisionSeverity::Warning,
@@ -1212,6 +1313,19 @@ mod tests {
     async fn each_role_uses_its_own_effective_route_and_records_usage() {
         let (path, db) = temp_db("factory-agent-runtime-roles").await;
         let runtime = AgentRuntime::new(db.clone());
+        let triage_view = role_view("triage", "fake-triage", "triage-model");
+        let planner_view = role_view("planner", "fake-planner", "planner-model");
+        let spec_view = role_view("spec_manager", "fake-spec", "spec-model");
+        let lead_view = role_view("lead", "fake-lead", "lead-model");
+        let supervisor_view = role_view("supervisor", "fake-supervisor", "supervisor-model");
+
+        let triage_session = session(&db, "triage", "fake-triage", "triage-model").await;
+        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
+        let spec_session = session(&db, "spec_manager", "fake-spec", "spec-model").await;
+        let lead_session = session(&db, "lead", "fake-lead", "lead-model").await;
+        let supervisor_session =
+            session(&db, "supervisor", "fake-supervisor", "supervisor-model").await;
+
         let provider = FakeAgentProvider::new()
             .respond("fake-triage", "triage-model", triage_json())
             .respond("fake-planner", "planner-model", work_graph_json(false))
@@ -1228,20 +1342,11 @@ mod tests {
                 ))
                 .unwrap(),
             )
-            .respond("fake-supervisor", "supervisor-model", supervisor_json());
-
-        let triage_view = role_view("triage", "fake-triage", "triage-model");
-        let planner_view = role_view("planner", "fake-planner", "planner-model");
-        let spec_view = role_view("spec_manager", "fake-spec", "spec-model");
-        let lead_view = role_view("lead", "fake-lead", "lead-model");
-        let supervisor_view = role_view("supervisor", "fake-supervisor", "supervisor-model");
-
-        let triage_session = session(&db, "triage", "fake-triage", "triage-model").await;
-        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
-        let spec_session = session(&db, "spec_manager", "fake-spec", "spec-model").await;
-        let lead_session = session(&db, "lead", "fake-lead", "lead-model").await;
-        let supervisor_session =
-            session(&db, "supervisor", "fake-supervisor", "supervisor-model").await;
+            .respond(
+                "fake-supervisor",
+                "supervisor-model",
+                supervisor_json(&supervisor_session.session_id),
+            );
 
         let triage_route = ExecutableAgentRoute::from_view(&triage_view, "triage").unwrap();
         let triage = runtime
@@ -1330,7 +1435,13 @@ mod tests {
                 failed_attempts_threshold: Some(2),
                 repair_threshold: Some(2),
                 no_progress_percent: Some(70),
+                no_progress_diagnose_after_checkpoints: 2,
                 reviewer_blocked: true,
+                risk_change: true,
+                budget_warning_percent: 80,
+                spec_ambiguity: true,
+                provider_failure_threshold: Some(3),
+                owner_message: true,
             },
             max_interventions_per_campaign: 3,
             intervention_mode: SupervisorInterventionMode::ProposalOnly,
@@ -1338,6 +1449,9 @@ mod tests {
             escalate_to_owner: true,
         };
         let mut event = SupervisorEvent::new(supervisor::SupervisionTrigger::RepeatedRepair);
+        event.campaign_id = "campaign-1".into();
+        event.operation_id = "operation-1".into();
+        event.supervisor_session_id = supervisor_session.session_id.clone();
         event.repeated_repairs = 2;
         event.dedupe_key = "repair:same-root".into();
         let supervisor_run = runtime
@@ -1499,6 +1613,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn call_context_and_snapshot_identity_must_match_the_role_session() {
+        let (path, db) = temp_db("factory-agent-runtime-context").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let triage_session = session(&db, "triage", "fake-triage", "triage-model").await;
+        let provider =
+            FakeAgentProvider::new().respond("fake-triage", "triage-model", triage_json());
+        let view = role_view("triage", "fake-triage", "triage-model");
+        let route = ExecutableAgentRoute::from_view(&view, "triage").unwrap();
+        let mut wrong = call_context(&triage_session);
+        wrong.principal_id = "principal-other".into();
+        let error = runtime
+            .run_triage(
+                &route,
+                &wrong,
+                &provider,
+                triage_signals(),
+                "change one bounded module",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_ROUTE_UNAVAILABLE");
+        assert_eq!(provider.calls().len(), 0);
+
+        let lead_session = session(&db, "lead", "fake-lead", "lead-model").await;
+        let lead_view = role_view("lead", "fake-lead", "lead-model");
+        let lead_route = ExecutableAgentRoute::from_view(&lead_view, "lead").unwrap();
+        let snapshot = RoutingSnapshot::new("campaign-other", "operation-1");
+        let error = runtime
+            .run_lead(
+                &lead_route,
+                &call_context(&lead_session),
+                &provider,
+                &snapshot,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_ROUTE_UNAVAILABLE");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn lead_emits_a_handoff_that_core_runs_to_a_validated_planner_verdict_and_replays_once() {
         let (path, db) = temp_db("factory-agent-runtime-handoff-e2e").await;
         let runtime = AgentRuntime::new(db.clone());
@@ -1528,7 +1683,11 @@ mod tests {
             &lead_session,
             RiskClass::R1,
             Assurance::Standard,
-            "lead-2026-11-25.1",
+            &crate::agent_roles::tool_pack_revision(
+                "planner",
+                crate::agent_roles::ToolPack::Planning,
+                1,
+            ),
             vec!["native/src".into()],
             Vec::new(),
             65_536,
@@ -1540,10 +1699,7 @@ mod tests {
             Duration::from_secs(900),
         );
         let envelope = routing_handoff(&decision, &context).unwrap().unwrap();
-        let mut facts = HandoffFacts::unconstrained(RiskClass::R1, Assurance::Standard);
-        facts.from_session = Some(lead_session.binding());
-        facts.allowed_paths = vec!["native/src".into()];
-        let admission = runtime.admit_handoff(&envelope, &facts).await.unwrap();
+        let admission = runtime.admit_handoff(&envelope).await.unwrap();
         assert!(!admission.replayed);
         assert_eq!(admission.receipt.state, HandoffState::Validated);
 
@@ -1570,7 +1726,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let output_json = serde_json::to_string(&run.graph).unwrap();
+        let output_json = serde_json::to_string(&run.model).unwrap();
         let verdict = db
             .record_role_verdict(
                 &envelope.handoff_id,
@@ -1596,12 +1752,19 @@ mod tests {
 
         // A retry with the same key is a replay: no new planner model call and
         // no second effect, even though the handoff is already COMPLETED.
-        let replay = runtime.admit_handoff(&envelope, &facts).await.unwrap();
+        let replay = runtime.admit_handoff(&envelope).await.unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.receipt.state, HandoffState::Completed);
         assert_eq!(provider.models_used(), vec!["planner-model".to_string()]);
         let record = runtime.agent_handoff(&envelope.handoff_id).await.unwrap();
         assert_eq!(record.state, HandoffState::Completed);
+        crate::agent_runtime::supervisor::accept_replan_work_graph(&record, &verdict).unwrap();
+        let mut crossed = verdict.clone();
+        crossed.role = "triage".into();
+        assert_eq!(
+            crate::agent_runtime::supervisor::accept_replan_work_graph(&record, &crossed),
+            Err(crate::agent_runtime::supervisor::SupervisorError::PlannerReceiptRequired)
+        );
         let _ = std::fs::remove_file(path);
     }
 }

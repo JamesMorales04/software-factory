@@ -2726,4 +2726,14 @@ mod tests {
         db.close().await;
         let _ = std::fs::remove_file(path);
     }
+
+    #[test]
+    fn agent_calls_use_the_existing_auxiliary_ledger_role_and_keep_their_purpose() {
+        assert_eq!(
+            model_call_ledger_role(ModelCallRole::Agent),
+            crate::execution_policy::InferenceRole::Auxiliary
+        );
+        assert_eq!(ModelCallRole::Agent.as_str(), "AGENT");
+        assert_eq!(ModelCallRole::parse("AGENT"), Some(ModelCallRole::Agent));
+    }
 }

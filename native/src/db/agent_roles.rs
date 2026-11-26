@@ -1625,7 +1625,10 @@ async fn load_supervisor_policy(
     let head = load_policy_head(connection, "supervisor").await?;
     let row = sqlx::query::query(
         "SELECT enabled,trigger_stage_transition,failed_attempts_threshold,
-                repair_threshold,no_progress_percent,trigger_reviewer_blocked,
+                repair_threshold,no_progress_percent,no_progress_diagnose_after_checkpoints,
+                trigger_reviewer_blocked,trigger_risk_change,
+                trigger_budget_warning_percent,trigger_spec_ambiguity,
+                trigger_provider_failure_threshold,trigger_owner_message,
                 max_interventions_per_campaign,intervention_mode,cooldown_seconds,
                 escalate_to_owner,created_at AS revision_created_at
          FROM agent_supervisor_policy_revisions WHERE revision=?1",
@@ -1647,7 +1650,10 @@ async fn load_supervisor_policy_default(
     let head = load_policy_head(connection, "supervisor").await?;
     let row = sqlx::query::query(
         "SELECT enabled,trigger_stage_transition,failed_attempts_threshold,
-                repair_threshold,no_progress_percent,trigger_reviewer_blocked,
+                repair_threshold,no_progress_percent,no_progress_diagnose_after_checkpoints,
+                trigger_reviewer_blocked,trigger_risk_change,
+                trigger_budget_warning_percent,trigger_spec_ambiguity,
+                trigger_provider_failure_threshold,trigger_owner_message,
                 max_interventions_per_campaign,intervention_mode,cooldown_seconds,
                 escalate_to_owner,created_at
          FROM agent_supervisor_policy_revisions WHERE revision=?1",
@@ -1672,7 +1678,19 @@ fn supervisor_policy_from_row(row: &SqliteRow) -> Result<AgentSupervisorPolicy, 
             failed_attempts_threshold: optional_u32(row, "failed_attempts_threshold")?,
             repair_threshold: optional_u32(row, "repair_threshold")?,
             no_progress_percent: optional_u32(row, "no_progress_percent")?,
+            no_progress_diagnose_after_checkpoints: u32::try_from(
+                row.try_get::<i64, _>("no_progress_diagnose_after_checkpoints")?,
+            )
+            .map_err(|_| Error::Conflict("stored supervisor no-progress floor is invalid"))?,
             reviewer_blocked: row.try_get::<i64, _>("trigger_reviewer_blocked")? != 0,
+            risk_change: row.try_get::<i64, _>("trigger_risk_change")? != 0,
+            budget_warning_percent: u32::try_from(
+                row.try_get::<i64, _>("trigger_budget_warning_percent")?,
+            )
+            .map_err(|_| Error::Conflict("stored budget warning is invalid"))?,
+            spec_ambiguity: row.try_get::<i64, _>("trigger_spec_ambiguity")? != 0,
+            provider_failure_threshold: optional_u32(row, "trigger_provider_failure_threshold")?,
+            owner_message: row.try_get::<i64, _>("trigger_owner_message")? != 0,
         },
         max_interventions_per_campaign: u32::try_from(
             row.try_get::<i64, _>("max_interventions_per_campaign")?,
@@ -1739,9 +1757,12 @@ async fn insert_supervisor_policy_revision(
         "INSERT INTO agent_supervisor_policy_revisions
          (revision,source,schema_version,enabled,trigger_stage_transition,
           failed_attempts_threshold,repair_threshold,no_progress_percent,
-          trigger_reviewer_blocked,max_interventions_per_campaign,intervention_mode,
+          no_progress_diagnose_after_checkpoints,trigger_reviewer_blocked,
+          trigger_risk_change,trigger_budget_warning_percent,trigger_spec_ambiguity,
+          trigger_provider_failure_threshold,trigger_owner_message,
+          max_interventions_per_campaign,intervention_mode,
           cooldown_seconds,escalate_to_owner,actor,created_at)
-         VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+         VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
     )
     .bind(i64::from(revision))
     .bind(source.as_str())
@@ -1750,7 +1771,15 @@ async fn insert_supervisor_policy_revision(
     .bind(policy.triggers.failed_attempts_threshold.map(i64::from))
     .bind(policy.triggers.repair_threshold.map(i64::from))
     .bind(policy.triggers.no_progress_percent.map(i64::from))
+    .bind(i64::from(
+        policy.triggers.no_progress_diagnose_after_checkpoints,
+    ))
     .bind(i64::from(u8::from(policy.triggers.reviewer_blocked)))
+    .bind(i64::from(u8::from(policy.triggers.risk_change)))
+    .bind(i64::from(policy.triggers.budget_warning_percent))
+    .bind(i64::from(u8::from(policy.triggers.spec_ambiguity)))
+    .bind(policy.triggers.provider_failure_threshold.map(i64::from))
+    .bind(i64::from(u8::from(policy.triggers.owner_message)))
     .bind(i64::from(policy.max_interventions_per_campaign))
     .bind(policy.intervention_mode.as_str())
     .bind(i64::from(policy.cooldown_seconds))
@@ -2064,7 +2093,13 @@ mod tests {
                 failed_attempts_threshold: Some(2),
                 repair_threshold: Some(1),
                 no_progress_percent: Some(75),
+                no_progress_diagnose_after_checkpoints: 2,
                 reviewer_blocked: true,
+                risk_change: true,
+                budget_warning_percent: 80,
+                spec_ambiguity: true,
+                provider_failure_threshold: Some(3),
+                owner_message: true,
             },
             max_interventions_per_campaign: 4,
             intervention_mode: SupervisorInterventionMode::ProposalOnly,
@@ -2163,7 +2198,13 @@ mod tests {
                     failed_attempts_threshold: Some(3),
                     repair_threshold: Some(2),
                     no_progress_percent: Some(80),
+                    no_progress_diagnose_after_checkpoints: 2,
                     reviewer_blocked: true,
+                    risk_change: true,
+                    budget_warning_percent: 80,
+                    spec_ambiguity: true,
+                    provider_failure_threshold: Some(3),
+                    owner_message: true,
                 },
                 max_interventions_per_campaign: 3,
                 intervention_mode: SupervisorInterventionMode::ProposalOnly,
@@ -3196,7 +3237,13 @@ mod tests {
             failed_attempts_threshold: None,
             repair_threshold: None,
             no_progress_percent: None,
+            no_progress_diagnose_after_checkpoints: 2,
             reviewer_blocked: false,
+            risk_change: false,
+            budget_warning_percent: 0,
+            spec_ambiguity: false,
+            provider_failure_threshold: None,
+            owner_message: false,
         };
         let error = db
             .update_agent_supervisor_policy(2, &invalid, "owner")

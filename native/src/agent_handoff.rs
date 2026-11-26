@@ -444,6 +444,10 @@ pub struct HandoffFacts {
     pub parent_chain: Vec<String>,
     pub max_depth: u32,
     pub max_handoff_bytes: usize,
+    /// Exact compiled tool-pack revision Core froze for the target role.
+    pub expected_tool_pack_revision: String,
+    /// Real output bound derived from the route's verified output tokens.
+    pub max_output_bytes: u32,
     pub from_session: Option<SessionBinding>,
     pub to_session: Option<SessionBinding>,
     pub lease: Option<LeaseBinding>,
@@ -464,6 +468,8 @@ impl HandoffFacts {
             parent_chain: Vec::new(),
             max_depth: DEFAULT_MAX_HANDOFF_DEPTH,
             max_handoff_bytes: DEFAULT_MAX_HANDOFF_BYTES,
+            expected_tool_pack_revision: String::new(),
+            max_output_bytes: 65_536,
             from_session: None,
             to_session: None,
             lease: None,
@@ -483,12 +489,16 @@ pub struct SessionBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseBinding {
     pub lease_id: String,
+    pub campaign_id: String,
+    pub operation_id: String,
+    pub work_unit_id: String,
     pub role: String,
     pub principal_id: String,
     pub session_id: String,
     pub generation: u64,
     pub state: String,
     pub paths: Vec<String>,
+    pub expires_at: String,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -560,17 +570,25 @@ impl HandoffError {
     }
 }
 
-const AUTHORITY_FIELDS: [&str; 10] = [
+const AUTHORITY_FIELDS: [&str; 18] = [
     "approved",
     "authorized",
+    "authorization",
     "accepted",
+    "permission",
     "merge",
     "deploy",
+    "budget",
     "budget_override",
+    "cost",
+    "lease",
     "lease_override",
     "credential",
     "secret",
     "access_token",
+    "tool_pack",
+    "scope",
+    "allow",
 ];
 
 impl HandoffEnvelope {
@@ -730,7 +748,7 @@ impl HandoffEnvelope {
         }
         self.validate_parent(facts)?;
         self.validate_sessions(facts)?;
-        self.validate_lease(facts)?;
+        self.validate_lease(facts, now)?;
         self.validate_scope(facts)?;
         Ok(HandoffReceipt {
             handoff_id: self.handoff_id.clone(),
@@ -834,7 +852,7 @@ impl HandoffEnvelope {
         Ok(())
     }
 
-    fn validate_lease(&self, facts: &HandoffFacts) -> Result<(), HandoffError> {
+    fn validate_lease(&self, facts: &HandoffFacts, now: DateTime<Utc>) -> Result<(), HandoffError> {
         if role_requires_lease(&self.to_role) {
             let Some(lease_id) = &self.lease_id else {
                 return Err(HandoffError::LeaseInvalid);
@@ -842,15 +860,23 @@ impl HandoffEnvelope {
             let Some(lease) = &facts.lease else {
                 return Err(HandoffError::LeaseInvalid);
             };
+            let Some(target) = &facts.to_session else {
+                return Err(HandoffError::LeaseInvalid);
+            };
+            let Some(work_unit_id) = self.constraints.work_unit_id.as_deref() else {
+                return Err(HandoffError::LeaseInvalid);
+            };
             if lease.lease_id != *lease_id
+                || lease.campaign_id != self.campaign_id
+                || lease.operation_id != self.operation_id
+                || lease.work_unit_id != work_unit_id
                 || lease.role != self.to_role
-                || lease.session_id != self.to_session_id.clone().unwrap_or_default()
+                || lease.principal_id != target.principal_id
+                || lease.session_id != target.session_id
                 || lease.state != "ACTIVE"
                 || lease.generation == 0
-            {
-                return Err(HandoffError::LeaseInvalid);
-            }
-            if self.constraints.work_unit_id.is_none() || self.constraints.allowed_paths.is_empty()
+                || parse_timestamp("lease.expires_at", &lease.expires_at)? <= now
+                || self.constraints.allowed_paths.is_empty()
             {
                 return Err(HandoffError::LeaseInvalid);
             }
@@ -875,10 +901,16 @@ impl HandoffEnvelope {
         {
             return Err(HandoffError::ScopeViolation);
         }
-        if self.constraints.tool_pack_revision.trim().is_empty() {
+        if self.constraints.tool_pack_revision.trim().is_empty()
+            || (!facts.expected_tool_pack_revision.is_empty()
+                && self.constraints.tool_pack_revision != facts.expected_tool_pack_revision)
+        {
             return Err(HandoffError::ScopeViolation);
         }
         if self.constraints.max_output_bytes as usize > facts.max_handoff_bytes {
+            return Err(HandoffError::BytesExceeded);
+        }
+        if self.constraints.max_output_bytes > facts.max_output_bytes {
             return Err(HandoffError::BytesExceeded);
         }
         for path in &self.constraints.allowed_paths {
@@ -1137,6 +1169,8 @@ mod tests {
             principal_id: "principal-lead".into(),
             active: true,
         });
+        facts.expected_tool_pack_revision = "planner-2026-11-25.1".into();
+        facts.max_output_bytes = 65_536;
         facts
     }
 
@@ -1314,15 +1348,32 @@ mod tests {
         );
         facts.lease = Some(LeaseBinding {
             lease_id: "lease-1".into(),
+            campaign_id: "campaign-1".into(),
+            operation_id: "operation-1".into(),
+            work_unit_id: "unit-1".into(),
             role: "implementer".into(),
             principal_id: "principal-implementer".into(),
             session_id: "session-implementer".into(),
             generation: 1,
             state: "ACTIVE".into(),
             paths: vec!["native/src".into()],
+            expires_at: (now() + chrono::Duration::minutes(5)).to_rfc3339(),
         });
         value.lease_id = Some("lease-1".into());
         admit_handoff(&value, None, &facts, now()).unwrap();
+        for mutate in [
+            |lease: &mut LeaseBinding| lease.expires_at = "2000-01-01T00:00:00Z".into(),
+            |lease: &mut LeaseBinding| lease.campaign_id = "campaign-other".into(),
+            |lease: &mut LeaseBinding| lease.work_unit_id = "unit-other".into(),
+            |lease: &mut LeaseBinding| lease.principal_id = "principal-other".into(),
+        ] {
+            let mut invalid = facts.clone();
+            mutate(invalid.lease.as_mut().unwrap());
+            assert_eq!(
+                admit_handoff(&value, None, &invalid, now()),
+                Err(HandoffError::LeaseInvalid)
+            );
+        }
         value.constraints.work_unit_id = None;
         assert_eq!(
             admit_handoff(&value, None, &facts, now()),
@@ -1344,17 +1395,56 @@ mod tests {
             admit_handoff(&value, None, &facts(), now()),
             Err(HandoffError::ScopeViolation)
         );
-        let mut value = envelope(HandoffTask::Plan, "planner");
-        value.inputs = serde_json::json!({"nested": {"authorized": true}});
-        assert!(matches!(
-            admit_handoff(&value, None, &facts(), now()),
-            Err(HandoffError::AuthorityField(_))
-        ));
+        for field in [
+            "authorized",
+            "authorization",
+            "permission",
+            "tool_pack",
+            "scope",
+            "budget",
+            "cost",
+            "lease",
+            "allow",
+        ] {
+            let mut value = envelope(HandoffTask::Plan, "planner");
+            value.inputs = serde_json::json!({"nested": {field: true}});
+            assert!(
+                matches!(
+                    admit_handoff(&value, None, &facts(), now()),
+                    Err(HandoffError::AuthorityField(_))
+                ),
+                "{field}"
+            );
+        }
         let mut value = envelope(HandoffTask::Plan, "planner");
         value.expected_schema = "factory.work_graph.v2".into();
         assert_eq!(
             admit_handoff(&value, None, &facts(), now()),
             Err(HandoffError::SchemaUnsupported)
+        );
+    }
+
+    #[test]
+    fn tool_pack_and_output_bounds_are_checked_against_core_facts() {
+        let mut value = envelope(HandoffTask::Plan, "planner");
+        value.constraints.tool_pack_revision = "toolpack:v1:planner:PLANNING:9".into();
+        assert_eq!(
+            admit_handoff(&value, None, &facts(), now()),
+            Err(HandoffError::ScopeViolation)
+        );
+        let mut value = envelope(HandoffTask::Plan, "planner");
+        value.constraints.max_output_bytes = 65_537;
+        let mut facts = self::facts();
+        facts.max_output_bytes = 65_536;
+        assert_eq!(
+            admit_handoff(&value, None, &facts, now()),
+            Err(HandoffError::BytesExceeded)
+        );
+        let mut facts = self::facts();
+        facts.max_handoff_bytes = 64;
+        assert_eq!(
+            admit_handoff(&envelope(HandoffTask::Plan, "planner"), None, &facts, now()),
+            Err(HandoffError::BytesExceeded)
         );
     }
 

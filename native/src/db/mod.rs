@@ -1124,8 +1124,7 @@ mod agent_runtime;
 pub use agent_roles::{CapabilityProbeAuthorization, NewCapabilityProbeAuthorization};
 pub use agent_runtime::{
     AgentHandoffRecord, AgentLease, AgentPrincipal, AgentSession, NewAgentLease, NewAgentSession,
-    NewInterventionProposal, NewRoleUsage, NewRoleUsageOwned, NewSupervisionDecision,
-    NewSupervisionFinding, RoleVerdict,
+    NewRoleUsage, NewRoleUsageOwned, RoleVerdict,
 };
 mod authorization;
 pub use authorization::{

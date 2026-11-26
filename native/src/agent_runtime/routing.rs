@@ -336,6 +336,11 @@ pub fn validate_routing_decision(
                 "a no-transition decision cannot escalate".into(),
             ));
         }
+        if !state_allows_none(snapshot) {
+            return Err(RoutingError::NotPermitted(
+                "a partial or ambiguous route cannot decide no transition".into(),
+            ));
+        }
         return Ok(());
     }
     if decision.escalate_to_owner {
@@ -367,11 +372,24 @@ pub fn validate_routing_decision(
     Ok(())
 }
 
+fn state_allows_none(snapshot: &RoutingSnapshot) -> bool {
+    if snapshot.campaign_terminal {
+        return true;
+    }
+    if snapshot.hard_stop || snapshot.owner_hold || snapshot.supervision_pending_owner {
+        return false;
+    }
+    if snapshot.is_read_only_route() {
+        return true;
+    }
+    snapshot.triage_present && snapshot.implementation_complete && !snapshot.review_pending
+}
+
 fn state_allows(snapshot: &RoutingSnapshot, next_role: &str, task: HandoffTask) -> bool {
     if snapshot.campaign_terminal || snapshot.hard_stop || snapshot.owner_hold {
         return false;
     }
-    if !snapshot.triage_present && next_role != "triage" {
+    if !snapshot.triage_present && next_role != "triage" && next_role != "supervisor" {
         return false;
     }
     match (next_role, task) {
@@ -644,6 +662,61 @@ mod tests {
             validate_routing_decision(&snapshot, &artifact),
             Err(RoutingError::Identity)
         );
+    }
+
+    #[test]
+    fn a_model_cannot_choose_none_before_the_route_is_complete() {
+        let mut snapshot = snapshot();
+        snapshot.triage_present = false;
+        let none = RoutingDecision::none(&snapshot, "skip everything");
+        assert!(matches!(
+            validate_routing_decision(&snapshot, &none),
+            Err(RoutingError::NotPermitted(_))
+        ));
+        snapshot.triage_present = true;
+        snapshot.work_graph_present = false;
+        assert!(matches!(
+            validate_routing_decision(&snapshot, &none),
+            Err(RoutingError::NotPermitted(_))
+        ));
+        snapshot.work_graph_present = true;
+        snapshot.spec_required = true;
+        snapshot.spec_present = false;
+        assert!(matches!(
+            validate_routing_decision(&snapshot, &none),
+            Err(RoutingError::NotPermitted(_))
+        ));
+        snapshot.spec_present = true;
+        snapshot.implementation_complete = false;
+        assert!(matches!(
+            validate_routing_decision(&snapshot, &none),
+            Err(RoutingError::NotPermitted(_))
+        ));
+        snapshot.implementation_complete = true;
+        snapshot.review_pending = true;
+        assert!(matches!(
+            validate_routing_decision(&snapshot, &none),
+            Err(RoutingError::NotPermitted(_))
+        ));
+        snapshot.review_pending = false;
+        validate_routing_decision(&snapshot, &none).unwrap();
+    }
+
+    #[test]
+    fn supervision_can_route_before_triage_is_recorded() {
+        let mut snapshot = snapshot();
+        snapshot.triage_present = false;
+        snapshot.supervision_requested = true;
+        let RoutingPlan::Deterministic(decision) = plan_route(&snapshot) else {
+            panic!("expected deterministic supervision");
+        };
+        assert_eq!(decision.next_role, "supervisor");
+        validate_routing_decision(&snapshot, &decision).unwrap();
+        snapshot.supervision_requested = false;
+        assert!(matches!(
+            plan_route(&snapshot),
+            RoutingPlan::ModelRequired { .. } | RoutingPlan::Deterministic(_)
+        ));
     }
 
     #[test]

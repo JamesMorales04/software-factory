@@ -1,11 +1,11 @@
 # Per-role agent runtime (S2) — internal foundation
 
-**Status:** Implementer self-test complete on branch
-`factory/agent-roles-runtime-20261125`. Internal-only: there is **no Office
-surface**, no new Core HTTP endpoint and no cutover. The current product still
-uses the three model-backed roles and the bounded Lead structured calls. The
-old path is intentionally retained until parity, independent verification and
-the S6 removal gate.
+**Status:** P1 review repairs implemented on branch
+`factory/agent-roles-runtime-20261125`; re-review required. Internal-only: there
+is **no Office surface**, no new Core HTTP endpoint and no cutover. The current
+product still uses the three model-backed roles and the bounded Lead structured
+calls. The old path is intentionally retained until parity, independent
+verification and the S6 removal gate.
 
 **Authority:** [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
 and the [agent roles contract](../contracts/agent-roles.md). This document
@@ -30,9 +30,20 @@ order:
    write lease, path/risk/assurance echoes, context manifest and provider route.
 
 `native/src/db/agent_runtime.rs` persists the envelope, append-only receipts and
-all ten lifecycle states (`CREATED` through `EXPIRED`). The five-field unique
-index replaces the S1 prepared `(campaign_id, idempotency_key)` key. Admitting a
-replay performs no state change and no model call.
+all ten lifecycle states (`CREATED` through `EXPIRED`). Both the `CREATED` and
+`VALIDATED` receipts are written in the admission transaction. The five-field
+unique index replaces the S1 prepared `(campaign_id, idempotency_key)` key.
+Admitting a replay performs no state change and no model call.
+
+Admission does **not** trust caller-supplied facts. Core loads the campaign
+status, frozen `agent_campaign_facts`, from/to sessions, parent chain and lease
+from DB. Risk/assurance, allowed paths, the canonical tool-pack revision and the
+output-byte bound are Core echoes; a missing or forged row fails closed.
+
+`RUNNING -> COMPLETED` is refused unless a durable `role_verdicts` row is
+`VALID`, matches the handoff id, target role, role session, campaign/operation
+and expected schema. A VALID verdict also re-runs the schema/domain validator for
+its output before it is recorded.
 
 ### Lead coordinator
 
@@ -58,17 +69,22 @@ effective route, tool pack and output schema:
 
 - Triage decodes `factory.triage_decision.v1`, then applies the deterministic
   floors with `agentic::triage` and `merge_model_decision`; a model can only
-  raise route/assurance.
+  raise route/assurance. Every runner verifies the call context session,
+  principal, campaign/operation and (for the Lead) routing snapshot identity.
 - Planner decodes `factory.work_graph.v1` and validates cycles, paths, unit
   bounds and path conflicts with `agentic::validate_work_graph`.
 - Spec Manager decodes `factory.spec_draft.v1`, requires every requirement to
   name a validated WorkGraph unit, then compiles the frozen spec.
 - Lead uses the routing state machine and only calls its model for ambiguous
   state.
-- Supervisor decodes a finding plus optional proposal, validates policy limits
-  and returns it to Core; it never applies it.
+- Supervisor decodes a finding plus optional proposal, validates event identity
+  (campaign, operation, supervisor session), policy limits and evidence, and
+  returns it to Core; it never applies it.
 
-No agent calls another agent. Core creates the next handoff.
+No agent calls another agent. Core creates the next handoff. The Lead `none`
+decision is valid only when the route is terminal, read-only or complete; a
+model cannot use `none` to skip triage/planning, and supervision may route before
+triage is recorded.
 
 ### Effective route and ledger
 
@@ -79,17 +95,21 @@ declared-but-unverified capability fails with a typed `ROLE_CAPABILITY_*`
 blocker before any provider call.
 
 `GatewayAgentProvider` uses the existing `ModelGateway`, model-call reservation
-ledger and shared inference ledger under the new `AGENT` ledger role. The
-campaign id is the funding scope; the exact role is recorded in `purpose` and in
-`role_usage`. There is no silent fallback: only the effective route is used and
-each call records provider/model/revision/tokens/cost/latency.
+ledger and shared inference ledger under the new `AGENT` model-call role. The
+shared inference ledger keeps the existing stable `AUXILIARY` role; the exact
+role is canonical in `purpose=agent:<role>:<schema>` and `role_usage.role`. The
+campaign id is the funding scope. There is no silent fallback: only the
+effective route is used and each successful call records
+provider/model/revision/tokens/cost/measured latency/`usage_known` in the
+append-only `role_usage` ledger. Fake tests report zero latency.
 
 ### Supervisor and limits
 
 `native/src/agent_runtime/supervisor.rs` implements:
 
 - policy-gated triggers (stage transition, failed attempts, repeated repair,
-  reviewer block, no-progress);
+  reviewer block, no-progress checkpoints, risk change, budget warning,
+  specification ambiguity, repeated provider failure, owner message);
 - evidence, finding/proposal shape, dedupe, cooldown and intervention limits;
 - `PROPOSAL_ONLY`: only the Owner decides, and a Lead decision is rejected with
   `LeadCannotApply`;
@@ -97,15 +117,25 @@ each call records provider/model/revision/tokens/cost/latency.
   other decision needs the Owner;
 - `ESCALATE` and `ABORT` always require the Owner;
 - `REPLAN` starts a Planner handoff and a WorkGraph is accepted only with the
-  Planner receipt (`accept_replan_work_graph`);
+  Planner handoff completed plus a matching VALID `role_verdicts` receipt
+  (`accept_replan_work_graph`);
 - a deterministic no-progress view that no supervisor `CONTINUE` can clear.
+
+Findings, proposals and decisions are durable. The DB transaction reloads
+dedupe, cooldown and intervention counters, derives `requires_owner` from policy
+(not the model), requires a PENDING proposal, appends exactly one decision and
+moves the proposal state to `APPLIED`, `REJECTED`, `DEFERRED`, `OWNER_REQUIRED`
+or `EXPIRED`. A second decision is a conflict.
 
 `LivenessGuard` applies the streaming guard only when `streaming=true` and never
 fails a non-streaming call by elapsed time while its transport is alive. It is a
 policy helper with deterministic tests; it is not yet wired into the blocking
 gateway call because this candidate has no provider-stream chunk callback.
-Leases carry a generation, TTL and one-active-writer unique index. Handoff and
-session cancellation are explicit Core transitions.
+Leases bind campaign, operation, work unit, role, principal, session, paths,
+generation, TTL and expiry. Creation validates the active session/principal and
+frozen path scope; renewal increments the fencing generation only before expiry;
+release requires an actor; `expire_agent_leases` fences elapsed ACTIVE leases.
+Handoff and session cancellation are explicit Core transitions.
 
 ## Tests run (implementer self-test)
 
@@ -120,23 +150,27 @@ cargo test --features test-support --bin factory-core agent_role
 cargo test --features test-support --bin factory-core model_call
 ```
 
-`cargo test --lib` also ran the full library suite: 1450 passed, 4 ignored.
+`cargo test --lib` also ran the full library suite: 1461 passed, 4 ignored.
 
 The tests cover:
 
 - canonical digest, replay before expiry/lease/terminal state, duplicate digest,
   role edges, sessions/principals, leases, paths, risk/assurance echoes,
   authority fields, parent cycle/depth, expiry, context and state transitions;
-- durable five-field idempotency, append-only receipts, one active writer,
-  cancellation, verdicts, supervision records and per-role usage;
-- migrations 0094/0095 preserving existing model-call rows while adding the
-  `AGENT` ledger role and the runtime tables;
+- durable five-field idempotency, CREATED+VALIDATED receipts, append-only
+  receipts/verdicts/findings/usage, one active writer, lease expiry/renewal/reaper,
+  cancellation, completion verdict gate, supervision records and per-role usage;
+- migrations 0094/0095/0096 preserving existing model-call rows, keeping all
+  five model-call indexes after the table rebuild, and adding the runtime
+  tables, campaign facts, append-only triggers and supervisor fields;
 - distinct fake models per role and the exact effective route in every call;
 - a blocked FAILED/unverified route performing no provider call;
 - Planner cycle and Spec Manager unknown-unit rejection;
-- Lead deterministic versus model routing, with no artifact fields;
-- Supervisor trigger/limit/dedupe/cooldown, Owner-only `ESCALATE`/`ABORT`,
-  `PROPOSAL_ONLY` Lead rejection, bounded pause and no-progress hold;
+- Lead deterministic versus model routing, no artifact fields and refusal of a
+  premature `none`; supervision routing before triage;
+- Supervisor trigger/limit/dedupe/cooldown surviving a reload, derived
+  `requires_owner`, owner-only `ESCALATE`/`ABORT`, `PROPOSAL_ONLY` Lead/Core
+  rejection, bounded pause, double-decision rejection and no-progress hold;
 - Lead handoff admission → Planner run → verdict → handoff completion → replay
   with exactly one provider call;
 - non-streaming and streaming liveness semantics.
@@ -149,7 +183,11 @@ Quality Gate acceptance, a real provider run or Office acceptance.
 - **Core call-site wiring.** `native/src/bin/core.rs` still uses the bounded
   Lead assessment/planning path. The new runtime is a library foundation with
   durable methods; no production campaign invokes it yet. This is deliberate:
-  the old path is retained until parity and tests are reviewed.
+  the old path is retained until parity and tests are reviewed. This also means
+  campaign facts must be frozen by the future Core call site before any runtime
+  handoff; the DB fails closed if they are missing.
+- **Backpressure/queue.** No scheduler/queue integration; `max_open_handoffs`
+  and provider/tool concurrency are not consumed by the runtime yet.
 - **Scheduler and liveness wiring.** The runtime has no Campaign scheduler loop,
   queue/backpressure integration or provider-stream progress callback yet. Lease
   records and `LivenessGuard` semantics exist, but Core dispatch does not consume
@@ -157,10 +195,11 @@ Quality Gate acceptance, a real provider run or Office acceptance.
 - **Core HTTP API and Office.** No handoff, supervision or per-role usage
   endpoint and no Office role matrix/handoff ledger/supervision panel. The
   Office lane owns those surfaces; this slice makes no user-facing claim.
-- **Supervisor policy breadth.** The S1 `AgentSupervisorPolicy` covers enabled,
-  triggers, intervention bound, mode, cooldown and escalation. The broader
-  contract fields (apply modes, pause scope, per-window limits, full trigger set)
-  still need a policy revision.
+- **Supervisor policy breadth.** Enabled, the six base triggers plus risk,
+  budget, specification ambiguity, provider failure, owner message and the
+  no-progress checkpoint floor are persisted. Apply modes, pause scope,
+  per-window limits and the remaining contract fields still need a policy
+  revision.
 - **Startup reconciliation.** `STARTING`/`ACTIVE` sessions and dispatched
   handoffs are persisted but Core restart reconciliation is not wired.
 - **Explorer/Librarian (S3)**, **per-WorkUnit Implementer/Repairer leases
@@ -170,6 +209,28 @@ Quality Gate acceptance, a real provider run or Office acceptance.
   not evidence at this candidate.
 - **Fallback.** Explicit per-role fallback remains disabled by default and is
   not exercised by the new runtime. No silent fallback exists.
+
+## Review repairs in this candidate
+
+The first review required changes before Core wiring. This candidate:
+
+- fixes the 0095 index rebuild (explicit legacy index drops plus a five-index
+  `pragma_index_list` test);
+- loads handoff facts from DB instead of trusting the caller;
+- binds session principals and lease identity/TTL/generation and adds the lease
+  reaper;
+- requires a matching VALID verdict to complete a handoff and validates role
+  output before recording it;
+- makes supervision findings/proposals/decisions transactional and durable,
+  derives owner requirements from policy, and rejects a second decision;
+- refuses a premature Lead `none`, allows supervision before triage, and keeps
+  supervisor routing before the triage gate;
+- adds append-only triggers, `usage_known`, measured gateway latency and the
+  canonical AUXILIARY ledger-role note;
+- validates tool-pack revision/output bounds, event identity and call context,
+  persists the CREATED receipt and pins handoff identity.
+
+These are still implementer self-tests and require re-review.
 
 ## Negative evidence for the current cutover state
 
