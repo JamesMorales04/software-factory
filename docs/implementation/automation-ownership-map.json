@@ -56,10 +56,10 @@
   },
   "rustLauncher": {
     "id": "factory-e2e-level-b",
-    "status": "REAL_START_PASS_PLACEMENT_APPROVED_WITH_CONDITIONS",
+    "status": "REAL_START_RESTORE_BIND_SNAPSHOT_PASS_PENDING_REREVIEW",
     "repairCommit": "0d0b6e1f1ff4d59d14e8ddbc1a3e359da6d3d752",
     "reviewRepairs": "post-review: fixture-mode guards on enroll/settings/intake/assess/approve, strict E2E-run-root containment before up/down/restart-core/bootstrap-code, root refusal on up/down/restart-core/bootstrap-code, receipt-to-candidate binding through the real commit_sha field with mock gate/summary coverage; no test weakening",
-    "hostExecution": "APPROVED_WITH_CONDITIONS",
+    "hostExecution": "CONDITIONS_IMPLEMENTED_PENDING_REREVIEW",
     "reviewFindingsAddressed": [
       "AUT-F1 optional_flag defined",
       "AUT-F2 one-shot e2e-core service",
@@ -125,19 +125,28 @@
       "productDependency": false,
       "credentials": {
         "bind": "operator token from FACTORY_OPERATOR_TOKEN or owned 0600 regular file 1..=4096 bytes, never argv/Debug; output 0600",
-        "provision": "--apply is CLI-BLOCKED in this slice; no default product source; disposable synthetic source required; --acknowledge-credential-copy is not authorization",
+        "provision": "--apply CLI-BLOCKED; source volumes required with no product default; synthetic disposable check PASS; ack is not authorization",
         "redaction": "authorization/cookie/password/secret/token assignments and standalone Bearer redacted; bounded status/code only"
       },
       "commandLimits": {
         "start": "ownership before down -v; clean tree; operation/readiness/run deadlines; failure capture",
         "prebuild": "clean tree + exact SHA/tree binding; per-service logs",
         "snapshot": "owned marker; stop checked; no index on failure; snapshot dir confined",
-        "restore": "owned marker; exact volume set; single-owner archive; down checked before create/import; narrow chown; foreign volumes refused",
+        "restore": "owned marker; credential ack; exact volume set; tar validation; tar --same-owner extraction; root owner alignment; mode-only compare tolerance; exact-name rollback",
         "manifest": "owned marker; candidate/tree/dirty binding; never PASS dirty/changed",
-        "cleanup": "owned marker; down -v; only known children; symlink refusal; --keep KEPT",
+        "cleanup": "owned marker; down -v; known children; snapshots removed unless --keep-snapshots/--keep; explicit snapshot status; symlink refusal",
         "bind": "allowlisted plain HTTP, no redirects, 1MiB cap; POST then GET profile detail",
-        "provision": "source quiescent; fixed argv; read-only source; explicit credential-copy acknowledgement",
+        "provision": "--apply BLOCKED; disposable source only; mounted-volume quiescence; fixed/hardened helper containers; labels and rollback",
         "recovery": "plan/classify/checks only; execute BLOCKED"
+      },
+      "volumeInventory": {
+        "projects": 9,
+        "volumes": 43,
+        "containers": 16,
+        "projectPrefix": "factory-e2e-recovery-run*",
+        "contains": "master.key present and one encrypted opencode-go row per project; no plaintext credential columns",
+        "decision": "OWNER; nothing deleted by this lane",
+        "evidence": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-recovery-volume-inventory.log"
       }
     },
     "inComposeCoordinator": {
@@ -206,7 +215,7 @@
       "cutoverRule": "No stage changes owner by documentation. Python remains canonical until Rust stage runs the same Core-authenticated operations with independent tests and the Python stage is retired atomically."
     },
     "tests": {
-      "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 58 passed; fmt/clippy PASS",
+      "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 66 passed; fmt/clippy PASS",
       "hostBootstrapLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-green-evidence.log",
       "inComposeCoordinator": "cargo test -p factory-native --features test-support --bin factory-e2e-core: 23 passed",
       "inComposeCoordinatorLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-green-evidence.log",
@@ -217,7 +226,7 @@
       "hostBootstrapBlob": "613f270ee0b2aa8c4957197308717ebd521c6494",
       "inComposeCoordinatorBlob": "eb2cd2fb2e9b29b090e7b0a33f78ca18474b0d91",
       "pythonHarness": "python3 -m unittest discover -s scripts/e2e/tests -p \"test_*.py\": 308 passed, 11 skipped",
-      "rustPythonParity": "5 passed, including live Python verdict/evidence and default scenariosRan",
+      "rustPythonParity": "5 passed including live evidence equality and default scenariosRan",
       "podmanAdapter": "17 passed; runtime-broker libpod-info 1 passed"
     },
     "pythonOracles": "Independent Python stage/oracle tests remain authoritative",
@@ -231,8 +240,7 @@
     "placementReview": {
       "required": true,
       "status": "APPROVED_WITH_CONDITIONS",
-      "scope": "all host-mutating and credential commands listed in hostBootstrap.commands",
-      "conditions": "C1-C16 addressed except blocked credential apply/recovery; final independent re-review of HEAD required",
+      "conditionsImplemented": "C1-C15 implemented; C16 host evidence regenerated at validation candidate b2ba93bc; C17 optional not implemented",
       "externalReview": "e652b15e (not present in this worktree; coordinator provenance)",
       "cutoverApproved": false
     }

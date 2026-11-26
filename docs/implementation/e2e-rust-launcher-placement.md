@@ -163,9 +163,11 @@ container user namespace root, not host root.
 4. `snapshot` stops the stack (abort if stop fails), exports volumes and writes
    a validated index with credential classification.
 5. `restore` refuses credential snapshots without acknowledgement, validates
-   the exact volume set and archive ownership, aborts on `down -v` failure,
-   imports, narrow-chowns and verifies ownership; any failure removes only the
-   volumes created by that restore.
+   the exact volume set and each tar, aborts on `down -v` failure, extracts with
+   `tar --same-owner --preserve-permissions` in a narrow helper container,
+   aligns the volume root with the first archive owner and verifies the archive
+   (accepting mode-only differences). Mixed ownership is preserved; any failure
+   removes only the volumes created by that restore.
 6. `cleanup` removes the project stack/volumes and, unless
    `--keep-snapshots`/`--keep` is set, removes the owned snapshots; it reports
    the snapshot state explicitly.
@@ -188,7 +190,7 @@ container user namespace root, not host root.
 | Risk | Mitigation |
 |---|---|
 | Credential copy from a product source | `provision --apply` is CLI-blocked in this slice; no default product source; source must be disposable and quiescent by mounted volume; explicit credential-copy acknowledgement remains only a future precondition |
-| Rootless volume import flattens ownership | Validate one archive owner, narrow `chown -R` on the exact owned volume, verify uid/gid, rollback created volumes |
+| Rootless volume import flattens ownership | Extract with `tar --same-owner --preserve-permissions`, validate the tar, align the volume root with the first archive owner, accept only mode-only compare differences, roll back created volumes |
 | Host environment leaks tokens/providers | Strip `FACTORY_OPERATOR_TOKEN`, `*_TOKEN`, `*_KEY`, `*_SECRET`, provider/AWS/OpenAI variables before Compose/Podman |
 | Token in argv/Debug/logs | Env or owned 0600 file only; no token-bearing `Debug`; bounded error codes; Bearer/secret redaction |
 | Failed stop/down or partial restore | Explicit failure checks before index creation/import; exact-name rollback |
@@ -196,13 +198,13 @@ container user namespace root, not host root.
 
 ### Independent review
 
-Placement decision requested after the safety repairs: **APPROVED_WITH_CONDITIONS**
-from the coordinating reviewer, with conditions C1–C16 implemented in this
-slice except the still-blocked credential apply and live recovery. External
-review identifier `e652b15e` is referenced by the coordinator; it is not present
-in this worktree, so it is provenance, not local evidence. A fresh independent
-re-review of the final SHA and regenerated host evidence is required before
-cutover.
+Placement decision: **APPROVED_WITH_CONDITIONS** from the coordinating reviewer.
+Conditions C1–C16 are implemented; C16 host evidence was regenerated at
+validation candidate `b2ba93bc` (`start`, `start --restore`, `bind --apply`,
+`snapshot`, `cleanup`, synthetic `provision --check`). External review
+identifier `e652b15e` is referenced by the coordinator; it is not present in
+this worktree, so it is provenance, not local evidence. A fresh independent
+re-review of the final SHA and evidence is required before cutover.
 
 ### Decision
 

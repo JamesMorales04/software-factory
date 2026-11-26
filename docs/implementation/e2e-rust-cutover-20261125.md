@@ -1,10 +1,12 @@
 # Rust E2E cutover slice — 2026-11-25
 
 **Status:** placement **APPROVED_WITH_CONDITIONS**; conditions C1–C16 are
-implemented except the still-blocked credential apply and live recovery. Python
-remains the canonical runner; no CI, Compose topology or product runtime change
-is included. The author-run real `start`/`bind`/`snapshot` evidence predates the
-review repairs; host validation must be regenerated at the final SHA.
+implemented and the host evidence was regenerated at validation candidate
+`b2ba93bc`. `start`, `start --restore`, `bind --apply`, `snapshot` and
+`cleanup` passed on a fresh disposable Compose project; `provision --check`
+passed against a synthetic disposable source. `provision --apply` and live
+recovery remain **BLOCKED**. Python remains canonical; no CI or product runtime
+change is included.
 
 ## Candidate
 
@@ -22,10 +24,10 @@ review repairs; host validation must be regenerated at the final SHA.
 
 | Area | Rust owner | Parity reference | Tests | Status |
 |---|---|---|---|---|
-| `start` | `factory-e2e start` | `compose_intake.start` + `common.wait_*` | ownership-before-down, root/run-root checks, one-shot/readiness, durable failure capture | **author-run PASS**; re-run held by placement |
-| `common` | `init-run/prepare/snapshot/restore/manifest/diagnostics/cleanup` | `common.py` | marker JSON+legacy, state truthiness, confinement, snapshot index/symlink, null-volume parsing, stop/down failure, manifest PASS/PARTIAL, default `scenariosRan` | **snapshot PASS**; restore real re-run held |
+| `start` | `factory-e2e start` | `compose_intake.start` + `common.wait_*` | ownership-before-down, root/run-root checks, one-shot/readiness, durable failure capture | **PASS** (including `--restore`) |
+| `common` | `init-run/prepare/snapshot/restore/manifest/diagnostics/cleanup` | `common.py` | marker JSON+legacy, state truthiness, confinement, snapshot index/symlink, null-volume parsing, stop/down failure, manifest PASS/PARTIAL, default `scenariosRan`, credential classification, tar extraction | **PASS** |
 | `recovery` | `recovery plan/classify/checks` | `real_recovery.plan_document`, `classify_*`, barriers, authorization/environment binding, contract checks | live Python verdict + evidence equality for six cases | **IMPLEMENTED (pure)**; `execute` **BLOCKED** |
-| `bind` | `bind --plan/--apply` | `real-recovery-bind.py`, `real_recovery_profile.py` | plan parity, token file type/owner/size, fake HTTP apply, POST then GET detail, real Core apply | **author-run PASS**; POST→GET repair held for re-run |
+| `bind` | `bind --plan/--apply` | `real-recovery-bind.py`, `real_recovery_profile.py` | plan parity, token file type/owner/size, fake HTTP apply, POST then GET detail, real Core apply | **PASS** (POST→GET) |
 | `provision` | `provision --check/--apply` | `real-recovery-provision.sh` | fake sequence, synthetic check, ack required, token create_new/O_NOFOLLOW/0600 | **check PASS**; apply **NOT_TESTED** |
 
 The Rust API client only accepts plain HTTP to the documented Compose/loopback
@@ -83,7 +85,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 | C13 project/run-root validation and mounted-volume quiescence | **GREEN** |
 | C14 host environment scrub and pinned tool image | **GREEN** |
 | C15 placement template/decision and ownership map | **GREEN** |
-| C16 regenerate host evidence at final SHA | **pending host run** |
+| C16 regenerate host evidence at final SHA | **GREEN** at validation candidate `b2ba93bc` |
 
 ## Author-run real Compose evidence (pre-review repairs)
 
@@ -97,10 +99,12 @@ Project `software-factory-e2e-rustcut-20261125`, port `18991`, fixture,
 - `snapshot`: **PASS**; `cleanup`: **PASS**
 - `bind --apply` real Core: **PASS** at that candidate (interface 0600)
 - `provision --check` synthetic disposable source: **PASS**
-- `start --restore` at that candidate: **FAILED** because rootless
-  `podman volume import` flattened `factory-supervisor-state` to `0:0`; the
-  archive preserved `10001/10001`. This motivated `3e1da953`; the real re-run is
-  **NOT_TESTED after the fix** because of the placement hold.
+- `start --restore` with the final tar extraction: **PASS**; `runtime` and
+  `supervisor` are `running/healthy`. The restore validates each tar, extracts
+  with `tar --same-owner --preserve-permissions`, aligns the volume root with
+  the first archive owner, and accepts only mode-only `tar --compare`
+  differences. Mixed ownership inside `factory-engine` is preserved; an empty
+  `factory-provider-sessions` archive keeps the default root owner.
 - `provision --apply`: **NOT_TESTED** (credential-copy authorization).
 - `recovery execute`: **BLOCKED** (paid-inference authorization and Core DB
   reconciliation).
