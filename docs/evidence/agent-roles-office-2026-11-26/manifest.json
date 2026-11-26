@@ -1,0 +1,148 @@
+{
+  "schema": "factory-agent-roles-office-acceptance-v1",
+  "result": "PASS",
+  "candidate_sha": "0386932b0c1be228f97dcf3db8628a1822073b04",
+  "started_at": "2026-11-26T06:14:25.139Z",
+  "finished_at": "2026-11-26T06:14:46.726Z",
+  "route": "/settings?tab=agents",
+  "viewports": [
+    1440,
+    834,
+    390,
+    320
+  ],
+  "fixture": {
+    "stateful": true,
+    "core": "deterministic /core-api fixture in agent-roles-acceptance.mjs",
+    "real_core": false,
+    "provider_calls": false,
+    "paid_inference": false,
+    "credential": "not present; probe response fixture is sanitized"
+  },
+  "evidence": {
+    "level": "IMPLEMENTER_SELF_TEST",
+    "independent_acceptance": "NOT_TESTED",
+    "quality_gate": "NOT_CLAIMED",
+    "live_provider": "NOT_TESTED"
+  },
+  "checks": [
+    {
+      "id": "matrix",
+      "control": "every seeded role row is visible",
+      "result": "PASS"
+    },
+    {
+      "id": "editor-fields",
+      "control": "route, limits and fallback are visible",
+      "result": "PASS"
+    },
+    {
+      "id": "inline-validation",
+      "control": "invalid values never call Core",
+      "result": "PASS"
+    },
+    {
+      "id": "save-route",
+      "control": "saves the exact revision without a tool pack",
+      "result": "PASS"
+    },
+    {
+      "id": "csrf-recovery",
+      "control": "shows typed CSRF failure and retries",
+      "result": "PASS"
+    },
+    {
+      "id": "stale-revision",
+      "control": "reloads the exact current revision",
+      "result": "PASS"
+    },
+    {
+      "id": "reset-role",
+      "control": "requires confirmation and restores the default",
+      "result": "PASS"
+    },
+    {
+      "id": "probe-success",
+      "control": "shows bounded authorization and no credential",
+      "result": "PASS"
+    },
+    {
+      "id": "probe-failure",
+      "control": "shows a typed probe error",
+      "result": "PASS"
+    },
+    {
+      "id": "runtime-policy",
+      "control": "renders and saves every runtime field",
+      "result": "PASS"
+    },
+    {
+      "id": "runtime-validation",
+      "control": "rejects an out-of-range concurrency",
+      "result": "PASS"
+    },
+    {
+      "id": "supervisor-policy",
+      "control": "validates, confirms and saves every field",
+      "result": "PASS"
+    },
+    {
+      "id": "empty-state",
+      "control": "shows an empty registry without inventing roles",
+      "result": "PASS"
+    },
+    {
+      "id": "offline-recovery",
+      "control": "keeps loaded state and recovers",
+      "result": "PASS"
+    },
+    {
+      "id": "spanish",
+      "control": "renders the complete surface in Spanish",
+      "result": "PASS"
+    },
+    {
+      "id": "keyboard-focus",
+      "control": "keyboard focus reaches a visible control",
+      "result": "PASS"
+    },
+    {
+      "id": "responsive",
+      "control": "no horizontal overflow at four widths",
+      "result": "PASS"
+    },
+    {
+      "id": "axe",
+      "control": "no serious or critical automated violations",
+      "result": "PASS"
+    },
+    {
+      "id": "console",
+      "control": "no unexpected browser or network errors",
+      "result": "PASS"
+    }
+  ],
+  "axe": {
+    "standard": "WCAG 2.2 A/AA (axe tags)",
+    "automated_only": true,
+    "violations": 0,
+    "blocking": 0,
+    "blocking_ids": []
+  },
+  "screenshots": [
+    "agent-roles-probe-1440.png",
+    "agent-roles-es-1440.png",
+    "agent-roles-1440.png",
+    "agent-roles-390.png",
+    "agent-roles-320.png"
+  ],
+  "console_errors": [],
+  "page_errors": [],
+  "http_failures": [],
+  "limitations": [
+    "The Core is a deterministic in-browser fixture; this is not a real Core, Compose or provider run.",
+    "The probe success and typed failure paths are fixture responses, not live capability verification.",
+    "Axe is an automated floor; keyboard order, focus visibility, screen-reader output and 320px reflow were exercised but are not WCAG certification.",
+    "This is implementer self-test evidence, not independent acceptance or a Quality Gate claim."
+  ]
+}

@@ -5,6 +5,7 @@ No runtime agent session, handoff ledger, reviewer-fleet execution, Supervisor
 runtime or live provider verification is delivered by this slice.
 
 **Base candidate:** `33b814008049ed8834ec97019b5a95547293f136`.
+**Tested source candidate:** `0386932b0c1be228f97dcf3db8628a1822073b04`.
 **Branch:** `factory/agent-roles-office-20261125`.
 **Supersedes nothing:** the Core foundation stays described by
 [agent-roles-s1.md](agent-roles-s1.md); this document only covers the Office
@@ -21,8 +22,9 @@ surface backed only by the Core role/policy API and the generated
   effective concurrency and ceiling source, fallback, read-only tool pack,
   capability verification state and last probe;
 - selected-role editor with every writable route field, per-field
-  `fieldSources`, effective value, revision, default revision/time, code-owned
-  definition facts, confirmation before disable or reset, and audit;
+  `fieldSources`, effective value, revision, default route values and
+  revision/time, code-owned definition facts, confirmation before disable or
+  reset, and audit;
 - capability panel with declared/verified facts, verification source/evidence
   and a bounded probe action. The probe result shows status, applied flag,
   authorization calls/token bounds/cost, measured tokens/cost and
@@ -71,11 +73,11 @@ never replaces a Core response.
 ## Verification
 
 - `npm run lint:typed` — PASS
-- `npm run test` — PASS (including `AgentRoles.test.tsx` and `Settings.test.tsx`)
-- `npm run test:browser` — PASS (real Chromium component lane)
-- `npm run test:a11y` — run against a served Office build; see the evidence
-  record.
-- `npm run knip` — PASS
+- `npm run test` — PASS (59 files, 511 tests)
+- `npm run test:browser` — PASS (3 files, 4 real-Chromium component tests)
+- `npm run test:a11y` — PASS (0 axe violations on the served Office shell; the
+  fixture-core Agents axe scan is the surface-specific result)
+- `npm run knip` — PASS (exit 0; existing unused-export warnings only)
 - `node e2e-browser/agent-roles-acceptance.mjs` — PASS, 19 checks, stateful
   fixture `/core-api`, real Chromium, 1440/834/390/320 px, EN/ES, axe floor.
   Manifest: [agent-roles-office-2026-11-26/manifest.json](agent-roles-office-2026-11-26/manifest.json).
