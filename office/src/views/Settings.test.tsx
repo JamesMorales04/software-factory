@@ -375,6 +375,7 @@ describe("Settings", () => {
   });
 
   it("shows and raises the Core provider output bound", async () => {
+    const user = userEvent.setup();
     const boundedProvider: ProviderView = {
       ...provider,
       maxInputTokens: 60_000,
@@ -388,9 +389,9 @@ describe("Settings", () => {
     await screen.findByRole("heading", { name: "Settings" });
     const output = screen.getByLabelText("Max output tokens");
     expect((output as HTMLInputElement).value).toBe("12000");
-    await userEvent.clear(output);
-    await userEvent.type(output, "32768");
-    await userEvent.click(
+    await user.clear(output);
+    await user.type(output, "32768");
+    await user.click(
       screen.getByRole("button", { name: "Save configuration" }),
     );
     await waitFor(() =>
