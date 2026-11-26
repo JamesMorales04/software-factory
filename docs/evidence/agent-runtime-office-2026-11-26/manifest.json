@@ -1,10 +1,10 @@
 {
   "schema": "factory-agent-runtime-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "d8f003cac38b817572c02bf8d592f098cda9e577",
-  "candidate_tree": "bc38aa2d45049fbfb0a8ad1e37df0564dcdab51f",
-  "started_at": "2026-11-26T15:51:13.901Z",
-  "finished_at": "2026-11-26T15:51:31.442Z",
+  "candidate_sha": "2c28465c8628f2a7c6aa293d96ac6136893f12e9",
+  "candidate_tree": "611762588d1885f3aeadce06a5c62e4a7e7f48d1",
+  "started_at": "2026-11-26T15:58:36.732Z",
+  "finished_at": "2026-11-26T15:58:53.785Z",
   "route": "/campaigns/c1?tab=agentRuntime",
   "viewports": [
     1440,

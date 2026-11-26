@@ -1,8 +1,8 @@
 # Campaign agent-runtime Office evidence — 2026-11-26
 
-**Tested candidate:** `d8f003cac38b817572c02bf8d592f098cda9e577`
+**Tested candidate:** `2c28465c8628f2a7c6aa293d96ac6136893f12e9`
 (`feat(office): add Campaign agent runtime surface (S6)`).
-**Tested tree:** `bc38aa2d45049fbfb0a8ad1e37df0564dcdab51f`.
+**Tested tree:** `611762588d1885f3aeadce06a5c62e4a7e7f48d1`.
 The evidence commit that adds this record is a documentation-only child of the
 tested candidate.
 **Surface:** `Campaign detail → Agent runtime`
@@ -15,8 +15,8 @@ Core Campaign, a real preparation, a provider run or a Quality Gate decision.
 
 ```sh
 # From office/ in the canonical development container.
-FACTORY_CANDIDATE_SHA=d8f003cac38b817572c02bf8d592f098cda9e577 \
-FACTORY_CANDIDATE_TREE=bc38aa2d45049fbfb0a8ad1e37df0564dcdab51f \
+FACTORY_CANDIDATE_SHA=2c28465c8628f2a7c6aa293d96ac6136893f12e9 \
+FACTORY_CANDIDATE_TREE=611762588d1885f3aeadce06a5c62e4a7e7f48d1 \
   node e2e-browser/campaign-agent-runtime-acceptance.mjs
 ```
 
@@ -32,7 +32,7 @@ The fixture banner is visible in every screenshot.
 | `npm run typecheck` | PASS | `tsc --noEmit` |
 | `npm run lint` | PASS | Biome, generated files excluded from formatting |
 | `npm run lint:typed` | PASS | ESLint, zero warnings |
-| `npm test` | PASS | 60 files / 541 tests |
+| `npm test` | PASS | 60 files / 542 tests |
 | `npm run test:browser` | PASS | 4 files / 6 tests |
 | `npm run test:a11y` | PASS | real Chrome axe floor on the Office shell |
 | `npm run build` | PASS | 1,700.60 kB JS / 182.59 kB CSS production build |
