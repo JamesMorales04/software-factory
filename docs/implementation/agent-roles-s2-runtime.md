@@ -1,6 +1,6 @@
 # Per-role agent runtime (S2) — internal foundation
 
-**Status:** Third P1 review repairs implemented on branch
+**Status:** Fourth P1 review repairs implemented on branch
 `factory/agent-roles-runtime-20261125`; re-review required. Internal-only: there
 is **no Office surface**, no new Core HTTP endpoint and no cutover. The current
 product still uses the three model-backed roles and the bounded Lead structured
@@ -159,7 +159,7 @@ cargo test --features test-support --bin factory-core agent_role
 cargo test --features test-support --bin factory-core model_call
 ```
 
-`cargo test --lib` also ran the full library suite: 1466 passed, 4 ignored.
+`cargo test --lib` also ran the full library suite: 1471 passed, 4 ignored.
 
 The tests cover:
 
@@ -245,11 +245,15 @@ The first review required changes before Core wiring. This candidate:
   validation; binds lease generation in the digest; loads the supervisor policy
   revision from DB and expires stale proposals; scopes verdict validation to the
   handoff and frozen WorkGraph; loads a durable Planner receipt for replans.
-- freezes one tool-pack revision per role; loads Planner scope from the handoff;
-  loads the exact frozen WorkGraph revision for Spec Manager; computes a new
-  lease generation under the writer lock; binds target session principals to the
-  provisioned `(role, identity)` principal; persists the Owner decision reason;
-  and validates proposal evidence hashes and trigger identity.
+- freezes one tool-pack revision per role and requires the complete role map to
+  match each executable route; loads Planner scope and the exact frozen
+  WorkGraph revision for Spec Manager; verifies the frozen WorkGraph digest;
+  computes a new lease generation under the writer lock; binds target session
+  principals to the provisioned `(role, identity)` principal; persists the Owner
+  decision reason; and validates proposal evidence hashes and durable supervisor
+  event triggers.
+- persists Core-owned triage signals and the routing snapshot; verdict validation
+  reads them from DB and fails closed when absent, never from handoff `inputs`.
 - `Plan` no longer requires a spec revision, because a first plan can precede
   specification.
 

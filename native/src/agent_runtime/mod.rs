@@ -24,7 +24,7 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::agent_handoff::HandoffError;
+use crate::agent_handoff::{HandoffError, HandoffState, HandoffTask};
 use crate::agent_roles::{
     AgentCapabilityVerificationState, AgentRoleConfigView, AgentRoleDefinition, AgentRoleRoute,
     AgentSupervisorPolicy, AgentThinking, ToolPack,
@@ -319,6 +319,7 @@ impl AgentRuntime {
                     message: "planner execution requires the admitted handoff".into(),
                 })?;
         let handoff = self.database.agent_handoff(handoff_id).await?;
+        self.require_assigned_handoff(&handoff, context, "planner", HandoffTask::Plan)?;
         let allowed_paths = handoff.envelope.constraints.allowed_paths.clone();
         let forbidden_paths = handoff.envelope.constraints.forbidden_paths.clone();
         let schema = work_graph_schema();
@@ -390,6 +391,22 @@ impl AgentRuntime {
             });
         }
         self.validate_context(route, context, None).await?;
+        let handoff_id =
+            context
+                .handoff_id
+                .as_deref()
+                .ok_or_else(|| AgentRuntimeError::RouteUnavailable {
+                    role: "spec_manager".into(),
+                    message: "spec execution requires the admitted handoff".into(),
+                })?;
+        let handoff = self.database.agent_handoff(handoff_id).await?;
+        self.require_assigned_handoff(&handoff, context, "spec_manager", HandoffTask::Specify)?;
+        if handoff.envelope.constraints.work_graph_revision != Some(revision) {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: "spec_manager".into(),
+                message: "spec revision does not match the frozen WorkGraph revision".into(),
+            });
+        }
         let graph = self
             .database
             .agent_frozen_work_graph(&context.campaign_id, revision)
@@ -598,6 +615,31 @@ impl AgentRuntime {
 
     pub async fn agent_lease(&self, lease_id: &str) -> Result<AgentLease, AgentRuntimeError> {
         Ok(self.database.agent_lease(lease_id).await?)
+    }
+
+    fn require_assigned_handoff(
+        &self,
+        handoff: &crate::db::AgentHandoffRecord,
+        context: &AgentCallContext,
+        role: &str,
+        task: HandoffTask,
+    ) -> Result<(), AgentRuntimeError> {
+        if handoff.envelope.to_role != role
+            || handoff.envelope.task != task
+            || handoff.envelope.campaign_id != context.campaign_id
+            || handoff.envelope.operation_id != context.operation_id
+            || handoff.envelope.to_session_id.as_deref() != Some(context.session_id.as_str())
+            || !matches!(
+                handoff.state,
+                HandoffState::Dispatched | HandoffState::Running
+            )
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: role.into(),
+                message: "the handoff is not assigned to this role session".into(),
+            });
+        }
+        Ok(())
     }
 
     async fn validate_context(
@@ -1281,6 +1323,66 @@ mod tests {
         db.admit_agent_handoff(&envelope, Utc::now(), "core")
             .await
             .unwrap();
+        db.transition_agent_handoff(
+            &envelope.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched",
+        )
+        .await
+        .unwrap();
+        envelope.handoff_id
+    }
+
+    async fn admit_spec_handoff(db: &Database, spec: &AgentSession) -> String {
+        let lead = session(db, "lead", "fake-lead", "lead-model").await;
+        let mut snapshot = RoutingSnapshot::new("campaign-1", "operation-1");
+        snapshot.triage_present = true;
+        snapshot.request_kind = Some(crate::agentic::RequestKind::Change);
+        snapshot.route = Some(ChangeRoute::FormalSpec);
+        snapshot.spec_required = true;
+        let decision = RoutingDecision::route(
+            &snapshot,
+            "spec_manager",
+            HandoffTask::Specify,
+            "needs a specification",
+            100,
+        );
+        let context = lead_handoff_context(
+            &format!("handoff-{}", uuid::Uuid::new_v4()),
+            "correlation-spec",
+            &format!("key-{}", uuid::Uuid::new_v4()),
+            &lead,
+            RiskClass::R1,
+            Assurance::Standard,
+            &crate::agent_roles::tool_pack_revision(
+                "spec_manager",
+                crate::agent_roles::ToolPack::Spec,
+                1,
+            ),
+            vec!["native/src".into()],
+            vec!["native/secret".into()],
+            65_536,
+            serde_json::json!({"objective": "bounded change"}),
+            Vec::new(),
+            Some(1),
+            Some(1),
+            None,
+            Duration::from_secs(900),
+        );
+        let mut envelope = routing_handoff(&decision, &context).unwrap().unwrap();
+        envelope.to_session_id = Some(spec.session_id.clone());
+        db.admit_agent_handoff(&envelope, Utc::now(), "core")
+            .await
+            .unwrap();
+        db.transition_agent_handoff(
+            &envelope.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched",
+        )
+        .await
+        .unwrap();
         envelope.handoff_id
     }
 
@@ -1502,8 +1604,14 @@ mod tests {
             .await
             .unwrap();
         let spec_route = ExecutableAgentRoute::from_view(&spec_view, "spec_manager").unwrap();
+        let spec_handoff = admit_spec_handoff(&db, &spec_session).await;
         let spec = runtime
-            .run_spec(&spec_route, &call_context(&spec_session), &provider, 1)
+            .run_spec(
+                &spec_route,
+                &AgentCallContext::new(&spec_session, Some(spec_handoff), "project-1"),
+                &provider,
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(spec.route.model, "spec-model");
@@ -1651,6 +1759,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn planner_rejects_a_handoff_forbidden_parent_path() {
+        let (path, db) = temp_db("factory-agent-runtime-planner-forbidden").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
+        let mut snapshot = RoutingSnapshot::new("campaign-1", "operation-1");
+        snapshot.triage_present = true;
+        snapshot.request_kind = Some(crate::agentic::RequestKind::Change);
+        snapshot.route = Some(ChangeRoute::FormalSpec);
+        let decision = RoutingDecision::route(
+            &snapshot,
+            "planner",
+            HandoffTask::Plan,
+            "needs a validated graph",
+            100,
+        );
+        let pack = db
+            .agent_role_pack_fixture_map()
+            .await
+            .unwrap()
+            .get("planner")
+            .cloned()
+            .unwrap();
+        let context = lead_handoff_context(
+            "handoff-planner-forbidden",
+            "correlation-planner-forbidden",
+            "key-planner-forbidden",
+            &lead,
+            RiskClass::R1,
+            Assurance::Standard,
+            &pack,
+            Vec::new(),
+            vec!["native/src/secret".into()],
+            65_536,
+            serde_json::json!({"objective": "bounded change"}),
+            Vec::new(),
+            Some(1),
+            None,
+            None,
+            Duration::from_secs(900),
+        );
+        let mut envelope = routing_handoff(&decision, &context).unwrap().unwrap();
+        envelope.to_session_id = Some(planner_session.session_id.clone());
+        db.admit_agent_handoff(&envelope, Utc::now(), "core")
+            .await
+            .unwrap();
+        db.transition_agent_handoff(
+            &envelope.handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "dispatched",
+        )
+        .await
+        .unwrap();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-planner",
+            "planner-model",
+            work_graph_json(false).replace("native/src/agent_runtime/mod.rs", "native/src/secret"),
+        );
+        let view = role_view("planner", "fake-planner", "planner-model");
+        let route = ExecutableAgentRoute::from_view(&view, "planner").unwrap();
+        let error = runtime
+            .run_planner(
+                &route,
+                &AgentCallContext::new(
+                    &planner_session,
+                    Some(envelope.handoff_id.clone()),
+                    "project-1",
+                ),
+                &provider,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn planner_and_spec_outputs_are_domain_validated() {
         let (path, db) = temp_db("factory-agent-runtime-invalid").await;
         let runtime = AgentRuntime::new(db.clone());
@@ -1688,12 +1874,57 @@ mod tests {
         let spec_session = session(&db, "spec_manager", "fake-spec", "spec-model").await;
         let spec_view = role_view("spec_manager", "fake-spec", "spec-model");
         let spec_route = ExecutableAgentRoute::from_view(&spec_view, "spec_manager").unwrap();
+        let spec_handoff = admit_spec_handoff(&db, &spec_session).await;
         let error = runtime
-            .run_spec(&spec_route, &call_context(&spec_session), &spec_provider, 1)
+            .run_spec(
+                &spec_route,
+                &AgentCallContext::new(&spec_session, Some(spec_handoff), "project-1"),
+                &spec_provider,
+                1,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn routing_verdict_uses_the_real_core_snapshot() {
+        let mut snapshot = RoutingSnapshot::new("campaign-1", "operation-1");
+        snapshot.triage_present = true;
+        snapshot.request_kind = Some(crate::agentic::RequestKind::Change);
+        snapshot.route = Some(ChangeRoute::FormalSpec);
+        let decision =
+            RoutingDecision::route(&snapshot, "planner", HandoffTask::Plan, "needs a plan", 100);
+        let json = serde_json::to_string(&decision).unwrap();
+        validate_output_for_schema(
+            "factory.routing_decision.v1",
+            &json,
+            &[],
+            &[],
+            1,
+            None,
+            Some(&snapshot),
+            None,
+            None,
+        )
+        .unwrap();
+        let none = RoutingDecision::none(&snapshot, "skip");
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(
+            validate_output_for_schema(
+                "factory.routing_decision.v1",
+                &json,
+                &[],
+                &[],
+                1,
+                None,
+                Some(&snapshot),
+                None,
+                None,
+            )
+            .is_err()
+        );
     }
 
     #[test]

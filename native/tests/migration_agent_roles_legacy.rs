@@ -430,6 +430,16 @@ async fn migrations_0094_0095_create_the_runtime_ledger_and_keep_model_call_rows
     .await
     .unwrap();
     assert_eq!(frozen_graphs, 1);
+    for table in ["agent_routing_facts", "agent_supervision_events"] {
+        let exists: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(exists, 1, "{table}");
+    }
     let receipts: i64 = sqlx::query_scalar::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='handoff_receipts'",
     )

@@ -50,6 +50,25 @@ pub enum SupervisionTrigger {
 }
 
 impl SupervisionTrigger {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "STAGE_TRANSITION" => Self::StageTransition,
+            "HANDOFF_FAILURE" => Self::HandoffFailure,
+            "HANDOFF_REJECTION" => Self::HandoffRejection,
+            "ATTEMPT_FAILURE_THRESHOLD" => Self::AttemptFailureThreshold,
+            "REPEATED_REPAIR" => Self::RepeatedRepair,
+            "REVIEWER_BLOCKED" => Self::ReviewerBlocked,
+            "NO_PROGRESS" => Self::NoProgress,
+            "RISK_CHANGE" => Self::RiskChange,
+            "BUDGET_WARNING" => Self::BudgetWarning,
+            "SPEC_AMBIGUITY" => Self::SpecAmbiguity,
+            "PROVIDER_FAILURE" => Self::ProviderFailure,
+            "CANCELLATION" => Self::Cancellation,
+            "OWNER_MESSAGE" => Self::OwnerMessage,
+            _ => return None,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StageTransition => "STAGE_TRANSITION",

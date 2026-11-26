@@ -85,8 +85,8 @@ pub fn reviewer_role_slug(role: crate::planning::ReviewerRole) -> &'static str {
 
 /// Canonical compiled tool-pack revision. Core freezes this exact string into a
 /// handoff; a caller cannot select a wider pack by supplying a different value.
-pub fn tool_pack_revision(role: &str, pack: ToolPack, route_revision: u32) -> String {
-    format!("toolpack:v1:{role}:{}:{route_revision}", pack.as_str())
+pub fn tool_pack_revision(role: &str, pack: ToolPack, _route_revision: u32) -> String {
+    format!("toolpack:v1:{role}:{}", pack.as_str())
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

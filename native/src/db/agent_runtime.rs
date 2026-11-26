@@ -172,22 +172,25 @@ pub struct NewRoleUsage<'a> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn agent_role_pack_fixture_map() -> std::collections::BTreeMap<String, String> {
-    [
-        ("triage", crate::agent_roles::ToolPack::Intake),
-        ("planner", crate::agent_roles::ToolPack::Planning),
-        ("spec_manager", crate::agent_roles::ToolPack::Spec),
-        ("implementer", crate::agent_roles::ToolPack::Implementation),
-        ("reviewer_functional", crate::agent_roles::ToolPack::Review),
-    ]
-    .into_iter()
-    .map(|(role, pack)| {
-        (
-            role.to_string(),
-            crate::agent_roles::tool_pack_revision(role, pack, 1),
-        )
-    })
-    .collect()
+impl Database {
+    pub(crate) async fn agent_role_pack_fixture_map(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let views = self.agent_role_views().await?;
+        Ok(views
+            .into_iter()
+            .map(|view| {
+                (
+                    view.role.clone(),
+                    crate::agent_roles::tool_pack_revision(
+                        &view.role,
+                        view.effective_route.tool_pack,
+                        view.revision,
+                    ),
+                )
+            })
+            .collect())
+    }
 }
 
 impl Database {
@@ -576,13 +579,36 @@ impl Database {
             "reviewer-model",
         )
         .await?;
+        let signals = crate::agentic::TriageSignals {
+            objective: "change one bounded module".into(),
+            files: vec!["native/src/agent_runtime/mod.rs".into()],
+            domains: Vec::new(),
+            risk: "low".into(),
+            expected_work_units: Some(1),
+            ambiguous: false,
+            architecture_uncertainty: false,
+            cross_module: false,
+            public_contract: false,
+            data_or_schema: false,
+            security_boundary: false,
+            explicit_informational: false,
+            explicit_audit: false,
+            explicit_repair: false,
+        };
+        let mut snapshot =
+            crate::agent_runtime::routing::RoutingSnapshot::new("campaign-1", "operation-1");
+        snapshot.triage_present = true;
+        snapshot.request_kind = Some(crate::agentic::RequestKind::Change);
+        snapshot.route = Some(crate::agentic::ChangeRoute::FormalSpec);
+        self.record_agent_routing_facts("campaign-1", &signals, &snapshot)
+            .await?;
         self.freeze_agent_campaign_facts(
             "campaign-1",
             RiskClass::R1,
             Assurance::Standard,
             &["native/src".into()],
             &["native/secret".into()],
-            &agent_role_pack_fixture_map(),
+            &self.agent_role_pack_fixture_map().await?,
             65_536,
             "owner",
         )
@@ -611,28 +637,108 @@ impl Database {
         Ok(())
     }
 
-    /// Core-owned campaign read scope. Role runners never accept it from the
-    /// caller; a missing freeze fails closed.
-    pub async fn agent_campaign_scope(
+    /// Persist Core-owned routing facts used by verdict validation. The
+    /// handoff envelope never supplies these values.
+    pub async fn record_agent_routing_facts(
         &self,
         campaign_id: &str,
-    ) -> Result<(Vec<String>, Vec<String>), Error> {
+        triage_signals: &crate::agentic::TriageSignals,
+        routing_snapshot: &crate::agent_runtime::routing::RoutingSnapshot,
+    ) -> Result<(), Error> {
+        let signals_json = serde_json::to_string(triage_signals)
+            .map_err(|_| Error::Invalid("triage signals encoding"))?;
+        let snapshot_json = serde_json::to_string(routing_snapshot)
+            .map_err(|_| Error::Invalid("routing snapshot encoding"))?;
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT INTO agent_routing_facts
+             (campaign_id,triage_signals_json,routing_snapshot_json,updated_at)
+             VALUES (?1,?2,?3,?4)
+             ON CONFLICT(campaign_id) DO UPDATE SET
+               triage_signals_json=excluded.triage_signals_json,
+               routing_snapshot_json=excluded.routing_snapshot_json,
+               updated_at=excluded.updated_at",
+        )
+        .bind(campaign_id)
+        .bind(&signals_json)
+        .bind(&snapshot_json)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn agent_routing_facts(
+        &self,
+        campaign_id: &str,
+    ) -> Result<
+        (
+            crate::agentic::TriageSignals,
+            crate::agent_runtime::routing::RoutingSnapshot,
+        ),
+        Error,
+    > {
         let row: Option<(String, String)> = sqlx::query_as::query_as(
-            "SELECT allowed_paths_json,forbidden_paths_json
-             FROM agent_campaign_facts WHERE campaign_id=?1",
+            "SELECT triage_signals_json,routing_snapshot_json
+             FROM agent_routing_facts WHERE campaign_id=?1",
         )
         .bind(campaign_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((allowed, forbidden)) = row else {
-            return Err(Error::Forbidden(
-                "agent campaign facts are not frozen".into(),
-            ));
+        let Some((signals, snapshot)) = row else {
+            return Err(Error::NotFound);
         };
         Ok((
-            serde_json::from_str(&allowed).map_err(|_| Error::Invalid("agent campaign paths"))?,
-            serde_json::from_str(&forbidden).map_err(|_| Error::Invalid("agent campaign paths"))?,
+            serde_json::from_str(&signals)
+                .map_err(|_| Error::Invalid("triage signals encoding"))?,
+            serde_json::from_str(&snapshot)
+                .map_err(|_| Error::Invalid("routing snapshot encoding"))?,
         ))
+    }
+
+    pub async fn record_agent_supervision_event(
+        &self,
+        handoff_id: &str,
+        campaign_id: &str,
+        operation_id: &str,
+        supervisor_session_id: &str,
+        trigger: &str,
+    ) -> Result<(), Error> {
+        if trigger.trim().is_empty() {
+            return Err(Error::Invalid("supervision trigger"));
+        }
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT INTO agent_supervision_events
+             (handoff_id,campaign_id,operation_id,supervisor_session_id,trigger,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+        )
+        .bind(handoff_id)
+        .bind(campaign_id)
+        .bind(operation_id)
+        .bind(supervisor_session_id)
+        .bind(trigger)
+        .bind(&now)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    pub async fn agent_supervision_event(
+        &self,
+        handoff_id: &str,
+    ) -> Result<(String, String, String, String), Error> {
+        let row: Option<(String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT campaign_id,operation_id,supervisor_session_id,trigger
+             FROM agent_supervision_events WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.ok_or(Error::NotFound)
     }
 
     /// Freeze one exact WorkGraph revision for a Campaign. Spec Manager and
@@ -649,6 +755,7 @@ impl Database {
         }
         let graph_json =
             serde_json::to_string(graph).map_err(|_| Error::Invalid("WorkGraph encoding"))?;
+        let graph_sha256 = super::sha256_hex(graph_json.as_bytes());
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
         sqlx::query::query(
@@ -659,7 +766,7 @@ impl Database {
         .bind(campaign_id)
         .bind(i64::from(revision))
         .bind(&graph_json)
-        .bind(&graph.graph_sha256)
+        .bind(&graph_sha256)
         .bind(actor)
         .bind(&now)
         .execute(&self.pool)
@@ -673,17 +780,20 @@ impl Database {
         campaign_id: &str,
         revision: u32,
     ) -> Result<crate::agentic::ValidatedWorkGraph, Error> {
-        let row: Option<(String,)> = sqlx::query_as::query_as(
-            "SELECT graph_json FROM agent_frozen_work_graphs
+        let row: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT graph_json,graph_sha256 FROM agent_frozen_work_graphs
              WHERE campaign_id=?1 AND revision=?2",
         )
         .bind(campaign_id)
         .bind(i64::from(revision))
         .fetch_optional(&self.pool)
         .await?;
-        let Some((graph_json,)) = row else {
+        let Some((graph_json, graph_sha256)) = row else {
             return Err(Error::NotFound);
         };
+        if super::sha256_hex(graph_json.as_bytes()) != graph_sha256 {
+            return Err(Error::Conflict("frozen WorkGraph digest mismatch"));
+        }
         serde_json::from_str(&graph_json).map_err(|_| Error::Invalid("frozen WorkGraph encoding"))
     }
 
@@ -708,17 +818,23 @@ impl Database {
         {
             return Err(Error::Invalid("agent campaign facts"));
         }
-        for (role, revision) in tool_pack_revisions {
-            if role.trim().is_empty() || revision.trim().is_empty() {
-                return Err(Error::Invalid("agent tool-pack revision"));
-            }
-            let exists: Option<(String,)> =
-                sqlx::query_as::query_as("SELECT role FROM agent_role_definitions WHERE role=?1")
-                    .bind(role)
-                    .fetch_optional(&self.pool)
-                    .await?;
-            if exists.is_none() {
-                return Err(Error::Invalid("agent tool-pack role"));
+        let views = self.agent_role_views().await?;
+        if tool_pack_revisions.len() != views.len() {
+            return Err(Error::Invalid(
+                "agent tool-pack map must cover every model-backed role",
+            ));
+        }
+        for view in &views {
+            let expected = crate::agent_roles::tool_pack_revision(
+                &view.role,
+                view.effective_route.tool_pack,
+                view.revision,
+            );
+            if tool_pack_revisions.get(&view.role) != Some(&expected) {
+                return Err(Error::Validation(format!(
+                    "agent tool-pack revision for {} does not match its executable route",
+                    view.role
+                )));
             }
         }
         for path in allowed_paths.iter().chain(forbidden_paths.iter()) {
@@ -820,7 +936,7 @@ impl Database {
             .bind(&envelope.campaign_id)
             .fetch_optional(&self.pool)
             .await?;
-        let Some((risk, assurance, allowed, forbidden, legacy_pack, revisions_json, max_output)) =
+        let Some((risk, assurance, allowed, forbidden, _legacy_pack, revisions_json, max_output)) =
             frozen
         else {
             return Err(Error::Forbidden(
@@ -856,7 +972,6 @@ impl Database {
         let expected_tool_pack_revision = tool_pack_revisions
             .get(&envelope.to_role)
             .cloned()
-            .or_else(|| (!legacy_pack.is_empty()).then_some(legacy_pack))
             .ok_or_else(|| {
                 Error::Forbidden("agent handoff target role has no frozen tool pack".into())
             })?;
@@ -1190,10 +1305,14 @@ impl Database {
             ));
         }
         let session = self.agent_session(session_id).await?;
+        let principal = self
+            .agent_principal(&session.role, &session.identity_id)
+            .await?;
         if session.state != "ACTIVE"
             || session.role != role
             || session.campaign_id != handoff.envelope.campaign_id
             || session.operation_id != handoff.envelope.operation_id
+            || principal.principal_id != session.principal_id
         {
             return Err(Error::Forbidden(
                 "role verdict session does not match the handoff".into(),
@@ -1244,25 +1363,34 @@ impl Database {
             let (supervisor_event, supervisor_policy) = if schema
                 == "factory.supervision_finding.v1"
             {
-                let value: serde_json::Value = serde_json::from_str(output_json)
-                    .map_err(|_| Error::Invalid("role verdict output encoding"))?;
-                let output: crate::agent_runtime::supervisor::SupervisorModelOutput =
-                    if value.get("finding").is_some() {
-                        serde_json::from_value(value)
-                            .map_err(|_| Error::Invalid("supervision output encoding"))?
-                    } else {
-                        let finding = serde_json::from_value(value)
-                            .map_err(|_| Error::Invalid("supervision output encoding"))?;
-                        crate::agent_runtime::supervisor::SupervisorModelOutput {
-                            finding,
-                            proposal: None,
-                        }
-                    };
-                let mut event =
-                    crate::agent_runtime::supervisor::SupervisorEvent::new(output.finding.trigger);
-                event.campaign_id = handoff.envelope.campaign_id.clone();
-                event.operation_id = handoff.envelope.operation_id.clone();
-                event.supervisor_session_id = session_id.to_string();
+                let (event_campaign, event_operation, event_session, event_trigger) = self
+                    .agent_supervision_event(handoff_id)
+                    .await
+                    .map_err(|_| {
+                        Error::Forbidden(
+                            "HANDOFF_OUTPUT_INVALID: durable supervisor event is missing".into(),
+                        )
+                    })?;
+                if event_campaign != handoff.envelope.campaign_id
+                    || event_operation != handoff.envelope.operation_id
+                    || event_session != session_id
+                {
+                    return Err(Error::Forbidden(
+                        "HANDOFF_OUTPUT_INVALID: supervisor event identity mismatch".into(),
+                    ));
+                }
+                let trigger =
+                    crate::agent_runtime::supervisor::SupervisionTrigger::parse(&event_trigger)
+                        .ok_or_else(|| {
+                            Error::Forbidden(
+                                "HANDOFF_OUTPUT_INVALID: supervisor event trigger is unknown"
+                                    .into(),
+                            )
+                        })?;
+                let mut event = crate::agent_runtime::supervisor::SupervisorEvent::new(trigger);
+                event.campaign_id = event_campaign;
+                event.operation_id = event_operation;
+                event.supervisor_session_id = event_session;
                 event.dedupe_key = handoff.envelope.idempotency_key.clone();
                 let view = self.agent_supervisor_policy_view().await?;
                 (Some(event), Some(view.effective_policy))
@@ -1283,6 +1411,10 @@ impl Database {
                 .unwrap_or_default();
             let mut forbidden = handoff.envelope.constraints.forbidden_paths.clone();
             forbidden.extend(campaign_forbidden);
+            let routing_facts = self
+                .agent_routing_facts(&handoff.envelope.campaign_id)
+                .await
+                .ok();
             crate::agent_runtime::validate_output_for_schema(
                 schema,
                 output_json,
@@ -1290,8 +1422,8 @@ impl Database {
                 &forbidden,
                 handoff.envelope.constraints.spec_revision.unwrap_or(1),
                 graph_units.as_ref(),
-                None,
-                None,
+                routing_facts.as_ref().map(|(_, snapshot)| snapshot),
+                routing_facts.as_ref().map(|(signals, _)| signals),
                 supervisor_context,
             )
             .map_err(|detail| Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {detail}")))?;
@@ -1971,13 +2103,37 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
+        let signals = crate::agentic::TriageSignals {
+            objective: "change one bounded module".into(),
+            files: vec!["native/src/agent_runtime/mod.rs".into()],
+            domains: Vec::new(),
+            risk: "low".into(),
+            expected_work_units: Some(1),
+            ambiguous: false,
+            architecture_uncertainty: false,
+            cross_module: false,
+            public_contract: false,
+            data_or_schema: false,
+            security_boundary: false,
+            explicit_informational: false,
+            explicit_audit: false,
+            explicit_repair: false,
+        };
+        let mut snapshot =
+            crate::agent_runtime::routing::RoutingSnapshot::new("campaign-1", "operation-1");
+        snapshot.triage_present = true;
+        snapshot.request_kind = Some(crate::agentic::RequestKind::Change);
+        snapshot.route = Some(crate::agentic::ChangeRoute::FormalSpec);
+        db.record_agent_routing_facts("campaign-1", &signals, &snapshot)
+            .await
+            .unwrap();
         db.freeze_agent_campaign_facts(
             "campaign-1",
             RiskClass::R1,
             Assurance::Standard,
             &["native/src".into()],
-            &[],
-            &agent_role_pack_fixture_map(),
+            &["native/secret".into()],
+            &db.agent_role_pack_fixture_map().await.unwrap(),
             65_536,
             "owner",
         )
@@ -1996,6 +2152,9 @@ mod tests {
             .await
             .unwrap();
         db.seed_agent_role_route_fixture("reviewer_functional", "fake-reviewer", "reviewer-model")
+            .await
+            .unwrap();
+        db.seed_agent_role_route_fixture("supervisor", "fake-supervisor", "supervisor-model")
             .await
             .unwrap();
         db.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
@@ -3433,6 +3592,361 @@ mod tests {
         assert!(
             matches!(error, Err(Error::Forbidden(ref detail)) if detail.contains("HANDOFF_BYTES_EXCEEDED"))
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn triage_verdict_uses_durable_core_routing_facts() {
+        let (path, db) = temp_db("factory-agent-runtime-triage-verdict").await;
+        let lead = lead_session(&db).await;
+        db.provision_agent_principal("triage", "identity-triage", "principal-triage", "owner")
+            .await
+            .unwrap();
+        let triage = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: "triage",
+                identity_id: "identity-triage",
+                principal_id: "principal-triage",
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "INTAKE",
+                provider: "fake-triage",
+                model: "triage-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let triage_json = serde_json::to_string(&crate::agentic::AgenticTriageModel {
+            request_kind: crate::agentic::RequestKind::Change,
+            route: crate::agentic::ChangeRoute::FormalSpec,
+            assurance: Assurance::Elevated,
+            stack: crate::agentic::StackProfile::default(),
+            files: vec!["native/src/agent_runtime/mod.rs".into()],
+            domains: Vec::new(),
+            risk: "low".into(),
+            expected_work_units: Some(1),
+            ambiguous: false,
+            architecture_uncertainty: false,
+            cross_module: false,
+            public_contract: false,
+            data_or_schema: false,
+            security_boundary: false,
+            skill_needs: Vec::new(),
+            unknowns: Vec::new(),
+        })
+        .unwrap();
+        let mut handoff = envelope(&lead, "key-triage-verdict", HandoffTask::Triage, "triage");
+        handoff.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
+            "triage",
+            crate::agent_roles::ToolPack::Intake,
+            1,
+        );
+        handoff.to_session_id = Some(triage.session_id.clone());
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&handoff.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        db.record_role_verdict(
+            &handoff.handoff_id,
+            "triage",
+            &triage.session_id,
+            "factory.triage_decision.v1",
+            &triage_json,
+            "VALID",
+            "",
+        )
+        .await
+        .unwrap();
+        db.transition_agent_handoff(&handoff.handoff_id, HandoffState::Completed, "core", "")
+            .await
+            .unwrap();
+
+        sqlx::query::query("DELETE FROM agent_routing_facts WHERE campaign_id='campaign-1'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut missing = envelope(&lead, "key-triage-no-facts", HandoffTask::Triage, "triage");
+        missing.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
+            "triage",
+            crate::agent_roles::ToolPack::Intake,
+            1,
+        );
+        missing.to_session_id = Some(triage.session_id.clone());
+        db.admit_agent_handoff(&missing, Utc::now(), "core")
+            .await
+            .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&missing.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        let error = db
+            .record_role_verdict(
+                &missing.handoff_id,
+                "triage",
+                &triage.session_id,
+                "factory.triage_decision.v1",
+                &triage_json,
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(
+            matches!(error, Err(Error::Forbidden(ref detail)) if detail.contains("HANDOFF_OUTPUT_INVALID"))
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn supervisor_verdict_uses_the_durable_event_trigger() {
+        let (path, db) = temp_db("factory-agent-runtime-supervisor-verdict").await;
+        let lead = lead_session(&db).await;
+        db.provision_agent_principal(
+            "supervisor",
+            "identity-supervisor",
+            "principal-supervisor",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let supervisor = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: "supervisor",
+                identity_id: "identity-supervisor",
+                principal_id: "principal-supervisor",
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "SUPERVISION",
+                provider: "fake-supervisor",
+                model: "supervisor-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let mut handoff = envelope(&lead, "key-supervise", HandoffTask::Supervise, "supervisor");
+        handoff.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
+            "supervisor",
+            crate::agent_roles::ToolPack::Supervision,
+            1,
+        );
+        handoff.to_session_id = Some(supervisor.session_id.clone());
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        db.record_agent_supervision_event(
+            &handoff.handoff_id,
+            "campaign-1",
+            "operation-1",
+            &supervisor.session_id,
+            "REPEATED_REPAIR",
+        )
+        .await
+        .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&handoff.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        let output = |trigger: crate::agent_runtime::supervisor::SupervisionTrigger| {
+            let evidence = vec![crate::agent_runtime::supervisor::SupervisionEvidence {
+                r#ref: "handoff-1".into(),
+                sha256: "a".repeat(64),
+            }];
+            serde_json::to_string(&crate::agent_runtime::supervisor::SupervisorModelOutput {
+                finding: crate::agent_runtime::supervisor::SupervisionFinding {
+                    schema: crate::agent_runtime::supervisor::SUPERVISION_FINDING_SCHEMA.into(),
+                    finding_id: "finding-verdict".into(),
+                    campaign_id: "campaign-1".into(),
+                    operation_id: "operation-1".into(),
+                    supervisor_session_id: supervisor.session_id.clone(),
+                    trigger,
+                    category: crate::agent_runtime::supervisor::SupervisionCategory::Loop,
+                    severity: crate::agent_runtime::supervisor::SupervisionSeverity::Warning,
+                    summary: "same repair repeated".into(),
+                    evidence_refs: evidence,
+                    observed_metrics: serde_json::json!({"repeatedRepairs": 2}),
+                    hypothesis: "wrong direction".into(),
+                    confidence: 80,
+                    proposed_intervention_id: None,
+                    created_at: Utc::now().to_rfc3339(),
+                },
+                proposal: None,
+            })
+            .unwrap()
+        };
+        let durable_event = db
+            .agent_supervision_event(&handoff.handoff_id)
+            .await
+            .unwrap();
+        assert_eq!(durable_event.3, "REPEATED_REPAIR");
+        let wrong = output(crate::agent_runtime::supervisor::SupervisionTrigger::NoProgress);
+        let view = db.agent_supervisor_policy_view().await.unwrap();
+        let mut event = crate::agent_runtime::supervisor::SupervisorEvent::new(
+            crate::agent_runtime::supervisor::SupervisionTrigger::RepeatedRepair,
+        );
+        event.campaign_id = "campaign-1".into();
+        event.operation_id = "operation-1".into();
+        event.supervisor_session_id = supervisor.session_id.clone();
+        event.dedupe_key = handoff.idempotency_key.clone();
+        let direct = crate::agent_runtime::validate_output_for_schema(
+            "factory.supervision_finding.v1",
+            &wrong,
+            &handoff.constraints.allowed_paths,
+            &handoff.constraints.forbidden_paths,
+            1,
+            None,
+            None,
+            None,
+            Some((&event, &view.effective_policy)),
+        );
+        assert!(direct.is_err(), "{direct:?}");
+        let error = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "supervisor",
+                &supervisor.session_id,
+                "factory.supervision_finding.v1",
+                &wrong,
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(
+            matches!(error, Err(Error::Forbidden(ref detail)) if detail.contains("HANDOFF_OUTPUT_INVALID")),
+            "{error:?}"
+        );
+        let right = output(crate::agent_runtime::supervisor::SupervisionTrigger::RepeatedRepair);
+        db.record_role_verdict(
+            &handoff.handoff_id,
+            "supervisor",
+            &supervisor.session_id,
+            "factory.supervision_finding.v1",
+            &right,
+            "VALID",
+            "",
+        )
+        .await
+        .unwrap();
+        db.transition_agent_handoff(&handoff.handoff_id, HandoffState::Completed, "core", "")
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn campaign_tool_pack_map_must_be_complete_and_match_each_route() {
+        let (path, db) = temp_db("factory-agent-runtime-pack-map").await;
+        let _lead = lead_session(&db).await;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO campaigns(id,action_id,status,created_at)
+             VALUES ('campaign-2','action-1','AUTHORIZED',?1)",
+        )
+        .bind(&now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let map = db.agent_role_pack_fixture_map().await.unwrap();
+        let mut incomplete = map.clone();
+        incomplete.remove("planner");
+        let error = db
+            .freeze_agent_campaign_facts(
+                "campaign-2",
+                RiskClass::R1,
+                Assurance::Standard,
+                &["native/src".into()],
+                &["native/secret".into()],
+                &incomplete,
+                65_536,
+                "owner",
+            )
+            .await;
+        assert!(matches!(error, Err(Error::Invalid(_))), "{error:?}");
+        let mut incoherent = map.clone();
+        incoherent.insert("planner".into(), "toolpack:v1:planner:PLANNING:99".into());
+        let error = db
+            .freeze_agent_campaign_facts(
+                "campaign-2",
+                RiskClass::R1,
+                Assurance::Standard,
+                &["native/src".into()],
+                &["native/secret".into()],
+                &incoherent,
+                65_536,
+                "owner",
+            )
+            .await;
+        assert!(matches!(error, Err(Error::Validation(_))));
+        db.freeze_agent_campaign_facts(
+            "campaign-2",
+            RiskClass::R1,
+            Assurance::Standard,
+            &["native/src".into()],
+            &["native/src/secret".into()],
+            &map,
+            65_536,
+            "owner",
+        )
+        .await
+        .unwrap();
+        db.provision_agent_principal(
+            "implementer",
+            "identity-implementer",
+            "principal-implementer",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let implementer = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-2",
+                operation_id: "operation-2",
+                role: "implementer",
+                identity_id: "identity-implementer",
+                principal_id: "principal-implementer",
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "IMPLEMENTATION",
+                provider: "fake-implementer",
+                model: "implementer-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let error = db
+            .create_agent_lease(NewAgentLease {
+                campaign_id: "campaign-2",
+                operation_id: "operation-2",
+                work_unit_id: "unit-parent",
+                role: "implementer",
+                session_id: &implementer.session_id,
+                principal_id: "principal-implementer",
+                paths: &["native/src".into()],
+                ttl_secs: 300,
+                actor: "owner",
+            })
+            .await;
+        assert!(matches!(error, Err(Error::Forbidden(_))));
         let _ = std::fs::remove_file(path);
     }
 }
