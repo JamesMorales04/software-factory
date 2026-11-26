@@ -646,6 +646,7 @@ pub fn handoff_state_label(state: HandoffState) -> &'static str {
 #[cfg(test)]
 mod bindings {
     use super::*;
+    use crate::db::{AgentWorkGraphMaterialization, AgentWorkUnitRecord};
     use std::path::{Path, PathBuf};
     use ts_rs::{Config, TS};
 
@@ -706,6 +707,8 @@ mod bindings {
             AgentProposalDto::decl(&cfg),
             AgentDecisionDto::decl(&cfg),
             AgentSupervisionDto::decl(&cfg),
+            AgentWorkUnitRecord::decl(&cfg),
+            AgentWorkGraphMaterialization::decl(&cfg),
         ] {
             output.push_str(&declaration);
             output.push('\n');

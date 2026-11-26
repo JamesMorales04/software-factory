@@ -297,18 +297,53 @@ impl Database {
         .bind(&now)
         .execute(&self.pool)
         .await?;
+        let objective_sha256 = crate::db::sha256_hex(b"objective");
         sqlx::query::query(
             "INSERT INTO actions(id,project_id,objective,provider,model,risk,status,
                                   objective_sha256,created_at)
              VALUES ('action-1','project-1','objective','fake','model','R1','AUTHORIZED',?1,?2)",
         )
-        .bind("a".repeat(64))
+        .bind(&objective_sha256)
         .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        let action_spec = serde_json::json!({
+            "schema_version": 1,
+            "project_id": "project-1",
+            "repository": "/repo",
+            "base_commit": "base",
+            "objective": "objective",
+            "objective_sha256": objective_sha256,
+            "provider": "fake",
+            "model": "model",
+            "allowed_paths": ["native/src"],
+        });
+        let action_spec_json = action_spec.to_string();
+        let action_spec_sha = super::sha256_hex(action_spec_json.as_bytes());
+        sqlx::query::query(
+            "INSERT INTO action_specs(action_id,spec_json,spec_sha256)
+             VALUES ('action-1',?1,?2)",
+        )
+        .bind(&action_spec_json)
+        .bind(&action_spec_sha)
         .execute(&self.pool)
         .await?;
         sqlx::query::query(
             "INSERT INTO campaigns(id,action_id,status,created_at)
              VALUES ('campaign-1','action-1','AUTHORIZED',?1)",
+        )
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        // A legacy V1 authorization shape is sufficient for the Worker claim
+        // filter in the S2c bridge test; it is never used for a model call.
+        sqlx::query::query(
+            "INSERT INTO campaign_authorizations
+             (campaign_id,authorization_id,risk_class,execution_mode,actor,rationale,
+              authorized_paths_json,max_attempts,created_at,max_sessions,max_turns,
+              max_input_tokens,max_output_tokens,max_cost_micros,deadline_secs)
+             VALUES ('campaign-1','fixture-authorization','R0','FIXTURE','owner',
+                     'fixture','[\"native/src\"]',1,?1,1,1,1000,1000,0,60)",
         )
         .bind(&now)
         .execute(&self.pool)
@@ -475,6 +510,19 @@ impl Database {
         .await?;
         tx.commit().await?;
         Ok(proposal_id)
+    }
+
+    /// Test-support only: write raw project forbidden-path JSON so a malformed
+    /// configuration can be exercised through the real freeze path.
+    pub async fn set_project_forbidden_paths_fixture(&self, raw: &str) -> Result<(), Error> {
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "UPDATE project_configs SET forbidden_paths_json=?1 WHERE project_id='project-1'",
+        )
+        .bind(raw)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Test-support only: change the fixture Campaign inference classification.
@@ -2208,13 +2256,35 @@ impl Database {
         .bind(&now)
         .execute(&self.pool)
         .await?;
+        let objective_sha256 = crate::db::sha256_hex(b"objective");
         sqlx::query::query(
             "INSERT INTO actions(id,project_id,objective,provider,model,risk,status,
                                   objective_sha256,created_at)
              VALUES ('action-1','project-1','objective','fake','model','R1','AUTHORIZED',?1,?2)",
         )
-        .bind("a".repeat(64))
+        .bind(&objective_sha256)
         .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        let action_spec = serde_json::json!({
+            "schema_version": 1,
+            "project_id": "project-1",
+            "repository": "/repo",
+            "base_commit": "base",
+            "objective": "objective",
+            "objective_sha256": objective_sha256,
+            "provider": "fake",
+            "model": "model",
+            "allowed_paths": ["native/src"],
+        });
+        let action_spec_json = action_spec.to_string();
+        let action_spec_sha = super::sha256_hex(action_spec_json.as_bytes());
+        sqlx::query::query(
+            "INSERT INTO action_specs(action_id,spec_json,spec_sha256)
+             VALUES ('action-1',?1,?2)",
+        )
+        .bind(&action_spec_json)
+        .bind(&action_spec_sha)
         .execute(&self.pool)
         .await?;
         sqlx::query::query(
@@ -3916,6 +3986,36 @@ impl Database {
         actor: &str,
         now: chrono::DateTime<Utc>,
     ) -> Result<(), Error> {
+        self.record_supervisor_assessment_inner(event, output, actor, now, None)
+            .await
+    }
+
+    /// Record an assessment bound to the durable handoff that produced it. A
+    /// replayed prepare can load this exact finding/proposal instead of calling
+    /// the supervisor model again.
+    pub async fn record_supervisor_assessment_for_handoff(
+        &self,
+        event: &SupervisorEvent,
+        output: &SupervisorModelOutput,
+        actor: &str,
+        now: chrono::DateTime<Utc>,
+        handoff_id: &str,
+    ) -> Result<(), Error> {
+        if handoff_id.trim().is_empty() {
+            return Err(Error::Invalid("supervision handoff identity"));
+        }
+        self.record_supervisor_assessment_inner(event, output, actor, now, Some(handoff_id))
+            .await
+    }
+
+    async fn record_supervisor_assessment_inner(
+        &self,
+        event: &SupervisorEvent,
+        output: &SupervisorModelOutput,
+        actor: &str,
+        now: chrono::DateTime<Utc>,
+        handoff_id: Option<&str>,
+    ) -> Result<(), Error> {
         if actor.trim().is_empty() {
             return Err(Error::Invalid("supervisor actor"));
         }
@@ -4013,8 +4113,8 @@ impl Database {
              (finding_id,campaign_id,operation_id,supervisor_session_id,trigger,category,
               severity,summary,evidence_refs_json,observed_metrics_json,hypothesis,confidence,
               proposed_intervention_id,finding_json,finding_sha256,created_at,dedupe_key,
-              policy_revision)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+              policy_revision,handoff_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         )
         .bind(&finding.finding_id)
         .bind(&finding.campaign_id)
@@ -4034,6 +4134,7 @@ impl Database {
         .bind(&created_at)
         .bind(&event.dedupe_key)
         .bind(i64::from(policy_revision))
+        .bind(handoff_id)
         .execute(&mut *tx)
         .await
         .map_err(map_sql)?;
@@ -4052,8 +4153,8 @@ impl Database {
                  (proposal_id,finding_id,campaign_id,operation_id,decision,target_role,reason,
                   expected_effect,risk,requires_owner,evidence_refs_json,proposal_json,
                   proposal_sha256,state,idempotency_key,expires_at,created_at,updated_at,
-                  policy_revision)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'PENDING',?14,?15,?16,?16,?17)",
+                  policy_revision,handoff_id)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'PENDING',?14,?15,?16,?16,?17,?18)",
             )
             .bind(&stored.proposal_id)
             .bind(&stored.finding_id)
@@ -4072,6 +4173,7 @@ impl Database {
             .bind(&stored.expires_at)
             .bind(&created_at)
             .bind(i64::from(policy_revision))
+            .bind(handoff_id)
             .execute(&mut *tx)
             .await
             .map_err(map_sql)?;
@@ -4750,6 +4852,26 @@ impl Database {
         campaign_facts_from_row(&row)
     }
 
+    /// A terminal/blocked Campaign must never create agent facts or sessions.
+    /// This status-only guard is used by the start/authorization hook and does
+    /// not require or consume inference funding.
+    pub async fn ensure_agent_campaign_freezable(&self, campaign_id: &str) -> Result<(), Error> {
+        let status: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT status FROM campaigns WHERE id=?1")
+                .bind(campaign_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((status,)) = status else {
+            return Err(Error::NotFound);
+        };
+        if status != "AUTHORIZED" {
+            return Err(Error::Forbidden(format!(
+                "AGENT_CAMPAIGN_NOT_AUTHORIZED: Campaign status is {status}; facts and role sessions are not created"
+            )));
+        }
+        Ok(())
+    }
+
     /// Fail closed before any model call: the Campaign must be exactly
     /// AUTHORIZED and its inference funding must be a live envelope or an
     /// enabled subscription. A legacy V1 Campaign has no per-request paid
@@ -4808,6 +4930,8 @@ impl Database {
         {
             return Err(Error::Invalid("agent campaign topology"));
         }
+        self.ensure_agent_campaign_freezable(input.campaign_id)
+            .await?;
         let campaign: Option<(String, String)> = sqlx::query_as::query_as(
             "SELECT ac.project_id,ac.risk FROM campaigns c
              JOIN actions ac ON ac.id=c.action_id WHERE c.id=?1",
@@ -4857,14 +4981,18 @@ impl Database {
         .bind(&project_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (allowed_paths, configured_forbidden): (Vec<String>, Vec<String>) = configured_paths
-            .map(|(allowed, forbidden)| {
-                (
-                    serde_json::from_str(&allowed).unwrap_or_default(),
-                    serde_json::from_str(&forbidden).unwrap_or_default(),
-                )
-            })
-            .unwrap_or_default();
+        let (allowed_paths, configured_forbidden): (Vec<String>, Vec<String>) =
+            match configured_paths {
+                Some((allowed, forbidden)) => (
+                    serde_json::from_str(&allowed).map_err(|_| {
+                        Error::Validation("project allowed paths are not valid JSON".into())
+                    })?,
+                    serde_json::from_str(&forbidden).map_err(|_| {
+                        Error::Validation("project forbidden paths are not valid JSON".into())
+                    })?,
+                ),
+                None => (Vec::new(), Vec::new()),
+            };
         let mut forbidden_paths = configured_forbidden;
         for protected in crate::agent_runtime::CORE_FORBIDDEN_PATHS {
             if !forbidden_paths.iter().any(|path| path == protected) {
@@ -5712,28 +5840,65 @@ impl Database {
         actor: &str,
         reason: &str,
     ) -> Result<HandoffReceipt, Error> {
-        let handoff = self.agent_handoff(handoff_id).await?;
-        if handoff.envelope.campaign_id != campaign_id {
+        if actor.trim().is_empty() || reason.trim().is_empty() {
+            return Err(Error::Invalid("agent handoff cancellation identity"));
+        }
+        let now = Utc::now();
+        let now_text = now.to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let row = sqlx::query::query(
+            "SELECT handoff_id,campaign_id,operation_id,from_role,to_role,task,
+                    idempotency_key,request_digest,state,created_at,envelope_json
+             FROM agent_handoffs WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let envelope_json: String = row.try_get("envelope_json")?;
+        let envelope: HandoffEnvelope = serde_json::from_str(&envelope_json)
+            .map_err(|_| Error::Invalid("stored handoff envelope encoding"))?;
+        if envelope.campaign_id != campaign_id {
             return Err(Error::Forbidden(
                 "the handoff belongs to another campaign".into(),
             ));
         }
-        let receipt = self
-            .transition_agent_handoff(handoff_id, HandoffState::Cancelled, actor, reason)
-            .await?;
-        let now = Utc::now().to_rfc3339();
-        let _write = self.write_lock.lock().await;
-        if let Some(lease_id) = handoff.envelope.lease_id.as_deref() {
+        let current = receipt_from_row(&row)?;
+        let receipt = transition_receipt(&current, HandoffState::Cancelled, actor, reason, now)
+            .map_err(map_handoff)?;
+        let changed = sqlx::query::query(
+            "UPDATE agent_handoffs SET state='CANCELLED',updated_at=?1
+             WHERE handoff_id=?2 AND state=?3",
+        )
+        .bind(&now_text)
+        .bind(handoff_id)
+        .bind(current.state.as_str())
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() != 1 {
+            return Err(Error::Conflict(
+                "agent handoff cancellation raced another transition",
+            ));
+        }
+        let sequence: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COALESCE(MAX(sequence),0)+1 FROM handoff_receipts WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        insert_receipt_tx(&mut tx, &receipt, sequence, actor).await?;
+        if let Some(lease_id) = envelope.lease_id.as_deref() {
             sqlx::query::query(
                 "UPDATE agent_leases SET state='FENCED',updated_at=?1
                  WHERE lease_id=?2 AND state='ACTIVE'",
             )
-            .bind(&now)
+            .bind(&now_text)
             .bind(lease_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
-        if let Some(session_id) = handoff.envelope.to_session_id.as_deref() {
+        if let Some(session_id) = envelope.to_session_id.as_deref() {
             let other_open: i64 = sqlx::query_scalar::query_scalar(
                 "SELECT COUNT(*) FROM agent_handoffs
                  WHERE to_session_id=?1 AND handoff_id<>?2
@@ -5741,32 +5906,41 @@ impl Database {
             )
             .bind(session_id)
             .bind(handoff_id)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
             if other_open == 0 {
                 sqlx::query::query(
                     "UPDATE agent_sessions SET state='CANCELLED',updated_at=?1
                      WHERE session_id=?2 AND state IN ('PENDING','STARTING','ACTIVE','IDLE')",
                 )
-                .bind(&now)
+                .bind(&now_text)
                 .bind(session_id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
             }
         }
-        drop(_write);
-        self.record_agent_runtime_event(
-            campaign_id,
-            &handoff.envelope.operation_id,
-            "HANDOFF_CANCELLED",
+        let event_id = format!("runtime-event-{}", Uuid::new_v4());
+        sqlx::query::query(
+            "INSERT INTO agent_runtime_events
+             (event_id,campaign_id,operation_id,kind,detail_json,actor,created_at)
+             VALUES (?1,?2,?3,'HANDOFF_CANCELLED',?4,?5,?6)",
+        )
+        .bind(&event_id)
+        .bind(campaign_id)
+        .bind(&envelope.operation_id)
+        .bind(
             serde_json::json!({
                 "handoffId": handoff_id,
-                "leaseFenced": handoff.envelope.lease_id.is_some(),
+                "leaseFenced": envelope.lease_id.is_some(),
                 "reason": reason,
-            }),
-            actor,
+            })
+            .to_string(),
         )
+        .bind(actor)
+        .bind(&now_text)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(receipt)
     }
 
@@ -5872,9 +6046,7 @@ impl Database {
         .bind(&now_text)
         .execute(&self.pool)
         .await?;
-        summary.expired_leases = summary
-            .expired_leases
-            .saturating_add(released.rows_affected());
+        summary.released_leases = released.rows_affected();
         let starting: Vec<(String, String, String, String)> = sqlx::query_as::query_as(
             "SELECT session_id,campaign_id,operation_id,role FROM agent_sessions
              WHERE state='STARTING'",
@@ -5953,7 +6125,55 @@ pub struct AgentSupervisionRecords {
     pub decisions: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSupervisionReplay {
+    pub finding_id: String,
+    pub proposal_id: Option<String>,
+    pub requires_owner: bool,
+    pub disposition: Option<String>,
+    pub applied_transition: Option<String>,
+}
+
 impl Database {
+    /// The durable assessment bound to one supervisor handoff, used to replay
+    /// a prepare without a second model call or a duplicate event insert.
+    pub async fn agent_supervision_assessment_for_handoff(
+        &self,
+        handoff_id: &str,
+    ) -> Result<Option<AgentSupervisionReplay>, Error> {
+        type ReplayRow = (
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<ReplayRow> = sqlx::query_as::query_as(
+            "SELECT f.finding_id,p.proposal_id,p.requires_owner,d.disposition,
+                        d.applied_transition
+                 FROM supervision_findings f
+                 LEFT JOIN intervention_proposals p ON p.finding_id=f.finding_id
+                 LEFT JOIN supervision_decisions d ON d.proposal_id=p.proposal_id
+                 WHERE f.handoff_id=?1
+                 ORDER BY f.created_at DESC, p.created_at DESC, d.created_at DESC
+                 LIMIT 1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(
+            |(finding_id, proposal_id, requires_owner, disposition, applied_transition)| {
+                AgentSupervisionReplay {
+                    finding_id,
+                    proposal_id,
+                    requires_owner: requires_owner.unwrap_or(0) != 0,
+                    disposition,
+                    applied_transition,
+                }
+            },
+        ))
+    }
+
     pub async fn agent_campaign_supervision(
         &self,
         campaign_id: &str,
@@ -6095,12 +6315,13 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
+        let objective_sha256 = crate::db::sha256_hex(b"objective");
         sqlx::query::query(
             "INSERT INTO actions(id,project_id,objective,provider,model,risk,status,
                                   objective_sha256,created_at)
              VALUES ('action-1','project-1','objective','fake','model','R1','AUTHORIZED',?1,?2)",
         )
-        .bind("a".repeat(64))
+        .bind(&objective_sha256)
         .bind(&now)
         .execute(&db.pool)
         .await
@@ -6513,6 +6734,42 @@ mod tests {
         );
         handoff.expected_schema = "factory.change_set.v1".into();
         db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "CREATE TRIGGER test_cancel_handoff_abort BEFORE UPDATE ON agent_leases
+             BEGIN SELECT RAISE(ABORT, 'injected handoff cancellation failure'); END",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let error = db
+            .cancel_agent_handoff(
+                "campaign-1",
+                &handoff.handoff_id,
+                "operator",
+                "cancel the writer",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Sqlx(_)));
+        assert_eq!(
+            db.agent_handoff(&handoff.handoff_id).await.unwrap().state,
+            HandoffState::Validated
+        );
+        assert_eq!(
+            db.agent_lease(&lease.lease_id).await.unwrap().state,
+            "ACTIVE"
+        );
+        assert_eq!(
+            db.agent_session(&implementer.session_id)
+                .await
+                .unwrap()
+                .state,
+            "ACTIVE"
+        );
+        sqlx::query::query("DROP TRIGGER test_cancel_handoff_abort")
+            .execute(&db.pool)
             .await
             .unwrap();
         db.cancel_agent_handoff(

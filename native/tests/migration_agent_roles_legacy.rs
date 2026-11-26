@@ -663,3 +663,123 @@ async fn migration_0100_marks_only_the_two_discovery_roles_and_keeps_immutabilit
     assert_eq!(exists, 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn migration_0105_creates_the_frozen_work_unit_bridge_and_immutability() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-workgraph-migration-0105-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("factory.sqlite");
+    let db = Database::open(&path).await.unwrap();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let columns: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('agent_campaign_work_units')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let columns = columns.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    for expected in [
+        "campaign_id",
+        "graph_revision",
+        "unit_id",
+        "status",
+        "spec_sha256",
+        "unit_spec_json",
+        "unit_spec_sha256",
+        "paths_json",
+        "depends_on_json",
+        "run_id",
+        "attempt_id",
+    ] {
+        assert!(columns.iter().any(|name| name == expected), "{expected}");
+    }
+    let triggers: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM sqlite_master WHERE type='trigger'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        triggers
+            .into_iter()
+            .any(|(name,)| { name == "agent_campaign_work_units_identity_immutable" })
+    );
+    let now = "2026-11-25T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO projects(id,repository,base_commit,created_at,identity)
+         VALUES ('project','/repo','base',?1,'')",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO actions(id,project_id,objective,provider,model,risk,status,
+                              objective_sha256,created_at)
+         VALUES ('action','project','objective','fake','model','R1','AUTHORIZED',?1,?2)",
+    )
+    .bind("a".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO campaigns(id,action_id,status,created_at)
+         VALUES ('campaign','action','AUTHORIZED',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_campaign_work_units
+         (campaign_id,graph_revision,unit_id,sequence,status,spec_revision,spec_sha256,
+          unit_spec_json,unit_spec_sha256,paths_json,depends_on_json,run_id,attempt_id,
+          candidate_id,created_at,updated_at)
+         VALUES ('campaign',1,'unit-1',0,'PENDING',1,?1,'{}',?2,'[\"src\"]','[]',NULL,
+                 NULL,NULL,?3,?3)",
+    )
+    .bind("b".repeat(64))
+    .bind("c".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_campaign_work_units SET unit_id='unit-2'
+             WHERE campaign_id='campaign' AND unit_id='unit-1'"
+        )
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_campaign_work_units
+             (campaign_id,graph_revision,unit_id,sequence,status,spec_sha256,
+              unit_spec_json,unit_spec_sha256,paths_json,depends_on_json,created_at,updated_at)
+             VALUES ('campaign',1,'unit-bad',1,'UNKNOWN',?1,'{}',?2,'[]','[]',?3,?3)"
+        )
+        .bind("b".repeat(64))
+        .bind("c".repeat(64))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    pool.close().await;
+    db.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+

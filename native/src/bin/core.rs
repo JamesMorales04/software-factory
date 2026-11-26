@@ -1427,6 +1427,10 @@ fn office_api_router(app: Arc<App>) -> Router {
             post(prepare_campaign_agent_roles),
         )
         .route(
+            "/campaigns/{id}/agent-runtime/materialize",
+            post(materialize_campaign_agent_work_graph),
+        )
+        .route(
             "/campaigns/{id}/agent-handoffs",
             get(campaign_agent_handoffs),
         )
@@ -1862,6 +1866,10 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/campaigns/{id}/agent-runtime/prepare",
             post(prepare_campaign_agent_roles),
+        )
+        .route(
+            "/campaigns/{id}/agent-runtime/materialize",
+            post(materialize_campaign_agent_work_graph),
         )
         .route(
             "/campaigns/{id}/agent-handoffs",
@@ -9492,6 +9500,16 @@ async fn prepare_campaign_agent_roles(
         Ok(preparation) => preparation,
         Err(error) => return agent_campaign_api_error(error),
     };
+    // Map the frozen WorkGraph/spec to the existing Worker Run/Attempt rows.
+    // Legacy queued work is cancelled atomically if no Worker has claimed it.
+    let materialization = match app
+        .db
+        .materialize_agent_work_graph(&id, &principal_id)
+        .await
+    {
+        Ok(materialization) => materialization,
+        Err(error) => return api_error(error),
+    };
     // A real stage transition is the supervisor's event. It is event-driven,
     // bounded and read-only; a disabled/missing supervisor route records
     // nothing rather than inventing a call.
@@ -9527,6 +9545,7 @@ async fn prepare_campaign_agent_roles(
     };
     Json(json!({
         "preparation": preparation,
+        "materialization": materialization,
         "supervision": supervision,
         "topology": {
             "campaignId": topology.facts.campaign_id,
@@ -9536,6 +9555,30 @@ async fn prepare_campaign_agent_roles(
         "campaign": campaign.id,
     }))
     .into_response()
+}
+
+async fn materialize_campaign_agent_work_graph(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(error) = app.db.campaign(&id).await {
+        return api_error(error);
+    }
+    let (principal_id, _) =
+        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match app
+        .db
+        .materialize_agent_work_graph(&id, &principal_id)
+        .await
+    {
+        Ok(materialization) => Json(materialization).into_response(),
+        Err(error) => api_error(error),
+    }
 }
 
 async fn campaign_agent_handoffs(
@@ -11130,51 +11173,41 @@ async fn freeze_lead_request(
 /// session after a real Core start/authorization. A deployment without a full
 /// role matrix keeps the retained legacy path and the new path fails closed
 /// when it is explicitly invoked; this hook never fabricates a route.
-async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) {
-    match factory_native::agent_runtime::campaign::freeze_campaign_from_core(
+async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) -> Result<(), Error> {
+    // Routing facts are frozen before any session/fact rows. A failure here is
+    // fatal to the hook: the Campaign is not left with a half-prepared role
+    // topology. A direct Campaign with no intake request has no routing facts.
+    if let Some(record) = match app.db.intake_request_for_campaign(campaign_id).await {
+        Ok(record) => Some(record),
+        Err(Error::NotFound) => None,
+        Err(error) => return Err(error),
+    } {
+        let context = agentic_triage_context(app, &record).await?;
+        let mut snapshot =
+            factory_native::agent_runtime::routing::RoutingSnapshot::new(campaign_id, campaign_id);
+        snapshot.assurance = context.triage.assurance;
+        app.db
+            .record_agent_routing_facts(campaign_id, &context.signals, &snapshot)
+            .await?;
+    }
+    let topology = factory_native::agent_runtime::campaign::freeze_campaign_from_core(
         &app.db,
         campaign_id,
         "core-start",
     )
     .await
-    {
-        Ok(topology) => {
-            if !topology.missing_roles.is_empty() {
-                tracing::warn!(
-                    campaign_id,
-                    missing_roles = ?topology.missing_roles,
-                    "per-role Campaign facts frozen; some role routes are not configured"
-                );
-            }
-            // Freeze the deterministic routing facts at the real start /
-            // authorization boundary, not only when prepare is called.
-            if let Ok(record) = app.db.intake_request_for_campaign(campaign_id).await {
-                match agentic_triage_context(app, &record).await {
-                    Ok(context) => {
-                        let mut snapshot =
-                            factory_native::agent_runtime::routing::RoutingSnapshot::new(
-                                campaign_id,
-                                campaign_id,
-                            );
-                        snapshot.assurance = context.triage.assurance;
-                        if let Err(error) = app
-                            .db
-                            .record_agent_routing_facts(campaign_id, &context.signals, &snapshot)
-                            .await
-                        {
-                            tracing::warn!(%error, campaign_id, "routing facts were not frozen at start");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, campaign_id, "routing context was unavailable at start");
-                    }
-                }
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, campaign_id, "per-role Campaign facts were not frozen");
-        }
+    .map_err(|error| match error {
+        factory_native::agent_runtime::AgentCampaignError::Database(error) => error,
+        other => Error::Validation(other.to_string()),
+    })?;
+    if !topology.missing_roles.is_empty() {
+        tracing::warn!(
+            campaign_id,
+            missing_roles = ?topology.missing_roles,
+            "per-role Campaign facts frozen; some role routes are not configured"
+        );
     }
+    Ok(())
 }
 
 async fn start_lead_request(
@@ -11262,7 +11295,9 @@ async fn start_lead_request(
         .await
     {
         Ok(result) => {
-            freeze_agent_campaign_after_start(&app, &result.campaign.id).await;
+            if let Err(error) = freeze_agent_campaign_after_start(&app, &result.campaign.id).await {
+                return api_error(error);
+            }
             (
                 StatusCode::CREATED,
                 Json(json!({
@@ -11382,7 +11417,9 @@ async fn approve_lead_request(
         .await;
     match result {
         Ok(result) => {
-            freeze_agent_campaign_after_start(&app, &result.campaign.id).await;
+            if let Err(error) = freeze_agent_campaign_after_start(&app, &result.campaign.id).await {
+                return api_error(error);
+            }
             let evidence = app.db.lead_start_evidence(&id).await.ok().flatten();
             (
                 if result.replayed {
@@ -24425,7 +24462,9 @@ async fn authorize_campaign(
     };
     match app.db.authorize_campaign(&id, &authorization).await {
         Ok((record, created)) => {
-            freeze_agent_campaign_after_start(&app, &id).await;
+            if let Err(error) = freeze_agent_campaign_after_start(&app, &id).await {
+                return api_error(error);
+            }
             (
                 if created {
                     StatusCode::CREATED
@@ -44404,6 +44443,20 @@ mod tests {
             .unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
+        let materialize_without_graph = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/campaigns/campaign-1/agent-runtime/materialize")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(materialize_without_graph.status(), StatusCode::CONFLICT);
+
         app.db
             .set_agent_campaign_status_fixture("BLOCKED_AUTHORIZATION")
             .await
@@ -44441,6 +44494,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(no_envelope.status(), StatusCode::FORBIDDEN);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn terminal_campaign_start_replay_does_not_freeze_agent_topology() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-terminal-freeze-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        app.db
+            .set_agent_campaign_status_fixture("CANCELLED")
+            .await
+            .unwrap();
+        let error = freeze_agent_campaign_after_start(&app, "campaign-1")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Forbidden(ref detail) if detail.contains("AGENT_CAMPAIGN_NOT_AUTHORIZED"))
+        );
+        assert!(app.db.agent_campaign_facts("campaign-1").await.is_err());
+        assert!(
+            app.db
+                .agent_campaign_sessions("campaign-1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let _ = std::fs::remove_file(path);
     }
 

@@ -2946,6 +2946,9 @@ pub(super) async fn validate_lead_attempt_lineage(
         "SELECT attempt_id FROM lead_tasks WHERE attempt_id=?1 AND campaign_id=?2
          UNION ALL
          SELECT attempt_id FROM lead_integrations WHERE attempt_id=?1 AND campaign_id=?2
+         UNION ALL
+         SELECT attempt_id FROM agent_campaign_work_units
+         WHERE attempt_id=?1 AND campaign_id=?2
          LIMIT 1",
     )
     .bind(attempt_id)
@@ -3706,10 +3709,15 @@ pub(super) async fn advance_lead_task(
             .await?;
         }
         campaign_id
+    } else if let Some(campaign_id) =
+        super::agent_workgraph::advance_agent_work_unit_tx(transaction, attempt_id).await?
+    {
+        campaign_id
     } else {
         return Ok(());
     };
     schedule_ready_tasks(transaction, &campaign_id).await?;
+    super::agent_workgraph::schedule_ready_agent_units_tx(transaction, &campaign_id).await?;
     Ok(())
 }
 
@@ -3749,6 +3757,10 @@ pub(super) async fn fail_lead_work(
                 Some(next_task_id)
             },
         )
+    } else if let Some(campaign_id) =
+        super::agent_workgraph::fail_agent_work_unit_tx(transaction, attempt_id).await?
+    {
+        (None, campaign_id, None)
     } else {
         return Ok(());
     };

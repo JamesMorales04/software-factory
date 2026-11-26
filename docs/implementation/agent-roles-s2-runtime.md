@@ -69,19 +69,27 @@ Implemented in this slice:
   reconciliation and never a COMPLETED handoff without a finding. Under
   `PROPOSAL_ONLY`, the automatic Core decision is `OWNER_REQUIRED`; the Lead
   cannot decide, and a final decision requires an authenticated device session
-  (the shared operator bearer is not the Owner principal) plus CSRF.
+  (the shared operator bearer is not the Owner principal) plus CSRF. A second
+  prepare returns the durable handoff/event/assessment without a second
+  supervision model call; an event without an assessment fails closed rather
+  than retrying blindly.
 - **Review repairs.** Preparation is gated by exact `AUTHORIZED` Campaign state
   and live inference funding (active envelope or subscription admission) before
   any context freeze or model call. The Lead ledger uses the frozen
-  `project_id`. Cancellation is one atomic transaction and the HTTP handler
-  returns a typed error instead of a false success. `max_open_handoffs`,
+  `project_id`. Campaign and single-handoff cancellation are each one atomic
+  transaction and the HTTP handler returns a typed error instead of a false
+  success. A replayed prepare reuses the durable supervision handoff/event/
+  assessment without a second model call; an event without an assessment fails
+  closed. `max_open_handoffs`,
   handoff/lease expiry, and the active target session are revalidated at claim
   time. Startup reconciliation is fail-closed and expires VALIDATED handoffs and
   releases terminal-handoff leases. Scheduler policy revisions and supervision
   events are immutable. Project forbidden paths are loaded and merged with a
-  Core baseline. A per-Campaign preparation lock makes a concurrent prepare one
-  paid path plus one replay. Handoff detail JSON is bounded to 16 KiB per field
-  with an explicit truncation flag.
+  Core baseline. A per-Campaign preparation lock (pruned when no waiter remains) makes a concurrent prepare
+  one paid path plus one replay. The start hook refuses terminal/blocked
+  Campaigns before creating facts/sessions and treats routing-fact failure as
+  fatal. Malformed project forbidden-path JSON fails closed. Handoff detail JSON
+  is bounded to 16 KiB per field with an explicit truncation flag.
 
 Exact S2b gaps (not claimed):
 
@@ -108,6 +116,38 @@ Exact S2b gaps (not claimed):
   `PROVISION --apply`, `recovery execute` or paid inference was run by this
   slice.
 
+
+## S2c-1 — frozen WorkGraph to Worker execution bridge
+
+`materialize_agent_work_graph` maps the latest frozen `agent_frozen_work_graphs`
+revision and compiled `agent_campaign_specs` revision to the existing Worker
+path:
+
+- one `agent_campaign_work_units` row per frozen unit with the exact unit paths,
+  dependencies, compiled-spec hash and a unit `ActionSpec` derived from the
+  Campaign's frozen root spec;
+- ready root units receive one Run/Attempt/`attempt_specs` row that the existing
+  Worker claim path already understands; dependent units are scheduled by the
+  existing `advance_lead_task` completion hook;
+- `validate_lead_attempt_lineage`, Worker claim and assignment projections
+  include the bridge unit id;
+- unclaimed legacy queued attempts/runs/lead tasks from the retained intake plan
+  are cancelled in the same transaction; a claimed/started legacy attempt blocks
+  materialization with `AGENT_WORKGRAPH_MATERIALIZATION_BLOCKED`;
+- `POST /campaigns/{id}/agent-runtime/materialize` retries idempotently and
+  `POST .../prepare` materializes automatically after freezing.
+
+Tests: prepare → materialize → `claim_attempt` → candidate → `advance_lead_task`
+with the exact frozen paths, no old `lead_assessments`/`planning_artifacts`/
+`lead_tasks`; root/dependent scheduling; legacy cancellation; claimed-legacy
+refusal; migration 0105 columns/trigger/constraints.
+
+**Gap:** the full `claim_assignment` projection (V2 authorization, environment
+binding, MCP/skills) is not exercised by the fake bridge test; only
+`claim_attempt` and lineage/claim filtering are covered. The new Implementer/
+Repairer role runners and reviewer fleets are still S4/S5; this bridge uses the
+existing Worker and its configured routes. The retained intake cutover remains
+open.
 
 ## Implemented in this slice
 
@@ -292,6 +332,7 @@ Quality Gate acceptance, a real provider run or Office acceptance.
 ```sh
 cargo test --lib --features test-support agent_runtime::campaign
 cargo test --lib --features test-support db::agent_runtime
+cargo test --lib --features test-support db::agent_workgraph
 cargo test --test migration_agent_roles_legacy --features test-support
 cargo test --features test-support --bin factory-core agent_runtime_routes_require_auth
 cargo test --features test-support --bin factory-core supervision_owner_decision
@@ -312,8 +353,10 @@ ambiguous/validated dispatch reconciliation without retry; unconfirmed STARTING
 session failure; enabled supervisor staffing; stage-transition supervision with
 an owner-only `PROPOSAL_ONLY` proposal and a rejected Lead decision; a failed
 assessment leaving no COMPLETED handoff; owner-session/CSRF enforcement;
-migration 0103 columns, constraints and immutability triggers; bounded detail
-JSON; and authenticated Core read routes.
+migration 0103 columns, constraints and immutability triggers; migration 0105
+WorkGraph bridge schema/constraints/trigger; prepare → materialize → Worker
+claim → candidate → stage with exact frozen unit paths and no old plan; legacy
+cancellation/refusal; bounded detail JSON; and authenticated Core read routes.
 
 Full library suite: 1492 passed, 4 ignored. Core binary suite: 156 passed.
 
