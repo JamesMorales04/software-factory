@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::common::{Config, Result, State, ensure_dir, require_owned_run, wait_url, write_json};
+use super::common::{
+    Config, Result, State, ensure_dir, log, require_owned_run, wait_url, write_json,
+};
 use super::host::Host;
 use super::http::get_json_unauthenticated;
 
@@ -30,6 +32,7 @@ pub fn start(config: &Config, state: &mut State, host: &Host<'_>, restore: bool)
         }
     }
     host.up(!config.no_build, &[])?;
+    log("start: Compose bring-up passed");
     for service in [
         "init",
         "provider-bundle",
@@ -44,6 +47,7 @@ pub fn start(config: &Config, state: &mut State, host: &Host<'_>, restore: bool)
     }
     state.set("core_container", Value::String(core));
     state.save()?;
+    log("start: one-shot prerequisites and Core container ready");
 
     wait_url(
         &format!("{}/health", config.base()),
@@ -61,6 +65,7 @@ pub fn start(config: &Config, state: &mut State, host: &Host<'_>, restore: bool)
         config.readiness_timeout,
     )?;
     host.wait_core("http://model-fixture:8080/health", config.readiness_timeout)?;
+    log("start: all readiness boundaries passed");
     Ok(())
 }
 
