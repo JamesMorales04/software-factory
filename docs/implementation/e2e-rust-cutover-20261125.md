@@ -58,7 +58,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 
 ## Tests
 
-- `cargo test -p xtask --bin factory-e2e --locked` — **70 passed**
+- `cargo test -p xtask --bin factory-e2e --locked` — **71 passed**
 - `cargo clippy -p xtask --all-targets --locked -- -D warnings` — **PASS**
 - `cargo fmt --all -- --check` — **PASS**
 - Python harness — **308 passed, 11 skipped**

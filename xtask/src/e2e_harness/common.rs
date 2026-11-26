@@ -217,14 +217,18 @@ pub fn validate_recovery_project(value: &str) -> Result<String> {
     if normalized.is_empty() {
         return Err("the recovery project must not be empty".into());
     }
-    if normalized == "software-factory" || normalized.starts_with("software-factory_") {
-        return Err("refusing to provision the installed product project".into());
-    }
-    if !normalized.contains("recovery")
-        && !normalized.contains("uat")
-        && !normalized.contains("e2e")
+    let lower = normalized.to_ascii_lowercase();
+    if lower == "software-factory"
+        || lower.starts_with("software-factory-")
+        || lower.starts_with("software-factory_")
     {
-        return Err("the project must contain 'recovery', 'uat' or 'e2e'".into());
+        return Err("refusing to provision the installed/product project".into());
+    }
+    if lower.contains("uat") {
+        return Err("refusing a UAT project for the recovery provisioner".into());
+    }
+    if !lower.contains("recovery") && !lower.contains("e2e") {
+        return Err("the project must contain 'recovery' or 'e2e'".into());
     }
     if normalized.len() > 63
         || !normalized.is_ascii()
