@@ -970,10 +970,14 @@ impl<'a> Host<'a> {
                 format!("{}:/restore.tar:ro", archive.display()),
                 image,
                 "-c".into(),
-                "tar --same-owner --preserve-permissions -xf /restore.tar -C /target && \
-                 { tar --compare --same-owner -f /restore.tar -C /target > /tmp/compare.out 2>&1 || \
-                 ! grep -v -e 'Mode differs' -e '^$' /tmp/compare.out | grep -q .; }"
-                    .into(),
+                format!(
+                    "tar --same-owner --preserve-permissions -xf /restore.tar -C /target && {}\
+                     {{ tar --compare --same-owner -f /restore.tar -C /target > /tmp/compare.out 2>&1 || \
+                     ! grep -v -e 'Mode differs' -e '^$' /tmp/compare.out | grep -q .; }}",
+                    archive_first_owner(archive)?
+                        .map(|(uid, gid)| format!("chown {uid}:{gid} /target && "))
+                        .unwrap_or_default()
+                ),
             ],
             "podman restore extract",
             self.config
@@ -1401,6 +1405,47 @@ fn parse_tar_octal(field: &[u8], label: &str) -> Result<u64> {
     }
     let text = std::str::from_utf8(&text).map_err(|_| format!("tar {label} is not ASCII"))?;
     u64::from_str_radix(text.trim(), 8).map_err(|_| format!("tar {label} is not octal: {text:?}"))
+}
+
+/// Read the owner of the first ownership-bearing tar entry.
+///
+/// `podman volume export` archives the volume contents without a root entry.
+/// The volume root therefore needs to be aligned with the first entry so a
+/// service that owns `/state` or `/config` sees the expected owner.
+pub fn archive_first_owner(path: &Path) -> Result<Option<(u32, u32)>> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("cannot open snapshot archive {}: {error}", path.display()))?;
+    loop {
+        let mut header = [0u8; 512];
+        let read = file
+            .read(&mut header)
+            .map_err(|error| format!("cannot read snapshot archive {}: {error}", path.display()))?;
+        if read == 0 || header.iter().all(|byte| *byte == 0) {
+            return Ok(None);
+        }
+        if read < 512 {
+            return Err(format!(
+                "snapshot archive {} has a truncated header",
+                path.display()
+            ));
+        }
+        let typeflag = header[156];
+        let size = parse_tar_octal(&header[124..136], "size")?;
+        if !matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
+            let uid = parse_tar_octal(&header[108..116], "uid")?;
+            let gid = parse_tar_octal(&header[116..124], "gid")?;
+            return Ok(Some((
+                u32::try_from(uid).map_err(|_| "tar uid does not fit u32".to_string())?,
+                u32::try_from(gid).map_err(|_| "tar gid does not fit u32".to_string())?,
+            )));
+        }
+        let blocks = size
+            .checked_add(511)
+            .ok_or_else(|| "tar entry size overflows".to_string())?
+            / 512;
+        file.seek(SeekFrom::Current((blocks * 512) as i64))
+            .map_err(|error| format!("cannot seek snapshot archive {}: {error}", path.display()))?;
+    }
 }
 
 /// Read the single owner recorded by a snapshot archive.
