@@ -302,7 +302,6 @@ impl AgentRuntime {
         route: &ExecutableAgentRoute,
         context: &AgentCallContext,
         provider: &P,
-        allowed_paths: &[String],
     ) -> Result<PlannerRun, AgentRuntimeError> {
         if route.role != "planner" {
             return Err(AgentRuntimeError::RouteUnavailable {
@@ -311,8 +310,12 @@ impl AgentRuntime {
             });
         }
         self.validate_context(route, context, None).await?;
+        let (allowed_paths, forbidden_paths) = self
+            .database
+            .agent_campaign_scope(&context.campaign_id)
+            .await?;
         let schema = work_graph_schema();
-        let prompt = planner_prompt(allowed_paths, &schema);
+        let prompt = planner_prompt(&allowed_paths, &schema);
         let response = self
             .call_provider(route, context, provider, &prompt, "factory.work_graph.v1")
             .await?;
@@ -327,7 +330,7 @@ impl AgentRuntime {
                 });
             }
         };
-        let graph = match validate_work_graph(&model, allowed_paths) {
+        let graph = match validate_work_graph(&model, &allowed_paths) {
             Ok(graph) => graph,
             Err(detail) => {
                 self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response)
@@ -338,6 +341,23 @@ impl AgentRuntime {
                 });
             }
         };
+        for unit in &graph.units {
+            for path in &unit.paths {
+                if forbidden_paths.iter().any(|forbidden| {
+                    path == forbidden || path.starts_with(&format!("{forbidden}/"))
+                }) {
+                    self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response)
+                        .await?;
+                    return Err(AgentRuntimeError::OutputInvalid {
+                        schema: "factory.work_graph.v1".into(),
+                        detail: format!(
+                            "work unit {} path is forbidden by the frozen scope",
+                            unit.id
+                        ),
+                    });
+                }
+            }
+        }
         self.record_usage(route, context, "plan", "COMPLETED", &response)
             .await?;
         Ok(PlannerRun {
@@ -479,7 +499,6 @@ impl AgentRuntime {
         route: &ExecutableAgentRoute,
         context: &AgentCallContext,
         provider: &P,
-        policy: &AgentSupervisorPolicy,
         event: &SupervisorEvent,
         ledger: &mut SupervisorLedger,
     ) -> Result<SupervisorRun, AgentRuntimeError> {
@@ -490,6 +509,8 @@ impl AgentRuntime {
             });
         }
         self.validate_context(route, context, None).await?;
+        let policy_view = self.database.agent_supervisor_policy_view().await?;
+        let policy = &policy_view.effective_policy;
         if event.campaign_id != context.campaign_id
             || event.operation_id != context.operation_id
             || event.supervisor_session_id != context.session_id
@@ -703,29 +724,59 @@ pub struct SupervisorRun {
 /// Deterministic output validation used before a VALID role verdict is
 /// recorded. The schema name selects the same decoder/domain validator the
 /// role runner used; an unknown schema fails closed.
+#[allow(clippy::too_many_arguments)]
 pub fn validate_output_for_schema(
     schema: &str,
     output_json: &str,
     allowed_paths: &[String],
+    forbidden_paths: &[String],
     spec_revision: u32,
+    graph_units: Option<&std::collections::BTreeSet<String>>,
+    routing_snapshot: Option<&RoutingSnapshot>,
+    triage_signals: Option<&TriageSignals>,
+    supervisor: Option<(&SupervisorEvent, &AgentSupervisorPolicy)>,
 ) -> Result<(), String> {
     match schema {
         "factory.triage_decision.v1" => {
-            decode_agentic_triage(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            let model =
+                decode_agentic_triage(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            let Some(signals) = triage_signals else {
+                return Err("triage verdict requires the deterministic signals".into());
+            };
+            let floor = triage(signals);
+            if route_rank(model.route) < route_rank(floor.route)
+                || model.assurance < floor.assurance
+            {
+                return Err("triage output lowers a deterministic floor".into());
+            }
         }
         "factory.work_graph.v1" => {
             let model =
                 decode_work_graph(output_json.as_bytes()).map_err(|error| error.to_string())?;
-            validate_work_graph(&model, allowed_paths)?;
+            let graph = validate_work_graph(&model, allowed_paths)?;
+            for unit in &graph.units {
+                for path in &unit.paths {
+                    if forbidden_paths.iter().any(|forbidden| {
+                        path == forbidden || path.starts_with(&format!("{forbidden}/"))
+                    }) {
+                        return Err(format!(
+                            "work unit {} path is forbidden by the handoff scope",
+                            unit.id
+                        ));
+                    }
+                }
+            }
         }
         "factory.spec_draft.v1" => {
             let model =
                 decode_spec_draft(output_json.as_bytes()).map_err(|error| error.to_string())?;
-            if model
-                .requirements
-                .iter()
-                .any(|requirement| requirement.work_unit_id.trim().is_empty())
-            {
+            let Some(units) = graph_units else {
+                return Err("spec verdict requires the frozen WorkGraph".into());
+            };
+            if model.requirements.iter().any(|requirement| {
+                requirement.work_unit_id.trim().is_empty()
+                    || !units.contains(&requirement.work_unit_id)
+            }) {
                 return Err("spec requirement must name a validated WorkGraph unit".into());
             }
             compile_spec(&model, spec_revision)?;
@@ -736,19 +787,30 @@ pub fn validate_output_for_schema(
             if decision.schema != routing::ROUTING_SCHEMA {
                 return Err("routing decision schema".into());
             }
-            if decision.next_role != "owner"
-                && decision.next_role != "none"
-                && !crate::agent_handoff::allowed_edge("lead", &decision.next_role, decision.task)
-            {
-                return Err("routing decision edge".into());
-            }
+            let Some(snapshot) = routing_snapshot else {
+                return Err("routing verdict requires the Core state snapshot".into());
+            };
+            validate_routing_decision(snapshot, &decision).map_err(|error| error.to_string())?;
         }
         "factory.supervision_finding.v1" => {
-            let value: SupervisorModelOutput =
+            let value: serde_json::Value =
                 serde_json::from_str(output_json).map_err(|error| error.to_string())?;
-            if value.finding.schema != supervisor::SUPERVISION_FINDING_SCHEMA {
-                return Err("supervision finding schema".into());
-            }
+            let output: SupervisorModelOutput = if value.get("finding").is_some() {
+                serde_json::from_value(value).map_err(|error| error.to_string())?
+            } else {
+                let finding: supervisor::SupervisionFinding =
+                    serde_json::from_value(value).map_err(|error| error.to_string())?;
+                SupervisorModelOutput {
+                    finding,
+                    proposal: None,
+                }
+            };
+            let Some((event, policy)) = supervisor else {
+                return Err("supervisor verdict requires the event and policy".into());
+            };
+            let mut ledger = SupervisorLedger::new();
+            admit_supervisor_output(policy, event, &mut ledger, &output, Utc::now())
+                .map_err(|error| error.to_string())?;
         }
         other => return Err(format!("unsupported role output schema {other}")),
     }
@@ -1369,12 +1431,7 @@ mod tests {
 
         let planner_route = ExecutableAgentRoute::from_view(&planner_view, "planner").unwrap();
         let planner = runtime
-            .run_planner(
-                &planner_route,
-                &call_context(&planner_session),
-                &provider,
-                &["native/src".into()],
-            )
+            .run_planner(&planner_route, &call_context(&planner_session), &provider)
             .await
             .unwrap();
         assert_eq!(planner.route.model, "planner-model");
@@ -1428,7 +1485,7 @@ mod tests {
 
         let supervisor_route =
             ExecutableAgentRoute::from_view(&supervisor_view, "supervisor").unwrap();
-        let policy = crate::agent_roles::AgentSupervisorPolicy {
+        let _policy = crate::agent_roles::AgentSupervisorPolicy {
             enabled: true,
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
@@ -1459,7 +1516,6 @@ mod tests {
                 &supervisor_route,
                 &call_context(&supervisor_session),
                 &provider,
-                &policy,
                 &event,
                 &mut SupervisorLedger::new(),
             )
@@ -1553,7 +1609,6 @@ mod tests {
                 &planner_route,
                 &call_context(&planner_session),
                 &planner_provider,
-                &["native/src".into()],
             )
             .await
             .unwrap_err();
@@ -1698,7 +1753,8 @@ mod tests {
             None,
             Duration::from_secs(900),
         );
-        let envelope = routing_handoff(&decision, &context).unwrap().unwrap();
+        let mut envelope = routing_handoff(&decision, &context).unwrap().unwrap();
+        envelope.to_session_id = Some(planner_session.session_id.clone());
         let admission = runtime.admit_handoff(&envelope).await.unwrap();
         assert!(!admission.replayed);
         assert_eq!(admission.receipt.state, HandoffState::Validated);
@@ -1722,7 +1778,6 @@ mod tests {
                     "project-1",
                 ),
                 &provider,
-                &["native/src".into()],
             )
             .await
             .unwrap();
@@ -1758,11 +1813,12 @@ mod tests {
         assert_eq!(provider.models_used(), vec!["planner-model".to_string()]);
         let record = runtime.agent_handoff(&envelope.handoff_id).await.unwrap();
         assert_eq!(record.state, HandoffState::Completed);
-        crate::agent_runtime::supervisor::accept_replan_work_graph(&record, &verdict).unwrap();
-        let mut crossed = verdict.clone();
-        crossed.role = "triage".into();
+        crate::agent_runtime::supervisor::accept_replan_work_graph(&db, &envelope.handoff_id)
+            .await
+            .unwrap();
         assert_eq!(
-            crate::agent_runtime::supervisor::accept_replan_work_graph(&record, &crossed),
+            crate::agent_runtime::supervisor::accept_replan_work_graph(&db, "missing-handoff")
+                .await,
             Err(crate::agent_runtime::supervisor::SupervisorError::PlannerReceiptRequired)
         );
         let _ = std::fs::remove_file(path);

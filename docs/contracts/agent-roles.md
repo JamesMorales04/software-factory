@@ -537,6 +537,7 @@ is declared.
 | `constraints` | object | yes | scope, risk, assurance, tool pack, read-only, lease and task constraints |
 | `evidence_refs` | array | yes | durable references with SHA-256; at least one for an evidence-bearing task |
 | `lease_id` | ID/null | conditional | required for `implementer`/`repairer`; forbidden for read-only roles |
+| `lease_generation` | integer/null | conditional | exact fencing generation paired with `lease_id`; required with a lease and excluded from no-lease roles |
 | `budget` | object | yes | `{ "telemetry_only": true }`; no authority or cap |
 | `context_manifest` | object | yes | artifact refs, compaction count and summary hash |
 | `created_at` | timestamp | yes | Core clock |
@@ -622,7 +623,7 @@ Core validates in this order and stops at the first failure:
 9. `from_session_id` ownership by `from_role`/`from_principal_id` and active
    state;
 10. `to_session_id` compatibility, if supplied;
-11. lease validity, generation, fencing and one-writer rule;
+11. lease validity, exact `lease_generation`, fencing and one-writer rule;
 12. `constraints` against the frozen spec, allowed paths, tool pack, risk,
     assurance and role authority; `risk` and `assurance` must equal the
     Core-frozen values;
@@ -642,8 +643,9 @@ JCS or Core's equivalent canonical encoder) of the immutable request fields:
 `schema`, `campaign_id`, `operation_id`, `parent_handoff_id`, `correlation_id`,
 `idempotency_key`, `from_role`, `from_session_id`, `from_principal_id`,
 `to_role`, `to_session_id`, `task`, `expected_schema`, `inputs`, `constraints`,
-`evidence_refs`, `budget` and `context_manifest`. It excludes `handoff_id`,
-`created_at`, `expires_at`, `revision` and `core_receipt`. The unique index uses
+`evidence_refs`, `lease_id`, `lease_generation`, `budget` and
+`context_manifest`. It excludes `handoff_id`, `created_at`, `expires_at`,
+`revision` and `core_receipt`. The unique index uses
 the same five-field key as the lookup, not `(campaign_id, idempotency_key)`.
 
 An agent output is decoded strictly against `expected_schema`, then validated

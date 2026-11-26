@@ -935,6 +935,121 @@ impl Database {
         })
     }
 
+    /// Test-support only: substantiate one role route with a fake provider and
+    /// a verified capability row so runtime tests exercise the real executable
+    /// route path instead of bypassing it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_role_route_fixture(
+        &self,
+        role: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), Error> {
+        self.save_provider_settings(
+            &super::ProviderSettingsWrite {
+                provider: provider.into(),
+                kind: "opencode".into(),
+                model: model.into(),
+                base_url: "https://provider.example/v1".into(),
+                auth_mode: "api_key".into(),
+                credential_ciphertext: "ciphertext".into(),
+                credential_nonce: "nonce".into(),
+                credential_fingerprint: "fingerprint".into(),
+                enabled: true,
+                is_default: false,
+                max_turns: 4,
+                max_input_tokens: 100_000,
+                max_output_tokens: 32_768,
+                max_cost_micros: 500_000,
+                input_micros_per_million: 1_000,
+                output_micros_per_million: 2_000,
+            },
+            "test-owner",
+        )
+        .await?;
+        let now = Utc::now().to_rfc3339();
+        let probe_id = format!("test-{}", Uuid::new_v4());
+        let evidence_ref = format!("capability-probe:{probe_id}");
+        sqlx::query::query(
+            "INSERT OR REPLACE INTO agent_model_capabilities
+             (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+              declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+              verified_supports_structured_output,verified_supports_tool_calls,
+              verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+             VALUES (?1,?2,1,1,128000,32768,'TESTED_ROUTE_REGISTRY',1,1,?3,
+                     'CORE_CAPABILITY_PROBE',?4,?3,?3)",
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(&now)
+        .bind(&evidence_ref)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES (?1,?2,?3,'test-auth',?4,'PASSED',1,1,2,20,10,9,1,?4,
+                     'structured=PASSED;tools=PASSED','test-owner',1,?5,?5)",
+        )
+        .bind(&probe_id)
+        .bind(provider)
+        .bind(model)
+        .bind("a".repeat(64))
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        let view = self.agent_role_view(role).await?;
+        let input = AgentRoleRouteInput {
+            enabled: true,
+            provider: provider.into(),
+            model: model.into(),
+            base_url: String::new(),
+            thinking: AgentThinking::Medium,
+            max_input_tokens: 90_000,
+            max_output_tokens: 16_384,
+            timeout_seconds: 300,
+            max_retries: 0,
+            max_concurrency: 1,
+            fallback_policy: AgentFallbackPolicy::FailClosed,
+            fallback: None,
+        };
+        self.update_agent_role_route(role, view.revision, &input, "test-owner")
+            .await?;
+        Ok(())
+    }
+
+    /// Test-support only: write an enabled policy revision without requiring a
+    /// live supervisor route. Production configuration still goes through
+    /// `update_agent_supervisor_policy` and its route validation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_agent_supervisor_policy_fixture(
+        &self,
+        policy: &AgentSupervisorPolicy,
+    ) -> Result<u32, Error> {
+        validate_actor("test-owner")?;
+        policy.validate()?;
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let head = load_policy_head(&mut transaction, "supervisor").await?;
+        let next = head.next_revision()?;
+        let now = Utc::now().to_rfc3339();
+        insert_supervisor_policy_revision(
+            &mut transaction,
+            next,
+            AgentConfigSource::Explicit,
+            policy,
+            "test-owner",
+            &now,
+        )
+        .await?;
+        update_policy_head(&mut transaction, "supervisor", next, false, &now).await?;
+        transaction.commit().await?;
+        Ok(next)
+    }
+
     pub async fn update_agent_supervisor_policy(
         &self,
         expected_revision: u32,

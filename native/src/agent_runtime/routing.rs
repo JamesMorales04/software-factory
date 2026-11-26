@@ -38,7 +38,8 @@ pub enum RoutingStage {
 
 /// Everything the routing state machine may read. These are Core facts, never
 /// model-supplied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoutingSnapshot {
     pub campaign_id: String,
     pub operation_id: String,
@@ -501,6 +502,7 @@ pub fn routing_handoff(
         },
         evidence_refs: context.evidence_refs.clone(),
         lease_id: None,
+        lease_generation: None,
         budget: HandoffBudget::default(),
         context_manifest: context.context_manifest.clone(),
         created_at: context.created_at.to_rfc3339(),

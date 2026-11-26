@@ -392,6 +392,29 @@ async fn migrations_0094_0095_create_the_runtime_ledger_and_keep_model_call_rows
     .await
     .unwrap();
     assert_eq!(handoff_columns, 7);
+    let lease_generation: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('agent_handoffs') WHERE name='lease_generation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(lease_generation, 1);
+    let policy_revision: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('intervention_proposals')
+         WHERE name='policy_revision'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(policy_revision, 1);
+    let final_decision_index: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+         AND name='supervision_decisions_one_final_per_proposal_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(final_decision_index, 1);
     let receipts: i64 = sqlx::query_scalar::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='handoff_receipts'",
     )

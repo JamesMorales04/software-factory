@@ -219,7 +219,8 @@ pub struct SupervisorModelOutput {
     pub proposal: Option<InterventionProposal>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SupervisorEvent {
     pub campaign_id: String,
     pub operation_id: String,
@@ -419,6 +420,13 @@ pub fn admit_supervisor_output(
             || proposal.reason.chars().count() > MAX_SUPERVISION_REASON_CHARS
             || proposal.idempotency_key.trim().is_empty()
             || !is_canonical_target(&proposal.target_role)
+            || proposal.evidence_refs.is_empty()
+            || (proposal.decision == InterventionDecision::Replan
+                && proposal.target_role != "planner")
+            || (matches!(
+                proposal.decision,
+                InterventionDecision::Escalate | InterventionDecision::Abort
+            ) && proposal.target_role != "owner")
         {
             return Err(SupervisorError::Invalid("proposal shape".into()));
         }
@@ -521,6 +529,7 @@ impl SupervisorDecisionActor {
 /// it is called by Core authority code, never by the supervisor.
 pub fn apply_supervisor_proposal(
     policy: &AgentSupervisorPolicy,
+    proposal_policy_revision: u32,
     actor: SupervisorDecisionActor,
     proposal: &InterventionProposal,
     context: &SupervisionApplyContext,
@@ -539,6 +548,11 @@ pub fn apply_supervisor_proposal(
     let expires = DateTime::parse_from_rfc3339(&proposal.expires_at)
         .map_err(|_| SupervisorError::Invalid("proposal expires_at".into()))?
         .with_timezone(&Utc);
+    if proposal_policy_revision != context.policy_revision {
+        record.disposition = SupervisionDisposition::Expired;
+        record.reason = "the supervisor policy revision changed after the proposal".into();
+        return Ok(record);
+    }
     if expires <= context.now || context.campaign_terminal {
         record.disposition = SupervisionDisposition::Expired;
         record.reason = "the proposal is stale or the campaign is terminal".into();
@@ -615,9 +629,38 @@ pub fn apply_supervisor_proposal(
     Ok(record)
 }
 
-/// A REPLAN only starts a Planner handoff. Accepting a returned WorkGraph needs
-/// the Planner's own validated receipt; Core never authors one. The caller must
-/// pass the durable handoff and the exact `role_verdicts` row, not a boolean.
+/// A REPLAN only starts a Planner handoff. Accepting a returned WorkGraph loads
+/// the durable handoff and its `role_verdicts` row by id; Core never authors a
+/// WorkGraph and never accepts a caller-forged receipt.
+pub async fn accept_replan_work_graph(
+    database: &crate::db::Database,
+    handoff_id: &str,
+) -> Result<(), SupervisorError> {
+    let handoff = database
+        .agent_handoff(handoff_id)
+        .await
+        .map_err(|_| SupervisorError::PlannerReceiptRequired)?;
+    let verdict = database
+        .role_verdict(handoff_id)
+        .await
+        .map_err(|_| SupervisorError::PlannerReceiptRequired)?;
+    let expected_schema = crate::agent_handoff::role_output_schema("planner")
+        .ok_or(SupervisorError::PlannerReceiptRequired)?;
+    if handoff.envelope.to_role != "planner"
+        || handoff.envelope.task != crate::agent_handoff::HandoffTask::Plan
+        || handoff.envelope.expected_schema != expected_schema
+        || handoff.state != crate::agent_handoff::HandoffState::Completed
+        || verdict.handoff_id != handoff.envelope.handoff_id
+        || verdict.role != "planner"
+        || verdict.schema != expected_schema
+        || verdict.validation != "VALID"
+        || verdict.session_id.trim().is_empty()
+    {
+        return Err(SupervisorError::PlannerReceiptRequired);
+    }
+    Ok(())
+}
+
 /// The durable proposal's owner requirement is derived by Core policy, never
 /// trusted from the model.
 pub fn proposal_requires_owner(
@@ -634,27 +677,6 @@ pub fn proposal_requires_owner(
         | InterventionDecision::Escalate
         | InterventionDecision::Abort => true,
     }
-}
-
-pub fn accept_replan_work_graph(
-    handoff: &crate::db::AgentHandoffRecord,
-    verdict: &crate::db::RoleVerdict,
-) -> Result<(), SupervisorError> {
-    let expected_schema = crate::agent_handoff::role_output_schema("planner")
-        .ok_or(SupervisorError::PlannerReceiptRequired)?;
-    if handoff.envelope.to_role != "planner"
-        || handoff.envelope.task != crate::agent_handoff::HandoffTask::Plan
-        || handoff.envelope.expected_schema != expected_schema
-        || handoff.state != crate::agent_handoff::HandoffState::Completed
-        || verdict.handoff_id != handoff.envelope.handoff_id
-        || verdict.role != "planner"
-        || verdict.schema != expected_schema
-        || verdict.validation != "VALID"
-        || verdict.session_id.trim().is_empty()
-    {
-        return Err(SupervisorError::PlannerReceiptRequired);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -683,19 +705,6 @@ pub fn no_progress_state(snapshot: NoProgressSnapshot) -> NoProgressState {
     } else {
         NoProgressState::Healthy
     }
-}
-
-/// Policy must not ask the supervisor to diagnose earlier than the deterministic
-/// runtime floor. The mapping is a percentage threshold only in S1 policy; the
-/// caller passes the runtime checkpoint floor and this guard keeps the
-/// supervisor from replacing it with a weaker value.
-pub fn supervisor_policy_respects_floor(
-    policy: &AgentSupervisorPolicy,
-    runtime_diagnose_after_stagnant_checkpoints: u32,
-) -> bool {
-    runtime_diagnose_after_stagnant_checkpoints > 0
-        && policy.triggers.no_progress_diagnose_after_checkpoints
-            >= runtime_diagnose_after_stagnant_checkpoints
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -911,17 +920,33 @@ mod tests {
             campaign_terminal: false,
         };
         assert_eq!(
-            apply_supervisor_proposal(&policy, SupervisorDecisionActor::Lead, &proposal, &context),
+            apply_supervisor_proposal(
+                &policy,
+                1,
+                SupervisorDecisionActor::Lead,
+                &proposal,
+                &context
+            ),
             Err(SupervisorError::LeadCannotApply)
         );
-        let core =
-            apply_supervisor_proposal(&policy, SupervisorDecisionActor::Core, &proposal, &context)
-                .unwrap();
+        let core = apply_supervisor_proposal(
+            &policy,
+            1,
+            SupervisorDecisionActor::Core,
+            &proposal,
+            &context,
+        )
+        .unwrap();
         assert_eq!(core.disposition, SupervisionDisposition::OwnerRequired);
         assert_eq!(core.applied_transition, "NONE");
-        let owner =
-            apply_supervisor_proposal(&policy, SupervisorDecisionActor::Owner, &proposal, &context)
-                .unwrap();
+        let owner = apply_supervisor_proposal(
+            &policy,
+            1,
+            SupervisorDecisionActor::Owner,
+            &proposal,
+            &context,
+        )
+        .unwrap();
         assert_eq!(owner.disposition, SupervisionDisposition::Applied);
         assert_eq!(owner.applied_transition, "CREATE_PLANNER_HANDOFF");
     }
@@ -939,6 +964,7 @@ mod tests {
         };
         let pause = apply_supervisor_proposal(
             &policy,
+            1,
             SupervisorDecisionActor::Core,
             &proposal(InterventionDecision::Pause),
             &context,
@@ -950,6 +976,7 @@ mod tests {
         for decision in [InterventionDecision::Escalate, InterventionDecision::Abort] {
             let record = apply_supervisor_proposal(
                 &policy,
+                1,
                 SupervisorDecisionActor::Core,
                 &proposal(decision),
                 &context,
@@ -959,6 +986,7 @@ mod tests {
             assert_eq!(record.applied_transition, "NONE");
             let owner = apply_supervisor_proposal(
                 &policy,
+                1,
                 SupervisorDecisionActor::Owner,
                 &proposal(decision),
                 &context,
@@ -969,6 +997,7 @@ mod tests {
 
         let continue_record = apply_supervisor_proposal(
             &policy,
+            1,
             SupervisorDecisionActor::Core,
             &proposal(InterventionDecision::Continue),
             &context,
@@ -996,6 +1025,7 @@ mod tests {
         };
         let record = apply_supervisor_proposal(
             &policy,
+            1,
             SupervisorDecisionActor::Owner,
             &stale_proposal,
             &context,
@@ -1011,6 +1041,7 @@ mod tests {
         };
         let record = apply_supervisor_proposal(
             &policy,
+            1,
             SupervisorDecisionActor::Owner,
             &fresh_proposal,
             &context,
@@ -1048,18 +1079,6 @@ mod tests {
             }),
             NoProgressState::OwnerEscalation
         );
-        assert!(supervisor_policy_respects_floor(
-            &policy(SupervisorInterventionMode::ProposalOnly),
-            2
-        ));
-        assert!(!supervisor_policy_respects_floor(
-            &policy(SupervisorInterventionMode::ProposalOnly),
-            3
-        ));
-        assert!(!supervisor_policy_respects_floor(
-            &policy(SupervisorInterventionMode::ProposalOnly),
-            0
-        ));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Per-role agent runtime (S2) — internal foundation
 
-**Status:** P1 review repairs implemented on branch
+**Status:** Second P1 review repairs implemented on branch
 `factory/agent-roles-runtime-20261125`; re-review required. Internal-only: there
 is **no Office surface**, no new Core HTTP endpoint and no cutover. The current
 product still uses the three model-backed roles and the bounded Lead structured
@@ -37,8 +37,10 @@ Admitting a replay performs no state change and no model call.
 
 Admission does **not** trust caller-supplied facts. Core loads the campaign
 status, frozen `agent_campaign_facts`, from/to sessions, parent chain and lease
-from DB. Risk/assurance, allowed paths, the canonical tool-pack revision and the
-output-byte bound are Core echoes; a missing or forged row fails closed.
+from DB. Risk/assurance, allowed **and forbidden** paths, the canonical
+tool-pack revision and the output-byte bound are Core echoes; a missing or forged
+row fails closed. The lease generation is part of the envelope and canonical
+digest, so a stale holder is rejected after reallocation.
 
 `RUNNING -> COMPLETED` is refused unless a durable `role_verdicts` row is
 `VALID`, matches the handoff id, target role, role session, campaign/operation
@@ -121,11 +123,13 @@ append-only `role_usage` ledger. Fake tests report zero latency.
   (`accept_replan_work_graph`);
 - a deterministic no-progress view that no supervisor `CONTINUE` can clear.
 
-Findings, proposals and decisions are durable. The DB transaction reloads
-dedupe, cooldown and intervention counters, derives `requires_owner` from policy
-(not the model), requires a PENDING proposal, appends exactly one decision and
-moves the proposal state to `APPLIED`, `REJECTED`, `DEFERRED`, `OWNER_REQUIRED`
-or `EXPIRED`. A second decision is a conflict.
+Findings, proposals and decisions are durable. Both assessment and decision
+reload the effective `agent_supervisor_policy_view` from DB; every finding and
+proposal stores that policy revision. A proposal from a different revision is
+moved to `EXPIRED`, never applied. The transaction also reloads dedupe, cooldown
+and intervention counters, derives `requires_owner` from policy (not the model),
+and appends one decision. `OWNER_REQUIRED` is a recoverable wait state: the Owner
+may make the final decision once; a further final decision is a conflict.
 
 `LivenessGuard` applies the streaming guard only when `streaming=true` and never
 fails a non-streaming call by elapsed time while its transport is alive. It is a
@@ -133,9 +137,11 @@ policy helper with deterministic tests; it is not yet wired into the blocking
 gateway call because this candidate has no provider-stream chunk callback.
 Leases bind campaign, operation, work unit, role, principal, session, paths,
 generation, TTL and expiry. Creation validates the active session/principal and
-frozen path scope; renewal increments the fencing generation only before expiry;
-release requires an actor; `expire_agent_leases` fences elapsed ACTIVE leases.
-Handoff and session cancellation are explicit Core transitions.
+frozen allowed **and forbidden** path scope; renewal keeps the holder's
+generation and is allowed only before expiry; a new owner for the same work unit
+receives a higher generation, so a stale holder is fenced. Release requires an
+actor; `expire_agent_leases` fences elapsed ACTIVE leases. Handoff and session
+cancellation are explicit Core transitions.
 
 ## Tests run (implementer self-test)
 
@@ -150,7 +156,7 @@ cargo test --features test-support --bin factory-core agent_role
 cargo test --features test-support --bin factory-core model_call
 ```
 
-`cargo test --lib` also ran the full library suite: 1461 passed, 4 ignored.
+`cargo test --lib` also ran the full library suite: 1462 passed, 4 ignored.
 
 The tests cover:
 
@@ -159,7 +165,9 @@ The tests cover:
   authority fields, parent cycle/depth, expiry, context and state transitions;
 - durable five-field idempotency, CREATED+VALIDATED receipts, append-only
   receipts/verdicts/findings/usage, one active writer, lease expiry/renewal/reaper,
-  cancellation, completion verdict gate, supervision records and per-role usage;
+  stale-holder fencing, forbidden-path rejection in handoff/lease/verdict,
+  cancellation, completion verdict gate, supervision policy revision persistence
+  and per-role usage;
 - migrations 0094/0095/0096 preserving existing model-call rows, keeping all
   five model-call indexes after the table rebuild, and adding the runtime
   tables, campaign facts, append-only triggers and supervisor fields;
@@ -167,7 +175,8 @@ The tests cover:
 - a blocked FAILED/unverified route performing no provider call;
 - Planner cycle and Spec Manager unknown-unit rejection;
 - Lead deterministic versus model routing, no artifact fields and refusal of a
-  premature `none`; supervision routing before triage;
+  premature `none`; supervision routing before triage; stale supervisor policy
+  proposals expiring; OWNER_REQUIRED follow-up;
 - Supervisor trigger/limit/dedupe/cooldown surviving a reload, derived
   `requires_owner`, owner-only `ESCALATE`/`ABORT`, `PROPOSAL_ONLY` Lead/Core
   rejection, bounded pause, double-decision rejection and no-progress hold;
@@ -195,11 +204,10 @@ Quality Gate acceptance, a real provider run or Office acceptance.
 - **Core HTTP API and Office.** No handoff, supervision or per-role usage
   endpoint and no Office role matrix/handoff ledger/supervision panel. The
   Office lane owns those surfaces; this slice makes no user-facing claim.
-- **Supervisor policy breadth.** Enabled, the six base triggers plus risk,
-  budget, specification ambiguity, provider failure, owner message and the
-  no-progress checkpoint floor are persisted. Apply modes, pause scope,
-  per-window limits and the remaining contract fields still need a policy
-  revision.
+- **Supervisor policy breadth.** Enabled, the base triggers plus risk, budget,
+  specification ambiguity, provider failure, owner message and the no-progress
+  checkpoint floor are persisted. Apply modes, pause scope, per-window limits
+  and the remaining contract fields still need a policy revision.
 - **Startup reconciliation.** `STARTING`/`ACTIVE` sessions and dispatched
   handoffs are persisted but Core restart reconciliation is not wired.
 - **Explorer/Librarian (S3)**, **per-WorkUnit Implementer/Repairer leases
@@ -228,7 +236,27 @@ The first review required changes before Core wiring. This candidate:
 - adds append-only triggers, `usage_known`, measured gateway latency and the
   canonical AUXILIARY ledger-role note;
 - validates tool-pack revision/output bounds, event identity and call context,
-  persists the CREATED receipt and pins handoff identity.
+  persists the CREATED receipt and pins handoff identity;
+- applies frozen forbidden paths in handoff admission, leases and verdict
+  validation; binds lease generation in the digest; loads the supervisor policy
+  revision from DB and expires stale proposals; scopes verdict validation to the
+  handoff and frozen WorkGraph; loads a durable Planner receipt for replans.
+
+The second review additionally required:
+
+- explicit forbidden-path application from `agent_campaign_facts` in admission,
+  leases and verdict validation;
+- effective `agent_supervisor_policy_view` reload plus persisted policy
+  revision on findings/proposals, stale-proposal expiry and recoverable
+  `OWNER_REQUIRED` follow-up without a second final decision;
+- exact lease generation in the envelope/digest, renewal that keeps the holder
+  generation, and reallocation that increases it to fence the stale holder;
+- task-specific constraints, object-only `inputs`, target campaign/operation
+  session binding, handoff-scoped verdict validation, frozen tool-pack revision
+  and executable-route checks;
+- durable Planner receipt loading for replan acceptance, measured output-byte
+  bounds, supervisor trigger/evidence/target coherence and the remaining
+  proposal-immutability fields.
 
 These are still implementer self-tests and require re-review.
 
