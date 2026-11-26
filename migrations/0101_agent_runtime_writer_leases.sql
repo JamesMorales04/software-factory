@@ -88,6 +88,24 @@ CREATE UNIQUE INDEX agent_repair_packets_handoff_idx
 CREATE INDEX agent_repair_packets_expiry_idx
   ON agent_repair_packets(state, expires_at);
 
+-- Exact WorkGraph revision and unit for one Attempt. Repair packet derivation
+-- uses this durable binding, never the latest WorkGraph revision.
+CREATE TABLE agent_attempt_work_units (
+  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id) ON DELETE RESTRICT,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE RESTRICT,
+  work_graph_revision INTEGER NOT NULL CHECK (work_graph_revision > 0),
+  work_unit_id TEXT NOT NULL CHECK (length(trim(work_unit_id)) > 0),
+  created_by TEXT NOT NULL CHECK (length(trim(created_by)) > 0),
+  created_at TEXT NOT NULL
+);
+
+CREATE TRIGGER agent_attempt_work_units_immutable_update
+BEFORE UPDATE ON agent_attempt_work_units
+BEGIN SELECT RAISE(ABORT, 'attempt WorkUnit binding is immutable'); END;
+CREATE TRIGGER agent_attempt_work_units_immutable_delete
+BEFORE DELETE ON agent_attempt_work_units
+BEGIN SELECT RAISE(ABORT, 'attempt WorkUnit binding is immutable'); END;
+
 CREATE TRIGGER agent_repair_packets_immutable_identity
 BEFORE UPDATE ON agent_repair_packets
 WHEN OLD.packet_id <> NEW.packet_id

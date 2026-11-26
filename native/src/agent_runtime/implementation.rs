@@ -35,6 +35,7 @@ pub const MAX_CHANGE_SET_PATH_CHARS: usize = 1_000;
 pub const MAX_CHANGE_SET_CONTENT_BYTES: usize = 256 * 1024;
 pub const MAX_CHANGE_SET_SUMMARY_CHARS: usize = 8_000;
 pub const MAX_CHANGE_SET_COMMAND_CHARS: usize = 1_024;
+pub const MAX_WRITER_BUNDLE_BYTES: usize = 384 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImplementationError {
@@ -201,6 +202,22 @@ pub struct WriterFacts {
     pub repair_packet: Option<AgentRepairPacket>,
 }
 
+/// Read-only Core context bundle supplied to a writer prompt. A missing WorkUnit,
+/// spec, candidate diff, failed check or finding fails closed before the model
+/// call; the bundle grants no execution authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriterContextBundle {
+    pub work_graph_revision: u32,
+    pub work_unit: crate::agentic::PlannedWorkUnit,
+    pub spec: serde_json::Value,
+    pub candidate: Option<serde_json::Value>,
+    pub failed_checks: Vec<serde_json::Value>,
+    pub findings: Vec<serde_json::Value>,
+    pub commands: Vec<String>,
+    pub bundle_sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementationRun {
     pub model: ChangeSetModel,
@@ -259,8 +276,9 @@ impl AgentRuntime {
         validate_writer_handoff(&handoff, context, role, Utc::now())?;
         let facts =
             load_writer_facts(self.database(), role, &handoff, &session, Utc::now()).await?;
+        let bundle = load_writer_context_bundle(self.database(), role, &facts, &handoff).await?;
         let schema = change_set_schema();
-        let prompt = writer_prompt(role, &facts, &schema);
+        let prompt = writer_prompt(role, &facts, &bundle, &schema);
         let response = self
             .call_provider(route, context, provider, &prompt, CHANGE_SET_SCHEMA)
             .await?;
@@ -384,7 +402,7 @@ async fn validate_route_capabilities(
     Ok(())
 }
 
-async fn validate_writer_session(
+pub(crate) async fn validate_writer_session(
     database: &Database,
     role: WriterRole,
     session: &AgentSession,
@@ -597,6 +615,24 @@ pub(crate) async fn load_writer_facts(
                         )
                     })?;
                 let packet = database.agent_repair_packet(&packet_id).await?;
+                let gate_stale = database
+                    .agent_gate_current(&packet.rejected_candidate_id)
+                    .await?
+                    .as_deref()
+                    != Some("REPAIR_REQUIRED");
+                let has_descendant = !database
+                    .agent_candidate_descendants(
+                        &packet.campaign_id,
+                        &packet.rejected_candidate_sha,
+                    )
+                    .await?
+                    .is_empty();
+                if gate_stale || has_descendant {
+                    let _ = database.cancel_agent_repair_packet(&packet_id).await;
+                    return Err(ImplementationError::RepairPacket(
+                        "the repair Gate changed or the candidate already has a descendant".into(),
+                    ));
+                }
                 validate_repair_packet_binding(&packet, envelope, Some(&envelope.handoff_id))?;
                 if packet.rejected_candidate_sha != candidate_sha {
                     return Err(ImplementationError::RepairPacket(
@@ -653,6 +689,154 @@ pub(crate) async fn load_writer_facts(
         max_output_bytes: envelope.constraints.max_output_bytes,
         repair_packet,
     })
+}
+
+async fn load_writer_context_bundle(
+    database: &Database,
+    role: WriterRole,
+    facts: &WriterFacts,
+    handoff: &AgentHandoffRecord,
+) -> Result<WriterContextBundle, ImplementationError> {
+    let (work_graph_revision, work_unit, spec, candidate, failed_checks, findings) = match role {
+        WriterRole::Implementer => {
+            let revision = handoff
+                .envelope
+                .constraints
+                .work_graph_revision
+                .ok_or_else(|| {
+                    ImplementationError::ChangeSet(
+                        "the implementer handoff has no frozen WorkGraph revision".into(),
+                    )
+                })?;
+            let unit = database
+                .agent_frozen_work_unit(
+                    &handoff.envelope.campaign_id,
+                    revision,
+                    &facts.work_unit_id,
+                )
+                .await?;
+            let spec = serde_json::json!({
+                "workGraphRevision": revision,
+                "specRevision": handoff.envelope.constraints.spec_revision,
+                "inputs": handoff.envelope.inputs,
+                "workUnit": unit,
+            });
+            (revision, unit, spec, None, Vec::new(), Vec::new())
+        }
+        WriterRole::Repairer => {
+            let packet = facts.repair_packet.as_ref().ok_or_else(|| {
+                ImplementationError::RepairPacket(
+                    "the repair prompt requires the derived repair packet".into(),
+                )
+            })?;
+            let candidate = database
+                .agent_candidate_context(&packet.rejected_candidate_id)
+                .await?;
+            let (campaign, revision, unit_id) = database
+                .agent_attempt_work_unit(&candidate.attempt_id)
+                .await?;
+            if campaign != handoff.envelope.campaign_id || unit_id != facts.work_unit_id {
+                return Err(ImplementationError::RepairPacket(
+                    "the Attempt WorkGraph binding does not match the repair handoff".into(),
+                ));
+            }
+            let unit = database
+                .agent_frozen_work_unit(&campaign, revision, &unit_id)
+                .await?;
+            let spec_json = candidate.spec_json.as_deref().ok_or_else(|| {
+                ImplementationError::RepairPacket(
+                    "the rejected candidate has no frozen Attempt spec".into(),
+                )
+            })?;
+            let spec: serde_json::Value = serde_json::from_str(spec_json).map_err(|_| {
+                ImplementationError::RepairPacket(
+                    "the rejected candidate Attempt spec is invalid".into(),
+                )
+            })?;
+            let diff = crate::candidate_diff::project_candidate_diff(
+                &candidate.project_id,
+                std::path::Path::new(&candidate.repository),
+                &candidate.project_identity,
+                &candidate.base_commit,
+                &candidate.commit_sha,
+                &candidate.tree_sha,
+            )
+            .map_err(|error| {
+                ImplementationError::RepairPacket(format!(
+                    "the rejected candidate diff is unavailable: {error}"
+                ))
+            })?;
+            let candidate_value = serde_json::json!({
+                "candidateId": candidate.candidate_id,
+                "commitSha": candidate.commit_sha,
+                "treeSha": candidate.tree_sha,
+                "baseSha": candidate.base_commit,
+                "lineage": candidate.lineage,
+                "diff": diff,
+            });
+            let failed_checks = database.agent_repair_check_context(packet).await?;
+            let findings = database
+                .agent_repair_finding_context(&packet.rejected_candidate_id)
+                .await?;
+            (
+                revision,
+                unit,
+                spec,
+                Some(candidate_value),
+                failed_checks,
+                findings,
+            )
+        }
+    };
+    if role == WriterRole::Repairer && (failed_checks.is_empty() || candidate.is_none()) {
+        return Err(ImplementationError::RepairPacket(
+            "the repair prompt bundle is incomplete".into(),
+        ));
+    }
+    let bundle = WriterContextBundle {
+        work_graph_revision,
+        work_unit,
+        spec,
+        candidate,
+        failed_checks,
+        findings,
+        commands: facts.allowed_commands.clone(),
+        bundle_sha256: String::new(),
+    };
+    let mut value = serde_json::to_value(&bundle)
+        .map_err(|_| ImplementationError::ChangeSet("writer bundle encoding".into()))?;
+    if serde_json::to_vec(&value)
+        .map_err(|_| ImplementationError::ChangeSet("writer bundle encoding".into()))?
+        .len()
+        > MAX_WRITER_BUNDLE_BYTES
+    {
+        if let Some(diff) = value
+            .get_mut("candidate")
+            .and_then(|candidate| candidate.get_mut("diff"))
+            .and_then(|diff| diff.as_object_mut())
+        {
+            diff.insert("patchTruncated".into(), serde_json::Value::Bool(true));
+            if let Some(files) = diff.get_mut("files").and_then(|files| files.as_array_mut()) {
+                for file in files {
+                    if let Some(file) = file.as_object_mut() {
+                        file.remove("patch");
+                    }
+                }
+            }
+        }
+        let compact_len = serde_json::to_vec(&value)
+            .map_err(|_| ImplementationError::ChangeSet("writer bundle encoding".into()))?
+            .len();
+        if compact_len > MAX_WRITER_BUNDLE_BYTES {
+            return Err(ImplementationError::ChangeSet(
+                "the writer context bundle exceeds its byte bound".into(),
+            ));
+        }
+    }
+    let mut bundle: WriterContextBundle = serde_json::from_value(value.clone())
+        .map_err(|_| ImplementationError::ChangeSet("writer bundle encoding".into()))?;
+    bundle.bundle_sha256 = sha256_hex(crate::agent_handoff::canonical_json(&value).as_bytes());
+    Ok(bundle)
 }
 
 /// Validate the exact lease identity. A stale generation, another principal,
@@ -941,7 +1125,12 @@ pub(crate) async fn validate_change_set_for_handoff(
     validate_change_set_model(&model, &facts)
 }
 
-fn writer_prompt(role: WriterRole, facts: &WriterFacts, schema: &Value) -> String {
+fn writer_prompt(
+    role: WriterRole,
+    facts: &WriterFacts,
+    bundle: &WriterContextBundle,
+    schema: &Value,
+) -> String {
     let packet = facts
         .repair_packet
         .as_ref()
@@ -964,7 +1153,8 @@ fn writer_prompt(role: WriterRole, facts: &WriterFacts, schema: &Value) -> Strin
          rejected evidence. WorkUnit: {work_unit}. Lease: {lease} generation {generation}. Base: \
          {base}. Candidate ordinal: {ordinal}. Parent candidate: {parent}. Repair packet: {packet}. \
          Allowed paths: {allowed:?}. Forbidden paths: {forbidden:?}. Frozen commands (exact strings \
-         only): {commands:?}.\n\nJSON Schema:\n{schema}",
+         only): {commands:?}. Core read-only bundle (authoritative; do not invent facts): {bundle}.\n\n\
+         JSON Schema:\n{schema}",
         role = role.as_str(),
         work_unit = facts.work_unit_id,
         lease = facts.lease_id,
@@ -976,6 +1166,7 @@ fn writer_prompt(role: WriterRole, facts: &WriterFacts, schema: &Value) -> Strin
         allowed = facts.allowed_paths,
         forbidden = facts.forbidden_paths,
         commands = facts.allowed_commands,
+        bundle = serde_json::to_string(bundle).unwrap_or_else(|_| "{}".into()),
         schema = serde_json::to_string(schema).unwrap_or_else(|_| "{}".into()),
     )
 }
@@ -1032,10 +1223,46 @@ mod tests {
         let path = temp_path(prefix);
         let db = Database::open(&path).await.unwrap();
         db.seed_agent_campaign_fixture().await.unwrap();
+        ensure_writer_work_unit(&db).await;
         (path, db)
     }
 
+    async fn ensure_writer_work_unit(db: &Database) {
+        if db.agent_frozen_work_graph("campaign-1", 1).await.is_ok() {
+            return;
+        }
+        let graph = crate::agentic::validate_work_graph(
+            &crate::agentic::WorkGraphModel {
+                units: vec![crate::agentic::PlannedWorkUnit {
+                    id: WORK_UNIT.into(),
+                    title: "writer fixture".into(),
+                    objective: "bounded writer change".into(),
+                    depends_on: Vec::new(),
+                    paths: vec![FILE.into()],
+                    acceptance: vec!["the frozen check passes".into()],
+                }],
+                assumptions: Vec::new(),
+                risks: Vec::new(),
+            },
+            &["native/src".into()],
+        )
+        .unwrap();
+        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+            .await
+            .unwrap();
+    }
+
     async fn session(db: &Database, role: &str, provider: &str, model: &str) -> AgentSession {
+        session_for_operation(db, role, provider, model, "operation-1").await
+    }
+
+    async fn session_for_operation(
+        db: &Database,
+        role: &str,
+        provider: &str,
+        model: &str,
+        operation_id: &str,
+    ) -> AgentSession {
         db.provision_agent_principal(
             role,
             &format!("identity-{role}"),
@@ -1051,7 +1278,7 @@ mod tests {
             .unwrap_or(1);
         db.open_agent_session(NewAgentSession {
             campaign_id: "campaign-1",
-            operation_id: "operation-1",
+            operation_id,
             role,
             identity_id: &format!("identity-{role}"),
             principal_id: &format!("principal-{role}"),
@@ -1093,9 +1320,30 @@ mod tests {
         paths: &[String],
         ttl_secs: i64,
     ) -> AgentLease {
+        create_lease_for_unit_operation(
+            db,
+            writer,
+            role,
+            work_unit_id,
+            "operation-1",
+            paths,
+            ttl_secs,
+        )
+        .await
+    }
+
+    async fn create_lease_for_unit_operation(
+        db: &Database,
+        writer: &AgentSession,
+        role: &str,
+        work_unit_id: &str,
+        operation_id: &str,
+        paths: &[String],
+        ttl_secs: i64,
+    ) -> AgentLease {
         db.create_agent_lease(NewAgentLease {
             campaign_id: "campaign-1",
-            operation_id: "operation-1",
+            operation_id,
             work_unit_id,
             role,
             session_id: &writer.session_id,
@@ -1168,8 +1416,8 @@ mod tests {
         HandoffEnvelope {
             schema: crate::agent_handoff::HANDOFF_SCHEMA.into(),
             handoff_id: format!("handoff-{}", Uuid::new_v4()),
-            campaign_id: "campaign-1".into(),
-            operation_id: "operation-1".into(),
+            campaign_id: lead.campaign_id.clone(),
+            operation_id: lead.operation_id.clone(),
             parent_handoff_id: None,
             correlation_id: format!("correlation-{}", Uuid::new_v4()),
             idempotency_key: format!("key-{}", Uuid::new_v4()),
@@ -1286,22 +1534,80 @@ mod tests {
         .collect()
     }
 
-    async fn repair_candidate(db: &Database, candidate_sha: &str) -> String {
+    fn git(repository: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repository)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    fn repair_repository(prefix: &str) -> (std::path::PathBuf, String, String, String) {
+        let repository = std::env::temp_dir().join(format!("{prefix}-repo-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(repository.join("native/src/agent_runtime")).unwrap();
+        git(&repository, &["init", "-q"]);
+        git(
+            &repository,
+            &["config", "user.email", "test@example.invalid"],
+        );
+        git(&repository, &["config", "user.name", "Factory Test"]);
+        let file = repository.join(FILE);
+        std::fs::write(&file, "fn implementation() {}\n").unwrap();
+        git(&repository, &["add", "."]);
+        git(&repository, &["commit", "-q", "-m", "base"]);
+        let base = git(&repository, &["rev-parse", "HEAD"]);
+        std::fs::write(
+            &file,
+            format!("fn implementation() {{ bounded_{prefix}(); }}\n"),
+        )
+        .unwrap();
+        git(&repository, &["add", "."]);
+        git(
+            &repository,
+            &["commit", "-q", "-m", &format!("candidate {prefix}")],
+        );
+        let commit = git(&repository, &["rev-parse", "HEAD"]);
+        let tree = git(&repository, &["rev-parse", "HEAD^{tree}"]);
+        (repository, base, commit, tree)
+    }
+
+    async fn repair_candidate(db: &Database) -> (String, String) {
+        repair_candidate_for_operation(db, "operation-1").await
+    }
+
+    async fn repair_candidate_for_operation(db: &Database, operation_id: &str) -> (String, String) {
+        let (repository, base, commit, tree) =
+            repair_repository(&format!("factory-s4-repair-{operation_id}"));
+        let identity = crate::repository::inspect(&repository, &[])
+            .unwrap()
+            .identity;
+        db.seed_agent_project_repository_fixture(repository.to_str().unwrap(), &base, &identity)
+            .await
+            .unwrap();
         let candidate = db
-            .seed_agent_rejected_candidate_fixture("campaign-1", candidate_sha)
+            .seed_agent_rejected_candidate_with_tree_fixture("campaign-1", &commit, &tree)
             .await
             .unwrap();
         db.seed_agent_repair_context_fixture(
             "campaign-1",
             &candidate,
             WORK_UNIT,
-            "operation-1",
+            operation_id,
             FILE,
             &test_command_args(),
+            true,
         )
         .await
         .unwrap();
-        candidate
+        (candidate, commit)
     }
 
     #[tokio::test]
@@ -1555,8 +1861,28 @@ mod tests {
         let runtime = AgentRuntime::new(db.clone());
         let lead = session(&db, "lead", "fake-lead", "lead-model").await;
         let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
-        let candidate_sha = "b".repeat(40);
-        let candidate = repair_candidate(&db, &candidate_sha).await;
+        let (candidate, candidate_sha) = repair_candidate(&db).await;
+        // A newer WorkGraph revision must not widen the packet: the Attempt is
+        // bound to revision 1 with the narrower unit path.
+        let broad = crate::agentic::validate_work_graph(
+            &crate::agentic::WorkGraphModel {
+                units: vec![crate::agentic::PlannedWorkUnit {
+                    id: WORK_UNIT.into(),
+                    title: "broad unit".into(),
+                    objective: "broad".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src".into()],
+                    acceptance: vec!["passes".into()],
+                }],
+                assumptions: Vec::new(),
+                risks: Vec::new(),
+            },
+            &["native/src".into()],
+        )
+        .unwrap();
+        db.freeze_agent_work_graph("campaign-1", 2, &broad, "owner")
+            .await
+            .unwrap();
         let packet = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1630,6 +1956,11 @@ mod tests {
             HandoffState::Dispatched
         );
         assert_eq!(db.candidates().await.unwrap().len(), 1);
+        let mut calls = provider.calls();
+        let call = calls.remove(0);
+        assert!(call.user_prompt.contains("\"failedChecks\""));
+        assert!(call.user_prompt.contains("\"diff\""));
+        assert!(call.user_prompt.contains("\"bundleSha256\""));
 
         // A repair packet and its rejected candidate are single-use.
         db.release_agent_lease(&lease.lease_id, "core")
@@ -1658,8 +1989,7 @@ mod tests {
         let (path, db) = temp_db("factory-s4-repair-packet").await;
         let lead = session(&db, "lead", "fake-lead", "lead-model").await;
         let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
-        let candidate_sha = "b".repeat(40);
-        let candidate = repair_candidate(&db, &candidate_sha).await;
+        let (candidate, candidate_sha) = repair_candidate(&db).await;
         let packet = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1730,8 +2060,7 @@ mod tests {
     #[tokio::test]
     async fn repair_packet_is_unique_per_candidate_and_identity_is_immutable() {
         let (path, db) = temp_db("factory-s4-packet-immutable").await;
-        let candidate_sha = "b".repeat(40);
-        let candidate = repair_candidate(&db, &candidate_sha).await;
+        let (candidate, _candidate_sha) = repair_candidate(&db).await;
         let packet = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1767,8 +2096,7 @@ mod tests {
         let (path, db) = temp_db("factory-s4-bind-guards").await;
         let lead = session(&db, "lead", "fake-lead", "lead-model").await;
         let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
-        let candidate_sha = "b".repeat(40);
-        let candidate = repair_candidate(&db, &candidate_sha).await;
+        let (candidate, candidate_sha) = repair_candidate(&db).await;
         let packet = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1891,12 +2219,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verdict_rejects_a_failed_writer_capability() {
+        let (path, db) = temp_db("factory-s4-verdict-capability").await;
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "implementer", "fake-implementer", "implementer-model").await;
+        let lease = create_lease(&db, &writer, "implementer", &[FILE.into()], 600).await;
+        let handoff = admit_writer_handoff(
+            &db,
+            &lead,
+            &writer,
+            "implementer",
+            &lease,
+            &HandoffSpec::implement(),
+        )
+        .await;
+        db.seed_agent_failed_capability_fixture("fake-implementer", "implementer-model")
+            .await
+            .unwrap();
+        let output = serde_json::to_string(&valid_change_set(&"a".repeat(40))).unwrap();
+        assert!(matches!(
+            db.record_role_verdict(
+                &handoff,
+                "implementer",
+                &writer.session_id,
+                CHANGE_SET_SCHEMA,
+                &output,
+                "VALID",
+                "",
+            )
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn bind_rejects_a_session_with_another_route_revision() {
+        let (path, db) = temp_db("factory-s4-bind-route").await;
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let (candidate, candidate_sha) = repair_candidate(&db).await;
+        let packet = db
+            .create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate,
+            })
+            .await
+            .unwrap();
+        let view = db.agent_role_view("repairer").await.unwrap();
+        db.provision_agent_principal(
+            "repairer",
+            "identity-bind-other",
+            "principal-bind-other",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let wrong = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: "repairer",
+                identity_id: "identity-bind-other",
+                principal_id: "principal-bind-other",
+                role_definition_revision: 1,
+                route_revision: view.revision + 1,
+                tool_pack: "IMPLEMENTATION",
+                provider: "fake-repairer",
+                model: "repairer-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let lease = create_lease(&db, &wrong, "repairer", &[FILE.into()], 600).await;
+        let handoff = admit_writer_handoff(
+            &db,
+            &lead,
+            &wrong,
+            "repairer",
+            &lease,
+            &HandoffSpec::repair(&packet.packet_id, &candidate_sha),
+        )
+        .await;
+        assert!(
+            db.bind_agent_repair_packet(&packet.packet_id, &handoff)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db.agent_repair_packet(&packet.packet_id)
+                .await
+                .unwrap()
+                .state,
+            "OPEN"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn repair_packet_lifecycle_reaches_consumed_cancelled_or_expired() {
         let (path, db) = temp_db("factory-s4-packet-lifecycle").await;
         let lead = session(&db, "lead", "fake-lead", "lead-model").await;
         let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
 
-        let candidate_a = repair_candidate(&db, &"b".repeat(40)).await;
+        let (candidate_a, candidate_a_sha) = repair_candidate(&db).await;
         let packet_a = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1911,7 +2336,7 @@ mod tests {
             &writer,
             "repairer",
             &lease_a,
-            &HandoffSpec::repair(&packet_a.packet_id, &"b".repeat(40)),
+            &HandoffSpec::repair(&packet_a.packet_id, &candidate_a_sha),
         )
         .await;
         db.bind_agent_repair_packet(&packet_a.packet_id, &handoff_a)
@@ -1927,7 +2352,8 @@ mod tests {
         assert_eq!(expired.state, "EXPIRED");
         assert_eq!(expired.closed_by.as_deref(), Some("core"));
 
-        let candidate_b = repair_candidate(&db, &"c".repeat(40)).await;
+        let (candidate_b, _candidate_b_sha) =
+            repair_candidate_for_operation(&db, "operation-b").await;
         let packet_b = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1941,7 +2367,8 @@ mod tests {
             .unwrap();
         assert_eq!(cancelled.state, "CANCELLED");
 
-        let candidate_c = repair_candidate(&db, &"d".repeat(40)).await;
+        let (candidate_c, candidate_c_sha) =
+            repair_candidate_for_operation(&db, "operation-c").await;
         let packet_c = db
             .create_agent_repair_packet(NewAgentRepairPacket {
                 campaign_id: "campaign-1",
@@ -1952,14 +2379,33 @@ mod tests {
         db.release_agent_lease(&lease_a.lease_id, "core")
             .await
             .unwrap();
-        let lease_c = create_lease(&db, &writer, "repairer", &[FILE.into()], 600).await;
+        let lead_c =
+            session_for_operation(&db, "lead", "fake-lead", "lead-model", "operation-c").await;
+        let writer_c = session_for_operation(
+            &db,
+            "repairer",
+            "fake-repairer",
+            "repairer-model",
+            "operation-c",
+        )
+        .await;
+        let lease_c = create_lease_for_unit_operation(
+            &db,
+            &writer_c,
+            "repairer",
+            WORK_UNIT,
+            "operation-c",
+            &[FILE.into()],
+            600,
+        )
+        .await;
         let handoff_c = admit_writer_handoff(
             &db,
-            &lead,
-            &writer,
+            &lead_c,
+            &writer_c,
             "repairer",
             &lease_c,
-            &HandoffSpec::repair(&packet_c.packet_id, &"d".repeat(40)),
+            &HandoffSpec::repair(&packet_c.packet_id, &candidate_c_sha),
         )
         .await;
         db.bind_agent_repair_packet(&packet_c.packet_id, &handoff_c)
@@ -1983,7 +2429,7 @@ mod tests {
             .seed_agent_candidate_lineage_fixture(
                 "campaign-1",
                 &"f".repeat(40),
-                &["d".repeat(40)],
+                std::slice::from_ref(&candidate_c_sha),
                 "ACCEPTED",
             )
             .await
@@ -1999,6 +2445,422 @@ mod tests {
         );
         assert_eq!(consumed.closed_by.as_deref(), Some("core"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn repair_packet_uses_the_current_gate_and_cancels_stale_bound_packets() {
+        let (path, db) = temp_db("factory-s4-gate-current").await;
+        let (candidate_a, _) = repair_candidate_for_operation(&db, "operation-gate-a").await;
+        db.seed_agent_gate_revision_fixture(&candidate_a, "ACCEPTED")
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate_a,
+            })
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        let (candidate_b, _) = repair_candidate_for_operation(&db, "operation-gate-b").await;
+        db.seed_agent_gate_revision_fixture(&candidate_b, "BLOCKED")
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate_b,
+            })
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+
+        // A packet bound while REPAIR_REQUIRED is cancelled if the Gate changes
+        // before the handoff binds.
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
+        let (candidate_c, candidate_c_sha) = repair_candidate(&db).await;
+        let packet_c = db
+            .create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate_c,
+            })
+            .await
+            .unwrap();
+        let lease_c = create_lease(&db, &writer, "repairer", &[FILE.into()], 600).await;
+        let handoff_c = admit_writer_handoff(
+            &db,
+            &lead,
+            &writer,
+            "repairer",
+            &lease_c,
+            &HandoffSpec::repair(&packet_c.packet_id, &candidate_c_sha),
+        )
+        .await;
+        db.seed_agent_gate_revision_fixture(&candidate_c, "ACCEPTED")
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.bind_agent_repair_packet(&packet_c.packet_id, &handoff_c)
+                .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        assert_eq!(
+            db.agent_repair_packet(&packet_c.packet_id)
+                .await
+                .unwrap()
+                .state,
+            "CANCELLED"
+        );
+
+        // The runner rechecks the current Gate before the prompt/provider.
+        db.release_agent_lease(&lease_c.lease_id, "core")
+            .await
+            .unwrap();
+        let (candidate_d, candidate_d_sha) =
+            repair_candidate_for_operation(&db, "operation-gate-d").await;
+        let packet_d = db
+            .create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate_d,
+            })
+            .await
+            .unwrap();
+        let lead_d =
+            session_for_operation(&db, "lead", "fake-lead", "lead-model", "operation-gate-d").await;
+        let writer_d = session_for_operation(
+            &db,
+            "repairer",
+            "fake-repairer",
+            "repairer-model",
+            "operation-gate-d",
+        )
+        .await;
+        let lease_d = create_lease_for_unit_operation(
+            &db,
+            &writer_d,
+            "repairer",
+            WORK_UNIT,
+            "operation-gate-d",
+            &[FILE.into()],
+            600,
+        )
+        .await;
+        let handoff_d = admit_writer_handoff(
+            &db,
+            &lead_d,
+            &writer_d,
+            "repairer",
+            &lease_d,
+            &HandoffSpec::repair(&packet_d.packet_id, &candidate_d_sha),
+        )
+        .await;
+        db.bind_agent_repair_packet(&packet_d.packet_id, &handoff_d)
+            .await
+            .unwrap();
+        db.seed_agent_gate_revision_fixture(&candidate_d, "BLOCKED")
+            .await
+            .unwrap();
+        let runtime = AgentRuntime::new(db.clone());
+        let route = route_for(&db, "repairer").await;
+        let provider = FakeAgentProvider::new();
+        let error = runtime
+            .run_repairer(
+                &route,
+                &AgentCallContext::new(&writer_d, Some(handoff_d), "project-1"),
+                &provider,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_WRITER_REPAIR_PACKET_INVALID");
+        assert_eq!(provider.calls().len(), 0);
+        assert_eq!(
+            db.agent_repair_packet(&packet_d.packet_id)
+                .await
+                .unwrap()
+                .state,
+            "CANCELLED"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn consume_rejects_the_same_commit_or_tree_as_the_rejected_candidate() {
+        let (path, db) = temp_db("factory-s4-consume-identity").await;
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
+        let (candidate, candidate_sha) = repair_candidate(&db).await;
+        let context = db.agent_candidate_context(&candidate).await.unwrap();
+        let packet = db
+            .create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate,
+            })
+            .await
+            .unwrap();
+        let lease = create_lease(&db, &writer, "repairer", &[FILE.into()], 600).await;
+        let handoff = admit_writer_handoff(
+            &db,
+            &lead,
+            &writer,
+            "repairer",
+            &lease,
+            &HandoffSpec::repair(&packet.packet_id, &candidate_sha),
+        )
+        .await;
+        db.bind_agent_repair_packet(&packet.packet_id, &handoff)
+            .await
+            .unwrap();
+
+        let same_commit = db
+            .seed_agent_candidate_lineage_fixture(
+                "campaign-1",
+                &candidate_sha,
+                std::slice::from_ref(&candidate_sha),
+                "ACCEPTED",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.consume_agent_repair_packet(&packet.packet_id, &same_commit)
+                .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        let same_tree = db
+            .seed_agent_candidate_lineage_with_tree_fixture(
+                "campaign-1",
+                &"0".repeat(40),
+                &context.tree_sha,
+                &[candidate_sha],
+                "ACCEPTED",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.consume_agent_repair_packet(&packet.packet_id, &same_tree)
+                .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn repair_packet_rejects_a_candidate_with_a_descendant() {
+        let (path, db) = temp_db("factory-s4-descendant").await;
+        let (candidate, candidate_sha) =
+            repair_candidate_for_operation(&db, "operation-descendant").await;
+        db.seed_agent_candidate_lineage_fixture(
+            "campaign-1",
+            &"f".repeat(40),
+            &[candidate_sha],
+            "ACCEPTED",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            db.create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate,
+            })
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "repairer", "fake-repairer", "repairer-model").await;
+        let (candidate_two, candidate_two_sha) = repair_candidate(&db).await;
+        let packet = db
+            .create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate_two,
+            })
+            .await
+            .unwrap();
+        db.seed_agent_candidate_lineage_fixture(
+            "campaign-1",
+            &"0".repeat(40),
+            std::slice::from_ref(&candidate_two_sha),
+            "ACCEPTED",
+        )
+        .await
+        .unwrap();
+        let lease = create_lease(&db, &writer, "repairer", &[FILE.into()], 600).await;
+        let handoff = admit_writer_handoff(
+            &db,
+            &lead,
+            &writer,
+            "repairer",
+            &lease,
+            &HandoffSpec::repair(&packet.packet_id, &candidate_two_sha),
+        )
+        .await;
+        assert!(
+            db.bind_agent_repair_packet(&packet.packet_id, &handoff)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db.agent_repair_packet(&packet.packet_id)
+                .await
+                .unwrap()
+                .state,
+            "CANCELLED"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn repair_packet_rejects_legacy_unbound_failed_checks() {
+        let (path, db) = temp_db("factory-s4-unbound-check").await;
+        let candidate_sha = "b".repeat(40);
+        let candidate = db
+            .seed_agent_rejected_candidate_fixture("campaign-1", &candidate_sha)
+            .await
+            .unwrap();
+        db.seed_agent_repair_context_fixture(
+            "campaign-1",
+            &candidate,
+            WORK_UNIT,
+            "operation-unbound",
+            FILE,
+            &test_command_args(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            db.create_agent_repair_packet(NewAgentRepairPacket {
+                campaign_id: "campaign-1",
+                rejected_candidate_id: &candidate,
+            })
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn missing_writer_bundle_fails_closed_before_the_provider() {
+        let (path, db) = temp_db("factory-s4-bundle-missing").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "implementer", "fake-implementer", "implementer-model").await;
+        db.freeze_agent_commands("campaign-1", "unit-2", &[CHECK_COMMAND.into()], "owner")
+            .await
+            .unwrap();
+        let lease =
+            create_lease_for_unit(&db, &writer, "implementer", "unit-2", &[FILE.into()], 600).await;
+        let mut spec = HandoffSpec::implement();
+        spec.work_unit_id = "unit-2";
+        let handoff = admit_writer_handoff(&db, &lead, &writer, "implementer", &lease, &spec).await;
+        let route = route_for(&db, "implementer").await;
+        let provider = FakeAgentProvider::new().respond(
+            "fake-implementer",
+            "implementer-model",
+            serde_json::to_string(&valid_change_set(&"a".repeat(40))).unwrap(),
+        );
+        let error = runtime
+            .run_implementer(
+                &route,
+                &AgentCallContext::new(&writer, Some(handoff), "project-1"),
+                &provider,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_RUNTIME_DATABASE");
+        assert_eq!(provider.calls().len(), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn accepted_handoff_still_runs_the_writer() {
+        let (path, db) = temp_db("factory-s4-accepted").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "implementer", "fake-implementer", "implementer-model").await;
+        let lease = create_lease(&db, &writer, "implementer", &[FILE.into()], 600).await;
+        let handoff = admit_writer_handoff(
+            &db,
+            &lead,
+            &writer,
+            "implementer",
+            &lease,
+            &HandoffSpec::implement(),
+        )
+        .await;
+        db.transition_agent_handoff(&handoff, HandoffState::Accepted, "core", "writer accepted")
+            .await
+            .unwrap();
+        let route = route_for(&db, "implementer").await;
+        let provider = FakeAgentProvider::new().respond(
+            "fake-implementer",
+            "implementer-model",
+            serde_json::to_string(&valid_change_set(&"a".repeat(40))).unwrap(),
+        );
+        let run = runtime
+            .run_implementer(
+                &route,
+                &AgentCallContext::new(&writer, Some(handoff), "project-1"),
+                &provider,
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.model.candidate_ordinal, 1);
+        assert_eq!(provider.calls().len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn verdict_rejects_a_writer_session_with_another_route_revision() {
+        let (path, db) = temp_db("factory-s4-verdict-route").await;
+        let lead = session(&db, "lead", "fake-lead", "lead-model").await;
+        let writer = session(&db, "implementer", "fake-implementer", "implementer-model").await;
+        let view = db.agent_role_view("implementer").await.unwrap();
+        db.provision_agent_principal("implementer", "identity-other", "principal-other", "owner")
+            .await
+            .unwrap();
+        let wrong_session = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: "implementer",
+                identity_id: "identity-other",
+                principal_id: "principal-other",
+                role_definition_revision: 1,
+                route_revision: view.revision + 1,
+                tool_pack: "IMPLEMENTATION",
+                provider: "fake-implementer",
+                model: "implementer-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let lease = create_lease(&db, &wrong_session, "implementer", &[FILE.into()], 600).await;
+        let handoff = admit_writer_handoff(
+            &db,
+            &lead,
+            &wrong_session,
+            "implementer",
+            &lease,
+            &HandoffSpec::implement(),
+        )
+        .await;
+        let output = serde_json::to_string(&valid_change_set(&"a".repeat(40))).unwrap();
+        assert!(matches!(
+            db.record_role_verdict(
+                &handoff,
+                "implementer",
+                &wrong_session.session_id,
+                CHANGE_SET_SCHEMA,
+                &output,
+                "VALID",
+                "",
+            )
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
+        let _ = std::fs::remove_file(path);
+        let _ = writer;
     }
 
     #[tokio::test]
@@ -2029,14 +2891,39 @@ mod tests {
             .await,
             Err(crate::db::Error::Forbidden(_))
         ));
+        // Path exclusivity is Campaign-wide, not just per operation.
+        let writer2 = session_for_operation(
+            &db,
+            "implementer",
+            "fake-implementer",
+            "implementer-model",
+            "operation-2",
+        )
+        .await;
+        assert!(matches!(
+            db.create_agent_lease(NewAgentLease {
+                campaign_id: "campaign-1",
+                operation_id: "operation-2",
+                work_unit_id: "unit-2",
+                role: "implementer",
+                session_id: &writer2.session_id,
+                principal_id: &writer2.principal_id,
+                paths: &["native/src/other.rs".into()],
+                ttl_secs: 600,
+                actor: "owner",
+            })
+            .await,
+            Err(crate::db::Error::Forbidden(_))
+        ));
         db.release_agent_lease(&first.lease_id, "core")
             .await
             .unwrap();
-        let second = create_lease_for_unit(
+        let second = create_lease_for_unit_operation(
             &db,
-            &writer,
+            &writer2,
             "implementer",
             "unit-2",
+            "operation-2",
             &["native/src/other.rs".into()],
             600,
         )
@@ -2237,6 +3124,7 @@ mod tests {
             "operation-1",
             FILE,
             &test_command_args(),
+            true,
         )
         .await
         .unwrap();
