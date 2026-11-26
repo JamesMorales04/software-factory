@@ -761,10 +761,17 @@ impl<'a> Host<'a> {
                 "labels": labels,
             }));
         }
+        let credential_volumes = volumes
+            .iter()
+            .filter(|volume| snapshot_volume_may_contain_credentials(volume))
+            .cloned()
+            .collect::<Vec<_>>();
         let index = serde_json::json!({
             "schema": SNAPSHOT_SCHEMA,
             "createdAt": now_utc(),
             "project": self.config.project,
+            "containsCredentials": !credential_volumes.is_empty(),
+            "credentialVolumes": credential_volumes,
             "volumes": entries,
         });
         let index_path = directory.join("index.json");
@@ -786,6 +793,13 @@ impl<'a> Host<'a> {
             ));
         }
         let index = read_json(&index_path)?;
+        if index.get("containsCredentials").and_then(Value::as_bool) == Some(true)
+            && !self.config.allow_credential_restore
+        {
+            return Err("snapshot contains credential-bearing volumes; pass \
+                 --acknowledge-credential-restore after reviewing the snapshot"
+                .into());
+        }
         let expected = self.declared_volume_names()?.ok_or_else(|| {
             "cannot restore: the exact Compose-declared volume set is unavailable; refusing to \
              tear down the current stack"
@@ -838,6 +852,7 @@ impl<'a> Host<'a> {
                 down.code, down.timed_out
             ));
         }
+        let mut created_volumes: Vec<String> = Vec::new();
         for entry in &entries {
             let existing = self.podman_timeout(
                 &["volume".into(), "inspect".into(), entry.name.clone()],
@@ -845,6 +860,7 @@ impl<'a> Host<'a> {
                 Duration::from_secs(30),
             )?;
             if existing.success {
+                self.rollback_restore_volumes(&created_volumes);
                 return Err(format!(
                     "refusing to import into existing volume: {}",
                     entry.name
@@ -864,12 +880,14 @@ impl<'a> Host<'a> {
             let created =
                 self.podman_timeout(&create, "podman volume create", Duration::from_secs(30))?;
             if !created.success {
+                self.rollback_restore_volumes(&created_volumes);
                 return Err(format!(
                     "failed to create volume {}: {}",
                     entry.name,
                     tail(&created.stderr, 4000)
                 ));
             }
+            created_volumes.push(entry.name.clone());
             let imported = self.podman_timeout(
                 &[
                     "volume".into(),
@@ -881,6 +899,7 @@ impl<'a> Host<'a> {
                 self.config.run_timeout.unwrap_or(Duration::from_secs(600)),
             )?;
             if !imported.success {
+                self.rollback_restore_volumes(&created_volumes);
                 return Err(format!(
                     "failed to import volume {}: {}",
                     entry.name,
@@ -892,20 +911,28 @@ impl<'a> Host<'a> {
                 .copied()
                 .ok_or_else(|| format!("missing validated ownership for {}", entry.name))?;
             if let Err(error) = self.restore_volume_ownership(&entry.name, uid, gid) {
-                let _ = self.podman_timeout(
-                    &[
-                        "volume".into(),
-                        "rm".into(),
-                        "--force".into(),
-                        entry.name.clone(),
-                    ],
-                    "podman volume rm failed restore",
-                    Duration::from_secs(30),
-                );
+                self.rollback_restore_volumes(&created_volumes);
                 return Err(error);
             }
         }
         Ok(index)
+    }
+
+    fn rollback_restore_volumes(&self, volumes: &[String]) {
+        for name in volumes.iter().rev() {
+            match self.podman_timeout(
+                &["volume".into(), "rm".into(), "--force".into(), name.clone()],
+                "podman volume rm failed restore",
+                Duration::from_secs(30),
+            ) {
+                Ok(output) if output.success => {}
+                Ok(output) => log(&format!(
+                    "restore rollback could not remove {name}: {}",
+                    tail(&output.stderr, 2000)
+                )),
+                Err(error) => log(&format!("restore rollback failed for {name}: {error}")),
+            }
+        }
     }
 
     fn restore_volume_ownership(&self, volume: &str, uid: u32, gid: u32) -> Result<()> {
@@ -995,6 +1022,7 @@ impl<'a> Host<'a> {
             return Ok(serde_json::json!({
                 "status": "KEPT",
                 "detail": "containers and volumes retained by --keep",
+                "snapshots": "KEPT",
             }));
         }
         if !self.config.run_marker_path().is_file() {
@@ -1022,10 +1050,24 @@ impl<'a> Host<'a> {
             let _ = remove_known_child(&self.config.run_dir, &child);
         }
         let _ = fs::remove_file(self.config.cookie_jar());
+        let snapshots = if self.config.keep_snapshots
+            || self.config.snapshot_dir == self.config.run_dir
+        {
+            "KEPT".to_string()
+        } else if self.config.snapshot_dir.exists() {
+            match super::common::remove_known_child(&self.config.run_dir, &self.config.snapshot_dir)
+            {
+                Ok(()) => "REMOVED".to_string(),
+                Err(error) => return Err(format!("cleanup could not remove snapshots: {error}")),
+            }
+        } else {
+            "ABSENT".to_string()
+        };
         Ok(serde_json::json!({
             "status": status,
             "exitCode": exit_code,
             "stderr": stderr,
+            "snapshots": snapshots,
         }))
     }
 
@@ -1058,6 +1100,7 @@ impl<'a> Host<'a> {
                 )),
             )
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+            let _ = set_mode(&path, 0o600);
         }
         for service in services {
             let container = self.service_container(service).unwrap_or_default();
@@ -1092,6 +1135,7 @@ impl<'a> Host<'a> {
             let inspect_path = directory.join(format!("{service}.inspect.txt"));
             fs::write(&inspect_path, inspect)
                 .map_err(|error| format!("cannot write {}: {error}", inspect_path.display()))?;
+            let _ = set_mode(&inspect_path, 0o600);
             let logs = if container.is_empty() {
                 "container=absent\n".to_string()
             } else {
@@ -1119,6 +1163,7 @@ impl<'a> Host<'a> {
             let logs_path = directory.join(format!("{service}.logs.txt"));
             fs::write(&logs_path, logs)
                 .map_err(|error| format!("cannot write {}: {error}", logs_path.display()))?;
+            let _ = set_mode(&logs_path, 0o600);
             summary["services"][service] = serde_json::json!({
                 "container": container,
                 "inspect": format!("{service}.inspect.txt"),
@@ -1184,6 +1229,8 @@ impl<'a> Host<'a> {
                     "diagnostic write failed for {}: {error}",
                     path.display()
                 ));
+            } else {
+                let _ = set_mode(&path, 0o600);
             }
         }
         for service in [
@@ -1227,6 +1274,8 @@ impl<'a> Host<'a> {
                     "diagnostic write failed for {}: {error}",
                     path.display()
                 ));
+            } else {
+                let _ = set_mode(&path, 0o600);
             }
         }
         Ok(())
@@ -1250,6 +1299,14 @@ pub struct SnapshotEntry {
     pub name: String,
     pub archive: PathBuf,
     pub labels: Value,
+}
+
+pub fn snapshot_volume_may_contain_credentials(volume: &str) -> bool {
+    volume.contains("_factory-config-")
+        || volume.ends_with("_factory-data")
+        || volume.contains("_factory-provider-sessions")
+        || volume.contains("token")
+        || volume.contains("credential")
 }
 
 fn parse_tar_octal(field: &[u8], label: &str) -> Result<u64> {
@@ -1522,6 +1579,8 @@ mod tests {
             from_stage: "prepare".into(),
             to_stage: "summary".into(),
             keep: false,
+            keep_snapshots: false,
+            allow_credential_restore: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
             readiness_timeout: Some(Duration::from_secs(5)),
@@ -1677,6 +1736,20 @@ mod tests {
     }
 
     #[test]
+    fn credential_bearing_volumes_are_classified() {
+        assert!(snapshot_volume_may_contain_credentials(
+            "p_factory-config-core"
+        ));
+        assert!(snapshot_volume_may_contain_credentials("p_factory-data"));
+        assert!(snapshot_volume_may_contain_credentials(
+            "p_factory-provider-sessions"
+        ));
+        assert!(!snapshot_volume_may_contain_credentials(
+            "p_factory-reviewer-security-state"
+        ));
+    }
+
+    #[test]
     fn cleanup_requires_the_owned_marker_and_keeps_a_kept_run() {
         let config = config("cleanup");
         let runner = FakeRunner::default();
@@ -1686,17 +1759,32 @@ mod tests {
         let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
         super::super::common::ensure_run_identity(&config, &mut state).unwrap();
         fs::write(config.run_dir.join("bootstrap-code"), "x").unwrap();
+        fs::create_dir_all(&config.snapshot_dir).unwrap();
+        fs::write(config.snapshot_dir.join("index.json"), "{}").unwrap();
         let cleaned = host.cleanup().unwrap();
         assert_eq!(cleaned["status"], "PASS");
+        assert_eq!(cleaned["snapshots"], "REMOVED");
+        assert!(!config.snapshot_dir.exists());
+        fs::create_dir_all(&config.snapshot_dir).unwrap();
+        fs::write(config.snapshot_dir.join("index.json"), "{}").unwrap();
+        let mut kept_snapshots = config.clone();
+        kept_snapshots.keep_snapshots = true;
+        let kept = Host::new(&kept_snapshots, &runner).cleanup().unwrap();
+        assert_eq!(kept["status"], "PASS");
+        assert_eq!(kept["snapshots"], "KEPT");
+        assert!(config.snapshot_dir.exists());
         let mut kept_config = config.clone();
         kept_config.keep = true;
         let kept = Host::new(&kept_config, &runner).cleanup().unwrap();
         assert_eq!(kept["status"], "KEPT");
+        assert_eq!(kept["snapshots"], "KEPT");
         let _ = fs::remove_dir_all(config.root);
     }
 
     #[test]
     fn start_failure_capture_is_durable_and_redacted() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
         let config = config("failure");
         let runner = FakeRunner::default();
         let host = Host::new(&config, &runner);
@@ -1705,6 +1793,12 @@ mod tests {
             .unwrap();
         assert!(directory.join("failure.json").is_file());
         assert!(directory.join("runtime.logs.txt").is_file());
+        let mode = fs::metadata(directory.join("runtime.logs.txt"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
         assert!(config.run_dir.join("diagnostics/failure.json").is_file());
         let summary = fs::read_to_string(directory.join("failure.json")).unwrap();
         assert!(summary.contains("\"project\""));
@@ -1776,6 +1870,37 @@ mod tests {
         let error = Host::new(&config, &runner).snapshot_volumes().unwrap_err();
         assert!(error.contains("Compose stop failed"), "{error}");
         assert!(!config.snapshot_dir.join("index.json").exists());
+        let _ = fs::remove_dir_all(config.root);
+    }
+
+    #[test]
+    fn restore_refuses_credential_snapshots_without_acknowledgement() {
+        let config = config("credential-restore");
+        let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
+        super::super::common::ensure_run_identity(&config, &mut state).unwrap();
+        fs::create_dir_all(&config.snapshot_dir).unwrap();
+        fs::write(
+            config.snapshot_dir.join("index.json"),
+            serde_json::json!({
+                "schema": SNAPSHOT_SCHEMA,
+                "project": config.project,
+                "containsCredentials": true,
+                "volumes": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let runner = FakeRunner::default();
+        let error = Host::new(&config, &runner).restore_volumes().unwrap_err();
+        assert!(error.contains("acknowledge-credential-restore"), "{error}");
+        assert!(
+            !runner
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.args.iter().any(|arg| arg == "down"))
+        );
         let _ = fs::remove_dir_all(config.root);
     }
 

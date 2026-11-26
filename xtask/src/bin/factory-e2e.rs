@@ -760,6 +760,8 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
     let mut readiness_timeout = Some(DEFAULT_READINESS_TIMEOUT_SECS);
     let mut run_timeout = None;
     let mut keep = false;
+    let mut keep_snapshots = false;
+    let mut allow_credential_restore = false;
     let mut no_build = false;
     let mut restore = false;
     let mut cassette = None;
@@ -817,6 +819,8 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
                 );
             }
             "--keep" => keep = true,
+            "--keep-snapshots" => keep_snapshots = true,
+            "--acknowledge-credential-restore" => allow_credential_restore = true,
             "--no-build" => no_build = true,
             "--restore" => restore = true,
             "--status" | "--started-at" | "--error" | "--scenarios-ran" | "--candidate-sha"
@@ -896,6 +900,8 @@ fn parse_host_config(args: &[String]) -> Result<HostFlags, String> {
             from_stage,
             to_stage,
             keep,
+            keep_snapshots,
+            allow_credential_restore,
             no_build,
             operation_timeout: Duration::from_secs(operation_timeout.max(1)),
             readiness_timeout,
@@ -1062,7 +1068,11 @@ fn manifest_run(config: &harness::common::Config, args: &[String]) -> Result<(),
                 let name = args[index].clone();
                 let _ = take_value(args, &mut index, &name)?;
             }
-            "--keep" | "--no-build" | "--restore" | "--allow-dirty" => {}
+            "--keep"
+            | "--keep-snapshots"
+            | "--acknowledge-credential-restore"
+            | "--no-build"
+            | "--restore" => {}
             other => return Err(format!("unknown option: {other:?}")),
         }
         index += 1;

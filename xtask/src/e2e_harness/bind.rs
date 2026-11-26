@@ -101,11 +101,15 @@ impl BindOptions {
         let compose_project =
             compose_project.ok_or_else(|| "missing --compose-project".to_string())?;
         validate_recovery_project(&compose_project)?;
-        if project_id.is_some() && project_repository.is_some() {
-            return Err("use --project-id or --project-repository, not both".into());
+        if project_id.is_some() {
+            return Err(
+                "--project-id cannot be proven disposable; use --project-repository so Core \
+                 creates or reuses the recovery project"
+                    .into(),
+            );
         }
-        if project_id.is_none() && project_repository.is_none() {
-            return Err("--project-id or --project-repository is required".into());
+        if project_repository.is_none() {
+            return Err("--project-repository is required".into());
         }
         if profile_name.is_none() {
             profile_name = Some(format!("Real recovery {compose_project}"));
@@ -662,9 +666,16 @@ fn write_private_json(path: &Path, payload: &Value) -> Result<()> {
 }
 
 fn read_token(path: Option<&Path>) -> Result<String> {
-    if let Ok(token) = std::env::var("FACTORY_OPERATOR_TOKEN")
-        && !token.trim().is_empty()
-    {
+    let env_token = std::env::var("FACTORY_OPERATOR_TOKEN")
+        .ok()
+        .filter(|token| !token.trim().is_empty());
+    if env_token.is_some() && path.is_some() {
+        return Err(
+            "choose one operator token source: FACTORY_OPERATOR_TOKEN or --operator-token-file"
+                .into(),
+        );
+    }
+    if let Some(token) = env_token {
         return Ok(token);
     }
     let path = path.ok_or_else(|| {
@@ -804,7 +815,7 @@ pub fn run(options: &BindOptions) -> Result<()> {
         ));
     }
     let token = read_token(options.operator_token_file.as_deref())?;
-    let api = ApiClient::new(
+    let api = ApiClient::new_core(
         options
             .core_api
             .as_deref()

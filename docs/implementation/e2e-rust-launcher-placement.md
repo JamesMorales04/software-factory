@@ -134,3 +134,80 @@ path, Compose file, CI workflow or Python oracle is changed by this slice.
 - No installed-product dependency on `xtask` or `factory-e2e`.
 - No weakening of Python oracles, quality policy or protected negatives.
 - No claim of placement approval for the new host commands.
+
+## Placement template
+
+### Trust class
+
+**LEVEL B — host process using the existing developer/CI Podman/Compose
+authority.** It is not a sandbox, not a product runtime and not an isolation or
+credential-confinement boundary. The helper containers used for snapshot
+restore and provisioning are rootless child containers; their root is the
+container user namespace root, not host root.
+
+### Alternatives considered
+
+| Alternative | Why not selected |
+|---|---|
+| Run lifecycle/readiness inside `factory-e2e-core` | Would require a host Podman socket, privileged coordinator or second engine; forbidden by ADR-0024/0025 |
+| Keep every operation in Python | Leaves the authorized cutover debt and the requested Rust parity slice incomplete |
+| A separate host daemon | Adds a process, credential boundary and lifecycle without a demonstrated need |
+| Host bootstrap + in-Compose coordinator (selected) | Reuses the existing host Podman boundary for CLI work and keeps HTTP/readiness inside Compose |
+
+### Lifecycle
+
+1. `init-run` creates a 0700 run directory and 0600 marker.
+2. `prepare` creates the disposable Git/model layout.
+3. `prebuild` builds candidate-bound images; `start` performs ownership-checked
+   `down -v` (abort on failure), `up`, one-shot and readiness checks.
+4. `snapshot` stops the stack (abort if stop fails), exports volumes and writes
+   a validated index with credential classification.
+5. `restore` refuses credential snapshots without acknowledgement, validates
+   the exact volume set and archive ownership, aborts on `down -v` failure,
+   imports, narrow-chowns and verifies ownership; any failure removes only the
+   volumes created by that restore.
+6. `cleanup` removes the project stack/volumes and, unless
+   `--keep-snapshots`/`--keep` is set, removes the owned snapshots; it reports
+   the snapshot state explicitly.
+7. A hold or failure leaves the run directory and diagnostics for review; no
+   blind deletion and no foreign volume/run directory is touched.
+
+### Resources and bounds
+
+- One dedicated project, one loopback port, one owned run directory.
+- Index <=16 MiB; archive <=64 GiB; snapshot directory 0700, files 0600.
+- `start` readiness defaults to 300 s; operation and readiness exec calls have
+  timeouts; `prebuild` can use the caller's total run deadline.
+- Tool image must be the pinned dev image or a sha256 digest; helper containers
+  use `--pull=never`, `--network none`, read-only rootfs, cap-drop ALL and
+  `no-new-privileges` (plus DAC_OVERRIDE only where reading an owned volume
+  requires it).
+
+### Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Credential copy from a product source | `provision --apply` is CLI-blocked in this slice; no default product source; source must be disposable and quiescent by mounted volume; explicit credential-copy acknowledgement remains only a future precondition |
+| Rootless volume import flattens ownership | Validate one archive owner, narrow `chown -R` on the exact owned volume, verify uid/gid, rollback created volumes |
+| Host environment leaks tokens/providers | Strip `FACTORY_OPERATOR_TOKEN`, `*_TOKEN`, `*_KEY`, `*_SECRET`, provider/AWS/OpenAI variables before Compose/Podman |
+| Token in argv/Debug/logs | Env or owned 0600 file only; no token-bearing `Debug`; bounded error codes; Bearer/secret redaction |
+| Failed stop/down or partial restore | Explicit failure checks before index creation/import; exact-name rollback |
+| Arbitrary run dir/project/volume | Root + strict `FACTORY_E2E_ROOT` child + project/port marker + exact volume set; symlink refusal |
+
+### Independent review
+
+Placement decision requested after the safety repairs: **APPROVED_WITH_CONDITIONS**
+from the coordinating reviewer, with conditions C1–C16 implemented in this
+slice except the still-blocked credential apply and live recovery. External
+review identifier `e652b15e` is referenced by the coordinator; it is not present
+in this worktree, so it is provenance, not local evidence. A fresh independent
+re-review of the final SHA and regenerated host evidence is required before
+cutover.
+
+### Decision
+
+**APPROVED_WITH_CONDITIONS for placement; cutover NOT APPROVED.** Implementation
+may continue with host `start`/`start --restore`/`bind --apply`/`snapshot`/
+`cleanup`/synthetic `provision --check` after the conditions and gates are green.
+`provision --apply` and `recovery execute` remain **BLOCKED**. CI, Python
+retirement and Python oracle changes remain out of scope.

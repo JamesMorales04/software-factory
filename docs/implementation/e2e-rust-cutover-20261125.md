@@ -1,11 +1,10 @@
 # Rust E2E cutover slice — 2026-11-25
 
-**Status:** implementation and author-run validation partial. **Placement review
-is required before any further host-mutating or credential command.** Python
+**Status:** placement **APPROVED_WITH_CONDITIONS**; conditions C1–C16 are
+implemented except the still-blocked credential apply and live recovery. Python
 remains the canonical runner; no CI, Compose topology or product runtime change
 is included. The author-run real `start`/`bind`/`snapshot` evidence predates the
-placement hold; later safety fixes are unit-tested and must be re-run after
-approval.
+review repairs; host validation must be regenerated at the final SHA.
 
 ## Candidate
 
@@ -57,7 +56,7 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
 
 ## Tests
 
-- `cargo test -p xtask --bin factory-e2e --locked` — **58 passed**
+- `cargo test -p xtask --bin factory-e2e --locked` — **66 passed**
 - `cargo clippy -p xtask --all-targets --locked -- -D warnings` — **PASS**
 - `cargo fmt --all -- --check` — **PASS**
 - Python harness — **308 passed, 11 skipped**
@@ -65,7 +64,28 @@ token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
   default `scenariosRan`
 - Podman adapter — **17 passed**; runtime-broker libpod-info — **1 passed**
 
-## Author-run real Compose evidence (pre-placement hold)
+## Review conditions
+
+| Condition | Status |
+|---|---|
+| C1 `provision --apply` blocked; acknowledgement is not authorization | **GREEN** (CLI-blocked) |
+| C2 no default `software-factory_*` source; disposable source only | **GREEN** |
+| C3 credential helper containers hardened (`--network none`, cap-drop ALL, no-new-privileges, read-only, fixed entrypoint) | **GREEN** |
+| C4 snapshot/restore credential classification; cleanup snapshot policy | **GREEN** |
+| C5 provision/restore partial rollback by exact name | **GREEN** |
+| C6 `bind --project-id` rejected; repository-created project only | **GREEN** |
+| C7 token file/env conflict rejected; core-only host allowlist | **GREEN** |
+| C8 9 recovery projects / 43 volumes inventoried, not deleted | **GREEN** (read-only inventory) |
+| C9 provision volumes labelled/verified before rollback | **GREEN** |
+| C10 `start` aborts on failed `down -v` | **GREEN** |
+| C11 diagnostics redacted and 0600 | **GREEN** |
+| C12 `--allow-dirty` removed | **GREEN** |
+| C13 project/run-root validation and mounted-volume quiescence | **GREEN** |
+| C14 host environment scrub and pinned tool image | **GREEN** |
+| C15 placement template/decision and ownership map | **GREEN** |
+| C16 regenerate host evidence at final SHA | **pending host run** |
+
+## Author-run real Compose evidence (pre-review repairs)
 
 Project `software-factory-e2e-rustcut-20261125`, port `18991`, fixture,
 `--github fake`, no paid inference. No UAT port/project was touched.

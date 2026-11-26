@@ -225,6 +225,8 @@ mod tests {
             from_stage: "prepare".into(),
             to_stage: "summary".into(),
             keep: false,
+            keep_snapshots: false,
+            allow_credential_restore: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
             readiness_timeout: Some(Duration::from_secs(5)),

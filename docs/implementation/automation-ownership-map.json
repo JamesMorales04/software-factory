@@ -56,10 +56,10 @@
   },
   "rustLauncher": {
     "id": "factory-e2e-level-b",
-    "status": "REAL_START_PASS_PLACEMENT_REVIEW_REQUIRED",
+    "status": "REAL_START_PASS_PLACEMENT_APPROVED_WITH_CONDITIONS",
     "repairCommit": "0d0b6e1f1ff4d59d14e8ddbc1a3e359da6d3d752",
     "reviewRepairs": "post-review: fixture-mode guards on enroll/settings/intake/assess/approve, strict E2E-run-root containment before up/down/restart-core/bootstrap-code, root refusal on up/down/restart-core/bootstrap-code, receipt-to-candidate binding through the real commit_sha field with mock gate/summary coverage; no test weakening",
-    "hostExecution": "PENDING_REVIEW70_ALL_MUTATING_COMMANDS",
+    "hostExecution": "APPROVED_WITH_CONDITIONS",
     "reviewFindingsAddressed": [
       "AUT-F1 optional_flag defined",
       "AUT-F2 one-shot e2e-core service",
@@ -125,7 +125,7 @@
       "productDependency": false,
       "credentials": {
         "bind": "operator token from FACTORY_OPERATOR_TOKEN or owned 0600 regular file 1..=4096 bytes, never argv/Debug; output 0600",
-        "provision": "--apply requires --acknowledge-credential-copy; copies only opencode-go encrypted row and master.key; operator token create_new+O_NOFOLLOW+0600; no product identity copied",
+        "provision": "--apply is CLI-BLOCKED in this slice; no default product source; disposable synthetic source required; --acknowledge-credential-copy is not authorization",
         "redaction": "authorization/cookie/password/secret/token assignments and standalone Bearer redacted; bounded status/code only"
       },
       "commandLimits": {
@@ -221,18 +221,20 @@
       "podmanAdapter": "17 passed; runtime-broker libpod-info 1 passed"
     },
     "pythonOracles": "Independent Python stage/oracle tests remain authoritative",
-    "hostExecutionScope": "start/prepare/init-run/prebuild/snapshot/restore/manifest/diagnostics/cleanup/bind/provision/recovery; no further host-mutating or credential command runs until placement approval",
+    "hostExecutionScope": "conditions C1-C16 implemented; provision --apply and recovery execute remain BLOCKED; CI/Python unchanged",
     "cutover": {
       "status": "NOT_APPLIED",
       "pythonCanonical": true,
       "ciChanged": false,
-      "reason": "placement review and remaining restore/stage evidence required"
+      "reason": "final host evidence regeneration and independent re-review required"
     },
     "placementReview": {
       "required": true,
-      "status": "PENDING_REVIEW70",
+      "status": "APPROVED_WITH_CONDITIONS",
       "scope": "all host-mutating and credential commands listed in hostBootstrap.commands",
-      "suspendedUntilApproved": true
+      "conditions": "C1-C16 addressed except blocked credential apply/recovery; final independent re-review of HEAD required",
+      "externalReview": "e652b15e (not present in this worktree; coordinator provenance)",
+      "cutoverApproved": false
     }
   },
   "entries": [

@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::common::{
     CommandOutput, CommandRunner, Result, ensure_dir, set_mode, tail, validate_recovery_project,
+    validate_tool_image,
 };
 use super::host::COMPOSE_FILES;
 
@@ -28,6 +29,7 @@ pub const TOOL_USER: &str = "10001:10001";
 pub struct ProvisionOptions {
     pub project: String,
     pub root: PathBuf,
+    pub run_base: PathBuf,
     pub run_root: PathBuf,
     pub source_data_volume: String,
     pub source_config_volume: String,
@@ -57,20 +59,33 @@ impl ProvisionOptions {
         let root = std::env::var_os("FACTORY_RECOVERY_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        if apply {
+            return Err(
+                "provision --apply is BLOCKED: it requires a separate owner authorization \
+                 envelope and is not implemented in this slice"
+                    .into(),
+            );
+        }
+        let run_base = std::env::var_os("FACTORY_RECOVERY_RUN_BASE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/opencode"));
         let run_root = std::env::var_os("FACTORY_RECOVERY_RUN_ROOT")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp/opencode/real-recovery-provision"));
+            .unwrap_or_else(|| run_base.join("real-recovery-provision"));
+        let source_data_volume = std::env::var("FACTORY_RECOVERY_SOURCE_DATA_VOLUME")
+            .map_err(|_| "FACTORY_RECOVERY_SOURCE_DATA_VOLUME is required; there is no default product source".to_string())?;
+        let source_config_volume = std::env::var("FACTORY_RECOVERY_SOURCE_CONFIG_VOLUME")
+            .map_err(|_| "FACTORY_RECOVERY_SOURCE_CONFIG_VOLUME is required; there is no default product source".to_string())?;
         Ok(Self {
             project: validate_recovery_project(&project)?,
             root,
+            run_base,
             run_root,
-            source_data_volume: std::env::var("FACTORY_RECOVERY_SOURCE_DATA_VOLUME")
-                .unwrap_or_else(|_| "software-factory_factory-data".into()),
-            source_config_volume: std::env::var("FACTORY_RECOVERY_SOURCE_CONFIG_VOLUME")
-                .unwrap_or_else(|_| "software-factory_factory-config-core".into()),
+            source_data_volume,
+            source_config_volume,
             tool_image: std::env::var("FACTORY_RECOVERY_TOOL_IMAGE")
                 .unwrap_or_else(|_| "localhost/software-factory-dev:local".into()),
-            apply,
+            apply: false,
             acknowledge_credential_copy,
             tool_user: TOOL_USER.into(),
         })
@@ -87,6 +102,7 @@ impl<'a> ProvisionHost<'a> {
     fn new(options: &'a ProvisionOptions, runner: &'a dyn CommandRunner) -> Self {
         let mut environment: BTreeMap<String, String> = std::env::vars().collect();
         super::common::sanitize_podman_environment(&mut environment);
+        super::common::sanitize_secret_environment(&mut environment);
         Self {
             options,
             runner,
@@ -138,6 +154,51 @@ impl<'a> ProvisionHost<'a> {
                 .timeout(Duration::from_secs(600))
                 .log(&log);
         self.runner.run(&request)
+    }
+
+    fn remove_volume_if_owned(&self, name: &str) {
+        let inspected = match self.podman(
+            vec!["volume".into(), "inspect".into(), name.to_string()],
+            "provision rollback inspect",
+        ) {
+            Ok(output) if output.success => output,
+            _ => return,
+        };
+        let labels = inspected
+            .stdout
+            .parse::<Value>()
+            .ok()
+            .and_then(|value| {
+                value
+                    .as_array()
+                    .and_then(|items| items.first())
+                    .and_then(|item| item.get("Labels"))
+                    .cloned()
+            })
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        let owned = labels
+            .get("io.factory.e2e.provision")
+            .and_then(Value::as_str)
+            == Some(self.options.project.as_str())
+            || labels
+                .get("com.docker.compose.project")
+                .and_then(Value::as_str)
+                == Some(self.options.project.as_str());
+        if !owned {
+            return;
+        }
+        if let Ok(output) = self.podman(
+            vec![
+                "volume".into(),
+                "rm".into(),
+                "--force".into(),
+                name.to_string(),
+            ],
+            "provision rollback remove",
+        ) && !output.success
+        {
+            eprintln!("provision rollback could not remove {name}");
+        }
     }
 
     fn service_state(&self, service: &str) -> Result<String> {
@@ -201,6 +262,36 @@ impl<'a> ProvisionHost<'a> {
     }
 }
 
+struct ProvisionRollback<'a, 'b> {
+    host: &'a ProvisionHost<'b>,
+    names: Vec<String>,
+    armed: bool,
+}
+
+impl ProvisionRollback<'_, '_> {
+    fn add(&mut self, name: &str) {
+        self.names.push(name.to_string());
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProvisionRollback<'_, '_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for name in self.names.iter().rev() {
+            self.host.remove_volume_if_owned(name);
+        }
+        let _ = self
+            .host
+            .compose(&["down".into(), "-v".into()], "provision-rollback");
+    }
+}
+
 fn require_success(result: CommandOutput, label: &str) -> Result<CommandOutput> {
     if result.success {
         Ok(result)
@@ -226,14 +317,25 @@ sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PR
         vec![
             "run".into(),
             "--rm".into(),
+            "--pull=never".into(),
+            "--network".into(),
+            "none".into(),
+            "--read-only".into(),
             "--user".into(),
-            host.options.tool_user.clone(),
+            "0:0".into(),
+            "--cap-drop".into(),
+            "ALL".into(),
+            "--cap-add".into(),
+            "DAC_OVERRIDE".into(),
+            "--security-opt".into(),
+            "no-new-privileges".into(),
+            "--entrypoint".into(),
+            "/bin/sh".into(),
             "-v".into(),
             format!("{}:/src-data:ro", host.options.source_data_volume),
             "-v".into(),
             format!("{}:/src-config:ro", host.options.source_config_volume),
             host.options.tool_image.clone(),
-            "sh".into(),
             "-c".into(),
             script.into(),
         ],
@@ -282,14 +384,25 @@ fn copy_master_key(host: &ProvisionHost<'_>, destination: &str) -> Result<()> {
             vec![
                 "run".into(),
                 "--rm".into(),
+                "--pull=never".into(),
+                "--network".into(),
+                "none".into(),
+                "--read-only".into(),
                 "--user".into(),
-                host.options.tool_user.clone(),
+                "0:0".into(),
+                "--cap-drop".into(),
+                "ALL".into(),
+                "--cap-add".into(),
+                "DAC_OVERRIDE".into(),
+                "--security-opt".into(),
+                "no-new-privileges".into(),
+                "--entrypoint".into(),
+                "/bin/sh".into(),
                 "-v".into(),
                 format!("{}:/src-config:ro", host.options.source_config_volume),
                 "-v".into(),
                 format!("{destination}:/dst-config"),
                 host.options.tool_image.clone(),
-                "sh".into(),
                 "-c".into(),
                 "install -m 0600 /src-config/master.key /dst-config/master.key".into(),
             ],
@@ -325,12 +438,23 @@ fn wait_bundles(host: &ProvisionHost<'_>, bundle_volume: &str) -> Result<()> {
                 vec![
                     "run".into(),
                     "--rm".into(),
+                    "--pull=never".into(),
+                    "--network".into(),
+                    "none".into(),
+                    "--read-only".into(),
                     "--user".into(),
-                    host.options.tool_user.clone(),
+                    "0:0".into(),
+                    "--cap-drop".into(),
+                    "ALL".into(),
+                    "--cap-add".into(),
+                    "DAC_OVERRIDE".into(),
+                    "--security-opt".into(),
+                    "no-new-privileges".into(),
+                    "--entrypoint".into(),
+                    "/bin/sh".into(),
                     "-v".into(),
                     format!("{bundle_volume}:/bundles:ro"),
                     host.options.tool_image.clone(),
-                    "sh".into(),
                     "-c".into(),
                     "test -s /bundles/environment-builder.digest".into(),
                 ],
@@ -385,14 +509,25 @@ fn row_copy(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
             "run".into(),
             "--rm".into(),
             "-i".into(),
+            "--pull=never".into(),
+            "--network".into(),
+            "none".into(),
+            "--read-only".into(),
             "--user".into(),
-            host.options.tool_user.clone(),
+            "0:0".into(),
+            "--cap-drop".into(),
+            "ALL".into(),
+            "--cap-add".into(),
+            "DAC_OVERRIDE".into(),
+            "--security-opt".into(),
+            "no-new-privileges".into(),
+            "--entrypoint".into(),
+            "sqlite3".into(),
             "-v".into(),
             format!("{}:/src-data:ro", host.options.source_data_volume),
             "-v".into(),
             format!("{destination_volume}:/dst-data"),
             host.options.tool_image.clone(),
-            "sqlite3".into(),
             "-batch".into(),
             "/dst-data/factory.sqlite".into(),
         ],
@@ -419,12 +554,23 @@ sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "PR
         vec![
             "run".into(),
             "--rm".into(),
+            "--pull=never".into(),
+            "--network".into(),
+            "none".into(),
+            "--read-only".into(),
             "--user".into(),
-            host.options.tool_user.clone(),
+            "0:0".into(),
+            "--cap-drop".into(),
+            "ALL".into(),
+            "--cap-add".into(),
+            "DAC_OVERRIDE".into(),
+            "--security-opt".into(),
+            "no-new-privileges".into(),
+            "--entrypoint".into(),
+            "/bin/sh".into(),
             "-v".into(),
             format!("{destination_volume}:/dst-data:ro"),
             host.options.tool_image.clone(),
-            "sh".into(),
             "-c".into(),
             script.into(),
         ],
@@ -535,9 +681,111 @@ fn write_operator_token(host: &ProvisionHost<'_>, core: &str, path: &Path) -> Re
     Ok(())
 }
 
+fn validate_source_binding(options: &ProvisionOptions) -> Result<String> {
+    let source_project = options
+        .source_data_volume
+        .strip_suffix("_factory-data")
+        .ok_or_else(|| "source data volume must end with _factory-data".to_string())?;
+    let config_project = options
+        .source_config_volume
+        .strip_suffix("_factory-config-core")
+        .ok_or_else(|| "source config volume must end with _factory-config-core".to_string())?;
+    if source_project != config_project {
+        return Err("source data and config volumes belong to different projects".into());
+    }
+    if source_project == "software-factory" {
+        return Err(
+            "the installed software-factory source is not an allowed provision source".into(),
+        );
+    }
+    validate_recovery_project(source_project)?;
+    Ok(source_project.to_string())
+}
+
+fn validate_run_root(path: &Path, base: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() || !base.is_absolute() {
+        return Err("provision run root and base must be absolute".into());
+    }
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err("provision run root must not contain '..'".into());
+    }
+    let canonical_base = base.canonicalize().map_err(|error| {
+        format!(
+            "cannot resolve provision run base {}: {error}",
+            base.display()
+        )
+    })?;
+    let canonical_path = match path.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .ok_or_else(|| "provision run root has no parent".to_string())?;
+            let canonical_parent = parent.canonicalize().map_err(|error| {
+                format!(
+                    "cannot resolve provision run root parent {}: {error}",
+                    parent.display()
+                )
+            })?;
+            canonical_parent.join(
+                path.file_name()
+                    .ok_or_else(|| "provision run root has no name".to_string())?,
+            )
+        }
+        Err(error) => {
+            return Err(format!(
+                "cannot resolve provision run root {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    if canonical_path == canonical_base || !canonical_path.starts_with(&canonical_base) {
+        return Err(format!(
+            "provision run root must be a strict child of {}: {}",
+            canonical_base.display(),
+            canonical_path.display()
+        ));
+    }
+    let mut current = PathBuf::new();
+    for component in canonical_path.components() {
+        current.push(component);
+        if current.exists() {
+            let metadata = fs::symlink_metadata(&current)
+                .map_err(|error| format!("cannot inspect {}: {error}", current.display()))?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "provision run root must not traverse symlinks: {}",
+                    current.display()
+                ));
+            }
+        }
+    }
+    ensure_dir(&canonical_path)?;
+    set_mode(&canonical_path, 0o700)?;
+    let metadata = fs::symlink_metadata(&canonical_path)
+        .map_err(|error| format!("cannot inspect provision run root: {error}"))?;
+    if !metadata.is_dir() {
+        return Err("provision run root is not a directory".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            return Err("provision run root mode must be 0700".into());
+        }
+    }
+    Ok(canonical_path)
+}
+
 pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Value> {
     let host = ProvisionHost::new(options, runner);
     validate_recovery_project(&options.project)?;
+    let source_project = validate_source_binding(options)?;
+    validate_tool_image(&options.tool_image)?;
+    let _run_root = validate_run_root(&options.run_root, &options.run_base)?;
     if !options.run_root.is_absolute()
         || !options.run_root.to_string_lossy().contains("real-recovery")
     {
@@ -574,27 +822,27 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
     if !image.success {
         return Err(format!("tool image {} is missing", options.tool_image));
     }
-    let source_project = options
-        .source_data_volume
-        .strip_suffix("_factory-data")
-        .ok_or_else(|| "source data volume has an unexpected name".to_string())?;
-    let running = host.podman(
-        vec![
-            "ps".into(),
-            "--filter".into(),
-            format!("label=com.docker.compose.project={source_project}"),
-            "--format".into(),
-            "{{.Names}}".into(),
-        ],
-        "provision source running check",
-    )?;
-    if !running.stdout.trim().is_empty() {
-        return Err(format!(
-            "source project {source_project} is running ({}); stop it so the read-only snapshot is \
-             consistent",
-            running.stdout.trim()
-        ));
+    for volume in [&options.source_data_volume, &options.source_config_volume] {
+        let running = host.podman(
+            vec![
+                "ps".into(),
+                "-a".into(),
+                "--filter".into(),
+                format!("volume={volume}"),
+                "--format".into(),
+                "{{.Names}}".into(),
+            ],
+            "provision source volume quiescence",
+        )?;
+        if !running.stdout.trim().is_empty() {
+            return Err(format!(
+                "source volume {volume} is mounted by running container(s): {}; stop them so the \
+                 read-only snapshot is consistent",
+                running.stdout.trim()
+            ));
+        }
     }
+    let _ = source_project;
     ensure_dir(&options.run_root)?;
     set_mode(&options.run_root, 0o700)?;
     source_check(&host)?;
@@ -631,14 +879,28 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
             ));
         }
     }
-    for volume in [&data_volume, &config_volume] {
+    let mut rollback = ProvisionRollback {
+        host: &host,
+        names: Vec::new(),
+        armed: true,
+    };
+    for (volume, role) in [(&data_volume, "data"), (&config_volume, "config")] {
         require_success(
             host.podman(
-                vec!["volume".into(), "create".into(), volume.clone()],
+                vec![
+                    "volume".into(),
+                    "create".into(),
+                    volume.clone(),
+                    "--label".into(),
+                    format!("io.factory.e2e.provision={}", options.project),
+                    "--label".into(),
+                    format!("io.factory.e2e.role={role}"),
+                ],
                 "provision volume create",
             )?,
             "destination volume create",
         )?;
+        rollback.add(volume);
     }
     copy_master_key(&host, &config_volume)?;
     require_success(
@@ -719,6 +981,7 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
         COMPOSE_FILES[0],
         options.root.display()
     );
+    rollback.disarm();
     Ok(serde_json::json!({
         "status": "READY",
         "project": options.project,
@@ -745,7 +1008,7 @@ mod tests {
             self.calls.lock().unwrap().push(request.clone());
             let joined = request.args.join(" ");
             let stdout = if joined.starts_with("volume exists") {
-                if joined.contains("software-factory_") {
+                if joined.contains("sfe2e-provision-src_") {
                     String::new()
                 } else {
                     return Ok(CommandOutput {
@@ -785,7 +1048,7 @@ mod tests {
                     });
                 }
                 String::new()
-            } else if joined.contains("/src-data") && joined.contains(" sh -c ") {
+            } else if joined.contains("/src-data") && joined.contains("SOURCE_CHECK_BEGIN") {
                 "SOURCE_CHECK_BEGIN\n1\ndeepseek-v4.1-flash|https://opencode.ai/inference/go/openai/v1|1|1|10|10\nok\n".to_string()
             } else if joined.contains("/dst-data") && joined.contains(" sqlite3 ") {
                 if self.db_not_migrated {
@@ -797,7 +1060,7 @@ mod tests {
                     });
                 }
                 "ROW_COPY_OK\nok\n".to_string()
-            } else if joined.contains("/dst-data") && joined.contains(" sh -c ") {
+            } else if joined.contains("/dst-data") && joined.contains("pragma_table_info") {
                 "1|deepseek-v4.1-flash|https://opencode.ai/inference/go/openai/v1|1|1|10|10\n0\nok\n".to_string()
             } else if joined.contains(" cat /config/operator.token") {
                 "test-operator-token\n".to_string()
@@ -830,10 +1093,11 @@ mod tests {
         let run_root = root.join("real-recovery-run");
         ProvisionOptions {
             project: "sfe2e-recovery".into(),
-            root,
+            root: root.clone(),
+            run_base: root.clone(),
             run_root,
-            source_data_volume: "software-factory_factory-data".into(),
-            source_config_volume: "software-factory_factory-config-core".into(),
+            source_data_volume: "sfe2e-provision-src_factory-data".into(),
+            source_config_volume: "sfe2e-provision-src_factory-config-core".into(),
             tool_image: "localhost/software-factory-dev:local".into(),
             apply: true,
             acknowledge_credential_copy: true,
@@ -843,6 +1107,43 @@ mod tests {
 
     fn joined(calls: &[RunRequest]) -> Vec<String> {
         calls.iter().map(|call| call.args.join(" ")).collect()
+    }
+
+    #[test]
+    fn source_binding_rejects_product_and_mismatched_volumes() {
+        let mut options = options("source-binding");
+        assert_eq!(
+            validate_source_binding(&options).unwrap(),
+            "sfe2e-provision-src"
+        );
+        options.source_data_volume = "software-factory_factory-data".into();
+        options.source_config_volume = "software-factory_factory-config-core".into();
+        assert!(validate_source_binding(&options).is_err());
+        options.source_data_volume = "sfe2e-src-a_factory-data".into();
+        options.source_config_volume = "sfe2e-src-b_factory-config-core".into();
+        assert!(validate_source_binding(&options).is_err());
+        let _ = fs::remove_dir_all(options.root);
+    }
+
+    #[test]
+    fn provision_run_root_is_a_strict_non_symlink_child() {
+        let base = std::env::temp_dir().join(format!("provision-base-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let child = base.join("real-recovery-run");
+        assert_eq!(
+            validate_run_root(&child, &base).unwrap(),
+            child.canonicalize().unwrap()
+        );
+        assert!(validate_run_root(&base, &base).is_err());
+        let outside = std::env::temp_dir().join("outside-provision-run");
+        assert!(validate_run_root(&outside, &base).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
+            assert!(validate_run_root(&base.join("link/child"), &base).is_err());
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

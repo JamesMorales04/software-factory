@@ -15,6 +15,7 @@ use url::Url;
 use super::common::Result;
 
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const CORE_HOSTS: &[&str] = &["127.0.0.1", "::1", "localhost", "core", "core-control"];
 const ALLOWED_HOSTS: &[&str] = &[
     "127.0.0.1",
     "::1",
@@ -36,6 +37,19 @@ pub struct ApiClient {
 
 impl ApiClient {
     pub fn new(base: &str, token: String, timeout: Duration) -> Result<Self> {
+        Self::with_hosts(base, token, timeout, ALLOWED_HOSTS)
+    }
+
+    pub fn new_core(base: &str, token: String, timeout: Duration) -> Result<Self> {
+        Self::with_hosts(base, token, timeout, CORE_HOSTS)
+    }
+
+    fn with_hosts(
+        base: &str,
+        token: String,
+        timeout: Duration,
+        allowed_hosts: &[&str],
+    ) -> Result<Self> {
         let mut base =
             Url::parse(base).map_err(|error| format!("invalid core API URL: {error}"))?;
         if base.scheme() != "http" {
@@ -50,7 +64,7 @@ impl ApiClient {
         let host = base
             .host_str()
             .ok_or_else(|| "core API URL must include a host".to_string())?;
-        if !ALLOWED_HOSTS.contains(&host) {
+        if !allowed_hosts.contains(&host) {
             return Err(format!(
                 "core API host {host:?} is not an allowed Compose/loopback host"
             ));

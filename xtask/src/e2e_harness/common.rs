@@ -204,11 +204,27 @@ pub fn validate_recovery_project(value: &str) -> Result<String> {
     if normalized.is_empty() {
         return Err("the recovery project must not be empty".into());
     }
-    if normalized == "software-factory" {
+    if normalized == "software-factory" || normalized.starts_with("software-factory_") {
         return Err("refusing to provision the installed product project".into());
     }
-    if !normalized.contains("recovery") && !normalized.contains("uat") {
-        return Err("the project must contain 'recovery' or 'uat'".into());
+    if !normalized.contains("recovery")
+        && !normalized.contains("uat")
+        && !normalized.contains("e2e")
+    {
+        return Err("the project must contain 'recovery', 'uat' or 'e2e'".into());
+    }
+    if normalized.len() > 63
+        || !normalized.is_ascii()
+        || !normalized
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        || normalized.starts_with('-')
+        || normalized.ends_with('-')
+        || normalized.contains("..")
+    {
+        return Err(format!(
+            "the recovery project must be a bounded ASCII name using only alphanumerics, '-' and '_': {value:?}"
+        ));
     }
     Ok(normalized.to_string())
 }
@@ -305,6 +321,8 @@ pub struct Config {
     pub from_stage: String,
     pub to_stage: String,
     pub keep: bool,
+    pub keep_snapshots: bool,
+    pub allow_credential_restore: bool,
     pub no_build: bool,
     pub operation_timeout: Duration,
     pub readiness_timeout: Option<Duration>,
@@ -339,6 +357,7 @@ impl Config {
     pub fn environment(&self) -> BTreeMap<String, String> {
         let mut environment = std::env::vars().collect::<BTreeMap<_, _>>();
         sanitize_podman_environment(&mut environment);
+        sanitize_secret_environment(&mut environment);
         if let Ok(provider) = std::env::var("PODMAN_COMPOSE_PROVIDER") {
             environment.insert("PODMAN_COMPOSE_PROVIDER".into(), provider);
         } else {
@@ -395,6 +414,40 @@ pub fn sanitize_podman_environment(environment: &mut BTreeMap<String, String>) {
         "CONTAINERS_REGISTRIES_CONF",
     ] {
         environment.remove(key);
+    }
+}
+
+pub fn sanitize_secret_environment(environment: &mut BTreeMap<String, String>) {
+    environment.retain(|key, _| {
+        let upper = key.to_ascii_uppercase();
+        !(upper == "FACTORY_OPERATOR_TOKEN"
+            || upper == "GITHUB_TOKEN"
+            || upper == "GH_TOKEN"
+            || upper == "OPENAI_API_KEY"
+            || upper.ends_with("_TOKEN")
+            || upper.ends_with("_KEY")
+            || upper.ends_with("_SECRET")
+            || upper.ends_with("_PASSWORD")
+            || upper.ends_with("_CREDENTIAL")
+            || upper.starts_with("AWS_")
+            || upper.starts_with("OPENAI_")
+            || upper.starts_with("ANTHROPIC_")
+            || upper.starts_with("FACTORY_PROVIDER_"))
+    });
+}
+
+pub fn validate_tool_image(image: &str) -> Result<String> {
+    let allowed_tag = image == "localhost/software-factory-dev:local";
+    let digest = image.contains("@sha256:")
+        && image.split("@sha256:").nth(1).is_some_and(|digest| {
+            digest.len() == 64 && digest.chars().all(|ch| ch.is_ascii_hexdigit())
+        });
+    if allowed_tag || digest {
+        Ok(image.to_string())
+    } else {
+        Err(format!(
+            "tool image {image:?} is not the pinned dev image or a sha256 digest"
+        ))
     }
 }
 
@@ -1183,6 +1236,8 @@ mod tests {
             from_stage: "prepare".into(),
             to_stage: "summary".into(),
             keep: false,
+            keep_snapshots: false,
+            allow_credential_restore: false,
             no_build: false,
             operation_timeout: Duration::from_secs(5),
             readiness_timeout: Some(Duration::from_secs(5)),
@@ -1319,6 +1374,56 @@ mod tests {
             environment.get("PATH").map(String::as_str),
             Some("/usr/bin")
         );
+    }
+
+    #[test]
+    fn secret_environment_is_scrubbed_before_compose() {
+        let mut environment = BTreeMap::new();
+        for key in [
+            "FACTORY_OPERATOR_TOKEN",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "MY_SECRET",
+            "AWS_ACCESS_KEY_ID",
+            "FACTORY_PROVIDER_KIND",
+            "PATH",
+        ] {
+            environment.insert(key.into(), "value".into());
+        }
+        sanitize_secret_environment(&mut environment);
+        assert!(!environment.contains_key("FACTORY_OPERATOR_TOKEN"));
+        assert!(!environment.contains_key("GITHUB_TOKEN"));
+        assert!(!environment.contains_key("OPENAI_API_KEY"));
+        assert!(!environment.contains_key("MY_SECRET"));
+        assert!(!environment.contains_key("AWS_ACCESS_KEY_ID"));
+        assert!(!environment.contains_key("FACTORY_PROVIDER_KIND"));
+        assert_eq!(environment.get("PATH").map(String::as_str), Some("value"));
+    }
+
+    #[test]
+    fn tool_image_is_pinned_or_digest_only() {
+        assert!(validate_tool_image("localhost/software-factory-dev:local").is_ok());
+        assert!(
+            validate_tool_image(&format!("quay.io/example/tool@sha256:{}", "a".repeat(64))).is_ok()
+        );
+        assert!(validate_tool_image("docker.io/library/alpine:latest").is_err());
+        assert!(validate_tool_image("localhost/software-factory-dev:other").is_err());
+    }
+
+    #[test]
+    fn recovery_project_names_are_bounded_ascii() {
+        assert!(validate_recovery_project("sfe2e-recovery-1").is_ok());
+        for value in [
+            "software-factory",
+            "software-factory_factory-data",
+            "e2e/../escape",
+            "e2e project",
+            "e2e-recoveryñ",
+            "-e2e-recovery",
+            "e2e-recovery-",
+        ] {
+            assert!(validate_recovery_project(value).is_err(), "{value}");
+        }
     }
 
     #[test]
