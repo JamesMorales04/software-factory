@@ -6,7 +6,8 @@ implemented by this slice. Nothing here grants authority, budget, tools,
 authorization, candidate acceptance or delivery.
 
 **Base:** `eae7431a` (branch `factory/agent-roles-core-20261125`).
-**Migration:** `migrations/0089_agent_roles.sql`.
+**Migration:** `migrations/0089_agent_roles.sql`,
+`migrations/0090_agent_capability_probe_integrity.sql`.
 **DTO surface:** `native/src/agent_roles.rs` → `office/src/generated/agentRoles.ts`.
 
 ## Architecture-review corrections (P1)
@@ -33,13 +34,15 @@ This slice incorporates the P1 review without widening S1 scope:
   contract are prepared; no runtime is claimed.
 - The runtime policy carries the handoff TTL; risk/assurance are Core echoes.
 - Every effective route field has a source, and limits use strictest-wins
-  visibility (`SEEDED_DEFAULT`, `DEFAULT`, `POLICY_DEFAULT`,
-  `POLICY_CEILING`, `MODEL_CAPABILITY`, `ROLE_DEFINITION`).
+  visibility (`SEEDED_DEFAULT`, `DEFAULT`, `POLICY_CEILING`,
+  `MODEL_CAPABILITY`, `ROLE_DEFINITION`).
 - The `supervisor` agent role does not rename the `factory-supervisor` service.
 - Role definitions are immutable at the database layer, not only through the
   API.
 - Capability verification is written only by a bounded Core-owned probe; all
-  seeded capability rows start declared and unverified.
+  seeded capability rows start declared and unverified. Probe evidence is
+  append-only, single-flight per provider/model, applied monotonically by
+  `completed_at`, and recorded with a diagnostic authorization plus usage/cost.
 - Fallback routes require declared, verified capability and enough token
   capacity; otherwise the role is not executable.
 - The DTO drift check is wired into the native Rust workflow and the quality
@@ -105,7 +108,9 @@ requires `CODE_QUALITY`; the handoff's five reviewer names are all present.
 |---|---|
 | `agent_role_definitions` | Canonical role identity, class, capability flags, allowed/default tool packs, sort order. |
 | `agent_model_capabilities` | Core-declared `(provider, model)` capability facts plus separate probe verification (`verified_at`, `verification_source`, `evidence_ref`). No seed is verified. |
-| `agent_capability_probes` | Append-only bounded probe evidence: status, structured/tool checks, request/response digests, sanitized detail, actor and timestamps. |
+| `agent_capability_probes` | Append-only bounded probe evidence: status, structured/tool checks, request/response digests, calls, token/cost usage, applied flag, sanitized detail, actor and timestamps. |
+| `agent_capability_probe_authorizations` | Bounded diagnostic authorization per probe: provider/model, actor, max calls/tokens/cost, issue/expiry, consumed usage and evidence reference. |
+| `agent_capability_probe_leases` | Per-`(provider, model)` single-flight lease with expiry. |
 | `agent_role_route_revisions` | Immutable revision per role with all effective route values and `source` (`SEEDED_DEFAULT`/`DEFAULT`/`EXPLICIT`). Tool packs are code-owned and never caller-selected. |
 | `agent_role_route_heads` | Current effective revision, explicit default revision, source and update time. A reset repoints the head to the default revision and preserves its source. |
 | `agent_runtime_policy_revisions` | Immutable global runtime policy revisions, including the handoff TTL. |
@@ -167,8 +172,8 @@ Every read returns:
 - `source` / `isDefault` — whether the effective revision is an explicit
   override, an Owner-edited default or a seeded default;
 - `fieldSources` — per-field provenance (`EXPLICIT`, `DEFAULT`,
-  `SEEDED_DEFAULT`, `POLICY_DEFAULT`, `POLICY_CEILING`, `MODEL_CAPABILITY`,
-  `ROLE_DEFINITION`); no derived or tightened value is hidden;
+  `SEEDED_DEFAULT`, `POLICY_CEILING`, `MODEL_CAPABILITY`, `ROLE_DEFINITION`);
+  no derived or tightened value is hidden;
 - `revision`, `currentUpdatedAt`, `defaultRevision`, `defaultUpdatedAt`;
 - resolved `capabilities` with declared and verified facts, verification state
   and last probe identity;
@@ -229,12 +234,25 @@ Owner action:
 - requires an enabled, configured provider with a decryptable stored credential;
 - requires a declared capability row for the exact `(provider, model)`;
 - supports OpenAI-compatible chat-completions transports only;
+- issues a diagnostic authorization with two calls, 8,192 input and 512 output
+  tokens, a computed cost ceiling, 300 s expiry and the authenticated actor;
+- holds a per-`(provider, model)` lease; a concurrent probe returns
+  `429 AGENT_CAPABILITY_PROBE_IN_FLIGHT`;
 - performs one structured-output call and one forced tool-call probe, with no
   retry;
-- records a durable `agent_capability_probes` row with PASSED/PARTIAL/FAILED,
-  request/response digests, sanitized detail, actor and timestamps;
+- records `usage` tokens and computed cost in the append-only
+  `agent_capability_probes` evidence and consumes the authorization;
+- applies an outcome only when it is within the authorization and its
+  `completed_at` is not older than the last applied probe;
 - sets verified flags and `evidence_ref = capability-probe:<id>` only from the
-  observed result; a FAILED probe clears prior verification.
+  observed, applied result; a FAILED probe clears prior verification;
+- keeps probe evidence indefinitely (no deletion path) and exposes only the
+  latest 100 rows.
+
+Migration `0090` adds the authorization, lease, usage/applied fields, the
+append-only probe triggers and the status/flag/digest checks. If a durable
+development database applied the earlier `0089` candidate, recreate it before
+running the new candidate; no production or retained database has been claimed.
 
 The real credentialed probe against OpenCode Go is **NOT_TESTED** until the
 Owner executes it. The test suite proves the path with a local fake upstream and
@@ -352,9 +370,9 @@ scripts/ci/check-agent-roles-generated.sh
 
 Drift is gated in `.github/workflows/native-rust.yml`, in
 `scripts/ci/quality-harness.sh` when Cargo or the development image is
-available, and by the `committed_agent_role_bindings_match_codegen_and_drift_is_detected`
-Rust test. The test fails when the committed file differs and demonstrates that
-a mutation is detected.
+available. Both fail on a mutated generated copy because they regenerate the
+Rust-derived file and run `git diff --exit-code`; the quality harness exits 2
+when the check cannot run and no explicit skip was requested.
 
 Office must render the role matrix, effective/default values, capability,
 verification state, last probe, blockers, revisions, `currentUpdatedAt` and

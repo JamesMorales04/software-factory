@@ -25,16 +25,23 @@ use crate::agent_roles::{AgentCapabilityProbeStatus, AgentRoleError};
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Diagnostic output bound, not a product token cap. The probe must be cheap.
 pub const PROBE_MAX_OUTPUT_TOKENS: u32 = 256;
+pub const PROBE_MAX_CALLS: u32 = 2;
+pub const PROBE_MAX_INPUT_TOKENS: u64 = 8_192;
+pub const PROBE_MAX_OUTPUT_TOKENS_TOTAL: u64 = 512;
+pub const PROBE_AUTHORIZATION_TTL_SECS: i64 = 300;
+pub const PROBE_LEASE_TTL_SECS: i64 = 120;
 pub const MAX_PROBE_RESPONSE_BYTES: usize = 256 * 1024;
 pub const PROBE_TOOL_NAME: &str = "factory_capability_probe";
 pub const PROBE_MAX_DETAIL_CHARS: usize = 1_024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CapabilityProbeConfig {
     pub provider: String,
     pub model: String,
     pub base_url: String,
     pub credential: String,
+    pub input_micros_per_million: u64,
+    pub output_micros_per_million: u64,
     pub timeout: Duration,
     pub allow_loopback_http: bool,
     pub test_upstream_hosts: Vec<String>,
@@ -46,6 +53,11 @@ pub struct CapabilityProbeOutcome {
     pub status: AgentCapabilityProbeStatus,
     pub structured_output_passed: bool,
     pub tool_calls_passed: bool,
+    pub calls: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_micros: u64,
+    pub usage_known: bool,
     pub response_digest: String,
     pub detail: String,
     pub started_at: String,
@@ -57,6 +69,9 @@ struct Check {
     passed: bool,
     code: &'static str,
     response_sha256: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    usage_known: bool,
 }
 
 pub async fn run_capability_probe(
@@ -93,6 +108,15 @@ pub async fn run_capability_probe(
         _ => AgentCapabilityProbeStatus::Partial,
     };
     let completed_at = chrono::Utc::now().to_rfc3339();
+    let input_tokens = structured.input_tokens.saturating_add(tools.input_tokens);
+    let output_tokens = structured.output_tokens.saturating_add(tools.output_tokens);
+    let cost_micros = probe_cost_micros(
+        input_tokens,
+        output_tokens,
+        config.input_micros_per_million,
+        config.output_micros_per_million,
+    );
+    let usage_known = structured.usage_known && tools.usage_known;
     let response_digest = sha256_hex(
         format!(
             "{}:{}",
@@ -110,6 +134,11 @@ pub async fn run_capability_probe(
         status,
         structured_output_passed: structured.passed,
         tool_calls_passed: tools.passed,
+        calls: PROBE_MAX_CALLS,
+        input_tokens,
+        output_tokens,
+        cost_micros,
+        usage_known,
         response_digest,
         detail,
         started_at,
@@ -159,6 +188,7 @@ async fn post_check(
         Err(_) => return failed("INVALID_RESPONSE_JSON"),
     };
     let response_sha256 = Some(sha256_hex(&raw));
+    let (input_tokens, output_tokens, usage_known) = response_usage(&value);
     let passed = if structured {
         structured_output_passes(&value)
     } else {
@@ -169,6 +199,9 @@ async fn post_check(
             passed: true,
             code: "PASSED",
             response_sha256,
+            input_tokens,
+            output_tokens,
+            usage_known,
         }
     } else {
         Check {
@@ -179,8 +212,37 @@ async fn post_check(
                 "TOOL_CALL_MISMATCH"
             },
             response_sha256,
+            input_tokens,
+            output_tokens,
+            usage_known,
         }
     }
+}
+
+fn response_usage(value: &Value) -> (u64, u64, bool) {
+    let input = value
+        .pointer("/usage/prompt_tokens")
+        .and_then(Value::as_u64);
+    let output = value
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_u64);
+    match (input, output) {
+        (Some(input), Some(output)) => (input, output, true),
+        _ => (input.unwrap_or(0), output.unwrap_or(0), false),
+    }
+}
+
+pub fn probe_cost_micros(
+    input_tokens: u64,
+    output_tokens: u64,
+    input_micros_per_million: u64,
+    output_micros_per_million: u64,
+) -> u64 {
+    let input = u128::from(input_tokens).saturating_mul(u128::from(input_micros_per_million));
+    let output = u128::from(output_tokens).saturating_mul(u128::from(output_micros_per_million));
+    let total = input.saturating_add(output);
+    let micros = total.saturating_add(999_999) / 1_000_000;
+    u64::try_from(micros).unwrap_or(u64::MAX)
 }
 
 fn structured_output_passes(value: &Value) -> bool {
@@ -215,6 +277,9 @@ fn failed(code: &'static str) -> Check {
         passed: false,
         code,
         response_sha256: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        usage_known: false,
     }
 }
 
@@ -386,7 +451,8 @@ mod tests {
                                 "arguments": "{\"token\":\"ok\"}"
                             }
                         }]
-                    }}]
+                    }}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}
                 }))
                 .into_response();
             }
@@ -400,7 +466,8 @@ mod tests {
                 "choices": [{"message": {
                     "role": "assistant",
                     "content": "{\"status\":\"ok\"}"
-                }}]
+                }}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5}
             }))
             .into_response()
         } else {
@@ -443,6 +510,8 @@ mod tests {
             model: "deepseek-v4.1-flash".into(),
             base_url,
             credential: "test-credential-1234567890".into(),
+            input_micros_per_million: 150_000,
+            output_micros_per_million: 600_000,
             timeout: Duration::from_secs(10),
             allow_loopback_http: true,
             test_upstream_hosts: Vec::new(),
@@ -458,6 +527,11 @@ mod tests {
         assert!(outcome.tool_calls_passed);
         assert_eq!(outcome.request_digest.len(), 64);
         assert_eq!(outcome.response_digest.len(), 64);
+        assert_eq!(outcome.calls, 2);
+        assert_eq!(outcome.input_tokens, 20);
+        assert_eq!(outcome.output_tokens, 10);
+        assert!(outcome.usage_known);
+        assert_eq!(outcome.cost_micros, 9);
         assert_eq!(*calls.lock().await, 2);
     }
 

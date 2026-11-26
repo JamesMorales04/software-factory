@@ -20,7 +20,7 @@ export type AgentConcurrencyLimitSource = "ROLE" | "IMPLEMENTER_POLICY" | "REVIE
 
 export type AgentRoleBlockerCode = "ROLE_DISABLED" | "PROVIDER_NOT_CONFIGURED" | "PROVIDER_DISABLED" | "PROVIDER_CREDENTIAL_MISSING" | "MODEL_NOT_ADVERTISED" | "MODEL_CAPABILITY_UNKNOWN" | "ROLE_CAPABILITY_UNVERIFIED" | "STRUCTURED_OUTPUT_UNSUPPORTED" | "TOOL_CALLS_UNSUPPORTED" | "FALLBACK_NOT_PERMITTED" | "FALLBACK_UNAVAILABLE";
 
-export type AgentValueSource = "EXPLICIT" | "DEFAULT" | "SEEDED_DEFAULT" | "POLICY_DEFAULT" | "POLICY_CEILING" | "MODEL_CAPABILITY" | "ROLE_DEFINITION";
+export type AgentValueSource = "EXPLICIT" | "DEFAULT" | "SEEDED_DEFAULT" | "POLICY_CEILING" | "MODEL_CAPABILITY" | "ROLE_DEFINITION";
 
 export type AgentRoleBlocker = { code: AgentRoleBlockerCode, field: string, message: string, };
 
@@ -38,7 +38,7 @@ export type AgentCapabilityProbeStatus = "PASSED" | "PARTIAL" | "FAILED";
 
 export type AgentCapabilityVerificationState = "UNVERIFIED" | "VERIFIED" | "PARTIAL" | "FAILED";
 
-export type AgentCapabilityProbeView = { probeId: string, provider: string, model: string, requestDigest: string, status: AgentCapabilityProbeStatus, structuredOutputPassed: boolean, toolCallsPassed: boolean, responseDigest: string, detail: string, actor: string, startedAt: string, completedAt: string, };
+export type AgentCapabilityProbeView = { probeId: string, provider: string, model: string, authorizationId: string, requestDigest: string, status: AgentCapabilityProbeStatus, structuredOutputPassed: boolean, toolCallsPassed: boolean, calls: number, inputTokens: number, outputTokens: number, costMicros: number, usageKnown: boolean, responseDigest: string, detail: string, actor: string, applied: boolean, startedAt: string, completedAt: string, };
 
 export type AgentModelCapabilities = { provider: string, model: string, declaredSupportsStructuredOutput: boolean, declaredSupportsToolCalls: boolean, declaredMaxContextTokens: number, declaredMaxOutputTokens: number, declarationSource: string, verifiedSupportsStructuredOutput: boolean, verifiedSupportsToolCalls: boolean, verifiedAt: string, verificationSource: string, evidenceRef: string, verificationState: AgentCapabilityVerificationState, lastProbeId: string | null, lastProbeAt: string | null, updatedAt: string, };
 

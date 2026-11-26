@@ -35,7 +35,8 @@ if [[ "${QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED:-0}" != "1" ]]; then
     && podman image exists "${FACTORY_DEV_IMAGE:-localhost/software-factory-dev:local}"; then
     bash scripts/ci/check-agent-roles-generated.sh
   else
-    printf 'NOT_TESTED: agent role DTO drift requires cargo or the development image\n' >&2
+    printf 'BLOCKED: agent role DTO drift requires cargo or the development image\n' >&2
+    exit 2
   fi
 fi
 

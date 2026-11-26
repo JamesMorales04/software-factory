@@ -123,8 +123,8 @@ deletes history. Every read returns `configuredRoute`, `effectiveRoute`,
 `defaultRoute`, `source` (`SEEDED_DEFAULT`/`DEFAULT`/`EXPLICIT`), `isDefault`,
 `currentUpdatedAt`, `defaultUpdatedAt`, per-field `fieldSources`, resolved model
 capabilities with `verificationState`, `executable` and typed blockers. Field
-sources distinguish `SEEDED_DEFAULT`, `DEFAULT`, `POLICY_DEFAULT`,
-`POLICY_CEILING`, `MODEL_CAPABILITY` and `ROLE_DEFINITION`. The tool pack and
+sources distinguish `SEEDED_DEFAULT`, `DEFAULT`, `POLICY_CEILING`,
+`MODEL_CAPABILITY` and `ROLE_DEFINITION`. The tool pack and
 role authority are code-owned; the Owner route API has no field that can change
 them. Effective limits are the strictest of the configured value, the global
 policy ceiling and the declared model limit, and the stricter source is named
@@ -134,7 +134,11 @@ the sum must fit it.
 Role definitions are immutable at the database layer. A route is executable
 only when its provider connection exists, is enabled, has a stored credential,
 advertises the model, and the model's **probe-verified** capability satisfies
-the role's structured-output/tool-call requirements. Declaration, static seeds
+the role's structured-output/tool-call requirements. The probe is a bounded
+diagnostic action with its own authorization (two calls, token/cost ceilings,
+expiry, actor), per-`(provider, model)` single-flight lease, append-only
+evidence, recorded usage/cost and monotonic `completed_at` application. An
+out-of-order probe remains evidence but cannot regress the applied capability. Declaration, static seeds
 or historical evidence are insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails
 closed until the bounded Core-owned probe records evidence. A failed probe
 clears prior verification. Core never substitutes another route on read or

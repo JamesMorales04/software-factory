@@ -2659,6 +2659,9 @@ fn api_error(error: Error) -> Response {
             factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired => {
                 StatusCode::CONFLICT
             }
+            factory_native::agent_roles::AgentRoleError::CapabilityProbeInFlight => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             _ => StatusCode::BAD_REQUEST,
         },
     };
@@ -24510,12 +24513,72 @@ async fn probe_agent_model_capability(
             ));
         }
     }
+    let actor = agent_actor(session);
+    let lease = match app
+        .db
+        .acquire_agent_capability_probe_lease(
+            provider,
+            model,
+            &actor,
+            factory_native::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+        )
+        .await
+    {
+        Ok(lease) => lease,
+        Err(error) => return api_error(error),
+    };
+    let max_cost_micros = factory_native::agent_capability_probe::probe_cost_micros(
+        factory_native::agent_capability_probe::PROBE_MAX_INPUT_TOKENS,
+        factory_native::agent_capability_probe::PROBE_MAX_OUTPUT_TOKENS_TOTAL,
+        settings.input_micros_per_million,
+        settings.output_micros_per_million,
+    );
+    let authorization = match app
+        .db
+        .authorize_agent_capability_probe(factory_native::db::NewCapabilityProbeAuthorization {
+            provider,
+            model,
+            actor: &actor,
+            max_calls: factory_native::agent_capability_probe::PROBE_MAX_CALLS,
+            max_input_tokens: factory_native::agent_capability_probe::PROBE_MAX_INPUT_TOKENS,
+            max_output_tokens:
+                factory_native::agent_capability_probe::PROBE_MAX_OUTPUT_TOKENS_TOTAL,
+            max_cost_micros,
+            ttl_secs: factory_native::agent_capability_probe::PROBE_AUTHORIZATION_TTL_SECS,
+        })
+        .await
+    {
+        Ok(authorization) => authorization,
+        Err(error) => {
+            let _ = app
+                .db
+                .release_agent_capability_probe_lease(provider, model, &lease)
+                .await;
+            return api_error(error);
+        }
+    };
     let Some(master_key) = app.master_key.as_ref() else {
+        let _ = app
+            .db
+            .revoke_agent_capability_probe_authorization(&authorization.authorization_id, &actor)
+            .await;
+        let _ = app
+            .db
+            .release_agent_capability_probe_lease(provider, model, &lease)
+            .await;
         return api_error(Error::AgentRole(
             factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
         ));
     };
     if settings.credential_ciphertext.is_empty() || settings.credential_nonce.is_empty() {
+        let _ = app
+            .db
+            .revoke_agent_capability_probe_authorization(&authorization.authorization_id, &actor)
+            .await;
+        let _ = app
+            .db
+            .release_agent_capability_probe_lease(provider, model, &lease)
+            .await;
         return api_error(Error::AgentRole(
             factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
         ));
@@ -24524,6 +24587,17 @@ async fn probe_agent_model_capability(
         match master_key.decrypt(&settings.credential_ciphertext, &settings.credential_nonce) {
             Ok(credential) => credential,
             Err(_) => {
+                let _ = app
+                    .db
+                    .revoke_agent_capability_probe_authorization(
+                        &authorization.authorization_id,
+                        &actor,
+                    )
+                    .await;
+                let _ = app
+                    .db
+                    .release_agent_capability_probe_lease(provider, model, &lease)
+                    .await;
                 return api_error(Error::AgentRole(
                     factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
                         "stored credential could not be decrypted".into(),
@@ -24534,6 +24608,17 @@ async fn probe_agent_model_capability(
     let credential = match String::from_utf8(credential) {
         Ok(credential) => credential,
         Err(_) => {
+            let _ = app
+                .db
+                .revoke_agent_capability_probe_authorization(
+                    &authorization.authorization_id,
+                    &actor,
+                )
+                .await;
+            let _ = app
+                .db
+                .release_agent_capability_probe_lease(provider, model, &lease)
+                .await;
             return api_error(Error::AgentRole(
                 factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
                     "stored credential is not valid text".into(),
@@ -24547,6 +24632,8 @@ async fn probe_agent_model_capability(
         model: model.into(),
         base_url: settings.base_url.clone(),
         credential,
+        input_micros_per_million: settings.input_micros_per_million,
+        output_micros_per_million: settings.output_micros_per_million,
         timeout: factory_native::agent_capability_probe::PROBE_TIMEOUT,
         allow_loopback_http: env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1")
             || cfg!(test),
@@ -24555,28 +24642,77 @@ async fn probe_agent_model_capability(
     let outcome = match factory_native::agent_capability_probe::run_capability_probe(&config).await
     {
         Ok(outcome) => outcome,
-        Err(error) => return api_error(Error::AgentRole(error)),
+        Err(error) => {
+            let _ = app
+                .db
+                .revoke_agent_capability_probe_authorization(
+                    &authorization.authorization_id,
+                    &actor,
+                )
+                .await;
+            let _ = app
+                .db
+                .release_agent_capability_probe_lease(provider, model, &lease)
+                .await;
+            return api_error(Error::AgentRole(error));
+        }
     };
-    let actor = agent_actor(session);
     let probe = match app
         .db
-        .record_agent_capability_probe(provider, model, &outcome, &actor)
+        .record_agent_capability_probe(
+            provider,
+            model,
+            &authorization.authorization_id,
+            &lease,
+            &outcome,
+            &actor,
+        )
         .await
     {
         Ok(probe) => probe,
+        Err(error) => {
+            let _ = app
+                .db
+                .revoke_agent_capability_probe_authorization(
+                    &authorization.authorization_id,
+                    &actor,
+                )
+                .await;
+            let _ = app
+                .db
+                .release_agent_capability_probe_lease(provider, model, &lease)
+                .await;
+            return api_error(error);
+        }
+    };
+    let capability = match app.db.agent_model_capabilities().await {
+        Ok(capabilities) => match capabilities
+            .into_iter()
+            .find(|entry| entry.provider == provider && entry.model == model)
+        {
+            Some(capability) => capability,
+            None => {
+                return api_error(Error::Conflict(
+                    "agent capability disappeared after the probe",
+                ));
+            }
+        },
         Err(error) => return api_error(error),
     };
-    let capability = app
-        .db
-        .agent_model_capabilities()
-        .await
-        .ok()
-        .and_then(|capabilities| {
-            capabilities
-                .into_iter()
-                .find(|entry| entry.provider == provider && entry.model == model)
-        });
-    Json(json!({"probe": probe, "capability": capability})).into_response()
+    Json(json!({
+        "probe": probe,
+        "capability": capability,
+        "authorization": {
+            "authorizationId": authorization.authorization_id,
+            "maxCalls": authorization.max_calls,
+            "maxInputTokens": authorization.max_input_tokens,
+            "maxOutputTokens": authorization.max_output_tokens,
+            "maxCostMicros": authorization.max_cost_micros,
+            "issuedAt": authorization.issued_at,
+            "expiresAt": authorization.expires_at,
+        }
+    }))
+    .into_response()
 }
 
 async fn update_agent_role(
@@ -26727,6 +26863,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(body["probe"]["status"], "PASSED");
+        assert_eq!(body["probe"]["applied"], true);
+        assert_eq!(body["probe"]["calls"], 2);
+        assert_eq!(body["authorization"]["maxCalls"], 2);
         assert_eq!(body["capability"]["verificationState"], "VERIFIED");
         assert_eq!(
             body["capability"]["verificationSource"],
@@ -26766,6 +26905,30 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let app = test_app(&path).await;
+        app.db
+            .save_provider_settings(
+                &factory_native::db::ProviderSettingsWrite {
+                    provider: "opencode-go".into(),
+                    kind: "opencode".into(),
+                    model: "deepseek-v4.1-flash".into(),
+                    base_url: "https://provider.example/v1".into(),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: "ciphertext".into(),
+                    credential_nonce: "nonce".into(),
+                    credential_fingerprint: "fingerprint".into(),
+                    enabled: true,
+                    is_default: true,
+                    max_turns: 4,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1000,
+                    output_micros_per_million: 2000,
+                },
+                "test-operator",
+            )
+            .await
+            .unwrap();
         let session_token = "a".repeat(32);
         let csrf_token = "b".repeat(32);
         let now = chrono::Utc::now().timestamp_millis();
@@ -26859,6 +27022,7 @@ mod tests {
         assert_eq!(denied_reset.status(), StatusCode::FORBIDDEN);
 
         let allowed_reset = router
+            .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
@@ -26873,6 +27037,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(allowed_reset.status(), StatusCode::OK);
+
+        let probe_body = serde_json::json!({
+            "provider": "opencode-go",
+            "model": "deepseek-v4.1-flash",
+        });
+        let denied_probe = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/model-capabilities/probe")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&probe_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_probe.status(), StatusCode::FORBIDDEN);
+
+        let allowed_probe = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-roles/model-capabilities/probe")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&probe_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_probe.status(), StatusCode::CONFLICT);
+        let allowed_probe: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed_probe.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            allowed_probe["code"],
+            "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED"
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -43467,15 +43683,46 @@ mod tests {
             )
             .await
             .unwrap();
+        let authorization = app
+            .db
+            .authorize_agent_capability_probe(factory_native::db::NewCapabilityProbeAuthorization {
+                provider: "opencode-go",
+                model: "deepseek-v4.1-flash",
+                actor: "owner",
+                max_calls: 2,
+                max_input_tokens: 8192,
+                max_output_tokens: 512,
+                max_cost_micros: 1000,
+                ttl_secs: 300,
+            })
+            .await
+            .unwrap();
+        let lease = app
+            .db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                120,
+            )
+            .await
+            .unwrap();
         app.db
             .record_agent_capability_probe(
                 "opencode-go",
                 "deepseek-v4.1-flash",
+                &authorization.authorization_id,
+                &lease,
                 &factory_native::agent_capability_probe::CapabilityProbeOutcome {
                     request_digest: "a".repeat(64),
                     status: factory_native::agent_roles::AgentCapabilityProbeStatus::Passed,
                     structured_output_passed: true,
                     tool_calls_passed: true,
+                    calls: 2,
+                    input_tokens: 20,
+                    output_tokens: 10,
+                    cost_micros: 9,
+                    usage_known: true,
                     response_digest: "b".repeat(64),
                     detail: "structured=PASSED;tools=PASSED".into(),
                     started_at: "2026-11-25T00:00:00Z".into(),

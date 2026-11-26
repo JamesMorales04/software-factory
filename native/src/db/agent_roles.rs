@@ -60,6 +60,31 @@ struct PolicyHead {
     updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityProbeAuthorization {
+    pub authorization_id: String,
+    pub provider: String,
+    pub model: String,
+    pub max_calls: u32,
+    pub max_input_tokens: u64,
+    pub max_output_tokens: u64,
+    pub max_cost_micros: u64,
+    pub issued_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewCapabilityProbeAuthorization<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub actor: &'a str,
+    pub max_calls: u32,
+    pub max_input_tokens: u64,
+    pub max_output_tokens: u64,
+    pub max_cost_micros: u64,
+    pub ttl_secs: i64,
+}
+
 impl PolicyHead {
     fn next_revision(&self) -> Result<u32, Error> {
         self.current_revision
@@ -155,15 +180,178 @@ impl Database {
 
     pub async fn agent_capability_probes(&self) -> Result<Vec<AgentCapabilityProbeView>, Error> {
         let rows = sqlx::query::query(
-            "SELECT probe_id,provider,model,request_digest,status,
-                    structured_output_passed,tool_calls_passed,response_digest,detail,
-                    actor,started_at,completed_at
+            "SELECT probe_id,provider,model,authorization_id,request_digest,status,
+                    structured_output_passed,tool_calls_passed,calls,input_tokens,
+                    output_tokens,cost_micros,usage_known,response_digest,detail,
+                    actor,applied,started_at,completed_at
              FROM agent_capability_probes
              ORDER BY rowid DESC LIMIT 100",
         )
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(probe_from_row).collect()
+    }
+
+    /// Issue one bounded diagnostic authorization. The probe is not a Campaign
+    /// inference grant: it has two calls, explicit token/cost ceilings, an
+    /// expiry and the authenticated actor, and its usage is persisted.
+    pub async fn authorize_agent_capability_probe(
+        &self,
+        input: NewCapabilityProbeAuthorization<'_>,
+    ) -> Result<CapabilityProbeAuthorization, Error> {
+        validate_actor(input.actor)?;
+        let provider = input.provider;
+        let model = input.model;
+        if provider.trim().is_empty() || model.trim().is_empty() {
+            return Err(Error::Invalid("agent capability probe provider/model"));
+        }
+        if input.max_calls == 0
+            || input.max_input_tokens == 0
+            || input.max_output_tokens == 0
+            || input.ttl_secs <= 0
+        {
+            return Err(Error::Invalid("agent capability probe authorization"));
+        }
+        let now = Utc::now();
+        let issued_at = now.to_rfc3339();
+        let expires_at = (now + chrono::Duration::seconds(input.ttl_secs)).to_rfc3339();
+        let authorization_id = Uuid::new_v4().to_string();
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query::query(
+            "UPDATE agent_capability_probe_authorizations
+             SET state='EXPIRED'
+             WHERE provider=?1 AND model=?2 AND state='ISSUED' AND expires_at <= ?3",
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(&issued_at)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probe_authorizations
+             (authorization_id,provider,model,actor,max_calls,max_input_tokens,
+              max_output_tokens,max_cost_micros,issued_at,expires_at,state)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'ISSUED')",
+        )
+        .bind(&authorization_id)
+        .bind(provider)
+        .bind(model)
+        .bind(input.actor)
+        .bind(i64::from(input.max_calls))
+        .bind(i64::try_from(input.max_input_tokens).unwrap_or(i64::MAX))
+        .bind(i64::try_from(input.max_output_tokens).unwrap_or(i64::MAX))
+        .bind(i64::try_from(input.max_cost_micros).unwrap_or(i64::MAX))
+        .bind(&issued_at)
+        .bind(&expires_at)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(CapabilityProbeAuthorization {
+            authorization_id,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            max_calls: input.max_calls,
+            max_input_tokens: input.max_input_tokens,
+            max_output_tokens: input.max_output_tokens,
+            max_cost_micros: input.max_cost_micros,
+            issued_at,
+            expires_at,
+        })
+    }
+
+    pub async fn acquire_agent_capability_probe_lease(
+        &self,
+        provider: &str,
+        model: &str,
+        actor: &str,
+        ttl_secs: i64,
+    ) -> Result<String, Error> {
+        validate_actor(actor)?;
+        if ttl_secs <= 0 {
+            return Err(Error::Invalid("agent capability probe lease"));
+        }
+        let now = Utc::now();
+        let started_at = now.to_rfc3339();
+        let expires_at = (now + chrono::Duration::seconds(ttl_secs)).to_rfc3339();
+        let lease_id = Uuid::new_v4().to_string();
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query::query(
+            "DELETE FROM agent_capability_probe_leases
+             WHERE provider=?1 AND model=?2 AND expires_at <= ?3",
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(&started_at)
+        .execute(&mut *transaction)
+        .await?;
+        let existing: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT lease_id FROM agent_capability_probe_leases
+             WHERE provider=?1 AND model=?2",
+        )
+        .bind(provider)
+        .bind(model)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if existing.is_some() {
+            return Err(Error::AgentRole(AgentRoleError::CapabilityProbeInFlight));
+        }
+        sqlx::query::query(
+            "INSERT INTO agent_capability_probe_leases
+             (provider,model,lease_id,actor,started_at,expires_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(&lease_id)
+        .bind(actor)
+        .bind(&started_at)
+        .bind(&expires_at)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(lease_id)
+    }
+
+    pub async fn release_agent_capability_probe_lease(
+        &self,
+        provider: &str,
+        model: &str,
+        lease_id: &str,
+    ) -> Result<bool, Error> {
+        let _write = self.write_lock.lock().await;
+        let result = sqlx::query::query(
+            "DELETE FROM agent_capability_probe_leases
+             WHERE provider=?1 AND model=?2 AND lease_id=?3",
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(lease_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn revoke_agent_capability_probe_authorization(
+        &self,
+        authorization_id: &str,
+        actor: &str,
+    ) -> Result<bool, Error> {
+        validate_actor(actor)?;
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let result = sqlx::query::query(
+            "UPDATE agent_capability_probe_authorizations
+             SET state='REVOKED', consumed_at=?1
+             WHERE authorization_id=?2 AND state='ISSUED' AND actor=?3",
+        )
+        .bind(&now)
+        .bind(authorization_id)
+        .bind(actor)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Persist one bounded probe outcome. A PASSED/PARTIAL probe sets the
@@ -174,6 +362,8 @@ impl Database {
         &self,
         provider: &str,
         model: &str,
+        authorization_id: &str,
+        lease_id: &str,
         outcome: &CapabilityProbeOutcome,
         actor: &str,
     ) -> Result<AgentCapabilityProbeView, Error> {
@@ -185,84 +375,183 @@ impl Database {
         let evidence_ref = format!("capability-probe:{probe_id}");
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
-        let exists: Option<(String,)> = sqlx::query_as::query_as(
-            "SELECT provider FROM agent_model_capabilities WHERE provider=?1 AND model=?2",
+        let held: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT lease_id FROM agent_capability_probe_leases
+             WHERE provider=?1 AND model=?2",
         )
         .bind(provider)
         .bind(model)
         .fetch_optional(&mut *transaction)
         .await?;
-        if exists.is_none() {
+        if held.as_ref().map(|(held,)| held.as_str()) != Some(lease_id) {
+            return Err(Error::AgentRole(
+                AgentRoleError::CapabilityProbeUnavailable(
+                    "probe lease is not held by this request".into(),
+                ),
+            ));
+        }
+        let authorization = sqlx::query::query(
+            "SELECT provider,model,max_calls,max_input_tokens,max_output_tokens,
+                    max_cost_micros,expires_at,state
+             FROM agent_capability_probe_authorizations
+             WHERE authorization_id=?1",
+        )
+        .bind(authorization_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| {
+            Error::AgentRole(AgentRoleError::CapabilityProbeUnavailable(
+                "probe authorization is missing".into(),
+            ))
+        })?;
+        let auth_provider: String = authorization.try_get("provider")?;
+        let auth_model: String = authorization.try_get("model")?;
+        let auth_state: String = authorization.try_get("state")?;
+        if auth_provider != provider || auth_model != model || auth_state != "ISSUED" {
+            return Err(Error::AgentRole(
+                AgentRoleError::CapabilityProbeUnavailable(
+                    "probe authorization is not active for this provider/model".into(),
+                ),
+            ));
+        }
+        let max_calls = u32::try_from(authorization.try_get::<i64, _>("max_calls")?)
+            .map_err(|_| Error::Conflict("stored probe call bound is invalid"))?;
+        let max_input_tokens = u64::try_from(authorization.try_get::<i64, _>("max_input_tokens")?)
+            .map_err(|_| Error::Conflict("stored probe input bound is invalid"))?;
+        let max_output_tokens =
+            u64::try_from(authorization.try_get::<i64, _>("max_output_tokens")?)
+                .map_err(|_| Error::Conflict("stored probe output bound is invalid"))?;
+        let max_cost_micros = u64::try_from(authorization.try_get::<i64, _>("max_cost_micros")?)
+            .map_err(|_| Error::Conflict("stored probe cost bound is invalid"))?;
+        let expires_at: String = authorization.try_get("expires_at")?;
+        let expired = outcome.completed_at.as_str() > expires_at.as_str();
+        let within_limits = outcome.calls <= max_calls
+            && outcome.input_tokens <= max_input_tokens
+            && outcome.output_tokens <= max_output_tokens
+            && outcome.cost_micros <= max_cost_micros;
+        let current: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT verification_applied_at FROM agent_model_capabilities
+             WHERE provider=?1 AND model=?2",
+        )
+        .bind(provider)
+        .bind(model)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((last_applied,)) = current else {
             return Err(Error::AgentRole(AgentRoleError::CapabilityUnknown(
                 format!("model {provider}/{model} has no declared capability"),
             )));
-        }
+        };
+        let newer = last_applied.is_empty() || outcome.completed_at >= last_applied;
+        let applied = !expired && within_limits && newer;
         sqlx::query::query(
             "INSERT INTO agent_capability_probes
-             (probe_id,provider,model,request_digest,status,
-              structured_output_passed,tool_calls_passed,response_digest,detail,
-              actor,started_at,completed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         )
         .bind(&probe_id)
         .bind(provider)
         .bind(model)
+        .bind(authorization_id)
         .bind(&outcome.request_digest)
         .bind(outcome.status.as_str())
         .bind(i64::from(u8::from(outcome.structured_output_passed)))
         .bind(i64::from(u8::from(outcome.tool_calls_passed)))
+        .bind(i64::from(outcome.calls))
+        .bind(i64::try_from(outcome.input_tokens).unwrap_or(i64::MAX))
+        .bind(i64::try_from(outcome.output_tokens).unwrap_or(i64::MAX))
+        .bind(i64::try_from(outcome.cost_micros).unwrap_or(i64::MAX))
+        .bind(i64::from(u8::from(outcome.usage_known)))
         .bind(&outcome.response_digest)
         .bind(&outcome.detail)
         .bind(actor)
+        .bind(i64::from(u8::from(applied)))
         .bind(&outcome.started_at)
         .bind(&outcome.completed_at)
         .execute(&mut *transaction)
         .await?;
-        if outcome.status == AgentCapabilityProbeStatus::Failed {
-            sqlx::query::query(
-                "UPDATE agent_model_capabilities
-                 SET verified_supports_structured_output=0,
-                     verified_supports_tool_calls=0,
-                     verified_at='', verification_source='', evidence_ref='',
-                     updated_at=?1
-                 WHERE provider=?2 AND model=?3",
-            )
-            .bind(&outcome.completed_at)
-            .bind(provider)
-            .bind(model)
-            .execute(&mut *transaction)
-            .await?;
-        } else {
-            sqlx::query::query(
-                "UPDATE agent_model_capabilities
-                 SET verified_supports_structured_output=?1,
-                     verified_supports_tool_calls=?2,
-                     verified_at=?3, verification_source='CORE_CAPABILITY_PROBE',
-                     evidence_ref=?4, updated_at=?5
-                 WHERE provider=?6 AND model=?7",
-            )
-            .bind(i64::from(u8::from(outcome.structured_output_passed)))
-            .bind(i64::from(u8::from(outcome.tool_calls_passed)))
-            .bind(&outcome.completed_at)
-            .bind(&evidence_ref)
-            .bind(&outcome.completed_at)
-            .bind(provider)
-            .bind(model)
-            .execute(&mut *transaction)
-            .await?;
+        if applied {
+            if outcome.status == AgentCapabilityProbeStatus::Failed {
+                sqlx::query::query(
+                    "UPDATE agent_model_capabilities
+                     SET verified_supports_structured_output=0,
+                         verified_supports_tool_calls=0,
+                         verified_at='', verification_source='', evidence_ref='',
+                         verification_applied_at=?1, updated_at=?1
+                     WHERE provider=?2 AND model=?3",
+                )
+                .bind(&outcome.completed_at)
+                .bind(provider)
+                .bind(model)
+                .execute(&mut *transaction)
+                .await?;
+            } else {
+                sqlx::query::query(
+                    "UPDATE agent_model_capabilities
+                     SET verified_supports_structured_output=?1,
+                         verified_supports_tool_calls=?2,
+                         verified_at=?3, verification_source='CORE_CAPABILITY_PROBE',
+                         evidence_ref=?4, verification_applied_at=?3, updated_at=?3
+                     WHERE provider=?5 AND model=?6",
+                )
+                .bind(i64::from(u8::from(outcome.structured_output_passed)))
+                .bind(i64::from(u8::from(outcome.tool_calls_passed)))
+                .bind(&outcome.completed_at)
+                .bind(&evidence_ref)
+                .bind(provider)
+                .bind(model)
+                .execute(&mut *transaction)
+                .await?;
+            }
         }
+        sqlx::query::query(
+            "UPDATE agent_capability_probe_authorizations
+             SET state=?1, consumed_at=?2, calls=?3, input_tokens=?4,
+                 output_tokens=?5, cost_micros=?6, usage_known=?7, evidence_ref=?8
+             WHERE authorization_id=?9",
+        )
+        .bind(if expired { "EXPIRED" } else { "CONSUMED" })
+        .bind(&outcome.completed_at)
+        .bind(i64::from(outcome.calls))
+        .bind(i64::try_from(outcome.input_tokens).unwrap_or(i64::MAX))
+        .bind(i64::try_from(outcome.output_tokens).unwrap_or(i64::MAX))
+        .bind(i64::try_from(outcome.cost_micros).unwrap_or(i64::MAX))
+        .bind(i64::from(u8::from(outcome.usage_known)))
+        .bind(&evidence_ref)
+        .bind(authorization_id)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query::query(
+            "DELETE FROM agent_capability_probe_leases
+             WHERE provider=?1 AND model=?2 AND lease_id=?3",
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(lease_id)
+        .execute(&mut *transaction)
+        .await?;
         transaction.commit().await?;
         Ok(AgentCapabilityProbeView {
             probe_id,
             provider: provider.to_owned(),
             model: model.to_owned(),
+            authorization_id: authorization_id.to_owned(),
             request_digest: outcome.request_digest.clone(),
             status: outcome.status,
             structured_output_passed: outcome.structured_output_passed,
             tool_calls_passed: outcome.tool_calls_passed,
+            calls: outcome.calls,
+            input_tokens: outcome.input_tokens,
+            output_tokens: outcome.output_tokens,
+            cost_micros: outcome.cost_micros,
+            usage_known: outcome.usage_known,
             response_digest: outcome.response_digest.clone(),
             detail: outcome.detail.clone(),
             actor: actor.to_owned(),
+            applied,
             started_at: outcome.started_at.clone(),
             completed_at: outcome.completed_at.clone(),
         })
@@ -1058,25 +1347,6 @@ async fn load_agent_providers(
 async fn load_model_capabilities(
     connection: &mut SqliteConnection,
 ) -> Result<Vec<AgentModelCapabilities>, Error> {
-    let probe_rows = sqlx::query::query(
-        "SELECT probe_id,provider,model,status,completed_at
-         FROM agent_capability_probes
-         ORDER BY rowid DESC",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut latest: BTreeMap<(String, String), (String, String, AgentCapabilityProbeStatus)> =
-        BTreeMap::new();
-    for row in probe_rows.iter() {
-        let provider: String = row.try_get("provider")?;
-        let model: String = row.try_get("model")?;
-        latest.entry((provider, model)).or_insert((
-            row.try_get("probe_id")?,
-            row.try_get("completed_at")?,
-            AgentCapabilityProbeStatus::parse(&row.try_get::<String, _>("status")?)
-                .ok_or(Error::Conflict("stored probe status is invalid"))?,
-        ));
-    }
     let rows = sqlx::query::query(
         "SELECT provider,model,declared_supports_structured_output,
                 declared_supports_tool_calls,declared_max_context_tokens,
@@ -1087,56 +1357,71 @@ async fn load_model_capabilities(
     )
     .fetch_all(&mut *connection)
     .await?;
-    rows.iter()
-        .map(|row| {
-            let provider: String = row.try_get("provider")?;
-            let model: String = row.try_get("model")?;
-            let verified_structured =
-                row.try_get::<i64, _>("verified_supports_structured_output")? != 0;
-            let verified_tools = row.try_get::<i64, _>("verified_supports_tool_calls")? != 0;
-            let verified_at: String = row.try_get("verified_at")?;
-            let verification_source: String = row.try_get("verification_source")?;
-            let evidence_ref: String = row.try_get("evidence_ref")?;
-            let complete = !verified_at.trim().is_empty()
-                && !verification_source.trim().is_empty()
-                && !evidence_ref.trim().is_empty();
-            let probe = latest.get(&(provider.clone(), model.clone()));
-            let state = capability_verification_state(
-                complete,
-                verified_structured,
-                verified_tools,
-                probe.map(|(_, _, status)| *status),
-            );
-            Ok(AgentModelCapabilities {
-                provider,
-                model,
-                declared_supports_structured_output: row
-                    .try_get::<i64, _>("declared_supports_structured_output")?
-                    != 0,
-                declared_supports_tool_calls: row
-                    .try_get::<i64, _>("declared_supports_tool_calls")?
-                    != 0,
-                declared_max_context_tokens: u32::try_from(
-                    row.try_get::<i64, _>("declared_max_context_tokens")?,
-                )
-                .map_err(|_| Error::Conflict("stored model context is invalid"))?,
-                declared_max_output_tokens: u32::try_from(
-                    row.try_get::<i64, _>("declared_max_output_tokens")?,
-                )
-                .map_err(|_| Error::Conflict("stored model output is invalid"))?,
-                declaration_source: row.try_get("declaration_source")?,
-                verified_supports_structured_output: verified_structured,
-                verified_supports_tool_calls: verified_tools,
-                verified_at,
-                verification_source,
-                evidence_ref,
-                verification_state: state,
-                last_probe_id: probe.map(|(id, _, _)| id.clone()),
-                last_probe_at: probe.map(|(_, at, _)| at.clone()),
-                updated_at: row.try_get("updated_at")?,
+    let mut capabilities = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        let provider: String = row.try_get("provider")?;
+        let model: String = row.try_get("model")?;
+        let verified_structured =
+            row.try_get::<i64, _>("verified_supports_structured_output")? != 0;
+        let verified_tools = row.try_get::<i64, _>("verified_supports_tool_calls")? != 0;
+        let verified_at: String = row.try_get("verified_at")?;
+        let verification_source: String = row.try_get("verification_source")?;
+        let evidence_ref: String = row.try_get("evidence_ref")?;
+        let complete = !verified_at.trim().is_empty()
+            && !verification_source.trim().is_empty()
+            && !evidence_ref.trim().is_empty();
+        let probe: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT probe_id,completed_at,status
+             FROM agent_capability_probes
+             WHERE provider=?1 AND model=?2
+             ORDER BY completed_at DESC, probe_id DESC LIMIT 1",
+        )
+        .bind(&provider)
+        .bind(&model)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let probe_status = probe
+            .as_ref()
+            .map(|(_, _, status)| {
+                AgentCapabilityProbeStatus::parse(status)
+                    .ok_or(Error::Conflict("stored probe status is invalid"))
             })
-        })
-        .collect()
+            .transpose()?;
+        let state = capability_verification_state(
+            complete,
+            verified_structured,
+            verified_tools,
+            probe_status,
+        );
+        capabilities.push(AgentModelCapabilities {
+            provider,
+            model,
+            declared_supports_structured_output: row
+                .try_get::<i64, _>("declared_supports_structured_output")?
+                != 0,
+            declared_supports_tool_calls: row.try_get::<i64, _>("declared_supports_tool_calls")?
+                != 0,
+            declared_max_context_tokens: u32::try_from(
+                row.try_get::<i64, _>("declared_max_context_tokens")?,
+            )
+            .map_err(|_| Error::Conflict("stored model context is invalid"))?,
+            declared_max_output_tokens: u32::try_from(
+                row.try_get::<i64, _>("declared_max_output_tokens")?,
+            )
+            .map_err(|_| Error::Conflict("stored model output is invalid"))?,
+            declaration_source: row.try_get("declaration_source")?,
+            verified_supports_structured_output: verified_structured,
+            verified_supports_tool_calls: verified_tools,
+            verified_at,
+            verification_source,
+            evidence_ref,
+            verification_state: state,
+            last_probe_id: probe.as_ref().map(|(id, _, _)| id.clone()),
+            last_probe_at: probe.as_ref().map(|(_, at, _)| at.clone()),
+            updated_at: row.try_get("updated_at")?,
+        });
+    }
+    Ok(capabilities)
 }
 
 fn capability_verification_state(
@@ -1161,14 +1446,25 @@ fn probe_from_row(row: &SqliteRow) -> Result<AgentCapabilityProbeView, Error> {
         probe_id: row.try_get("probe_id")?,
         provider: row.try_get("provider")?,
         model: row.try_get("model")?,
+        authorization_id: row.try_get("authorization_id")?,
         request_digest: row.try_get("request_digest")?,
         status: AgentCapabilityProbeStatus::parse(&row.try_get::<String, _>("status")?)
             .ok_or(Error::Conflict("stored probe status is invalid"))?,
         structured_output_passed: row.try_get::<i64, _>("structured_output_passed")? != 0,
         tool_calls_passed: row.try_get::<i64, _>("tool_calls_passed")? != 0,
+        calls: u32::try_from(row.try_get::<i64, _>("calls")?)
+            .map_err(|_| Error::Conflict("stored probe calls are invalid"))?,
+        input_tokens: u64::try_from(row.try_get::<i64, _>("input_tokens")?)
+            .map_err(|_| Error::Conflict("stored probe input usage is invalid"))?,
+        output_tokens: u64::try_from(row.try_get::<i64, _>("output_tokens")?)
+            .map_err(|_| Error::Conflict("stored probe output usage is invalid"))?,
+        cost_micros: u64::try_from(row.try_get::<i64, _>("cost_micros")?)
+            .map_err(|_| Error::Conflict("stored probe cost is invalid"))?,
+        usage_known: row.try_get::<i64, _>("usage_known")? != 0,
         response_digest: row.try_get("response_digest")?,
         detail: row.try_get("detail")?,
         actor: row.try_get("actor")?,
+        applied: row.try_get::<i64, _>("applied")? != 0,
         started_at: row.try_get("started_at")?,
         completed_at: row.try_get("completed_at")?,
     })
@@ -1591,6 +1887,11 @@ mod tests {
             status,
             structured_output_passed: status != AgentCapabilityProbeStatus::Failed,
             tool_calls_passed: status == AgentCapabilityProbeStatus::Passed,
+            calls: 2,
+            input_tokens: 20,
+            output_tokens: 10,
+            cost_micros: 9,
+            usage_known: true,
             response_digest: "b".repeat(64),
             detail: format!("structured={};tools={}", status.as_str(), status.as_str()),
             started_at: "2026-11-25T00:00:00Z".into(),
@@ -1598,10 +1899,41 @@ mod tests {
         }
     }
 
+    async fn issue_probe_authorization(
+        db: &Database,
+        provider: &str,
+        model: &str,
+    ) -> crate::db::CapabilityProbeAuthorization {
+        db.authorize_agent_capability_probe(crate::db::NewCapabilityProbeAuthorization {
+            provider,
+            model,
+            actor: "owner",
+            max_calls: crate::agent_capability_probe::PROBE_MAX_CALLS,
+            max_input_tokens: crate::agent_capability_probe::PROBE_MAX_INPUT_TOKENS,
+            max_output_tokens: crate::agent_capability_probe::PROBE_MAX_OUTPUT_TOKENS_TOTAL,
+            max_cost_micros: 1_000,
+            ttl_secs: crate::agent_capability_probe::PROBE_AUTHORIZATION_TTL_SECS,
+        })
+        .await
+        .unwrap()
+    }
+
     async fn verify_model(db: &Database, provider: &str, model: &str) {
+        let authorization = issue_probe_authorization(db, provider, model).await;
+        let lease = db
+            .acquire_agent_capability_probe_lease(
+                provider,
+                model,
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
         db.record_agent_capability_probe(
             provider,
             model,
+            &authorization.authorization_id,
+            &lease,
             &probe_outcome(AgentCapabilityProbeStatus::Passed),
             "owner",
         )
@@ -1819,16 +2151,33 @@ mod tests {
         );
         assert!(!cap.verification_complete());
 
+        let authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
         let passed = db
             .record_agent_capability_probe(
                 "opencode-go",
                 "deepseek-v4.1-flash",
+                &authorization.authorization_id,
+                &lease,
                 &probe_outcome(AgentCapabilityProbeStatus::Passed),
                 "owner",
             )
             .await
             .unwrap();
         assert_eq!(passed.status, AgentCapabilityProbeStatus::Passed);
+        assert!(passed.applied);
+        assert_eq!(passed.calls, 2);
+        assert_eq!(passed.input_tokens, 20);
+        assert_eq!(passed.cost_micros, 9);
         let cap = db
             .agent_model_capabilities()
             .await
@@ -1854,10 +2203,23 @@ mod tests {
             .unwrap();
         assert!(updated.executable, "{:?}", updated.blockers);
 
+        let failed_authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let failed_lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
         let failed = db
             .record_agent_capability_probe(
                 "opencode-go",
                 "deepseek-v4.1-flash",
+                &failed_authorization.authorization_id,
+                &failed_lease,
                 &probe_outcome(AgentCapabilityProbeStatus::Failed),
                 "owner",
             )
@@ -1896,6 +2258,141 @@ mod tests {
                 .iter()
                 .any(|probe| probe.status == AgentCapabilityProbeStatus::Failed)
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn probe_leases_are_single_flight_and_old_outcomes_never_regress() {
+        use std::sync::Arc;
+        let (path, db) = temp_db("factory-agent-roles-probe-order").await;
+        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        let db = Arc::new(db);
+        let first = {
+            let db = Arc::clone(&db);
+            tokio::spawn(async move {
+                db.acquire_agent_capability_probe_lease(
+                    "opencode-go",
+                    "deepseek-v4.1-flash",
+                    "owner",
+                    crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+                )
+                .await
+            })
+        };
+        let second = {
+            let db = Arc::clone(&db);
+            tokio::spawn(async move {
+                db.acquire_agent_capability_probe_lease(
+                    "opencode-go",
+                    "deepseek-v4.1-flash",
+                    "owner",
+                    crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+                )
+                .await
+            })
+        };
+        let first = first.await.unwrap();
+        let second = second.await.unwrap();
+        assert!(first.is_ok() ^ second.is_ok());
+        let lease = first.or(second).unwrap();
+        assert!(
+            db.release_agent_capability_probe_lease("opencode-go", "deepseek-v4.1-flash", &lease)
+                .await
+                .unwrap()
+        );
+
+        let authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
+        let mut newer = probe_outcome(AgentCapabilityProbeStatus::Passed);
+        newer.completed_at = "2026-11-25T00:00:05Z".into();
+        let newer = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &authorization.authorization_id,
+                &lease,
+                &newer,
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert!(newer.applied);
+
+        let old_authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let old_lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
+        let mut older = probe_outcome(AgentCapabilityProbeStatus::Failed);
+        older.completed_at = "2026-11-25T00:00:04Z".into();
+        let older = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &old_authorization.authorization_id,
+                &old_lease,
+                &older,
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert!(!older.applied);
+        let cap = db
+            .agent_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.provider == "opencode-go" && entry.model == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(
+            cap.verification_state,
+            crate::agent_roles::AgentCapabilityVerificationState::Verified
+        );
+        assert_eq!(cap.last_probe_id.as_deref(), Some(newer.probe_id.as_str()));
+
+        let repeat_authorization =
+            issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
+        let repeat_lease = db
+            .acquire_agent_capability_probe_lease(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                "owner",
+                crate::agent_capability_probe::PROBE_LEASE_TTL_SECS,
+            )
+            .await
+            .unwrap();
+        let mut repeat = probe_outcome(AgentCapabilityProbeStatus::Passed);
+        repeat.completed_at = "2026-11-25T00:00:05Z".into();
+        let repeat = db
+            .record_agent_capability_probe(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                &repeat_authorization.authorization_id,
+                &repeat_lease,
+                &repeat,
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert!(repeat.applied);
+        let probes = db.agent_capability_probes().await.unwrap();
+        assert_eq!(probes.len(), 3);
+        assert_eq!(probes.iter().filter(|probe| probe.applied).count(), 2);
         let _ = std::fs::remove_file(path);
     }
 
@@ -2385,6 +2882,7 @@ mod tests {
     #[tokio::test]
     async fn immutable_revisions_and_audit_reject_direct_mutation() {
         let (path, db) = temp_db("factory-agent-roles-immutable").await;
+        verify_target(&db).await;
         let update = sqlx::query::query(
             "UPDATE agent_role_route_revisions SET model='mutated' WHERE role='lead' AND revision=1",
         )
@@ -2415,6 +2913,50 @@ mod tests {
             .execute(&db.pool)
             .await;
         assert!(audit_update.is_err());
+
+        let probe_update = sqlx::query::query(
+            "UPDATE agent_capability_probes SET detail='mutated' WHERE provider='opencode-go'",
+        )
+        .execute(&db.pool)
+        .await;
+        assert!(probe_update.is_err());
+        let probe_delete =
+            sqlx::query::query("DELETE FROM agent_capability_probes WHERE provider='opencode-go'")
+                .execute(&db.pool)
+                .await;
+        assert!(probe_delete.is_err());
+
+        let inconsistent = sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES ('bad','opencode-go','deepseek-v4.1-flash','auth',?1,'PASSED',
+                     1,0,2,10,5,1,1,?2,'bad','owner',1,
+                     '2026-11-25T00:00:00Z','2026-11-25T00:00:01Z')",
+        )
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .execute(&db.pool)
+        .await;
+        assert!(inconsistent.is_err());
+
+        let bad_digest = sqlx::query::query(
+            "INSERT INTO agent_capability_probes
+             (probe_id,provider,model,authorization_id,request_digest,status,
+              structured_output_passed,tool_calls_passed,calls,input_tokens,
+              output_tokens,cost_micros,usage_known,response_digest,detail,actor,
+              applied,started_at,completed_at)
+             VALUES ('bad2','opencode-go','deepseek-v4.1-flash','auth',?1,'PASSED',
+                     1,1,2,10,5,1,1,?2,'bad','owner',1,
+                     '2026-11-25T00:00:00Z','2026-11-25T00:00:01Z')",
+        )
+        .bind("a".repeat(64))
+        .bind("z".repeat(64))
+        .execute(&db.pool)
+        .await;
+        assert!(bad_digest.is_err());
         let _ = std::fs::remove_file(path);
     }
 }
