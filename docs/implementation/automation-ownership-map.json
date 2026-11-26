@@ -207,9 +207,9 @@
     },
     "tests": {
       "hostBootstrap": "cargo test -p xtask --bin factory-e2e: 58 passed; fmt/clippy PASS",
-      "hostBootstrapLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-final-gates-9bc3c4b98d31cff8a7a81771374657d100210ad9.log",
+      "hostBootstrapLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-green-evidence.log",
       "inComposeCoordinator": "cargo test -p factory-native --features test-support --bin factory-e2e-core: 23 passed",
-      "inComposeCoordinatorLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-final-gates-9bc3c4b98d31cff8a7a81771374657d100210ad9-addendum.log",
+      "inComposeCoordinatorLog": "identity-facts-evidence-20261119/round-20261125-deepseek/automation-cutover-20261125-green-evidence.log",
       "cliLog": "/tmp/opencode/unit-test-plan/rust-e2e/cli.log",
       "cliLogSha256": "54d9507e77f7bcc44d162742a7a70addf99a34a525bbc2f086e73c0e156fa6ca",
       "sourceCommit": "b1a29c1bb54ce9cba052e970a219836ac30e858c",
