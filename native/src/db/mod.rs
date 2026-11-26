@@ -1121,14 +1121,19 @@ mod access_revocation;
 mod accounting;
 mod agent_roles;
 mod agent_runtime;
+mod agent_workgraph;
 pub use agent_roles::{CapabilityProbeAuthorization, NewCapabilityProbeAuthorization};
 pub use agent_runtime::{
     AgentCampaignFactsView, AgentCampaignRuntimeState, AgentCampaignSpec, AgentCandidateContext,
     AgentHandoffReceiptView, AgentHandoffRecord, AgentLease, AgentPrincipal,
     AgentReconciliationSummary, AgentRepairEvidence, AgentRepairPacket, AgentRouteRevision,
     AgentRuntimeEvent, AgentSchedulerPolicy, AgentSession, AgentStoredFinding, AgentStoredProposal,
-    AgentSupervisionRecords, FreezeAgentCampaign, FrozenAgentTopology, NewAgentLease,
-    NewAgentRepairPacket, NewAgentSession, NewRoleUsage, NewRoleUsageOwned, RoleVerdict,
+    AgentSupervisionRecords, AgentSupervisionReplay, FreezeAgentCampaign, FrozenAgentTopology,
+    NewAgentLease, NewAgentRepairPacket, NewAgentSession, NewRoleUsage, NewRoleUsageOwned,
+    RoleVerdict,
+};
+pub use agent_workgraph::{
+    AgentV3ToolPack, AgentV3ToolPackWrite, AgentWorkGraphMaterialization, AgentWorkUnitRecord,
 };
 mod authorization;
 pub use authorization::{

@@ -69,19 +69,27 @@ Implemented in this slice:
   reconciliation and never a COMPLETED handoff without a finding. Under
   `PROPOSAL_ONLY`, the automatic Core decision is `OWNER_REQUIRED`; the Lead
   cannot decide, and a final decision requires an authenticated device session
-  (the shared operator bearer is not the Owner principal) plus CSRF.
+  (the shared operator bearer is not the Owner principal) plus CSRF. A second
+  prepare returns the durable handoff/event/assessment without a second
+  supervision model call; an event without an assessment fails closed rather
+  than retrying blindly.
 - **Review repairs.** Preparation is gated by exact `AUTHORIZED` Campaign state
   and live inference funding (active envelope or subscription admission) before
   any context freeze or model call. The Lead ledger uses the frozen
-  `project_id`. Cancellation is one atomic transaction and the HTTP handler
-  returns a typed error instead of a false success. `max_open_handoffs`,
+  `project_id`. Campaign and single-handoff cancellation are each one atomic
+  transaction and the HTTP handler returns a typed error instead of a false
+  success. A replayed prepare reuses the durable supervision handoff/event/
+  assessment without a second model call; an event without an assessment fails
+  closed. `max_open_handoffs`,
   handoff/lease expiry, and the active target session are revalidated at claim
   time. Startup reconciliation is fail-closed and expires VALIDATED handoffs and
   releases terminal-handoff leases. Scheduler policy revisions and supervision
   events are immutable. Project forbidden paths are loaded and merged with a
-  Core baseline. A per-Campaign preparation lock makes a concurrent prepare one
-  paid path plus one replay. Handoff detail JSON is bounded to 16 KiB per field
-  with an explicit truncation flag.
+  Core baseline. A per-Campaign preparation lock (pruned when no waiter remains) makes a concurrent prepare
+  one paid path plus one replay. The start hook refuses terminal/blocked
+  Campaigns before creating facts/sessions and treats routing-fact failure as
+  fatal. Malformed project forbidden-path JSON fails closed. Handoff detail JSON
+  is bounded to 16 KiB per field with an explicit truncation flag.
 
 Exact S2b gaps (not claimed):
 
@@ -108,6 +116,115 @@ Exact S2b gaps (not claimed):
   `PROVISION --apply`, `recovery execute` or paid inference was run by this
   slice.
 
+
+## S2c-1 — frozen WorkGraph to Worker execution bridge
+
+`materialize_agent_work_graph` maps the latest frozen `agent_frozen_work_graphs`
+revision and compiled `agent_campaign_specs` revision to the existing Worker
+path:
+
+- one `agent_campaign_work_units` row per frozen unit with the exact unit paths,
+  dependencies, compiled-spec hash and a unit `ActionSpec` derived from the
+  Campaign's frozen root spec;
+- ready root units receive one Run/Attempt/`attempt_specs` row that the existing
+  Worker claim path already understands; dependent units are scheduled by the
+  existing `advance_lead_task` completion hook;
+- `validate_lead_attempt_lineage`, Worker claim, assignment, progress holds,
+  progress checkpoints, execution-check receipts and quality/repair
+  projections include the bridge unit id, so units no longer collapse to the
+  Campaign id;
+- unclaimed legacy queued attempts/runs/lead tasks from the retained intake plan
+  are cancelled in the same transaction; a claimed/started legacy attempt blocks
+  materialization with `AGENT_WORKGRAPH_MATERIALIZATION_BLOCKED`;
+- `POST /campaigns/{id}/agent-runtime/materialize` is idempotent under the
+  writer lock (concurrent requests reuse one bridge), checks active funding at
+  the HTTP boundary, and `POST .../prepare` materializes automatically after
+  freezing. Informational/terminal preparations without a WorkGraph return
+  `materialization: null` instead of a 409. A newer frozen WorkGraph or
+  specification revision refuses reuse of older bridge units
+  (`AGENT_WORKGRAPH_REVISION_CHANGED` /
+  `AGENT_WORKGRAPH_SPEC_REVISION_CHANGED`). Failed units cancel transitive
+  dependents. Each unit `ActionSpec` carries the unit objective and its
+  recomputed `objective_sha256`; only paths are narrowed.
+
+Tests: prepare → materialize → `claim_attempt` → candidate → `advance_lead_task`
+with the exact frozen paths, no old `lead_assessments`/`planning_artifacts`/
+`lead_tasks`; scope intersection outside `ActionSpec`; separate holds and
+failed execution-check receipts for two units; concurrent materialization;
+terminal/informational prepare; newer-revision refusal; transitive dependent
+cancellation; legacy cancellation/refusal; migrations 0105/0106 columns, FKs,
+unique indexes, checks, delete protection and the V3 tool-pack table with its
+composite Campaign/role primary key, immutability triggers and Campaign foreign
+key.
+
+**V3 subscription assignment (implemented).** `claim_assignment` accepts a
+Campaign whose funding is an ENABLED V3 subscription policy in
+`subscription_funding_policies` (there is no V2 `campaign_authorizations` row for
+this shape). It revalidates the stored digest, authorization identity, binding,
+provider settings revision, Owner assumption and quota, then returns
+`FrozenExecutionPolicy::V3` without mutating authorization, budget or lease. It
+uses the subscription route/provider/model, `TRUSTED_LOCAL_PROVIDER` execution
+mode and `SUBSCRIPTION` provider mode. It rejects a missing, disabled/paused or
+inconsistent V3 policy with typed `AGENT_SUBSCRIPTION_*` errors, including a
+mismatched digest, an expired Owner assumption and exhausted quota. If no V3
+policy exists, V2 behavior is unchanged. `record_progress_checkpoint` loads the
+V3 progress policy from the same table only while it is ENABLED. The real
+Worker accepts V3 in `execute_provider_assignment`, `start_provider_runtime`
+and `operation_limits`, and derives `assigned_provider_binding` from the V3
+route without a V2 authorization or delegation. Full tests cover V2
+authorization + environment binding + MCP/skills, V3 claim/worker execution
+with a fake provider running `write_file` + a frozen check and producing a
+candidate, rejected unauthorized tools, MCP/skill projection when a pack is
+recorded, and two-unit progress checkpoints.
+
+The V3 Worker grant is persisted per Campaign/role in `agent_v3_tool_packs`
+(migration 0107, primary key `(campaign_id, role)`) and is immutable. The Owner
+may configure it through
+`POST /campaigns/{id}/agent-runtime/tool-pack` **before** materialization. That
+route requires an authenticated Owner device session plus the paired CSRF
+cookie/header and rejects a bearer-only operator; it accepts only the
+`implementer` role (the `repairer` pack is not projected yet) and canonicalizes
+every gateway tool against the live role catalog, rejecting unknown tools,
+server mismatches, duplicate ids and a mutating tool falsely marked read-only.
+After materialization the pack is locked with typed
+`AGENT_V3_TOOL_PACK_LOCKED`.
+Without an Owner pack, materialization derives a default-deny `implementer`
+pack from the frozen ActionSpec: `write_file` (required for any V3 tool grant),
+`run_command` only when it has a frozen check. Adopted read-only Campaign skills
+are included only when every skill tool is already in that pack. A replay of a
+Campaign materialized before 0107 repairs the missing pack from the same frozen
+ActionSpec instead of leaving `AGENT_V3_TOOL_PACK_REQUIRED` without a recovery
+path. `claim_assignment` revalidates the pack against the frozen ActionSpec so a
+tampered or widened pack is refused instead of silently granting tools.
+
+Core never replaces a V3 pack's `gateway_tools` with the full role catalog:
+`worker_claim` intersects the declared pack with the live role catalog (and the
+GitHub scope), re-checks each tool's server and `read_only` against that catalog,
+and returns the catalog summary rather than trusting the persisted flag. A
+one-tool pack receives exactly that tool; an undeclared tool, an unknown tool or
+a metadata mismatch fails closed (`AGENT_V3_TOOL_PACK_UNAVAILABLE`/
+`AGENT_V3_TOOL_PACK_INVALID`). The V3 provider binding now derives its Campaign
+identity from the Campaign row when there is no V2 authorization row, so a
+gateway-enabled V3 claim can resolve its provider route. An owner-configured
+pack may add a read-only centralized `gateway_call` tool; no model output can
+create or widen it. Pack rows are immutable and FK-bound but are not
+cryptographically signed or digest-bound to an attempt grant; live catalog
+revalidation at claim is the control in this slice. The Owner envelope remains
+V2 for billable Campaigns; V3 is the subscription funding envelope.
+
+Unit write paths come from the frozen WorkGraph plan, not an Owner file list.
+`ProjectConfig.allowed_paths` and the ActionSpec are the outer boundary and may
+be the explicit project root `.`; each unit's planned paths are validated
+against that boundary, `../` escapes and unsafe components are rejected, and the
+unit ActionSpec carries those planned paths. If Campaign facts declare no path
+scope, the ActionSpec and authorization scopes still bound the unit, and an
+empty configured project scope fails closed rather than inventing files.
+
+**Still open:** the new Implementer/Repairer role runners and reviewer fleets
+are S4/S5; this bridge uses the existing Worker. The derived V3 pack covers
+`write_file`/`run_command`; the `repairer` pack is neither derived nor accepted
+by the Owner route yet. The retained
+intake cutover and provider-stream liveness gaps remain.
 
 ## Implemented in this slice
 
@@ -292,6 +409,7 @@ Quality Gate acceptance, a real provider run or Office acceptance.
 ```sh
 cargo test --lib --features test-support agent_runtime::campaign
 cargo test --lib --features test-support db::agent_runtime
+cargo test --lib --features test-support db::agent_workgraph
 cargo test --test migration_agent_roles_legacy --features test-support
 cargo test --features test-support --bin factory-core agent_runtime_routes_require_auth
 cargo test --features test-support --bin factory-core supervision_owner_decision
@@ -312,8 +430,10 @@ ambiguous/validated dispatch reconciliation without retry; unconfirmed STARTING
 session failure; enabled supervisor staffing; stage-transition supervision with
 an owner-only `PROPOSAL_ONLY` proposal and a rejected Lead decision; a failed
 assessment leaving no COMPLETED handoff; owner-session/CSRF enforcement;
-migration 0103 columns, constraints and immutability triggers; bounded detail
-JSON; and authenticated Core read routes.
+migration 0103 columns, constraints and immutability triggers; migration 0105
+WorkGraph bridge schema/constraints/trigger; prepare → materialize → Worker
+claim → candidate → stage with exact frozen unit paths and no old plan; legacy
+cancellation/refusal; bounded detail JSON; and authenticated Core read routes.
 
 Full library suite: 1492 passed, 4 ignored. Core binary suite: 156 passed.
 

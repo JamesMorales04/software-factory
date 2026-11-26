@@ -963,12 +963,20 @@ async fn execute_provider_assignment(
                 .into(),
         );
     }
-    assignment
+    let subscription = assignment
+        .execution_policy
+        .as_ref()
+        .and_then(FrozenExecutionPolicy::v3);
+    if assignment
         .execution_policy
         .as_ref()
         .and_then(FrozenExecutionPolicy::v2)
-        .ok_or("provider assignment has no Execution Policy V2")?;
-    if assignment.delegation_id.is_empty() {
+        .is_none()
+        && subscription.is_none()
+    {
+        return Err("provider assignment has no Execution Policy V2/V3".into());
+    }
+    if assignment.delegation_id.is_empty() && subscription.is_none() {
         return Err("provider assignment has no delegation identity".into());
     }
     let configured_kind = env::var("FACTORY_PROVIDER_KIND").unwrap_or_default();
@@ -1329,8 +1337,8 @@ async fn start_provider_runtime(
     let _policy = assignment
         .execution_policy
         .as_ref()
-        .and_then(FrozenExecutionPolicy::v2)
-        .ok_or("provider runtime requires Execution Policy V2")?;
+        .filter(|policy| policy.v2().is_some() || policy.v3().is_some())
+        .ok_or("provider runtime requires Execution Policy V2/V3")?;
     // Request count is telemetry and binding, not a per-turn productivity cap.
     let max_requests = 0;
     let allowed_tools = provider_allowed_tools(assignment);
@@ -1962,13 +1970,18 @@ async fn wait_for_opencode_health(
 }
 
 fn operation_limits(context: &ProviderContext<'_>) -> OperationLimits {
-    context
+    let policy = context
         .assignment
         .execution_policy
         .as_ref()
-        .and_then(FrozenExecutionPolicy::v2)
-        .map(|policy| policy.operations)
-        .expect("provider assignment is validated before the runtime loop starts")
+        .expect("provider assignment is validated before the runtime loop starts");
+    if let Some(v2) = policy.v2() {
+        return v2.operations;
+    }
+    if let Some(v3) = policy.v3() {
+        return v3.operations;
+    }
+    panic!("provider assignment has no V2/V3 execution policy");
 }
 
 /// Typed Worker outcome when deterministic progress supervision stops an
@@ -5989,7 +6002,8 @@ fn validated_loopback_url(
 
 #[cfg(test)]
 mod tests {
-    use super::opencode_sandbox_config;
+    use super::{execute_assignment, opencode_sandbox_config, operation_limits};
+    use factory_native::execution_policy::FrozenExecutionPolicy;
 
     #[derive(Clone)]
     struct AllocationErrorResponse(axum::http::StatusCode, &'static str);
@@ -8415,6 +8429,358 @@ mod tests {
         provider_server.abort();
         backend_server.abort();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn v3_subscription_policy() -> FrozenExecutionPolicy {
+        use factory_native::execution_policy::{
+            ExecutionPolicyV3, FundingPolicy, OperationLimits, ProgressPolicy, ProviderEntitlement,
+            QuotaObservation, SubscriptionAdmissionBasis, SubscriptionBinding, SubscriptionRoute,
+        };
+        let binding = SubscriptionBinding {
+            route: SubscriptionRoute::OpenCodeGo,
+            entitlement: ProviderEntitlement::Unknown {
+                reason: "worker test".into(),
+            },
+            provider_account_id: String::new(),
+            plan_id: "OWNER_CONFIRMED".into(),
+            model_id: "model".into(),
+            settings_revision: "1".into(),
+            entitlement_verified: false,
+            no_charge_route_verified: false,
+            extra_usage_disabled: true,
+            api_key_route_disabled: true,
+            quota: QuotaObservation::Unknown {
+                observed_at_ms: 1,
+                reason: "worker test".into(),
+            },
+            admission_basis: SubscriptionAdmissionBasis::ProviderVerified,
+        };
+        let binding_json = serde_json::to_string(&binding).unwrap();
+        FrozenExecutionPolicy::V3(Box::new(ExecutionPolicyV3 {
+            policy_id: "subscription:test".into(),
+            authorization_id: "subscription-auth".into(),
+            authorization_revision: 1,
+            funding: FundingPolicy::Subscription {
+                grant_id: "owner-admission:test".into(),
+                binding_sha256: super::sha256_hex(binding_json.as_bytes()),
+                binding: Box::new(binding),
+            },
+            scope_sha256: "a".repeat(64),
+            progress: ProgressPolicy {
+                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
+                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
+                observation_timeout_secs: std::num::NonZeroU32::new(3600).unwrap(),
+                autonomy: Default::default(),
+            },
+            operations: OperationLimits {
+                model_request_timeout_secs: std::num::NonZeroU32::new(123).unwrap(),
+                tool_call_timeout_secs: std::num::NonZeroU32::new(456).unwrap(),
+                max_request_bytes: std::num::NonZeroU32::new(1024).unwrap(),
+                max_response_bytes: std::num::NonZeroU32::new(2048).unwrap(),
+                max_generation_tokens: std::num::NonZeroU32::new(4096).unwrap(),
+                max_in_flight_operations: std::num::NonZeroU32::new(1).unwrap(),
+            },
+        }))
+    }
+
+    #[test]
+    fn v3_subscription_assignment_uses_v3_operation_limits_and_no_delegation() {
+        let mut assignment = assignment_for_progress();
+        assignment.execution_policy = Some(v3_subscription_policy());
+        assignment.delegation_id = String::new();
+        assignment.provider_mode = "SUBSCRIPTION".into();
+        let client = reqwest::Client::new();
+        let core = reqwest::Url::parse("http://127.0.0.1:9").unwrap();
+        let supervisor = Supervisor {
+            client: client.clone(),
+            base: core.clone(),
+            token: "supervisor-token".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let provider_session = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let usage_tracker = std::sync::Arc::new(std::sync::Mutex::new(ProviderUsage::default()));
+        let context = ProviderContext {
+            client: &client,
+            core: &core,
+            session_token: "session",
+            worker_id: "worker",
+            session_record_id: "session",
+            base_url: "",
+            password: "",
+            directory: "/tmp",
+            api_directory: "",
+            provider_kind: "fixture",
+            provider_session: &provider_session,
+            usage_tracker: &usage_tracker,
+            turn_policy: None,
+            assignment: &assignment,
+            supervisor: &supervisor,
+            enforce_check_completion: false,
+        };
+        let limits = operation_limits(&context);
+        assert_eq!(limits.max_generation_tokens.get(), 4096);
+        assert_eq!(limits.model_request_timeout_secs.get(), 123);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn worker_claims_v3_bridge_assignment_and_executes_fixture_candidate() {
+        use axum::Json;
+        use axum::routing::post;
+        async fn operation() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"grant": "grant"}))
+        }
+        async fn allocate() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "workspaceId": "ws",
+                "attemptId": "attempt",
+                "baseCommit": "a".repeat(40),
+                "generation": 1,
+                "status": "ALLOCATED",
+                "candidate": null,
+                "capability": "capability"
+            }))
+        }
+        async fn execute() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "exitCode": 0,
+                "stdout": "",
+                "stderr": "",
+                "stdoutTruncated": false,
+                "stderrTruncated": false,
+                "candidate": {"commitSha": "c".repeat(40), "treeSha": "d".repeat(40)},
+                "snapshotSha256": "e".repeat(64),
+                "workspace": {
+                    "workspaceId": "ws",
+                    "attemptId": "attempt",
+                    "baseCommit": "a".repeat(40),
+                    "generation": 1,
+                    "status": "COMPLETED",
+                    "candidate": {"commitSha": "c".repeat(40), "treeSha": "d".repeat(40)},
+                    "capability": "capability"
+                },
+                "confinement": {
+                    "mountKind": "test",
+                    "hostWorkspaceMounted": false,
+                    "network": "none",
+                    "readOnlyRoot": true,
+                    "capabilitiesDropped": true,
+                    "noNewPrivileges": true,
+                    "image": "test/image:1"
+                }
+            }))
+        }
+        async fn cleanup() -> axum::http::StatusCode {
+            axum::http::StatusCode::NO_CONTENT
+        }
+        let router = axum::Router::new()
+            .route("/worker/workspace_operation", post(operation))
+            .route("/v1/workspaces", post(allocate))
+            .route("/v1/workspaces/ws/execute", post(execute))
+            .route("/v1/workspaces/ws", axum::routing::delete(cleanup));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let base = reqwest::Url::parse(&format!("http://{address}")).unwrap();
+        let db_path = std::env::temp_dir().join(format!(
+            "factory-worker-v3-e2e-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = factory_native::db::Database::open(&db_path).await.unwrap();
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let claimed = db
+            .claim_assignment(
+                "worker-v3-e2e",
+                chrono::Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("V3 bridge assignment");
+        assert_eq!(claimed.work_item_id, "unit-v3-e2e");
+        assert!(matches!(
+            claimed.execution_policy,
+            Some(FrozenExecutionPolicy::V3(_))
+        ));
+        let mut assignment: Assignment =
+            serde_json::from_value(serde_json::to_value(&claimed).unwrap()).unwrap();
+        // The deterministic fake transport is the Worker's fixture execution
+        // path; it still carries the claimed V3 policy and exact unit spec.
+        assignment.execution_mode = "FIXTURE".into();
+        assert!(assignment.allowed_tools.contains(&"write_file".into()));
+        assert!(assignment.allowed_tools.contains(&"run_command".into()));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let supervisor = Supervisor {
+            client: client.clone(),
+            base: base.clone(),
+            token: "supervisor-token".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let candidate = execute_assignment(
+            &client,
+            &base,
+            "session-token",
+            "worker-v3-e2e",
+            &assignment,
+            &supervisor,
+        )
+        .await
+        .expect("claimed V3 assignment produces a fixture candidate");
+        assert_eq!(candidate.commit_sha, "c".repeat(40));
+        assert_eq!(
+            assignment.action_spec.allowed_paths,
+            vec!["native/src/v3_e2e.rs"]
+        );
+        server.abort();
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[tokio::test]
+    async fn v3_subscription_assignment_runs_write_and_frozen_check_to_a_candidate() {
+        use std::sync::atomic::Ordering;
+        let check = stagnation_check();
+        let mut harness = AutoCheckHarness::start(
+            vec![auto_check_write_action(), auto_check_final_action()],
+            vec![(Some(0), "built\n".into(), String::new())],
+            vec![check.clone()],
+        )
+        .await;
+        harness.assignment.execution_policy = Some(v3_subscription_policy());
+        harness.assignment.delegation_id.clear();
+        harness.assignment.provider_mode = "SUBSCRIPTION".into();
+        let run = harness
+            .run_with_provenance()
+            .await
+            .expect("a V3 subscription assignment writes and runs its frozen check");
+        assert_eq!(run.candidate.commit_sha.len(), 40);
+        assert_eq!(
+            run.final_source,
+            factory_native::quality::CandidateFinalSource::ModelFinal
+        );
+        assert_eq!(
+            *harness.runs.lock().unwrap(),
+            vec![(check.command.clone(), check.timeout_secs as u64)],
+            "V3 may execute only the exact frozen check argv"
+        );
+        assert_eq!(harness.finalize_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn provider_tools_reject_an_unauthorized_tool_and_a_pack_without_write() {
+        assert!(
+            super::validate_provider_tools(&[
+                "write_file".into(),
+                "run_command".into(),
+                "delete_all".into()
+            ])
+            .is_err()
+        );
+        assert!(super::validate_provider_tools(&["run_command".into()]).is_err());
+        assert!(
+            super::validate_provider_tools(&["write_file".into(), "write_file".into()]).is_err()
+        );
+        assert!(
+            super::validate_provider_tools(&[
+                "write_file".into(),
+                "run_command".into(),
+                "gateway_call".into()
+            ])
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn v3_assignment_fixture_execution_produces_a_candidate() {
+        use axum::Json;
+        use axum::routing::post;
+        async fn operation() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"grant": "grant"}))
+        }
+        async fn allocate() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "workspaceId": "ws",
+                "attemptId": "attempt",
+                "baseCommit": "a".repeat(40),
+                "generation": 1,
+                "status": "ALLOCATED",
+                "candidate": null,
+                "capability": "capability"
+            }))
+        }
+        async fn execute() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "exitCode": 0,
+                "stdout": "",
+                "stderr": "",
+                "stdoutTruncated": false,
+                "stderrTruncated": false,
+                "candidate": {"commitSha": "c".repeat(40), "treeSha": "d".repeat(40)},
+                "snapshotSha256": "e".repeat(64),
+                "workspace": {
+                    "workspaceId": "ws",
+                    "attemptId": "attempt",
+                    "baseCommit": "a".repeat(40),
+                    "generation": 1,
+                    "status": "COMPLETED",
+                    "candidate": {"commitSha": "c".repeat(40), "treeSha": "d".repeat(40)},
+                    "capability": "capability"
+                },
+                "confinement": {
+                    "mountKind": "test",
+                    "hostWorkspaceMounted": false,
+                    "network": "none",
+                    "readOnlyRoot": true,
+                    "capabilitiesDropped": true,
+                    "noNewPrivileges": true,
+                    "image": "test/image:1"
+                }
+            }))
+        }
+        async fn cleanup() -> axum::http::StatusCode {
+            axum::http::StatusCode::NO_CONTENT
+        }
+        let router = axum::Router::new()
+            .route("/worker/workspace_operation", post(operation))
+            .route("/v1/workspaces", post(allocate))
+            .route("/v1/workspaces/ws/execute", post(execute))
+            .route("/v1/workspaces/ws", axum::routing::delete(cleanup));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let base = reqwest::Url::parse(&format!("http://{address}")).unwrap();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let supervisor = Supervisor {
+            client: client.clone(),
+            base: base.clone(),
+            token: "supervisor-token".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let mut assignment = assignment_for_progress();
+        assignment.execution_mode = "FIXTURE".into();
+        assignment.execution_policy = Some(v3_subscription_policy());
+        assignment.delegation_id = String::new();
+        assignment.action_spec.checks.clear();
+        let candidate = execute_assignment(
+            &client,
+            &base,
+            "session-token",
+            "worker",
+            &assignment,
+            &supervisor,
+        )
+        .await
+        .expect("V3 fixture assignment produces a candidate");
+        assert_eq!(candidate.commit_sha, "c".repeat(40));
+        server.abort();
     }
 
     #[tokio::test]

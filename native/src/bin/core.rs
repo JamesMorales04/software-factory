@@ -1427,6 +1427,14 @@ fn office_api_router(app: Arc<App>) -> Router {
             post(prepare_campaign_agent_roles),
         )
         .route(
+            "/campaigns/{id}/agent-runtime/materialize",
+            post(materialize_campaign_agent_work_graph),
+        )
+        .route(
+            "/campaigns/{id}/agent-runtime/tool-pack",
+            post(configure_campaign_agent_tool_pack),
+        )
+        .route(
             "/campaigns/{id}/agent-handoffs",
             get(campaign_agent_handoffs),
         )
@@ -1862,6 +1870,14 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/campaigns/{id}/agent-runtime/prepare",
             post(prepare_campaign_agent_roles),
+        )
+        .route(
+            "/campaigns/{id}/agent-runtime/materialize",
+            post(materialize_campaign_agent_work_graph),
+        )
+        .route(
+            "/campaigns/{id}/agent-runtime/tool-pack",
+            post(configure_campaign_agent_tool_pack),
         )
         .route(
             "/campaigns/{id}/agent-handoffs",
@@ -9389,29 +9405,8 @@ async fn prepare_campaign_agent_roles(
     // Subscription-funded Campaigns have no monetary envelope, but they still
     // require a live admission; a missing admission fails closed before any
     // model call.
-    match app.db.require_campaign_inference_envelope(&id).await {
-        Ok(factory_native::inference_ledger::CampaignInferenceRequirement::Subscription) => {
-            match app
-                .db
-                .active_subscription_admission_for_request(&record.id)
-                .await
-            {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({
-                            "error": "the Campaign has no active subscription admission for paid per-role inference",
-                            "code": "AGENT_INFERENCE_AUTHORIZATION_REQUIRED",
-                        })),
-                    )
-                        .into_response();
-                }
-                Err(error) => return api_error(error),
-            }
-        }
-        Ok(_) => {}
-        Err(error) => return api_error(error),
+    if let Err(error) = ensure_campaign_funding_active(&app, &id).await {
+        return api_error(error);
     }
     let context = match agentic_triage_context(&app, &record).await {
         Ok(context) => context,
@@ -9492,6 +9487,23 @@ async fn prepare_campaign_agent_roles(
         Ok(preparation) => preparation,
         Err(error) => return agent_campaign_api_error(error),
     };
+    // Map the frozen WorkGraph/spec to the existing Worker Run/Attempt rows.
+    // Legacy queued work is cancelled atomically if no Worker has claimed it.
+    let materialization =
+        if factory_native::agent_runtime::campaign::preparation_requires_materialization(
+            &preparation,
+        ) {
+            match app
+                .db
+                .materialize_agent_work_graph(&id, &principal_id)
+                .await
+            {
+                Ok(materialization) => Some(materialization),
+                Err(error) => return api_error(error),
+            }
+        } else {
+            None
+        };
     // A real stage transition is the supervisor's event. It is event-driven,
     // bounded and read-only; a disabled/missing supervisor route records
     // nothing rather than inventing a call.
@@ -9527,6 +9539,7 @@ async fn prepare_campaign_agent_roles(
     };
     Json(json!({
         "preparation": preparation,
+        "materialization": materialization,
         "supervision": supervision,
         "topology": {
             "campaignId": topology.facts.campaign_id,
@@ -9536,6 +9549,146 @@ async fn prepare_campaign_agent_roles(
         "campaign": campaign.id,
     }))
     .into_response()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentV3ToolPackRequest {
+    role: String,
+    allowed_tools: Vec<String>,
+    gateway_tools: Vec<factory_native::tool_gateway::GatewayToolSummary>,
+    skills: Vec<factory_native::db::AssignmentSkill>,
+}
+
+async fn configure_campaign_agent_tool_pack(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AgentV3ToolPackRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // A shared operator bearer token is not the Owner principal and cannot
+    // grant write/MCP tools. The CSRF middleware additionally requires the
+    // paired Owner device cookie + header for this POST.
+    if session.is_none() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "an Owner device session is required to configure a V3 tool pack",
+                "code": "AGENT_V3_TOOL_PACK_OWNER_SESSION_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    if let Err(error) = app.db.campaign(&id).await {
+        return api_error(error);
+    }
+    match app.db.require_campaign_inference_envelope(&id).await {
+        Ok(factory_native::inference_ledger::CampaignInferenceRequirement::Subscription) => {}
+        Ok(_) => {
+            return api_error(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_REQUIRED: only a subscription Campaign can use a V3 tool pack"
+                    .into(),
+            ));
+        }
+        Err(error) => return api_error(error),
+    }
+    if input.role != "implementer" {
+        return api_error(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_ROLE_UNSUPPORTED: only the implementer pack is projected".into(),
+        ));
+    }
+    let gateway_tools = if input.gateway_tools.is_empty() {
+        Vec::new()
+    } else {
+        let Some(gateway) = app.tool_gateway.as_ref() else {
+            return api_error(Error::Unavailable(
+                "a V3 pack declares gateway tools but the tool gateway is not configured".into(),
+            ));
+        };
+        let available =
+            gateway.tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer);
+        match canonical_gateway_tools(&input.gateway_tools, &available) {
+            Ok(tools) => tools,
+            Err(error) => return api_error(error),
+        }
+    };
+    let (principal_id, _) =
+        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match app
+        .db
+        .record_agent_v3_tool_pack(factory_native::db::AgentV3ToolPackWrite {
+            campaign_id: &id,
+            role: &input.role,
+            allowed_tools: &input.allowed_tools,
+            gateway_tools: &gateway_tools,
+            skills: &input.skills,
+            source: "OWNER_CONFIGURED",
+            actor: &principal_id,
+        })
+        .await
+    {
+        Ok(pack) => Json(pack).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+fn canonical_gateway_tools(
+    declared: &[factory_native::tool_gateway::GatewayToolSummary],
+    available: &[factory_native::tool_gateway::GatewayToolSummary],
+) -> Result<Vec<factory_native::tool_gateway::GatewayToolSummary>, Error> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut canonical = Vec::with_capacity(declared.len());
+    for tool in declared {
+        if !seen.insert(tool.id.as_str()) {
+            return Err(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_INVALID: duplicate gateway tool".into(),
+            ));
+        }
+        let Some(available) = available.iter().find(|candidate| candidate.id == tool.id) else {
+            return Err(Error::Forbidden(format!(
+                "AGENT_V3_TOOL_PACK_INVALID: gateway tool {} is not in the live catalog",
+                tool.id
+            )));
+        };
+        if available.server != tool.server || available.read_only != tool.read_only {
+            return Err(Error::Forbidden(format!(
+                "AGENT_V3_TOOL_PACK_INVALID: gateway tool {} does not match the live catalog server/read_only",
+                tool.id
+            )));
+        }
+        canonical.push(available.clone());
+    }
+    Ok(canonical)
+}
+async fn materialize_campaign_agent_work_graph(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(error) = app.db.campaign(&id).await {
+        return api_error(error);
+    }
+    if let Err(error) = ensure_campaign_funding_active(&app, &id).await {
+        return api_error(error);
+    }
+    let (principal_id, _) =
+        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match app
+        .db
+        .materialize_agent_work_graph(&id, &principal_id)
+        .await
+    {
+        Ok(materialization) => Json(materialization).into_response(),
+        Err(error) => api_error(error),
+    }
 }
 
 async fn campaign_agent_handoffs(
@@ -9846,11 +9999,30 @@ async fn worker_claim(
                     Err(error) => return api_error(error),
                 };
                 let github_scope = github_repository_scope(&grant).is_some();
-                assignment.gateway_tools = gateway
-                    .tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer)
-                    .into_iter()
-                    .filter(|tool| !tool.id.starts_with("github.") || github_scope)
-                    .collect();
+                let available =
+                    gateway.tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer);
+                assignment.gateway_tools = if matches!(
+                    &assignment.execution_policy,
+                    Some(factory_native::execution_policy::FrozenExecutionPolicy::V3(
+                        _
+                    ))
+                ) {
+                    // A V3 pack is the grant. Intersect it with the live role
+                    // catalog; never replace it with the full catalog, or a
+                    // one-tool pack would silently authorize every MCP tool.
+                    match restrict_gateway_tools(&assignment.gateway_tools, available, github_scope)
+                    {
+                        Ok(tools) => tools,
+                        Err(error) => return api_error(error),
+                    }
+                } else {
+                    available
+                        .into_iter()
+                        .filter(|tool| !tool.id.starts_with("github.") || github_scope)
+                        .collect()
+                };
+            } else {
+                assignment.gateway_tools.clear();
             }
             match sign_assignment_grant(&app, &mut assignment) {
                 Ok(()) => Json(json!({
@@ -9889,6 +10061,32 @@ fn sign_assignment_grant(app: &App, assignment: &mut WorkerAssignment) -> Result
     Ok(())
 }
 
+fn restrict_gateway_tools(
+    declared: &[factory_native::tool_gateway::GatewayToolSummary],
+    available: Vec<factory_native::tool_gateway::GatewayToolSummary>,
+    github_scope: bool,
+) -> Result<Vec<factory_native::tool_gateway::GatewayToolSummary>, Error> {
+    let mut restricted = Vec::with_capacity(declared.len());
+    for tool in declared {
+        let Some(canonical) = available.iter().find(|candidate| candidate.id == tool.id) else {
+            return Err(Error::Forbidden(format!(
+                "AGENT_V3_TOOL_PACK_UNAVAILABLE: gateway tool {} is not in the live role catalog",
+                tool.id
+            )));
+        };
+        if canonical.server != tool.server || canonical.read_only != tool.read_only {
+            return Err(Error::Forbidden(format!(
+                "AGENT_V3_TOOL_PACK_INVALID: gateway tool {} does not match the live catalog server/read_only",
+                tool.id
+            )));
+        }
+        if canonical.id.starts_with("github.") && !github_scope {
+            continue;
+        }
+        restricted.push(canonical.clone());
+    }
+    Ok(restricted)
+}
 async fn worker_heartbeat(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -11130,51 +11328,84 @@ async fn freeze_lead_request(
 /// session after a real Core start/authorization. A deployment without a full
 /// role matrix keeps the retained legacy path and the new path fails closed
 /// when it is explicitly invoked; this hook never fabricates a route.
-async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) {
-    match factory_native::agent_runtime::campaign::freeze_campaign_from_core(
+/// Real per-role inference requires active funding. Envelope-bound Campaigns
+/// are checked by `require_campaign_inference_envelope`; subscription Campaigns
+/// must have a live admission bound to their intake/Lead request.
+async fn ensure_campaign_funding_active(app: &Arc<App>, campaign_id: &str) -> Result<(), Error> {
+    match app
+        .db
+        .require_campaign_inference_envelope(campaign_id)
+        .await?
+    {
+        factory_native::inference_ledger::CampaignInferenceRequirement::Subscription => {
+            let lead = app
+                .db
+                .lead_requests()
+                .await?
+                .into_iter()
+                .find(|request| request.campaign_id.as_deref() == Some(campaign_id))
+                .ok_or_else(|| {
+                    Error::Forbidden(
+                        "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no Lead request"
+                            .into(),
+                    )
+                })?;
+            let record = app.db.intake_request_for_lead(&lead.id).await?;
+            if app
+                .db
+                .active_subscription_admission_for_request(&record.id)
+                .await?
+                .is_none()
+            {
+                return Err(Error::Forbidden(
+                    "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no active admission"
+                        .into(),
+                ));
+            }
+        }
+        factory_native::inference_ledger::CampaignInferenceRequirement::EnvelopeBound {
+            ..
+        }
+        | factory_native::inference_ledger::CampaignInferenceRequirement::LegacyV1 => {}
+    }
+    Ok(())
+}
+
+async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) -> Result<(), Error> {
+    // Routing facts are frozen before any session/fact rows. A failure here is
+    // fatal to the hook: the Campaign is not left with a half-prepared role
+    // topology. A direct Campaign with no intake request has no routing facts.
+    if let Some(record) = match app.db.intake_request_for_campaign(campaign_id).await {
+        Ok(record) => Some(record),
+        Err(Error::NotFound) => None,
+        Err(error) => return Err(error),
+    } {
+        let context = agentic_triage_context(app, &record).await?;
+        let mut snapshot =
+            factory_native::agent_runtime::routing::RoutingSnapshot::new(campaign_id, campaign_id);
+        snapshot.assurance = context.triage.assurance;
+        app.db
+            .record_agent_routing_facts(campaign_id, &context.signals, &snapshot)
+            .await?;
+    }
+    let topology = factory_native::agent_runtime::campaign::freeze_campaign_from_core(
         &app.db,
         campaign_id,
         "core-start",
     )
     .await
-    {
-        Ok(topology) => {
-            if !topology.missing_roles.is_empty() {
-                tracing::warn!(
-                    campaign_id,
-                    missing_roles = ?topology.missing_roles,
-                    "per-role Campaign facts frozen; some role routes are not configured"
-                );
-            }
-            // Freeze the deterministic routing facts at the real start /
-            // authorization boundary, not only when prepare is called.
-            if let Ok(record) = app.db.intake_request_for_campaign(campaign_id).await {
-                match agentic_triage_context(app, &record).await {
-                    Ok(context) => {
-                        let mut snapshot =
-                            factory_native::agent_runtime::routing::RoutingSnapshot::new(
-                                campaign_id,
-                                campaign_id,
-                            );
-                        snapshot.assurance = context.triage.assurance;
-                        if let Err(error) = app
-                            .db
-                            .record_agent_routing_facts(campaign_id, &context.signals, &snapshot)
-                            .await
-                        {
-                            tracing::warn!(%error, campaign_id, "routing facts were not frozen at start");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, campaign_id, "routing context was unavailable at start");
-                    }
-                }
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, campaign_id, "per-role Campaign facts were not frozen");
-        }
+    .map_err(|error| match error {
+        factory_native::agent_runtime::AgentCampaignError::Database(error) => error,
+        other => Error::Validation(other.to_string()),
+    })?;
+    if !topology.missing_roles.is_empty() {
+        tracing::warn!(
+            campaign_id,
+            missing_roles = ?topology.missing_roles,
+            "per-role Campaign facts frozen; some role routes are not configured"
+        );
     }
+    Ok(())
 }
 
 async fn start_lead_request(
@@ -11262,7 +11493,9 @@ async fn start_lead_request(
         .await
     {
         Ok(result) => {
-            freeze_agent_campaign_after_start(&app, &result.campaign.id).await;
+            if let Err(error) = freeze_agent_campaign_after_start(&app, &result.campaign.id).await {
+                return api_error(error);
+            }
             (
                 StatusCode::CREATED,
                 Json(json!({
@@ -11382,7 +11615,9 @@ async fn approve_lead_request(
         .await;
     match result {
         Ok(result) => {
-            freeze_agent_campaign_after_start(&app, &result.campaign.id).await;
+            if let Err(error) = freeze_agent_campaign_after_start(&app, &result.campaign.id).await {
+                return api_error(error);
+            }
             let evidence = app.db.lead_start_evidence(&id).await.ok().flatten();
             (
                 if result.replayed {
@@ -24425,7 +24660,9 @@ async fn authorize_campaign(
     };
     match app.db.authorize_campaign(&id, &authorization).await {
         Ok((record, created)) => {
-            freeze_agent_campaign_after_start(&app, &id).await;
+            if let Err(error) = freeze_agent_campaign_after_start(&app, &id).await {
+                return api_error(error);
+            }
             (
                 if created {
                     StatusCode::CREATED
@@ -25530,6 +25767,68 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
     use serde_json::Value;
+
+    #[test]
+    fn v3_gateway_tools_are_intersected_with_the_declared_pack() {
+        let tool = |id: &str, server: &str, read_only: bool| {
+            factory_native::tool_gateway::GatewayToolSummary {
+                id: id.into(),
+                server: server.into(),
+                read_only,
+                hint: "{}".into(),
+            }
+        };
+        let available = vec![
+            tool("context7.query-docs", "context7", true),
+            tool("github.get-file", "github", true),
+            tool("playwright.browser_close", "playwright", false),
+        ];
+        let restricted = restrict_gateway_tools(
+            &[tool("context7.query-docs", "context7", true)],
+            available.clone(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(restricted.len(), 1);
+        assert_eq!(restricted[0].id, "context7.query-docs");
+        assert!(
+            restrict_gateway_tools(
+                &[tool("context7.resolve-library-id", "context7", true)],
+                available.clone(),
+                true
+            )
+            .is_err(),
+            "a declared tool absent from the live catalog must fail closed"
+        );
+        assert!(
+            restrict_gateway_tools(
+                &[tool("github.get-file", "github", true)],
+                available.clone(),
+                false
+            )
+            .unwrap()
+            .is_empty(),
+            "a GitHub tool must still require repository scope"
+        );
+        assert!(
+            restrict_gateway_tools(
+                &[tool("playwright.browser_close", "playwright", true)],
+                available.clone(),
+                true
+            )
+            .is_err(),
+            "a mutating catalog tool marked read-only in the pack must be rejected"
+        );
+        assert!(
+            restrict_gateway_tools(
+                &[tool("context7.query-docs", "context7", false)],
+                available,
+                true
+            )
+            .is_err(),
+            "a read-only catalog tool marked mutable in the pack must be rejected"
+        );
+    }
 
     #[test]
     fn stack_selection_prompt_states_the_rationale_bound() {
@@ -44404,6 +44703,20 @@ mod tests {
             .unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
+        let materialize_without_graph = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/campaigns/campaign-1/agent-runtime/materialize")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(materialize_without_graph.status(), StatusCode::FORBIDDEN);
+
         app.db
             .set_agent_campaign_status_fixture("BLOCKED_AUTHORIZATION")
             .await
@@ -44441,6 +44754,278 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(no_envelope.status(), StatusCode::FORBIDDEN);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn terminal_campaign_start_replay_does_not_freeze_agent_topology() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-terminal-freeze-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        app.db
+            .set_agent_campaign_status_fixture("CANCELLED")
+            .await
+            .unwrap();
+        let error = freeze_agent_campaign_after_start(&app, "campaign-1")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Forbidden(ref detail) if detail.contains("AGENT_CAMPAIGN_NOT_AUTHORIZED"))
+        );
+        assert!(app.db.agent_campaign_facts("campaign-1").await.is_err());
+        assert!(
+            app.db
+                .agent_campaign_sessions("campaign-1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    async fn test_app_with_gateway(path: &Path) -> Arc<App> {
+        let app = test_app(path).await;
+        let mut app =
+            Arc::try_unwrap(app).unwrap_or_else(|_| panic!("test app must have a single owner"));
+        app.tool_gateway = Some(
+            factory_native::tool_gateway::ToolGateway::example().expect("example tool gateway"),
+        );
+        Arc::new(app)
+    }
+
+    async fn owner_cookie_and_csrf(app: &Arc<App>, id: &str, name: &str) -> (String, String) {
+        let session_token = "e".repeat(32);
+        let csrf_token = "f".repeat(32);
+        let now = chrono::Utc::now().timestamp_millis();
+        app.db
+            .create_device_session(factory_native::db::NewDeviceSession {
+                id,
+                name,
+                session_token_sha256: &factory_native::device_session::sha256_hex(&session_token),
+                csrf_token_sha256: &factory_native::device_session::sha256_hex(&csrf_token),
+                now_ms: now,
+                expires_at_ms: now + 3_600_000,
+                created_by: "owner-bootstrap",
+            })
+            .await
+            .unwrap();
+        (
+            format!("factory_session={session_token}; factory_csrf={csrf_token}"),
+            csrf_token,
+        )
+    }
+
+    #[tokio::test]
+    async fn v3_tool_pack_endpoint_requires_owner_csrf_and_rejects_false_read_only() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-v3-tool-pack-owner-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app_with_gateway(&path).await;
+        app.db.seed_agent_v3_bridge_fixture_frozen().await.unwrap();
+        let (cookie, csrf) =
+            owner_cookie_and_csrf(&app, "tool-pack-owner", "Tool pack owner").await;
+        let router = build_router(app.clone());
+        let uri = "/campaigns/campaign-v3-e2e/agent-runtime/tool-pack";
+        let valid = serde_json::json!({
+            "role": "implementer",
+            "allowedTools": ["write_file"],
+            "gatewayTools": [],
+            "skills": []
+        });
+
+        let bearer_only = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&valid).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_only.status(), StatusCode::FORBIDDEN);
+
+        let no_csrf = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&valid).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+
+        // Client claims a mutating browser tool is read-only. The live catalog
+        // says false; the endpoint must reject instead of persisting the lie.
+        let false_read_only = serde_json::json!({
+            "role": "implementer",
+            "allowedTools": ["write_file", "gateway_call"],
+            "gatewayTools": [{
+                "id": "playwright.browser_close",
+                "server": "playwright",
+                "readOnly": true,
+                "hint": "{}"
+            }],
+            "skills": []
+        });
+        let rejected = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&false_read_only).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        assert!(
+            app.db
+                .agent_v3_tool_pack("campaign-v3-e2e", "implementer")
+                .await
+                .is_err()
+        );
+
+        let repairer = serde_json::json!({
+            "role": "repairer",
+            "allowedTools": ["write_file"],
+            "gatewayTools": [],
+            "skills": []
+        });
+        let unsupported_role = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&repairer).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unsupported_role.status(), StatusCode::FORBIDDEN);
+
+        let accepted = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&valid).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let pack = app
+            .db
+            .agent_v3_tool_pack("campaign-v3-e2e", "implementer")
+            .await
+            .unwrap();
+        assert_eq!(pack.source, "OWNER_CONFIGURED");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn worker_claim_http_projects_only_the_declared_v3_gateway_tool() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-v3-claim-http-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app_with_gateway(&path).await;
+        app.db.seed_agent_v3_bridge_fixture().await.unwrap();
+        app.db
+            .overwrite_agent_v3_tool_pack_fixture(
+                "campaign-v3-e2e",
+                "implementer",
+                &["write_file", "run_command", "gateway_call"],
+                &[factory_native::tool_gateway::GatewayToolSummary {
+                    id: "playwright.browser_snapshot".into(),
+                    server: "playwright".into(),
+                    read_only: true,
+                    hint: "{}".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let worker_token = "g".repeat(40);
+        app.db
+            .register_worker_session(
+                "worker-http",
+                "worker-registration-key",
+                &app.worker_bootstrap_token,
+                &worker_token,
+            )
+            .await
+            .unwrap();
+        let router = build_router(app.clone());
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/worker/claim")
+                    .header("authorization", format!("Bearer {worker_token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({"worker_id": "worker-http"}))
+                            .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "worker claim failed: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let gateway = value["assignment"]["gateway_tools"]
+            .as_array()
+            .expect("gateway tools array");
+        assert_eq!(gateway.len(), 1);
+        assert_eq!(gateway[0]["id"], "playwright.browser_snapshot");
+        assert_eq!(gateway[0]["readOnly"], true);
         let _ = std::fs::remove_file(path);
     }
 

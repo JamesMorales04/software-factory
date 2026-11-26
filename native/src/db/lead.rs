@@ -2946,6 +2946,9 @@ pub(super) async fn validate_lead_attempt_lineage(
         "SELECT attempt_id FROM lead_tasks WHERE attempt_id=?1 AND campaign_id=?2
          UNION ALL
          SELECT attempt_id FROM lead_integrations WHERE attempt_id=?1 AND campaign_id=?2
+         UNION ALL
+         SELECT attempt_id FROM agent_campaign_work_units
+         WHERE attempt_id=?1 AND campaign_id=?2
          LIMIT 1",
     )
     .bind(attempt_id)
@@ -3706,10 +3709,15 @@ pub(super) async fn advance_lead_task(
             .await?;
         }
         campaign_id
+    } else if let Some(campaign_id) =
+        super::agent_workgraph::advance_agent_work_unit_tx(transaction, attempt_id).await?
+    {
+        campaign_id
     } else {
         return Ok(());
     };
     schedule_ready_tasks(transaction, &campaign_id).await?;
+    super::agent_workgraph::schedule_ready_agent_units_tx(transaction, &campaign_id).await?;
     Ok(())
 }
 
@@ -3749,6 +3757,10 @@ pub(super) async fn fail_lead_work(
                 Some(next_task_id)
             },
         )
+    } else if let Some(campaign_id) =
+        super::agent_workgraph::fail_agent_work_unit_tx(transaction, attempt_id).await?
+    {
+        (None, campaign_id, None)
     } else {
         return Ok(());
     };
@@ -3819,24 +3831,28 @@ pub(super) async fn fail_lead_work(
             break;
         }
     }
-    let request: (String,) =
+    let request: Option<(String,)> =
         sqlx::query_as::query_as("SELECT id FROM lead_requests WHERE campaign_id=?1")
             .bind(&campaign_id)
-            .fetch_one(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await?;
-    sqlx::query::query(
-        "UPDATE lead_requests SET state='FAILED',failure_reason=?1,updated_at=?2 WHERE id=?3",
-    )
-    .bind(reason)
-    .bind(Utc::now().to_rfc3339())
-    .bind(&request.0)
-    .execute(&mut *transaction)
-    .await?;
+    if let Some((request_id,)) = &request {
+        sqlx::query::query(
+            "UPDATE lead_requests SET state='FAILED',failure_reason=?1,updated_at=?2 WHERE id=?3",
+        )
+        .bind(reason)
+        .bind(Utc::now().to_rfc3339())
+        .bind(request_id)
+        .execute(&mut *transaction)
+        .await?;
+    }
     sqlx::query::query("UPDATE campaigns SET status='FAILED' WHERE id=?1")
         .bind(&campaign_id)
         .execute(&mut *transaction)
         .await?;
-    record_event(transaction, &request.0, "lead.work_failed", reason).await?;
+    if let Some((request_id,)) = &request {
+        record_event(transaction, request_id, "lead.work_failed", reason).await?;
+    }
     Ok(())
 }
 
@@ -4352,10 +4368,11 @@ impl Database {
             // that persists progress, holds and the supervisor snapshot.
             let row: Option<WorkerFenceRow> = sqlx::query_as::query_as(
                 "SELECT l.worker_id,l.generation,l.expires_at_ms,a.status,c.status,r.campaign_id,
-                        COALESCE(lt.unit_id,li.integration_id,c.id)
+                        COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id)
                  FROM attempts a
                  JOIN runs r ON r.id=a.run_id
                  JOIN campaigns c ON c.id=r.campaign_id
+                 LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
                  LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
                  LEFT JOIN lead_integrations li ON li.attempt_id=a.id
                  JOIN worker_leases l ON l.attempt_id=a.id
@@ -4398,13 +4415,41 @@ impl Database {
         .bind(campaign_id)
         .fetch_optional(&mut *transaction)
         .await?;
-        let policy_json = policy_json
-            .ok_or_else(|| {
-                Error::Forbidden("progress checkpoint requires a V2 Campaign authorization".into())
-            })?
-            .0;
-        let policy = super::authorization::decode_execution_policy(&policy_json)?;
-        let policy_sha256 = sha256_hex(policy_json.as_bytes());
+        let (progress_policy, policy_sha256) = match policy_json {
+            Some((policy_json,)) => {
+                let policy = super::authorization::decode_execution_policy(&policy_json)?;
+                (policy.progress, sha256_hex(policy_json.as_bytes()))
+            }
+            None => {
+                // V3 subscription funding stores its policy in the dedicated
+                // table; the checkpoint still uses its frozen progress policy.
+                let row: Option<(String, String, String)> = sqlx::query_as::query_as(
+                    "SELECT policy_json,policy_sha256,state FROM subscription_funding_policies
+                     WHERE campaign_id=?1",
+                )
+                .bind(campaign_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                let Some((policy_json, digest, state)) = row else {
+                    return Err(Error::Forbidden(
+                        "progress checkpoint requires a frozen V2 or V3 Campaign policy".into(),
+                    ));
+                };
+                if state != "ENABLED" {
+                    return Err(Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_INACTIVE: the subscription funding policy is not ENABLED"
+                            .into(),
+                    ));
+                }
+                if digest.len() != 64 || sha256_hex(policy_json.as_bytes()) != digest {
+                    return Err(Error::Invalid("stored subscription policy digest mismatch"));
+                }
+                let policy: crate::execution_policy::ExecutionPolicyV3 =
+                    serde_json::from_str(&policy_json)
+                        .map_err(|_| Error::Invalid("stored subscription policy is unsupported"))?;
+                (policy.progress, digest)
+            }
+        };
         if let Some(gate) = gate {
             // Acceptance can only cite an existing deterministic Core gate
             // decision for a candidate belonging to this Campaign. A Worker,
@@ -4415,11 +4460,12 @@ impl Database {
             // every real candidate.
             let verified: Option<(String, String, String)> = sqlx::query_as::query_as(
                 "SELECT gd.outcome,c.commit_sha,
-                        COALESCE(lt.unit_id,li.integration_id,r.campaign_id)
+                        COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)
                  FROM gate_decisions_current gd
                  JOIN candidates c ON c.id=gd.candidate_id
                  JOIN attempts a ON a.id=c.attempt_id
                  JOIN runs r ON r.id=a.run_id
+                 LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
                  LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
                  LEFT JOIN lead_integrations li ON li.attempt_id=a.id
                  WHERE gd.candidate_id=?1 AND r.campaign_id=?2",
@@ -4491,10 +4537,10 @@ impl Database {
                 }
                 let state: ProgressSupervisorState = serde_json::from_str(&state_json)
                     .map_err(|_| Error::Invalid("stored progress state encoding"))?;
-                ProgressSupervisor::restore(policy.progress, state)
+                ProgressSupervisor::restore(progress_policy, state)
                     .map_err(|error| Error::Validation(error.to_string()))?
             }
-            None => ProgressSupervisor::new(policy.progress)
+            None => ProgressSupervisor::new(progress_policy)
                 .map_err(|error| Error::Validation(error.to_string()))?,
         };
         let mut retired_work_items: Vec<(String, &'static str)> = supervisor
@@ -4523,7 +4569,7 @@ impl Database {
         // breaker and still produces a human hold.
         let mut autonomy_diagnosis = None;
         if outcome.decision == crate::execution_policy::ContinuationDecision::Diagnose
-            && policy.progress.autonomy.enabled
+            && progress_policy.autonomy.enabled
         {
             autonomy_diagnosis = Some(format!(
                 "Progress stagnation at checkpoint {}. Re-read the frozen objective and acceptance checks, change the implementation approach, do not repeat the last failed operation, and make the next checkpoint demonstrate a new passing frozen check or a new candidate artifact.",
@@ -5038,6 +5084,8 @@ async fn validate_progress_work_item_in_tx(
          SELECT unit_id FROM lead_tasks WHERE campaign_id=?1 AND unit_id=?2
          UNION ALL
          SELECT integration_id FROM lead_integrations WHERE campaign_id=?1 AND integration_id=?2
+         UNION ALL
+         SELECT unit_id FROM agent_campaign_work_units WHERE campaign_id=?1 AND unit_id=?2
          LIMIT 1",
     )
     .bind(campaign_id)
@@ -5260,9 +5308,10 @@ pub(super) async fn record_blocking_progress_hold_in_tx(
         return Err(Error::Invalid("progress hold state"));
     }
     let row: Option<(String, String)> = sqlx::query_as::query_as(
-        "SELECT r.campaign_id,COALESCE(lt.unit_id,li.integration_id,r.campaign_id)
+        "SELECT r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)
          FROM attempts a
          JOIN runs r ON r.id=a.run_id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          WHERE a.id=?1",
@@ -5324,10 +5373,11 @@ async fn resolve_progress_hold_in_tx(
             "SELECT a.id,a.run_id
              FROM attempts a
              JOIN runs r ON r.id=a.run_id
+             LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
              LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              WHERE r.campaign_id=?1 AND a.status='BLOCKED'
-               AND COALESCE(lt.unit_id,li.integration_id,r.campaign_id)=?2
+               AND COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)=?2
              ORDER BY a.created_at DESC LIMIT 1",
         )
         .bind(campaign_id)

@@ -663,3 +663,396 @@ async fn migration_0100_marks_only_the_two_discovery_roles_and_keeps_immutabilit
     assert_eq!(exists, 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn migration_0105_creates_the_frozen_work_unit_bridge_and_immutability() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-workgraph-migration-0105-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("factory.sqlite");
+    let db = Database::open(&path).await.unwrap();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let columns: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('agent_campaign_work_units')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let columns = columns.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    for expected in [
+        "campaign_id",
+        "graph_revision",
+        "unit_id",
+        "status",
+        "spec_sha256",
+        "unit_spec_json",
+        "unit_spec_sha256",
+        "paths_json",
+        "depends_on_json",
+        "run_id",
+        "attempt_id",
+    ] {
+        assert!(columns.iter().any(|name| name == expected), "{expected}");
+    }
+    let triggers: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM sqlite_master WHERE type='trigger'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let triggers = triggers.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    assert!(
+        triggers
+            .iter()
+            .any(|name| name == "agent_campaign_work_units_identity_immutable")
+    );
+    assert!(
+        triggers
+            .iter()
+            .any(|name| name == "agent_campaign_work_units_immutable_delete")
+    );
+    let foreign_keys: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT \"table\",\"from\" FROM pragma_foreign_key_list('agent_campaign_work_units')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for table in ["runs", "attempts", "candidates"] {
+        assert!(
+            foreign_keys.iter().any(|(target, _)| target == table),
+            "{table}"
+        );
+    }
+    let indexes: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM sqlite_master WHERE type='index'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let indexes = indexes.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+    for expected in [
+        "supervision_findings_handoff_unique",
+        "intervention_proposals_handoff_unique",
+    ] {
+        assert!(indexes.iter().any(|name| name == expected), "{expected}");
+    }
+    for expected in [
+        "supervision_findings_handoff_fk_insert",
+        "supervision_findings_handoff_fk_update",
+        "intervention_proposals_handoff_fk_insert",
+        "intervention_proposals_handoff_fk_update",
+    ] {
+        assert!(triggers.iter().any(|name| name == expected), "{expected}");
+    }
+    let now = "2026-11-25T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO projects(id,repository,base_commit,created_at,identity)
+         VALUES ('project','/repo','base',?1,'')",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO actions(id,project_id,objective,provider,model,risk,status,
+                              objective_sha256,created_at)
+         VALUES ('action','project','objective','fake','model','R1','AUTHORIZED',?1,?2)",
+    )
+    .bind("a".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO campaigns(id,action_id,status,created_at)
+         VALUES ('campaign','action','AUTHORIZED',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_campaign_work_units
+         (campaign_id,graph_revision,unit_id,sequence,status,spec_revision,spec_sha256,
+          unit_spec_json,unit_spec_sha256,paths_json,depends_on_json,run_id,attempt_id,
+          candidate_id,created_at,updated_at)
+         VALUES ('campaign',1,'unit-1',0,'PENDING',1,?1,'{}',?2,'[\"src\"]','[]',NULL,
+                 NULL,NULL,?3,?3)",
+    )
+    .bind("b".repeat(64))
+    .bind("c".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_campaign_work_units SET unit_id='unit-2'
+             WHERE campaign_id='campaign' AND unit_id='unit-1'"
+        )
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_campaign_work_units
+             (campaign_id,graph_revision,unit_id,sequence,status,spec_sha256,
+              unit_spec_json,unit_spec_sha256,paths_json,depends_on_json,created_at,updated_at)
+             VALUES ('campaign',1,'unit-bad',1,'UNKNOWN',?1,'{}',?2,'[]','[]',?3,?3)"
+        )
+        .bind("b".repeat(64))
+        .bind("c".repeat(64))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    pool.close().await;
+    db.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn migration_0106_deduplicates_pre_0104_handoff_bindings_and_enforces_fk() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-workgraph-migration-0106-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_, pool) = apply_through(&root, 105).await;
+    let now = "2026-11-25T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO agent_principals(identity_id,role,principal_id,created_by,created_at)
+         VALUES ('identity-supervisor','supervisor','principal-supervisor','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_sessions
+         (session_id,campaign_id,operation_id,role,identity_id,principal_id,
+          role_definition_revision,route_revision,tool_pack,state,provider,model,
+          created_at,updated_at)
+         VALUES ('session-supervisor','campaign','operation','supervisor',
+                 'identity-supervisor','principal-supervisor',1,1,'SUPERVISION','ACTIVE',
+                 'fake','model',?1,?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for finding_id in ["finding-1", "finding-2"] {
+        sqlx::query::query(
+            "INSERT INTO supervision_findings
+             (finding_id,campaign_id,operation_id,supervisor_session_id,trigger,category,
+              severity,summary,evidence_refs_json,observed_metrics_json,hypothesis,confidence,
+              proposed_intervention_id,finding_json,finding_sha256,created_at,handoff_id)
+             VALUES (?1,'campaign','operation','session-supervisor','STAGE_TRANSITION',
+                     'DIRECTION','INFO','summary','[]','{}','hypothesis',80,NULL,'{}',?2,?3,
+                     'dup-handoff')",
+        )
+        .bind(finding_id)
+        .bind("a".repeat(64))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (proposal_id, finding_id) in [("proposal-1", "finding-1"), ("proposal-2", "finding-2")] {
+        sqlx::query::query(
+            "INSERT INTO intervention_proposals
+             (proposal_id,finding_id,campaign_id,operation_id,decision,target_role,reason,
+              expected_effect,risk,requires_owner,evidence_refs_json,proposal_json,
+              proposal_sha256,state,idempotency_key,expires_at,created_at,updated_at,
+              handoff_id)
+             VALUES (?1,?2,'campaign','operation','PAUSE','lead','reason','effect','R1',1,
+                     '[]','{}',?3,'PENDING',?4,'2026-11-25T01:00:00Z',?5,?5,'dup-handoff')",
+        )
+        .bind(proposal_id)
+        .bind(finding_id)
+        .bind("b".repeat(64))
+        .bind(format!("{proposal_id}-key"))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+    let (_, pool) = apply_through(&root, 106).await;
+    let findings: Vec<(String, Option<String>)> = sqlx::query_as::query_as(
+        "SELECT finding_id,handoff_id FROM supervision_findings
+         WHERE finding_id IN ('finding-1','finding-2') ORDER BY finding_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        findings,
+        vec![
+            ("finding-1".to_string(), Some("dup-handoff".to_string())),
+            ("finding-2".to_string(), None),
+        ]
+    );
+    let proposals: Vec<(String, Option<String>)> = sqlx::query_as::query_as(
+        "SELECT proposal_id,handoff_id FROM intervention_proposals
+         WHERE proposal_id IN ('proposal-1','proposal-2') ORDER BY proposal_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        proposals,
+        vec![
+            ("proposal-1".to_string(), Some("dup-handoff".to_string())),
+            ("proposal-2".to_string(), None),
+        ]
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO supervision_findings
+             (finding_id,campaign_id,operation_id,supervisor_session_id,trigger,category,
+              severity,summary,evidence_refs_json,observed_metrics_json,hypothesis,confidence,
+              proposed_intervention_id,finding_json,finding_sha256,created_at,handoff_id)
+             VALUES ('finding-3','campaign','operation','session-supervisor','STAGE_TRANSITION',
+                     'DIRECTION','INFO','summary','[]','{}','hypothesis',80,NULL,'{}',?1,?2,
+                     'unknown-handoff')",
+        )
+        .bind("a".repeat(64))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn migration_0107_creates_an_immutable_v3_tool_pack() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-workgraph-migration-0107-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_, pool) = apply_through(&root, 106).await;
+    pool.close().await;
+    let (_, pool) = apply_through(&root, 107).await;
+    let now = "2026-11-25T00:00:00Z";
+    sqlx::query::query(
+        "INSERT INTO projects(id,repository,base_commit,created_at)
+         VALUES ('project-0107','/tmp/project-0107',?1,?2)",
+    )
+    .bind("a".repeat(40))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO actions
+         (id,project_id,objective,provider,model,risk,status,objective_sha256,created_at)
+         VALUES ('action-0107','project-0107','objective','fake','model','R0','DRAFT',?1,?2)",
+    )
+    .bind("b".repeat(64))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO campaigns(id,action_id,status,created_at)
+         VALUES ('campaign-0107','action-0107','AUTHORIZED',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_v3_tool_packs
+         (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+          created_by,created_at)
+         VALUES ('campaign-0107','implementer','[\"write_file\"]','[]','[]',
+                 'FROZEN_ACTION_SPEC','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
+        "INSERT INTO agent_v3_tool_packs
+         (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+          created_by,created_at)
+         VALUES ('campaign-0107','repairer','[\"write_file\"]','[]','[]',
+                 'OWNER_CONFIGURED','owner',?1)",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let roles: Vec<(String,)> = sqlx::query_as::query_as(
+        "SELECT role FROM agent_v3_tool_packs WHERE campaign_id='campaign-0107' ORDER BY role",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        roles,
+        vec![("implementer".to_string(),), ("repairer".to_string(),)],
+        "one Campaign must hold both an implementer and a repairer pack"
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_v3_tool_packs
+             (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+              created_by,created_at)
+             VALUES ('campaign-0107','implementer','[\"write_file\"]','[]','[]',
+                     'OWNER_CONFIGURED','owner',?1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err(),
+        "the (campaign,role) primary key must reject a duplicate pack"
+    );
+    assert!(
+        sqlx::query::query(
+            "UPDATE agent_v3_tool_packs SET source='OWNER_CONFIGURED'
+             WHERE campaign_id='campaign-0107'",
+        )
+        .execute(&pool)
+        .await
+        .is_err(),
+        "a persisted V3 tool pack must be immutable"
+    );
+    assert!(
+        sqlx::query::query("DELETE FROM agent_v3_tool_packs WHERE campaign_id='campaign-0107'")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "a persisted V3 tool pack must never be deleted"
+    );
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO agent_v3_tool_packs
+             (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+              created_by,created_at)
+             VALUES ('unknown-campaign','implementer','[\"write_file\"]','[]','[]',
+                     'FROZEN_ACTION_SPEC','owner',?1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .is_err(),
+        "an unknown Campaign must be rejected by the foreign key"
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
