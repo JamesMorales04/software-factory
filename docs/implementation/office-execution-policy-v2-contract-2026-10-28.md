@@ -84,6 +84,7 @@ Runtime behavior, migrations, browser journeys, and provider billing guarantees:
 
 All definitions below are new; derive `Serialize`, `Deserialize`, `JsonSchema`; structs deny unknown fields.
 Validated ID/hash newtypes wrap strings; `UsdMicros(u64)` validates ≤`i64::MAX`; arithmetic is checked.
+The timeout fields below are historical liveness/transport probes; ADR-0034 and ADR-0049 forbid a total model-request deadline, fixed schema/truncation retry count and output-token product cap. Active work uses liveness guards that reset on progress and the deterministic no-progress stop.
 ```rust
 enum FrozenExecutionPolicy {
     LegacyV1 { evidence_id: String, content_sha256: String },
@@ -98,11 +99,11 @@ struct ExecutionPolicyV2 {
     operations: OperationLimits,
 }
 struct OperationLimits {
-    model_request_timeout_secs: NonZeroU32,
-    tool_call_timeout_secs: NonZeroU32,
+    model_request_timeout_secs: NonZeroU32,   // historical liveness field, not a total deadline
+    tool_call_timeout_secs: NonZeroU32,       // liveness/transport guard
     max_request_bytes: NonZeroU32,
     max_response_bytes: NonZeroU32,
-    max_generation_tokens: NonZeroU32,
+    max_generation_tokens: NonZeroU32,        // historical technical generation bound
     max_in_flight_operations: NonZeroU32,
 }
 struct ProgressPolicy {

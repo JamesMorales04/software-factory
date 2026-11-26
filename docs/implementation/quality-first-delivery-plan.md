@@ -32,7 +32,7 @@ flowchart TB
 
   subgraph Execution["Execution boundary"]
     W[Worker]
-    S[Supervisor / Integrator]
+    S[Sandbox Supervisor]
     RT[Runtime broker + nested Podman]
     CHK[Check container: network none, offline]
     DEP[Dependency broker: network allowlist, no credentials]

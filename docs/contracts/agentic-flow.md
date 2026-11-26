@@ -4,6 +4,14 @@
 agentic-flow records and the deterministic boundaries they must preserve. It
 does not claim that every role or provider is implemented.
 
+**Current implementation note — 2026-11-25:** The "Lead structured output
+bounds" section below describes the current bounded Lead calls. The
+[agent roles contract](agent-roles.md) and
+[ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
+propose replacing those calls with independent Triage, Planner and Spec Manager
+agents. Until that cutover lands, this section remains the current normative
+behavior; the new contract is the target.
+
 ## Authority
 
 Core owns identity, authority, budgets, risk, leases, candidate acceptance and
@@ -72,6 +80,14 @@ they cannot mutate a frozen spec. A material change requires a new spec
 revision. A local board is the fallback when GitHub is unavailable.
 
 ## Lead structured output bounds
+
+**Current-path note:** the numeric bounds in this section are the current
+implementation of the bounded Lead path, not target product caps. ADR-0049
+replaces Triage, Planner and Spec Manager with independent per-role agents and
+forbids fixed model-request deadlines, schema/truncation retry counts and
+output-token product caps; the target uses verified provider capability,
+liveness guards that reset on progress and the deterministic no-progress stop.
+This section remains the current behavior until the cutover.
 
 Planner, Semantic Triage and Spec Manager are bounded Lead structured calls. A
 reasoning model spends `reasoning_content` inside the same `max_tokens`

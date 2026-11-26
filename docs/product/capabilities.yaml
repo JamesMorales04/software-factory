@@ -313,6 +313,7 @@ milestones:
   - Dynamic participant composition and cheap operations interpreter
   - Bounded repair from the exact candidate
   - Owner charter and delegated R1-R3 autonomy
+  - Per-role agents, read-only supervisor and complete visible configuration
   capability_ids:
   - CAP-036
   - CAP-038
@@ -327,6 +328,7 @@ milestones:
   - CAP-065
   - CAP-066
   - CAP-068
+  - CAP-069
   exclusions:
   - a second orchestrator outside Core
   - model-granted authority or model-selected tools
@@ -2994,7 +2996,7 @@ capabilities:
     source: [native/src/db/agentic_operations.rs, native/src/bin/core.rs, office/src/views/Director.tsx]
     test: [native/src/db/intake.rs, office/src/views/Director.test.tsx]
   acceptance:
-    deterministic: The Director is scoped to one owner and a portfolio of Projects; each operation has one Operation Manager; the existing Integrator is not treated as a semantic supervisor; concurrent operations use separate worktrees and a priority queue; no fixed product cap replaces CPU, memory, disk, provider and worktree backpressure. Compile plan is gated on the recorded Lead assessment, frozen Lead plan and executable ActionSpec on every path, including requests with a stored PLAN; a missing prerequisite returns 409 ASSESSMENT_REQUIRED before any Planner model call, repair or WorkGraph write, informational requests still return PLANNER_NOT_APPLICABLE, and the Office exposes the same Core-backed assessment action with all three readiness facts.
+    deterministic: The Director is scoped to one owner and a portfolio of Projects; each operation has one Operation Manager; the existing factory-supervisor sandbox process is not treated as a semantic supervisor or an Integrator; concurrent operations use separate worktrees and a priority queue; no fixed product cap replaces CPU, memory, disk, provider and worktree backpressure. Compile plan is gated on the recorded Lead assessment, frozen Lead plan and executable ActionSpec on every path, including requests with a stored PLAN; a missing prerequisite returns 409 ASSESSMENT_REQUIRED before any Planner model call, repair or WorkGraph write, informational requests still return PLANNER_NOT_APPLICABLE, and the Office exposes the same Core-backed assessment action with all three readiness facts.
     real: Two simultaneous browser requests are coordinated by the Director, run in separate worktrees and expose their own Operation Managers and evidence.
   evidence:
     deterministic:
@@ -3419,3 +3421,102 @@ capabilities:
   blockers:
   - Final backend G2-G5 review and integration are pending.
   - A new plan revision with the current catalogue/profile is required.
+
+- id: CAP-069
+  name: Per-role agents, supervisor and complete configuration
+  category: Execution
+  purpose: Give every canonical role its own identity, session, context, tool pack and model route; add a read-only operation supervisor; expose every route, limit and policy in Office with no hidden defaults
+  product_objective: Reliable configurable autonomy
+  decision_status: proposed
+  implementation_status: not_implemented
+  verification:
+    deterministic: not_tested
+    live_agent: not_tested
+    uat: not_tested
+    deployment: not_tested
+    isolation: not_tested
+  owner: Core
+  dependencies:
+  - CAP-011
+  - CAP-019
+  - CAP-020
+  - CAP-036
+  - CAP-057
+  - CAP-058
+  - CAP-059
+  - CAP-060
+  - CAP-062
+  - CAP-063
+  - CAP-064
+  - CAP-066
+  target_milestone: F1-S10
+  refs:
+    adr:
+    - docs/architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md
+    contract:
+    - docs/contracts/agent-roles.md
+    source: []
+    test: []
+  acceptance:
+    deterministic: >-
+      Each canonical model-backed role has an exact provisioned service
+      principal, session, context, read-only code-owned definition revision,
+      tool pack and route revision; a missing, disabled, stale, declared-but-
+      unverified or capability-incompatible route fails closed before dispatch
+      with ROLE_CAPABILITY_UNVERIFIED where applicable; a configuration PUT
+      cannot change authority/tool pack/output schema/definition revision; the output bound is
+      derived from verified provider capability, with no fixed model-request
+      deadline, schema/truncation retry count or output-token product cap;
+      streaming guards apply only to verified streaming providers and reset on
+      provider chunks; non-streaming calls and long builds with no output use
+      transport/process liveness and heartbeat, never elapsed time, and are not
+      failed while progressing;
+      Lead output is routing-only and cannot produce a WorkGraph,
+      specification, ChangeSet or review receipt; every cross-role request is
+      a validated factory.handoff.v1 envelope with session/principal/lease/path
+      checks and early idempotency lookup (replay returns replayed=true after
+      expiry, lease release or terminal campaign; a changed canonical digest
+      conflicts); the Supervisor is read-only and emits only CONTINUE, RETRY,
+      REPLAN, ESCALATE, PAUSE or ABORT; PROPOSAL_ONLY is Owner-only, REPLAN
+      requires a Planner WorkGraph receipt, and Core never authors a WorkGraph;
+      the six current reviewer roles migrate without loss and independence is
+      enforced by identity/session/principal rather than model; concurrency,
+      lease TTL/renewal/fencing, cancellation, crash recovery, cutover draining
+      and the deterministic no-progress hard stop pass positive and negative
+      tests; Office exposes every route, thinking, limit, liveness guard,
+      concurrency, role/route fallback, supervisor trigger, intervention limit,
+      pause mode, cooldown and no-progress value with its source and exact
+      revision; policy defaults persist SEEDED_DEFAULT/POLICY_DEFAULT source,
+      and no control bypasses Core.
+    real: >-
+      A real authorized provider campaign runs Lead, Triage, Planner, Spec
+      Manager, Implementer or Repairer, Reviewer and Supervisor in distinct
+      identities and sessions with at least two routes and one same-model
+      independent reviewer pair; the Supervisor diagnoses a seeded loop or
+      wrong-direction repair and Core starts a Planner replan or escalates it
+      without granting authority; a Lead principal cannot decide a
+      PROPOSAL_ONLY proposal; a declared-but-unverified capability is visible
+      and fails closed; each S2-S5 Office slice covers its complete
+      configuration and supervision states at 1440, 834 and 390 px in EN and
+      ES; a campaign frozen on surviving revisions resumes on its exact
+      revisions after restart; an old-path campaign completes or is explicitly
+      cancelled/aborted with a receipt and does not resume; a new campaign uses
+      the new path; a long non-streaming call and a long no-output build are not
+      failed while transport/process heartbeat is alive; independent
+      verification remains pending until recorded on the exact candidate.
+  evidence:
+    deterministic: []
+    live_agent: []
+    uat: []
+    deployment: []
+    isolation: []
+  limitations:
+  - Contract-only proposal at this candidate. The Core lane has not merged a role registry, per-role route persistence, handoff ledger, supervisor role or Office matrix; implementation_status not_implemented records that no working code exists.
+  - The current product still exposes exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls; Repairer reuses the Implementer route and Reviewer reuses the Semantic Reviewer route.
+  - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
+  - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate.
+  blockers:
+  - Product Owner ratification of ADR-0049 and the agent roles contract.
+  - Core role registry, route/runtime/supervisor policy persistence, capability validation, factory.handoff.v1 ledger, role sessions and the supervisor implementation.
+  - Office role matrix, handoff ledger, supervision panel, complete configuration surface and real browser acceptance.
+  - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and three-role-only UI are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.

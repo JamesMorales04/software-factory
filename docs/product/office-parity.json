@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-24",
+  "updated_at": "2026-11-25",
   "route_base_note": "Current Office uses hash routes. The design-foundation slice moves to a stable /office browser base while preserving these logical routes.",
   "capabilities": {
     "CAP-011": {
@@ -1395,6 +1395,72 @@
         "office/e2e-browser/one-prompt-autonomy.mjs"
       ],
       "notes": "Core owns the delegation, decision, stage, revocation and audit records. Office never creates a decision or approves a name/version/package family; every button calls an authenticated Core operation. The retained plan is STALE against the current catalogue until a new revision and Lead environment review exist. The separate source proof is exact cache/store evidence, not a fabricated manifest fact. GET /agentic/requests/{id}/license-evidence-review is scoped to the exact current plan/spec/identity receipt/delegation context; it returns an explicit stale/empty projection instead of a historical rev5 review. The v4 decision records the Lead-selected role=licensing fact per atom and the unique compatible purpose=license-text asset Core derives (with both hashes and the derivation rule); raw model output is immutable. Office shows the selected fact and derived text separately and does not present a derived text as the model's raw choice. No Office browser acceptance for this projection or the v4 fact/text labels is claimed; real Compose/browser acceptance remains NOT_TESTED."
+    },
+    "CAP-069": {
+      "name": "Per-role agents, supervisor and complete configuration",
+      "user_facing": false,
+      "exemption": "Contract-only capability, not implemented. No Office route, Core API, component test or browser acceptance exists at this candidate. This entry records the required future surface; it must become a user_facing entry with real Core APIs, routes, per-option component/browser tests and candidate-bound evidence before implementation is marked complete.",
+      "job": "Configure every canonical role with its own identity, session, context, tool pack and provider/model route; configure the read-only Supervisor and the runtime limits; inspect handoffs, supervision findings/proposals and per-role usage without hidden defaults.",
+      "routes": [],
+      "core_api": [],
+      "user_actions": [
+        "select a canonical role and inspect its identity, route, declared/verified capabilities and validation state",
+        "set provider, model, thinking, technical limits, streaming/transport/process liveness and the provider-derived output bound for a role",
+        "enable or disable a role and choose the exact default revision without a silent substitute",
+        "configure concurrency, backpressure, role/route fallback, cancellation and no-progress values",
+        "configure supervisor triggers, intervention limits, cooldown, pause mode, apply mode and owner-confirmation decisions",
+        "inspect the handoff ledger and supervision findings, proposals and Core decisions for a campaign",
+        "inspect a role session's identity, context manifest, tool events and measured usage"
+      ],
+      "states": [
+        "loading",
+        "empty",
+        "error",
+        "unauthorized",
+        "stale-revision",
+        "unsupported-capability",
+        "capability-unverified",
+        "route-unavailable",
+        "role-definition-immutable",
+        "validation-passed",
+        "validation-failed",
+        "replaying",
+        "handoff-expired",
+        "lease-fenced",
+        "supervisor-disabled",
+        "proposal-pending",
+        "owner-required",
+        "applied",
+        "rejected",
+        "expired",
+        "paused",
+        "no-progress-hold",
+        "cancelled",
+        "recovered",
+        "internal-only",
+        "responsive"
+      ],
+      "acceptance": [],
+      "proposed_surfaces_on_existing_routes": [
+        "/runtime",
+        "/campaigns/:campaignId",
+        "/agents/:participantId"
+      ],
+      "proposed_core_api": [
+        "GET /settings/agents/roles",
+        "PUT /settings/agents/roles/{role}",
+        "POST /settings/agents/roles/{role}/validate",
+        "GET /settings/agents/runtime",
+        "PUT /settings/agents/runtime",
+        "GET /settings/agents/supervisor",
+        "PUT /settings/agents/supervisor",
+        "GET /campaigns/{id}/handoffs",
+        "GET /campaigns/{id}/supervision",
+        "POST /campaigns/{id}/supervision/{proposalId}/decision",
+        "GET /agents/{participantId}",
+        "GET /agents/{participantId}/usage"
+      ],
+      "notes": "Contract-only and not implemented under ADR-0049 and docs/contracts/agent-roles.md. The current product has exactly three model-backed execution roles and Office exposes one route for each; it has no per-role handoff, supervisor or complete runtime/supervisor policy surface. Every value must show its effective source and exact revision; every control must invoke an authenticated Core operation. The listed routes are proposed surfaces on existing Office routes, not new-route or implementation claims. This entry must not be treated as implemented or accepted."
     }
   },
   "deferred": [
@@ -1407,6 +1473,11 @@
       "module": "Docs",
       "planned_slice": "Slice 5",
       "reason": "Repository-backed docs require a bounded read-only projection and provenance; editing remains governed through Actions."
+    },
+    {
+      "module": "Per-role agents, supervisor and complete configuration",
+      "planned_slice": "F1-S10 S2-S6",
+      "reason": "Contract-only and not implemented. No Core role/route API, handoff ledger, supervisor decision API or Office surface exists at this candidate. The old Office for the three model-backed execution roles remains until each S2-S5 replacement surface is accepted, or the slice is declared internal-only and waits for S6; no user-facing claim is made in the meantime."
     }
   ]
 }
