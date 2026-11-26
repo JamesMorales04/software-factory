@@ -1,10 +1,10 @@
 {
   "schema": "factory-agent-runtime-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "2c28465c8628f2a7c6aa293d96ac6136893f12e9",
-  "candidate_tree": "611762588d1885f3aeadce06a5c62e4a7e7f48d1",
-  "started_at": "2026-11-26T15:58:36.732Z",
-  "finished_at": "2026-11-26T15:58:53.785Z",
+  "candidate_sha": "ccfe843f176beca68363a314566fe2f8dcead71f",
+  "candidate_tree": "80a253e7272bf9d8740a9f5c73230806993a948d",
+  "started_at": "2026-11-26T16:12:32.123Z",
+  "finished_at": "2026-11-26T16:12:48.274Z",
   "route": "/campaigns/c1?tab=agentRuntime",
   "viewports": [
     1440,
@@ -21,7 +21,8 @@
     "provider_calls": false,
     "paid_inference": false,
     "credential": "not present",
-    "csrf": "x-factory-csrf required on every fixture mutation"
+    "csrf": "x-factory-csrf required on every fixture mutation",
+    "owner_session": "supervision decision requires the fixture Owner device cookie"
   },
   "evidence": {
     "level": "IMPLEMENTER_SELF_TEST",

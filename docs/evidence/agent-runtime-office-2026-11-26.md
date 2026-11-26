@@ -1,8 +1,9 @@
 # Campaign agent-runtime Office evidence — 2026-11-26
 
-**Tested candidate:** `2c28465c8628f2a7c6aa293d96ac6136893f12e9`
-(`feat(office): add Campaign agent runtime surface (S6)`).
-**Tested tree:** `611762588d1885f3aeadce06a5c62e4a7e7f48d1`.
+**Tested candidate:** `ccfe843f176beca68363a314566fe2f8dcead71f`
+(`fix(office): consume S2b P1 runtime projections`, rebased onto Core
+`daf45385`).
+**Tested tree:** `80a253e7272bf9d8740a9f5c73230806993a948d`.
 The evidence commit that adds this record is a documentation-only child of the
 tested candidate.
 **Surface:** `Campaign detail → Agent runtime`
@@ -15,8 +16,8 @@ Core Campaign, a real preparation, a provider run or a Quality Gate decision.
 
 ```sh
 # From office/ in the canonical development container.
-FACTORY_CANDIDATE_SHA=2c28465c8628f2a7c6aa293d96ac6136893f12e9 \
-FACTORY_CANDIDATE_TREE=611762588d1885f3aeadce06a5c62e4a7e7f48d1 \
+FACTORY_CANDIDATE_SHA=ccfe843f176beca68363a314566fe2f8dcead71f \
+FACTORY_CANDIDATE_TREE=80a253e7272bf9d8740a9f5c73230806993a948d \
   node e2e-browser/campaign-agent-runtime-acceptance.mjs
 ```
 
@@ -32,7 +33,7 @@ The fixture banner is visible in every screenshot.
 | `npm run typecheck` | PASS | `tsc --noEmit` |
 | `npm run lint` | PASS | Biome, generated files excluded from formatting |
 | `npm run lint:typed` | PASS | ESLint, zero warnings |
-| `npm test` | PASS | 60 files / 542 tests |
+| `npm test` | PASS | 60 files / 543 tests |
 | `npm run test:browser` | PASS | 4 files / 6 tests |
 | `npm run test:a11y` | PASS | real Chrome axe floor on the Office shell |
 | `npm run build` | PASS | 1,700.60 kB JS / 182.59 kB CSS production build |
@@ -50,17 +51,19 @@ attributed to this change and remains `NOT_TESTED` for this lane.
 
 - Agent runtime tab discoverable from Campaign detail; deep link
   `?tab=agentRuntime`.
-- Preparation: state gate, exact disabled reason, cost/effect confirmation,
-  focus to the confirm control, authenticated POST with CSRF, refreshed stage
-  and handoff ledger.
+- Preparation: state gate (AUTHORIZED, stage/pause/handoff/open-count), exact
+  disabled reason, cost/effect confirmation including the live inference
+  admission gate, focus to the confirm control, authenticated POST with CSRF,
+  refreshed stage and open-handoff ledger count.
 - Frozen facts, per-role sessions, identities/principals, route and definition
   revisions, tool packs, read-only authority reason and write leases.
 - Handoff ledger: route, task/schema, state, risk/assurance, spec/graph
-  revisions, reviewer role, lease/generation, timing, envelope JSON, receipts,
-  replay and confirmed cancellation with a required reason.
+  revisions, reviewer role, lease/generation, timing, envelope JSON, Core
+  truncation flags, receipts, replay and confirmed cancellation with a required
+  reason.
 - Supervision: findings, proposals, decisions, `OWNER_REQUIRED`/`PENDING`/
   `APPLIED`/`REJECTED`/`DEFERRED`/`EXPIRED` states, owner-only confirmation and
-  required reason.
+  required reason; the fixture requires an Owner device cookie as well as CSRF.
 - Scheduler limits with per-field sources and the explicit non-productivity-cap
   wording; streaming/non-streaming liveness explanations.
 - Per-role usage with measured totals and `UNMEASURED` calls; no estimation.
