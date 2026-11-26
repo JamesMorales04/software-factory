@@ -1340,18 +1340,23 @@ fn validate_https_url(value: &str) -> Result<(), DiscoveryError> {
             "the source URL contains control or whitespace characters".into(),
         ));
     }
-    let authority_and_path = value.strip_prefix("https://").unwrap_or_default();
-    if authority_and_path.is_empty() || authority_and_path.starts_with('/') {
-        return Err(DiscoveryError::SourceMetadataInvalid(
-            "the source URL has no host".into(),
-        ));
-    }
     let url = url::Url::parse(value).map_err(|_| {
         DiscoveryError::SourceMetadataInvalid("the source URL is not a valid URL".into())
     })?;
     if url.scheme() != "https" {
         return Err(DiscoveryError::SourceMetadataInvalid(
             "the source URL must use HTTPS".into(),
+        ));
+    }
+    // `url` normalizes the scheme but may accept an empty authority as a path.
+    // Reject a missing authority before using the parsed host.
+    let authority_and_path = value
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    if authority_and_path.is_empty() || authority_and_path.starts_with('/') {
+        return Err(DiscoveryError::SourceMetadataInvalid(
+            "the source URL has no host".into(),
         ));
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -2774,11 +2779,32 @@ mod tests {
         assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
 
         let control_port = FakeKnowledgeSourcePort::new()
-            .with_source(document)
+            .with_source(document.clone())
             .with_library("demo", &["ctx:demo"])
             .with_library_id("demo", "/fixtures/demo\n");
         let error = runtime
             .run_librarian(&route, &context, &provider, &control_port)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_INPUT_INVALID");
+
+        let too_long = format!("/fixtures/{}", "a".repeat(MAX_LIBRARY_CHARS));
+        let length_port = FakeKnowledgeSourcePort::new()
+            .with_source(document.clone())
+            .with_library("demo", &["ctx:demo"])
+            .with_library_id("demo", &too_long);
+        let error = runtime
+            .run_librarian(&route, &context, &provider, &length_port)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DISCOVERY_INPUT_INVALID");
+
+        let invalid_chars_port = FakeKnowledgeSourcePort::new()
+            .with_source(document)
+            .with_library("demo", &["ctx:demo"])
+            .with_library_id("demo", "/fixtures/demo library*");
+        let error = runtime
+            .run_librarian(&route, &context, &provider, &invalid_chars_port)
             .await
             .unwrap_err();
         assert_eq!(error.code(), "DISCOVERY_INPUT_INVALID");
@@ -3117,6 +3143,7 @@ mod tests {
     fn source_urls_reject_ssrf_and_invalid_ports() {
         for url in [
             "http://docs.example.com/demo",
+            "HTTP://docs.example.com/demo",
             "https://127.0.0.1/demo",
             "https://192.168.1.1/demo",
             "https://10.0.0.1/demo",
@@ -3144,10 +3171,16 @@ mod tests {
         }
         for url in [
             "https://docs.example.com/demo",
+            "HTTPS://docs.example.com/demo",
             "https://docs.example.com:8443/demo",
         ] {
             assert!(validate_https_url(url).is_ok(), "{url} must be accepted");
         }
+        let error = validate_https_url("HTTP://docs.example.com/demo").unwrap_err();
+        assert!(
+            error.to_string().contains("must use HTTPS"),
+            "HTTP must fail on the scheme, not the host: {error}"
+        );
         assert!(forbidden_ipv4("127.0.0.1".parse().unwrap()));
         assert!(forbidden_ipv4("10.0.0.1".parse().unwrap()));
         assert!(forbidden_ipv4("169.254.169.254".parse().unwrap()));
@@ -3185,6 +3218,12 @@ mod tests {
             "DISCOVERY_PATH_FORBIDDEN"
         );
         assert!(scope.ensure_path("native/src/demo.rs").is_ok());
+        for path in ["native/src/demo\n.rs", "native/src/demo\t.rs"] {
+            assert_eq!(
+                scope.ensure_path(path).unwrap_err().code(),
+                "DISCOVERY_PATH_FORBIDDEN"
+            );
+        }
     }
 
     #[tokio::test]

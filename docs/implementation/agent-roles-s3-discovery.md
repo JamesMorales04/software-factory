@@ -195,7 +195,9 @@ mismatch; unsorted ranks; missing/stale licence/freshness; stale sources claimed
 as new; invented snippets; secret headers, ids and content; SSRF/private/
 link-local/IPv6 URLs and invalid ports; explicit `sourceRef` reads; verdict
 validation for both schemas; empty allow-set plus frozen forbidden paths;
-closed read-only schemas; and migration 0100.
+closed read-only schemas; path control characters; `libraryId` token, control,
+length and unsupported-character rejection; case-insensitive HTTPS/HTTP scheme
+handling; and migration 0100.
 
 These are implementer self-tests only. They are not independent verification,
 acceptance, a real provider run or Office acceptance.
@@ -205,7 +207,10 @@ acceptance, a real provider run or Office acceptance.
 - Replaced the ad-hoc HTTPS check with `url::Url` plus IPv4/IPv6 address
   classification: loopback, RFC1918 private, link-local, unspecified,
   multicast, broadcast, IPv6 unique-local/link-local, IPv4-mapped equivalents,
-  `localhost.`/`.localhost`, userinfo and invalid/zero ports are rejected.
+  `localhost.`/`.localhost`, userinfo and invalid/zero ports are rejected. The
+  scheme is matched case-insensitively after `url` normalization (`HTTPS://`
+  is accepted; `HTTP://` reports `must use HTTPS`, not `no host`), while a raw
+  empty-authority check rejects `https:///...`.
 - Extended the credential detector to `Authorization`/`Bearer`,
   `X-API-Key`/`API-Key`, `password`/`passwd`, `access_token` and normalized
   variants, and applied it to evidence/source ids, `sourceRef`, paths,
