@@ -1295,6 +1295,47 @@ try {
       : "FAIL",
   );
 
+  await viewport(page, 320);
+  await page.waitForTimeout(100);
+  const spanishOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  assert.ok(
+    spanishOverflow <= 1,
+    `Spanish horizontal overflow ${spanishOverflow}px at 320px`,
+  );
+  const spanishAxe = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  const spanishBlocking = spanishAxe.violations.filter(
+    (violation) =>
+      violation.impact === "critical" || violation.impact === "serious",
+  );
+  axeResults.push({
+    width: 320,
+    locale: "es",
+    violations: spanishAxe.violations.length,
+    blocking: spanishBlocking.length,
+    ids: spanishBlocking.map((violation) => violation.id),
+  });
+  assert.equal(
+    spanishBlocking.length,
+    0,
+    `Spanish axe blocking violations at 320px: ${spanishBlocking
+      .map((violation) => violation.id)
+      .join(",")}`,
+  );
+  await page.screenshot({
+    path: join(output, "tool-grants-es-320.png"),
+    fullPage: true,
+  });
+  screenshots.push("tool-grants-es-320.png");
+  record(
+    "responsive-es-320",
+    "the Spanish surface has no horizontal overflow and no serious/critical axe findings at 320px",
+    "PASS",
+  );
+
   await page.getByLabel("Idioma de visualización").selectOption("en");
   await page.goto(`${baseUrl}/#/campaigns/c1?tab=agentRuntime`, {
     waitUntil: "networkidle",

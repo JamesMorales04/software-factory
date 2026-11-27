@@ -19,7 +19,7 @@ are recorded in:
   reload, catalog registration/trust/one-way explanation, policy trust removal,
   grant filters, ACTIVE-only revoke with reason, pending Owner request
   approval/denial, a 403 CSRF/origin denial, offline notice, EN/ES and
-  `1440/834/390/320` layouts with axe.
+  `1440/834/390/320` layouts with axe, including Spanish at 320px.
 - `/campaigns/c1?tab=agentRuntime`: Campaign-scoped grants, acquisition
   requests including `REPLAN_REQUIRED`/`ESCALATED` without an invented replan
   handoff id, and Campaign Owner approvals.
