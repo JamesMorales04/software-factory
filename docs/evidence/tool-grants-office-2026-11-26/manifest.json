@@ -1,10 +1,10 @@
 {
   "schema": "factory-tool-grants-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "e1d54794832c9e08d2c82efc105ace71b3618e72",
-  "candidate_tree": "39191e3e976698bede7f8be174bd0d29a94d4735",
-  "started_at": "2026-11-27T00:54:49.766Z",
-  "finished_at": "2026-11-27T00:55:02.751Z",
+  "candidate_sha": "2a5b5ad86368331f55db68301cf505e68fbdc17f",
+  "candidate_tree": "7f1dc876f11b8c791eb03c1f568ae1754bf2f5bf",
+  "started_at": "2026-11-27T01:03:31.037Z",
+  "finished_at": "2026-11-27T01:03:44.021Z",
   "routes": [
     "/tool-grants",
     "/campaigns/c1?tab=agentRuntime"
