@@ -1,10 +1,10 @@
 {
   "schema": "factory-tool-grants-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "d90fc1f8a8d22f34dd6b1ac35ce999154bfb94c7",
-  "candidate_tree": "c0b763515678185e5b33704af7dafe3c63dd57a3",
-  "started_at": "2026-11-27T02:21:25.809Z",
-  "finished_at": "2026-11-27T02:21:39.938Z",
+  "candidate_sha": "bfb57626bf13f78b6fb968b420f5286c000993c0",
+  "candidate_tree": "e02ece25a53acede0bd534c98f04be0651188e36",
+  "started_at": "2026-11-27T02:47:26.840Z",
+  "finished_at": "2026-11-27T02:47:42.863Z",
   "routes": [
     "/tool-grants",
     "/campaigns/c1?tab=agentRuntime"
@@ -196,7 +196,7 @@
     },
     {
       "id": "campaign-integration",
-      "control": "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state",
+      "control": "the Campaign runtime tab shows read-only Planner unit paths, Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state",
       "result": "PASS",
       "detail": ""
     },

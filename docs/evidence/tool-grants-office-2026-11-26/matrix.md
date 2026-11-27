@@ -1,7 +1,7 @@
 # Tool grants Office evidence — 2026-11-26
 
-**Tested candidate:** `d90fc1f8a8d22f34dd6b1ac35ce999154bfb94c7`  
-**Tested tree:** `c0b763515678185e5b33704af7dafe3c63dd57a3`  
+**Tested candidate:** `bfb57626bf13f78b6fb968b420f5286c000993c0`  
+**Tested tree:** `e02ece25a53acede0bd534c98f04be0651188e36`  
 **Routes:** `/tool-grants`, `/campaigns/c1?tab=agentRuntime`  
 **Result:** PASS against a stateful `/core-api` fixture.
 This is not independent acceptance, a real Core policy/catalog/grant, a real Campaign or provider run, or a Quality Gate decision.
@@ -26,7 +26,7 @@ This is not independent acceptance, a real Core policy/catalog/grant, a real Cam
 | responsive-axe | PASS | no horizontal overflow and no serious/critical axe findings at 1440, 834, 390 and 320 px |
 | i18n-es | PASS | the complete tool-grant surface renders in Spanish |
 | responsive-es-320 | PASS | the Spanish surface has no horizontal overflow and no serious/critical axe findings at 320px |
-| campaign-integration | PASS | the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state |
+| campaign-integration | PASS | the Campaign runtime tab shows read-only Planner unit paths, Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state |
 | offline | PASS | an offline event keeps the projection visible and announces the state |
 | console-network | PASS | no unexpected console, page, 404 or 5xx failure — {"consoleErrors":[],"pageErrors":[],"httpFailures":[],"httpNotFound":["http://127.0.0.1:5201/core-api/campaigns/c1/telemetry","http://127.0.0.1:5201/core-api/campaigns/c1/telemetry"]} |
 
