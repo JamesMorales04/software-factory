@@ -512,6 +512,15 @@ describe("ToolGrants policy", () => {
         /Core returned an invalid automatic disposition for Execute arbitrary/,
       ),
     ).toBeDefined();
+    await user.type(screen.getByLabelText("Change reason"), "invalid policy");
+    await user.click(screen.getByRole("button", { name: "Save revision" }));
+    expect(
+      await screen.findByText(
+        "NETWORK, SECRETS and EXECUTE_ARBITRARY must remain Owner-granted.",
+      ),
+    ).toBeDefined();
+    expect(lastPolicyPut).toBeNull();
+
     await user.click(
       screen.getByRole("button", { name: "Restore Owner disposition" }),
     );
@@ -522,6 +531,13 @@ describe("ToolGrants policy", () => {
         ) as HTMLSelectElement
       ).value,
     ).toBe("OWNER");
+    await user.click(screen.getByRole("button", { name: "Save revision" }));
+    expect(
+      await screen.findByText("Core saved policy revision 5."),
+    ).toBeDefined();
+    expect(lastPolicyPut?.policy.ownerGrantClasses).toContain(
+      "EXECUTE_ARBITRARY",
+    );
   });
 
   it("requires a consequence confirmation before disabling acquisition", async () => {
