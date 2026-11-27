@@ -526,6 +526,7 @@ describe("ToolGrants policy", () => {
     expect(
       within(catalog).getByText(/effective policy projection is invalid/),
     ).toBeDefined();
+    expect(lastPolicyPut).toBeNull();
 
     await user.type(screen.getByLabelText("Change reason"), "invalid policy");
     await user.click(screen.getByRole("button", { name: "Save revision" }));
