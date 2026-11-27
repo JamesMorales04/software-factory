@@ -3964,6 +3964,169 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expired_replan_handoff_never_calls_the_provider() {
+        let (path, db) = temp_db("factory-agent-tools-replan-expired").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-replan-expired",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.expired.tool".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "expiry fence".into(),
+                },
+                "owner",
+                true,
+            )
+            .await
+            .unwrap();
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        let mut handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        handoff.envelope.expires_at = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        let envelope_json = serde_json::to_string(&handoff.envelope).unwrap();
+        sqlx::query::query("DROP TRIGGER agent_handoffs_immutable_identity")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "UPDATE agent_handoffs SET envelope_json=?1, expires_at=?2 WHERE handoff_id=?3",
+        )
+        .bind(&envelope_json)
+        .bind(&handoff.envelope.expires_at)
+        .bind(&handoff_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let planner = db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        let provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
+            &planner.provider,
+            &planner.model,
+            "{\"units\":[],\"assumptions\":[],\"risks\":[]}",
+        );
+        let error = crate::agent_runtime::run_tool_replan(&db, &provider, &handoff_id)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::agent_runtime::AgentRuntimeError::ToolReplanExpired
+        ));
+        assert_eq!(
+            provider.calls().len(),
+            0,
+            "expired handoff must not call the provider"
+        );
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Expired);
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Escalated);
+        assert_eq!(request.reason_code, "REPLAN_EXPIRED");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn second_replan_runner_observed_accepted_handoff_without_failing_it() {
+        let (path, db) = temp_db("factory-agent-tools-replan-two-runners").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment("worker-replan-two", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.two.runners".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "two runners".into(),
+                },
+                "owner",
+                true,
+            )
+            .await
+            .unwrap();
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        let planner = db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let first_provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
+            &planner.provider,
+            &planner.model,
+            graph,
+        );
+        let second_provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
+            &planner.provider,
+            &planner.model,
+            graph,
+        );
+        let first_db = db.clone();
+        let second_db = db.clone();
+        let (first, second) = tokio::join!(
+            crate::agent_runtime::run_tool_replan(&first_db, &first_provider, &handoff_id),
+            crate::agent_runtime::run_tool_replan(&second_db, &second_provider, &handoff_id),
+        );
+        let claimed_ok = usize::from(first.is_ok()) + usize::from(second.is_ok());
+        assert_eq!(claimed_ok, 1, "exactly one runner claims the handoff");
+        let not_claimed = first.err().or_else(|| second.err()).unwrap();
+        assert!(matches!(
+            not_claimed,
+            crate::agent_runtime::AgentRuntimeError::ToolReplanNotClaimed
+        ));
+        assert_eq!(
+            first_provider.calls().len() + second_provider.calls().len(),
+            1,
+            "the second runner must not start another model call"
+        );
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Completed);
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Resolved);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn replan_runner_failure_escalates_and_never_leaves_the_handoff_running() {
         let (path, db) = temp_db("factory-agent-tools-replan-runner-fail").await;
         db.seed_agent_v3_bridge_fixture().await.unwrap();

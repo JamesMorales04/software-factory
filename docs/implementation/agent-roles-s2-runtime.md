@@ -589,8 +589,8 @@ on S2c `951e1191`):
   with `REPLAN_RUNNER_FAILED`. The deterministic test uses `FakeAgentProvider`
   through the same runner; a catalog/grant-resolvable tool must not dispatch a
   replan or touch a provider session.
-- **Owner authority.** Policy writes, catalog registration/trust and Owner
-  request decisions require a browser device session plus CSRF; bearer-only
+- **Owner authority.** Policy writes, catalog registration/trust, grant revocation and
+  Owner request decisions require a browser device session plus CSRF; bearer-only
   operator requests are rejected. NETWORK, SECRETS and EXECUTE_ARBITRARY cannot
   be moved to auto-grant. A NETWORK call must send exactly `{url}`; extra keys
   fail closed.

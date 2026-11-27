@@ -26130,7 +26130,9 @@ async fn revoke_agent_tool_grant(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     match app
         .db
         .revoke_agent_tool_grant(&grant, &actor, &input.reason)
@@ -26185,6 +26187,10 @@ async fn resolve_agent_tool_request(
                 // Another runner already claimed this handoff. Observe it
                 // rather than starting a second model call or failing it.
             }
+            Err(factory_native::agent_runtime::AgentRuntimeError::ToolReplanExpired) => {
+                // The expired handoff and the request are already expired/
+                // escalated by `run_tool_replan`; do not overwrite them.
+            }
             Err(error) => {
                 tracing::error!(%error, "tool replan runner failed");
                 let _ = app
@@ -26224,10 +26230,29 @@ async fn tool_replan_runner_available(app: &Arc<App>, campaign_id: &str) -> bool
     if !matches!(session.state.as_str(), "ACTIVE" | "IDLE") {
         return false;
     }
-    app.db
-        .agent_role_view("planner")
+    let Ok(view) = app.db.agent_role_view("planner").await else {
+        return false;
+    };
+    if !view.executable || !view.blockers.is_empty() {
+        return false;
+    }
+    let Ok(facts) = app.db.agent_campaign_facts(campaign_id).await else {
+        return false;
+    };
+    if facts.route_revisions.get("planner") != Some(&view.revision) {
+        return false;
+    }
+    let Ok(settings) = app
+        .db
+        .provider_settings(&view.effective_route.provider)
         .await
-        .is_ok_and(|view| view.executable && view.blockers.is_empty())
+    else {
+        return false;
+    };
+    settings.enabled
+        && settings.model == view.effective_route.model
+        && !settings.credential_ciphertext.is_empty()
+        && !settings.credential_nonce.is_empty()
 }
 
 async fn run_tool_replan_for_app(
@@ -28502,7 +28527,27 @@ mod tests {
             })
             .await
             .unwrap();
-        let router = build_router(app);
+        app.db
+            .seed_agent_v3_bridge_fixture()
+            .await
+            .expect("the V3 fixture Campaign for a revoke grant");
+        let assignment = app
+            .db
+            .claim_assignment(
+                "csrf-revoke-worker",
+                chrono::Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the fixture attempt is claimable");
+        let revoke_grant_id = assignment
+            .tool_grants
+            .first()
+            .expect("the fixture claim issues a grant")
+            .grant_id
+            .clone();
+        let router = build_router(app.clone());
         let cookie = format!("factory_session={session_token}; factory_csrf={csrf_token}");
         let route_body = serde_json::json!({
             "expectedRevision": 1,
@@ -28753,6 +28798,76 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rejected_policy["code"], "AGENT_TOOL_INVALID");
+
+        let revoke_body = serde_json::json!({"reason": "CSRF revoke"});
+        let bearer_revoke = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/agent-tools/grants/{revoke_grant_id}/revoke"))
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&revoke_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_revoke.status(), StatusCode::FORBIDDEN);
+        let no_csrf_revoke = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/agent-tools/grants/{revoke_grant_id}/revoke"))
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&revoke_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_csrf_revoke.status(), StatusCode::FORBIDDEN);
+        let owner_revoke = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/agent-tools/grants/{revoke_grant_id}/revoke"))
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&revoke_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_revoke.status(), StatusCode::OK);
+        let owner_revoke: Value = serde_json::from_slice(
+            &axum::body::to_bytes(owner_revoke.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(owner_revoke["state"], "REVOKED");
+        assert_eq!(
+            app.db
+                .agent_tool_grant(&revoke_grant_id)
+                .await
+                .unwrap()
+                .state,
+            factory_native::agent_tools::AgentToolGrantState::Revoked
+        );
 
         let owner_decision_body = serde_json::json!({"approve": true, "reason": "CSRF check"});
         let denied_owner_decision = router
@@ -29069,6 +29184,7 @@ mod tests {
             .unwrap();
         assert_eq!(missing_decision.status(), StatusCode::FORBIDDEN);
         let grants = router
+            .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/agent-tools/grants?state=ACTIVE")
@@ -29079,6 +29195,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(grants.status(), StatusCode::OK);
+        let bearer_revoke = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/grants/missing/revoke")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({"reason": "bearer only"})).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_revoke.status(), StatusCode::FORBIDDEN);
         let _ = std::fs::remove_file(path);
     }
 

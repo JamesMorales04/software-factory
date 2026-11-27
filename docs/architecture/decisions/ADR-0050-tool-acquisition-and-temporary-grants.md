@@ -203,8 +203,8 @@ an authority for a tool it cannot see.
 Core exposes authenticated policy get/put/reset/audit, catalog source/entry
 registration and trust, grants list/get/revoke, acquisition requests,
 missing-tool resolution and pending Owner requests. DTOs are ts-rs types.
-Policy writes, source/entry registration and trust, and Owner request decisions
-require a **real browser device session plus CSRF**; a bearer-only operator
+Policy writes, source/entry registration and trust, grant revocation and
+Owner request decisions require a **real browser device session plus CSRF**; a bearer-only operator
 request is rejected with `OWNER_DEVICE_SESSION_REQUIRED`. The bearer token
 remains an operator credential, not an Owner identity. `NETWORK`, `SECRETS` and
 `EXECUTE_ARBITRARY` cannot be moved to `auto_grant_classes` by any policy

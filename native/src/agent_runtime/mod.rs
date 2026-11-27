@@ -78,8 +78,10 @@ pub enum AgentRuntimeError {
     Handoff(#[from] HandoffError),
     #[error("agent runtime database error: {0}")]
     Database(#[from] crate::db::Error),
-    #[error("tool replan handoff is already claimed or not dispatched")]
+    #[error("tool replan handoff is already claimed or terminal")]
     ToolReplanNotClaimed,
+    #[error("tool replan handoff has expired")]
+    ToolReplanExpired,
 }
 
 impl AgentRuntimeError {
@@ -96,6 +98,7 @@ impl AgentRuntimeError {
             Self::Handoff(_) => "AGENT_HANDOFF_INVALID",
             Self::Database(_) => "AGENT_RUNTIME_DATABASE",
             Self::ToolReplanNotClaimed => "AGENT_TOOL_REPLAN_ALREADY_CLAIMED",
+            Self::ToolReplanExpired => "AGENT_TOOL_REPLAN_EXPIRED",
         }
     }
 }
@@ -662,12 +665,21 @@ impl AgentRuntime {
             || handoff.envelope.to_session_id.as_deref() != Some(context.session_id.as_str())
             || !matches!(
                 handoff.state,
-                HandoffState::Dispatched | HandoffState::Running
+                HandoffState::Dispatched | HandoffState::Accepted | HandoffState::Running
             )
         {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: role.into(),
                 message: "the handoff is not assigned to this role session".into(),
+            });
+        }
+        if chrono::DateTime::parse_from_rfc3339(&handoff.envelope.expires_at)
+            .map(|expires| expires <= Utc::now())
+            .unwrap_or(true)
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: role.into(),
+                message: "the handoff has expired".into(),
             });
         }
         Ok(())
@@ -1107,14 +1119,38 @@ pub async fn run_tool_replan<P: AgentProvider>(
             message: "the tool-replan handoff is not a Planner plan task".into(),
         });
     }
+    if matches!(
+        handoff.state,
+        HandoffState::Completed
+            | HandoffState::Failed
+            | HandoffState::Rejected
+            | HandoffState::Cancelled
+            | HandoffState::Expired
+    ) {
+        return Err(AgentRuntimeError::ToolReplanNotClaimed);
+    }
     if !matches!(
         handoff.state,
-        HandoffState::Dispatched | HandoffState::Running
+        HandoffState::Dispatched | HandoffState::Accepted | HandoffState::Running
     ) {
-        return Err(AgentRuntimeError::RouteUnavailable {
-            role: "planner".into(),
-            message: "the tool-replan handoff is not dispatched or running".into(),
-        });
+        return Err(AgentRuntimeError::ToolReplanNotClaimed);
+    }
+    if chrono::DateTime::parse_from_rfc3339(&handoff.envelope.expires_at)
+        .map(|expires| expires <= Utc::now())
+        .unwrap_or(true)
+    {
+        let _ = database
+            .transition_agent_handoff(
+                handoff_id,
+                HandoffState::Expired,
+                "core",
+                "tool replan handoff expired before the Planner runner",
+            )
+            .await;
+        let _ = database
+            .fail_agent_tool_replan(handoff_id, "REPLAN_EXPIRED")
+            .await;
+        return Err(AgentRuntimeError::ToolReplanExpired);
     }
     let Some(session_id) = handoff.envelope.to_session_id.as_deref() else {
         return Err(AgentRuntimeError::RouteUnavailable {
@@ -1140,6 +1176,18 @@ pub async fn run_tool_replan<P: AgentProvider>(
         .agent_campaign_facts(&handoff.envelope.campaign_id)
         .await?;
     let view = database.agent_role_view("planner").await?;
+    let Some(frozen_route_revision) = facts.route_revisions.get("planner") else {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the Campaign has no frozen Planner route revision".into(),
+        });
+    };
+    if *frozen_route_revision != view.revision {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the Planner route revision changed after Campaign freeze".into(),
+        });
+    }
     let route = ExecutableAgentRoute::from_view(&view, "planner")?;
     let context = AgentCallContext::new(&session, Some(handoff_id.to_string()), &facts.project_id);
     if !database.claim_agent_tool_replan_handoff(handoff_id).await? {

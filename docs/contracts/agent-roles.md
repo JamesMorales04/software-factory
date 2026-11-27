@@ -330,9 +330,9 @@ requested names; it is not a grant.
   `REPLAN_RUNNER_FAILED`. A model only proposes the need and reason; Core owns
   the dispatch, fence, run and escalation.
 - **Owner authority.** Policy writes, catalog source/entry registration and
-  trust, and Owner request decisions require an authenticated browser device
-  session plus CSRF; a bearer-only operator credential is rejected with
-  `OWNER_DEVICE_SESSION_REQUIRED`. `NETWORK`, `SECRETS` and
+  trust, grant revocation and Owner request decisions require an authenticated
+  browser device session plus CSRF; a bearer-only operator credential is
+  rejected with `OWNER_DEVICE_SESSION_REQUIRED`. `NETWORK`, `SECRETS` and
   `EXECUTE_ARBITRARY` are permanently Owner-granted and cannot be moved to
   `auto_grant_classes` by a policy revision.
 - **Compilation and validation.** One Core function intersects pack, trusted
