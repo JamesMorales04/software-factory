@@ -314,7 +314,7 @@ milestones:
   - Bounded repair from the exact candidate
   - Owner charter and delegated R1-R3 autonomy
   - Per-role agents, read-only supervisor and complete visible configuration
-  - Campaign role-runtime and supervision ledger in Factory Office
+  - Campaign role-runtime, supervision and tool-grant/acquisition ledger in Factory Office
   capability_ids:
   - CAP-036
   - CAP-038
@@ -3475,6 +3475,7 @@ capabilities:
     - native/src/db/agent_runtime.rs
     - office/src/generated/agentRoles.ts
     - office/src/generated/agentRuntime.ts
+    - office/src/generated/agentTools.ts
     - office/src/coreApi.ts
     - office/src/views/AgentRoles.tsx
     - office/src/views/Settings.tsx
@@ -3490,7 +3491,17 @@ capabilities:
     - office/src/components/agent-runtime/AgentRuntimePreparation.tsx
     - office/src/components/agent-runtime/AgentRuntimeSupervision.tsx
     - office/src/components/agent-runtime/AgentRuntimeUsage.tsx
+    - office/src/views/ToolGrants.tsx
+    - office/src/components/agent-tools/AgentRuntimeToolGrants.tsx
+    - office/src/components/agent-tools/ToolGrantPolicyEditor.tsx
+    - office/src/components/agent-tools/ToolCatalogPanel.tsx
+    - office/src/components/agent-tools/ToolGrantList.tsx
+    - office/src/components/agent-tools/ToolOwnerRequestList.tsx
+    - office/src/components/agent-tools/ToolRequestList.tsx
+    - office/src/components/agent-tools/toolGrantDraft.ts
     - scripts/ci/check-agent-runtime-generated.sh
+    - scripts/ci/check-agent-tools-generated.sh
+    - docs/implementation/agent-tool-grants-office.md
     - docs/implementation/agent-roles-s1.md
     - docs/implementation/agent-roles-s2-runtime.md
     - docs/implementation/agent-roles-s2b-office.md
@@ -3504,11 +3515,19 @@ capabilities:
     - office/src/components/agent-runtime/CampaignAgentRuntime.browser.test.tsx
     - office/e2e-browser/agent-roles-acceptance.mjs
     - office/e2e-browser/campaign-agent-runtime-acceptance.mjs
+    - office/src/views/ToolGrants.test.tsx
+    - office/src/views/ToolGrants.browser.test.tsx
+    - office/src/components/agent-tools/AgentRuntimeToolGrants.test.tsx
+    - office/src/coreApi.agentTools.msw.test.ts
+    - office/e2e-browser/tool-grants-acceptance.mjs
     - docs/evidence/agent-roles-office-2026-11-26/manifest.json
     - docs/evidence/agent-roles-office-2026-11-26/matrix.md
     - docs/evidence/agent-runtime-office-2026-11-26/manifest.json
     - docs/evidence/agent-runtime-office-2026-11-26/matrix.md
     - docs/evidence/agent-runtime-office-2026-11-26.md
+    - docs/evidence/tool-grants-office-2026-11-26/manifest.json
+    - docs/evidence/tool-grants-office-2026-11-26/matrix.md
+    - docs/evidence/tool-grants-office-2026-11-26.md
   acceptance:
     deterministic: >-
       Each canonical model-backed role has an exact provisioned service
@@ -3555,7 +3574,26 @@ capabilities:
       SECRETS and the not-yet-transportable EXECUTE_ARBITRARY remain
       Owner-granted and cannot be moved to auto-grant; Owner-sensitive writes
       require device session plus CSRF; and EXTERNAL_SIDE_EFFECT never replaces
-      delivery authorization.
+      delivery authorization. The S6b Office surface edits the deployment
+      policy with the exact expected revision and a required audit reason,
+      shows every field's source, all nine class dispositions and the seeded
+      default, and does not let the editor move an Owner-only class to
+      automatic; it validates the effective policy before any policy write,
+      including catalog source-trust changes; registers only untrusted sources,
+      trusts a source only through a one-way confirmed reason, and distinguishes
+      removing a source from the policy from withdrawing catalog trust; lists
+      exact grants with filters and Core state, revokes only ACTIVE grants with
+      a reason, and approves/denies Owner-gated requests with a reason while
+      stating that delivery/PR/merge remain separate and deriving the approval
+      and grant claim from the Core resolution rather than the click; it
+      integrates Campaign-scoped grants, acquisition requests (including
+      REPLAN_REQUIRED, ESCALATED and the Core replan handoff id) and Owner
+      requests into the Campaign runtime tab. Invalid bounds, a stale revision,
+      an invalid protected-class projection, a changed policy on approval, a
+      null grant on approval, an Owner-device-session denial, a CSRF/origin
+      denial, offline reads and partial section failures are covered by
+      component/MSW tests and a fixture-core Chromium journey. None of this is
+      real-Core, real-Campaign, independent or Quality Gate evidence.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
       Manager, Implementer or Repairer, Reviewer and Supervisor in distinct
@@ -3580,6 +3618,7 @@ capabilities:
     isolation: []
   limitations:
   - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. Prepare requires an AUTHORIZED Campaign plus a live inference envelope or subscription admission; a supervision decision requires an authenticated Owner device session. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection, including the open-handoff count and Core's handoff-detail truncation flags. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call, Owner-session decision or independent acceptance exists. implementation_status in_progress is not a completion claim.
+  - The S6b tool-grant Office surface consumes the S2d policy/catalog/grant/request/Owner-decision APIs through office/src/generated/agentTools.ts. It edits the deployment policy only (Core Campaign-scope policy editing is not exposed), lists immutable catalog entries without an entry-registration editor, and implements the only truthful trust-revocation path Core allows, namely removing a source from the policy trusted sources rather than withdrawing catalog trust. Its browser journey at /tool-grants and /campaigns/c1?tab=agentRuntime is a stateful fixture with fixture CSRF/403/409 paths; no real Core policy, catalog, grant, Owner decision, Campaign, Worker/gateway validation, provider call or paid inference ran. S2d was still under auto-replan correction at implementation time, so the final rebase and any DTO adjustment remain pending.
   - The retained old-path execution still uses exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls. The S2b per-role path activates Triage, Planner, Spec Manager and an enabled Supervisor with their own sessions, but autonomous intake cutover and old-path removal remain open; Repairer still reuses the Implementer route and Reviewer still reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
   - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate. Implementer self-tests are not independent verification or acceptance.
@@ -3587,4 +3626,5 @@ capabilities:
   - Product Owner ratification of ADR-0049 and the agent roles contract.
   - Autonomous intake cutover and removal of the old Lead planning/specification path; the S2b preparation driver currently runs beside it.
   - Real-Core and independent browser acceptance of the S6 Campaign runtime surface, including a real preparation and a real owner decision; fixture-core self-tests are not acceptance.
+  - Real-Core acceptance of the S6b tool-grant surface is not recorded. It needs a real policy revision, trusted and untrusted source, temporary grant, NETWORK/SECRETS Owner request, CSRF/409 recovery and Campaign-scoped exchange; fixture-core tests and the fixture browser journey are not acceptance. The final S2d auto-replan SHA and rebase are also pending.
   - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and old-path three-role execution are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.

@@ -569,9 +569,7 @@ async function mockCore(routeHandler) {
     const csrf = requireCsrf(request, routeHandler);
     if (csrf) return csrf;
     if (
-      !(request.headers()["cookie"] ?? "").includes(
-        "factory_device=fixture-owner",
-      )
+      !(request.headers().cookie ?? "").includes("factory_device=fixture-owner")
     ) {
       return json(
         routeHandler,

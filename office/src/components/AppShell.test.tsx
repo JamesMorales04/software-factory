@@ -116,6 +116,7 @@ describe("AppShell", () => {
       ["Projects", "/projects"],
       ["Campaigns", "/campaigns"],
       ["Decisions", "/inbox"],
+      ["Tool grants", "/tool-grants"],
       ["Agent Office", "/agents"],
       ["Settings", "/settings"],
       ["Activity & telemetry", "/runtime"],

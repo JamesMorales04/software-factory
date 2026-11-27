@@ -45,6 +45,11 @@ const mocks = vi.hoisted(() => ({
   replayCampaignAgentHandoff: vi.fn(),
   cancelCampaignAgentHandoff: vi.fn(),
   decideCampaignAgentSupervision: vi.fn(),
+  listToolGrants: vi.fn(),
+  listToolRequests: vi.fn(),
+  listToolOwnerRequests: vi.fn(),
+  revokeToolGrant: vi.fn(),
+  decideToolOwnerRequest: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -247,6 +252,11 @@ describe("CampaignDetail", () => {
     mocks.replayCampaignAgentHandoff.mockReset();
     mocks.cancelCampaignAgentHandoff.mockReset();
     mocks.decideCampaignAgentSupervision.mockReset();
+    mocks.listToolGrants.mockReset().mockResolvedValue({ grants: [] });
+    mocks.listToolRequests.mockReset().mockResolvedValue({ requests: [] });
+    mocks.listToolOwnerRequests.mockReset().mockResolvedValue({ requests: [] });
+    mocks.revokeToolGrant.mockReset();
+    mocks.decideToolOwnerRequest.mockReset();
   });
 
   it("opens the Overview tab by default and separates lifecycle facts", async () => {

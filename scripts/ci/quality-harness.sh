@@ -5,6 +5,7 @@
 # Environment:
 #   QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED=1  skip the Rust role-DTO drift check
 #   QUALITY_HARNESS_SKIP_AGENT_RUNTIME_GENERATED=1 skip the Rust runtime-DTO drift check
+#   QUALITY_HARNESS_SKIP_AGENT_TOOLS_GENERATED=1 skip the Rust tool-grant DTO drift check
 #   QUALITY_HARNESS_SKIP_BROWSER=1  skip the real-Chromium component lane
 #   QUALITY_HARNESS_SKIP_A11Y=1     skip the axe floor
 #   QUALITY_HARNESS_BROWSER_REPEAT  browser-component repeats (default 1; CI uses 20)
@@ -29,6 +30,11 @@ python3 -m unittest discover -s scripts/e2e/tests -v
 if [[ "${QUALITY_HARNESS_SKIP_AGENT_RUNTIME_GENERATED:-0}" != "1" ]]; then
   log "Agent runtime DTO drift"
   bash scripts/ci/check-agent-runtime-generated.sh
+fi
+
+if [[ "${QUALITY_HARNESS_SKIP_AGENT_TOOLS_GENERATED:-0}" != "1" ]]; then
+  log "Agent tool-grant DTO drift"
+  bash scripts/ci/check-agent-tools-generated.sh
 fi
 
 if [[ "${QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED:-0}" != "1" ]]; then

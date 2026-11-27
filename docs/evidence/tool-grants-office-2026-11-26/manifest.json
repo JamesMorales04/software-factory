@@ -1,0 +1,196 @@
+{
+  "schema": "factory-tool-grants-office-acceptance-v1",
+  "result": "PASS",
+  "candidate_sha": "e1d54794832c9e08d2c82efc105ace71b3618e72",
+  "candidate_tree": "39191e3e976698bede7f8be174bd0d29a94d4735",
+  "started_at": "2026-11-27T00:54:49.766Z",
+  "finished_at": "2026-11-27T00:55:02.751Z",
+  "routes": [
+    "/tool-grants",
+    "/campaigns/c1?tab=agentRuntime"
+  ],
+  "core_base": "e1d54794 (S2d; final S2d rebase pending)",
+  "viewports": [
+    1440,
+    834,
+    390,
+    320
+  ],
+  "screenshots": [
+    "tool-grants-1440.png",
+    "tool-grants-834.png",
+    "tool-grants-390.png",
+    "tool-grants-320.png",
+    "tool-grants-es-1440.png",
+    "campaign-tool-grants-1440.png"
+  ],
+  "console_errors": [],
+  "page_errors": [],
+  "http_failures": [],
+  "http_not_found": [
+    "http://127.0.0.1:5201/core-api/campaigns/c1/telemetry",
+    "http://127.0.0.1:5201/core-api/campaigns/c1/telemetry"
+  ],
+  "fixture": {
+    "stateful": true,
+    "core": "deterministic /core-api fixture in office/e2e-browser/tool-grants-acceptance.mjs",
+    "real_core": false,
+    "real_campaign": false,
+    "real_policy": false,
+    "provider_calls": false,
+    "paid_inference": false,
+    "credential": "not present",
+    "csrf": "x-factory-csrf required on every fixture mutation",
+    "owner_session": "fixture Owner device session only"
+  },
+  "evidence": {
+    "level": "IMPLEMENTER_SELF_TEST",
+    "independent_acceptance": "NOT_TESTED",
+    "quality_gate": "NOT_CLAIMED",
+    "live_provider": "NOT_TESTED",
+    "real_core_campaign": "NOT_TESTED",
+    "real_core_policy": "NOT_TESTED"
+  },
+  "axe": [
+    {
+      "width": 1440,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 834,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 390,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 320,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    }
+  ],
+  "checks": [
+    {
+      "id": "policy-load",
+      "control": "the deployment policy loads with revision, source manifest and all fields",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-classes",
+      "control": "all nine capability classes and both owner-only marks are visible",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-validation",
+      "control": "an invalid numeric field renders inline and never calls Core",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-save",
+      "control": "save sends the exact revision with CSRF and renders the new revision",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-class-edit",
+      "control": "class disposition is explicit and the owner-only warning is shown",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-reset",
+      "control": "reset requires a reason and a confirmation, then writes a new revision",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "catalog-register",
+      "control": "registration creates an untrusted source and states the consequence",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "catalog-trust",
+      "control": "catalog trust is a one-way Owner decision with a required reason",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "catalog-policy-revoke",
+      "control": "a source is removed from the effective policy without claiming catalog untrust",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "grants-filter",
+      "control": "Campaign and state filters are sent to Core and only matching grants remain",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "grant-revoke",
+      "control": "revoke requires a reason and moves the exact grant to REVOKED",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "owner-approve",
+      "control": "approval requires a reason and states the delivery/PR/merge boundary",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "owner-403",
+      "control": "a CSRF/origin denial is shown as a typed 403 without changing the request",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-409",
+      "control": "a stale policy revision shows the stale state and a reload action",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "responsive-axe",
+      "control": "no horizontal overflow and no serious/critical axe findings at 1440, 834, 390 and 320 px",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "i18n-es",
+      "control": "the complete tool-grant surface renders in Spanish",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "campaign-integration",
+      "control": "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED and owner approvals without inventing a replan handoff",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "offline",
+      "control": "an offline event keeps the projection visible and announces the state",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "console-network",
+      "control": "no unexpected console, page, 404 or 5xx failure",
+      "result": "PASS",
+      "detail": "{\"consoleErrors\":[],\"pageErrors\":[],\"httpFailures\":[],\"httpNotFound\":[\"http://127.0.0.1:5201/core-api/campaigns/c1/telemetry\",\"http://127.0.0.1:5201/core-api/campaigns/c1/telemetry\"]}"
+    }
+  ]
+}

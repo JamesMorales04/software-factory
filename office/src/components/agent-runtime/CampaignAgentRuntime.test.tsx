@@ -23,6 +23,11 @@ const mocks = vi.hoisted(() => ({
   replayCampaignAgentHandoff: vi.fn(),
   cancelCampaignAgentHandoff: vi.fn(),
   decideCampaignAgentSupervision: vi.fn(),
+  listToolGrants: vi.fn(),
+  listToolRequests: vi.fn(),
+  listToolOwnerRequests: vi.fn(),
+  revokeToolGrant: vi.fn(),
+  decideToolOwnerRequest: vi.fn(),
 }));
 
 vi.mock("../../coreApi", () => {
@@ -83,6 +88,11 @@ function mockHappyPath() {
   mocks.replayCampaignAgentHandoff.mockResolvedValue(undefined);
   mocks.cancelCampaignAgentHandoff.mockResolvedValue(undefined);
   mocks.decideCampaignAgentSupervision.mockResolvedValue(undefined);
+  mocks.listToolGrants.mockResolvedValue({ grants: [] });
+  mocks.listToolRequests.mockResolvedValue({ requests: [] });
+  mocks.listToolOwnerRequests.mockResolvedValue({ requests: [] });
+  mocks.revokeToolGrant.mockResolvedValue(undefined);
+  mocks.decideToolOwnerRequest.mockResolvedValue(undefined);
 }
 
 function mockPreparableCampaign() {

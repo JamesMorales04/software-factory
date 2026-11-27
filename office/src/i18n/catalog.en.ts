@@ -5210,6 +5210,410 @@ export const en = {
   "agentRuntime.usage.handoff": "handoff {id}",
   "agentRuntime.usage.notCap":
     "This view neither caps nor ranks productivity. The deterministic no-progress breaker remains the only automatic stop.",
+  "nav.toolGrants": "Tool grants",
+  "toolGrants.title": "Tool grants and acquisition",
+  "toolGrants.description":
+    "Inspect and govern which tool sources the Factory trusts, which capability classes Core may auto-grant, and the exact temporary grants issued for a Campaign attempt. Core remains the only issuer.",
+  "toolGrants.refresh": "Refresh",
+  "toolGrants.refreshConfirm":
+    "You have unsaved policy edits. Refreshing discards them and reloads the Core projection.",
+  "toolGrants.refreshConfirmAction": "Discard and refresh",
+  "toolGrants.offline":
+    "You are offline. The last loaded policy, catalog and grants remain visible; a mutation may fail and will show its typed Core error.",
+  "toolGrants.meta.fetched": "Loaded {date}",
+  "toolGrants.meta.sources": "{count} sources",
+  "toolGrants.meta.grants": "{count} grants",
+  "toolGrants.value.none": "none",
+  "toolGrants.value.yes": "Yes",
+  "toolGrants.value.no": "No",
+  "toolGrants.error.unauthorized":
+    "Core rejected the request (401). Sign in again with an authenticated device session.",
+  "toolGrants.error.forbidden":
+    "Core rejected the request (403). A browser CSRF token or origin check failed, or this device session is not authorized to mutate tool grants.",
+  "toolGrants.error.forbiddenCode":
+    "Core rejected the request (403) with code {code}. This can be a CSRF/origin failure or a Core policy denial; refresh and review the effective policy before retrying.",
+  "toolGrants.error.notFound":
+    "Core did not find this policy, source, grant, request or Campaign (404).",
+  "toolGrants.error.conflict":
+    "Core refused the change because it conflicts with the current durable state: {message}",
+  "toolGrants.error.policyRevisionChanged":
+    "The acquisition policy revision changed after this request was created. Core fails the decision closed; refresh and review the current policy before deciding again.",
+  "toolGrants.error.ownerRequestDecided":
+    "This Owner request was already decided or expired. Refresh to see the durable decision.",
+  "toolGrants.error.grantRevoked":
+    "This grant is no longer ACTIVE. Core only revokes ACTIVE grants; refresh to see its terminal state.",
+  "toolGrants.error.policyDisabled":
+    "Tool acquisition is disabled in the effective policy. Core fails V3 dispatch closed until the Owner enables it.",
+  "toolGrants.error.typed": "Core request failed ({status}, {code}): {message}",
+  "toolGrants.error.unknown": "The request failed without a typed Core error.",
+  "toolGrants.source.owner": "Changed by Owner",
+  "toolGrants.source.seededDefault": "Seeded default",
+  "toolGrants.scope.deployment": "Deployment",
+  "toolGrants.scope.none": "none recorded",
+  "toolGrants.scope.paths": "paths",
+  "toolGrants.scope.argv": "argv",
+  "toolGrants.scope.urls": "urls",
+  "toolGrants.scope.lease": "lease",
+  "toolGrants.scope.network": "network allowed",
+  "toolGrants.class.READ_REPOSITORY": "Read repository",
+  "toolGrants.class.WRITE_SCOPED": "Write scoped",
+  "toolGrants.class.EXECUTE_FROZEN": "Execute frozen",
+  "toolGrants.class.EXECUTE_ARBITRARY": "Execute arbitrary",
+  "toolGrants.class.MCP_READONLY": "MCP read-only",
+  "toolGrants.class.NETWORK": "Network",
+  "toolGrants.class.SECRETS": "Secrets",
+  "toolGrants.class.NEW_MCP_SERVER": "New MCP server",
+  "toolGrants.class.EXTERNAL_SIDE_EFFECT": "External side effect",
+  "toolGrants.classHelp.READ_REPOSITORY":
+    "Read repository files and metadata inside the frozen scope.",
+  "toolGrants.classHelp.WRITE_SCOPED":
+    "Write only the exact frozen WorkGraph unit paths inside the project boundary.",
+  "toolGrants.classHelp.EXECUTE_FROZEN": "Run the exact frozen check argv.",
+  "toolGrants.classHelp.EXECUTE_ARBITRARY":
+    "Run arbitrary argv only inside the live lease/WorkUnit, without network or secrets.",
+  "toolGrants.classHelp.MCP_READONLY":
+    "Read through the Core-mediated MCP gateway and repository scope.",
+  "toolGrants.classHelp.NETWORK":
+    "Reach an external network destination. Owner-granted by default.",
+  "toolGrants.classHelp.SECRETS":
+    "Read a credential or secret. Owner-granted by default.",
+  "toolGrants.classHelp.NEW_MCP_SERVER":
+    "Use a tool whose MCP server must already be registered and trusted; trust is separate from the grant.",
+  "toolGrants.classHelp.EXTERNAL_SIDE_EFFECT":
+    "Call a write-capable tool. The grant authorizes the tool call only; delivery/PR/merge keeps its own authorization.",
+  "toolGrants.missing.AUTO_GRANT_THEN_REPLAN": "Auto-grant, then replan",
+  "toolGrants.missing.REPLAN_THEN_ESCALATE": "Replan, then escalate",
+  "toolGrants.missing.BLOCK": "Block immediately",
+  "toolGrants.policy.title": "Tool acquisition policy",
+  "toolGrants.policy.description":
+    "The effective deployment policy Core uses before issuing an attempt-bound grant. Every field shows its source and the exact revision.",
+  "toolGrants.policy.seededDefault": "Seeded defaults",
+  "toolGrants.policy.ownerOverride": "Owner override",
+  "toolGrants.policy.revision": "revision {revision}",
+  "toolGrants.policy.meta":
+    "Scope {scope} · revision {revision} · saved {date}",
+  "toolGrants.policy.createdBy": "Saved by {actor}: {reason}",
+  "toolGrants.policy.defaultMeta":
+    "Seeded default revision {revision} saved {date}",
+  "toolGrants.policy.stale":
+    "This policy changed in Core after you loaded it. Reload before saving so you do not overwrite a newer revision.",
+  "toolGrants.policy.reload": "Reload policy",
+  "toolGrants.policy.loading": "Loading tool acquisition policy…",
+  "toolGrants.policy.loadErrorTitle":
+    "Core did not return the acquisition policy",
+  "toolGrants.policy.staleLoad":
+    "The last policy refresh failed; the previous revision remains visible. {error}",
+  "toolGrants.policy.disabledNote":
+    "Acquisition is disabled. Core fails V3 dispatch closed with AGENT_TOOL_POLICY_DISABLED until an Owner re-enables it.",
+  "toolGrants.policy.enabled": "Acquisition enabled",
+  "toolGrants.policy.enabledHelp":
+    "When disabled, no tool grant is issued for a V3 attempt.",
+  "toolGrants.policy.classesTitle": "Capability class disposition",
+  "toolGrants.policy.classesHelp":
+    "Every capability class must be either automatic or Owner-approved. The sets are disjoint and exhaustive; there is no implicit disposition.",
+  "toolGrants.policy.classSource": "Class-set source",
+  "toolGrants.policy.ownerOnlyDefault": "Owner-only by default",
+  "toolGrants.policy.ownerOnlyWarning":
+    "Automatic NETWORK or SECRETS is outside the recorded ADR-0050 default and raises the local blast radius. Core still applies catalog trust and exact scope, but this is not isolation.",
+  "toolGrants.policy.dispositionFor": "Disposition for {class}",
+  "toolGrants.policy.dispositionAuto": "Automatic (Core issues)",
+  "toolGrants.policy.dispositionOwner": "Owner approval required",
+  "toolGrants.policy.sourcesTitle": "Trusted sources",
+  "toolGrants.policy.sourcesHelp":
+    "The second trust gate. A source must be trusted in the catalog and named here; removing it from this list stops new auto-grants without withdrawing catalog trust.",
+  "toolGrants.policy.sourcesSource": "Trusted-sources source",
+  "toolGrants.policy.sourcesUnavailable":
+    "The trusted catalog could not be loaded, so new source choices are unavailable. Current policy sources stay visible. {error}",
+  "toolGrants.policy.trustFirst": "Trust this source in the catalog first.",
+  "toolGrants.policy.sourceNotInCatalog": "Not in catalog",
+  "toolGrants.policy.sourceNotInCatalogHelp":
+    "This source id is in the policy but not in the loaded catalog. Core rejects a save that adds an untrusted source; remove it unless the catalog catches up.",
+  "toolGrants.policy.noSourcesWarning":
+    "No source is trusted by the policy. No tool can auto-grant, including tools from otherwise trusted sources.",
+  "toolGrants.policy.sourceGateNote":
+    "Catalog trust is one-way. Removing a source here revokes its effective use; it does not untrust the catalog entry.",
+  "toolGrants.policy.maxGrantsPerAttempt": "Max grants per attempt",
+  "toolGrants.policy.maxGrantsPerAttemptHelp":
+    "Hard cap between 1 and {max} for one attempt.",
+  "toolGrants.policy.grantTtlSecs": "Default grant TTL (seconds)",
+  "toolGrants.policy.grantTtlSecsHelp":
+    "Lifetime of a new grant. It starts when Core issues the grant.",
+  "toolGrants.policy.maxTtlSecs": "Maximum grant TTL (seconds)",
+  "toolGrants.policy.maxTtlSecsHelp":
+    "Hard ceiling up to {max}; it must be at least the default TTL.",
+  "toolGrants.policy.maxReplansBeforeEscalation": "Replans before escalation",
+  "toolGrants.policy.maxReplansBeforeEscalationHelp":
+    "Bounded replans between 0 and {max} before Core records ESCALATED.",
+  "toolGrants.policy.onMissingTool": "On missing tool",
+  "toolGrants.policy.onMissingToolHelp":
+    "Deterministic Core behavior when the frozen plan needs a tool that is not in the pack or catalog.",
+  "toolGrants.policy.changeReason": "Change reason",
+  "toolGrants.policy.changeReasonHelp":
+    "Required. Stored verbatim in the append-only policy audit.",
+  "toolGrants.policy.reasonRequired":
+    "Enter a reason before saving or resetting.",
+  "toolGrants.policy.saving": "Saving…",
+  "toolGrants.policy.save": "Save revision",
+  "toolGrants.policy.saved": "Core saved policy revision {revision}.",
+  "toolGrants.policy.reset": "Reset to seeded default",
+  "toolGrants.policy.resetHelp":
+    "Creates a new revision from the seeded default {revision}; it does not delete history.",
+  "toolGrants.policy.resetDone":
+    "Core reset the policy at revision {revision}.",
+  "toolGrants.policy.confirmDisable":
+    "Disable tool acquisition? Core will fail V3 dispatch closed until an Owner enables it again. The change is audited.",
+  "toolGrants.policy.confirmDisableAction": "Disable acquisition",
+  "toolGrants.policy.confirmReset":
+    "Reset the policy to the seeded default revision {revision}?",
+  "toolGrants.policy.confirmResetReason":
+    "The change reason above is written to the audit. This creates a new revision and never deletes the current one.",
+  "toolGrants.policy.confirmResetAction": "Reset policy",
+  "toolGrants.policy.defaultValues": "Seeded default values",
+  "toolGrants.policy.defaultClasses": "Automatic: {auto}. Owner: {owner}.",
+  "toolGrants.policy.defaultNote":
+    "The default revision is retained even when an Owner override is active. Reset writes a new revision with these values.",
+  "toolGrants.policy.validation.tooManySources":
+    "At most 32 trusted sources are allowed.",
+  "toolGrants.policy.validation.sourceIdentity":
+    "Every trusted source needs a non-empty source id.",
+  "toolGrants.policy.validation.classesExhaustive":
+    "Every capability class needs an explicit disposition.",
+  "toolGrants.policy.validation.range":
+    "{field} must be an integer between {min} and {max}.",
+  "toolGrants.policy.validation.ttlOrder":
+    "Maximum TTL must be at least the default grant TTL ({grantTtl} seconds).",
+  "toolGrants.policy.auditTitle": "Policy audit",
+  "toolGrants.policy.auditTitleCount": "Policy audit ({count})",
+  "toolGrants.policy.auditLoading": "Loading policy audit…",
+  "toolGrants.policy.auditError":
+    "The policy audit could not be loaded: {error}",
+  "toolGrants.policy.auditEmpty": "No policy audit entries are recorded.",
+  "toolGrants.policy.auditAction": "Action",
+  "toolGrants.policy.auditRevision": "Revision",
+  "toolGrants.policy.auditActor": "Actor",
+  "toolGrants.policy.auditReason": "Reason",
+  "toolGrants.policy.auditTime": "Recorded",
+  "toolGrants.catalog.title": "Trusted catalog",
+  "toolGrants.catalog.description":
+    "Registered Core, adapter and MCP sources. Registration always creates an untrusted source; trust is an explicit, audited Owner decision.",
+  "toolGrants.catalog.trustOneWay":
+    "Core trust is one-way: an existing trusted source cannot be untrusted in place. To stop using a source, remove it from the policy's trusted sources; the catalog entry remains as durable provenance.",
+  "toolGrants.catalog.loading": "Loading catalog sources…",
+  "toolGrants.catalog.empty": "No catalog sources are registered.",
+  "toolGrants.catalog.source": "Source",
+  "toolGrants.catalog.kind": "Kind",
+  "toolGrants.catalog.uri": "URI",
+  "toolGrants.catalog.catalogTrust": "Catalog trust",
+  "toolGrants.catalog.policyTrust": "Policy trust",
+  "toolGrants.catalog.registered": "Registered",
+  "toolGrants.catalog.actions": "Actions",
+  "toolGrants.catalog.trusted": "Trusted",
+  "toolGrants.catalog.untrusted": "Untrusted",
+  "toolGrants.catalog.inPolicy": "In policy",
+  "toolGrants.catalog.notInPolicy": "Not in policy",
+  "toolGrants.catalog.trustAction": "Trust source",
+  "toolGrants.catalog.addToPolicyAction": "Add to policy",
+  "toolGrants.catalog.removeFromPolicyAction": "Remove from policy",
+  "toolGrants.catalog.trustedNotice": "Core trusted {source}.",
+  "toolGrants.catalog.registeredNotice":
+    "Core registered {source} as untrusted.",
+  "toolGrants.catalog.addedToPolicyNotice":
+    "Core added {source} to the policy trusted sources.",
+  "toolGrants.catalog.removedFromPolicyNotice":
+    "Core removed {source} from the policy trusted sources. Catalog trust is unchanged.",
+  "toolGrants.catalog.savePolicyFirst":
+    "Save or discard the policy edits before changing policy source trust here.",
+  "toolGrants.catalog.policyStale":
+    "The policy changed in Core. Reload the policy before changing its trusted sources.",
+  "toolGrants.catalog.confirmTrustTitle": "Trust {source}?",
+  "toolGrants.catalog.confirmTrustEffect":
+    "This is a one-time, audited decision. It cannot be withdrawn in place; a new source identity would be required to replace it.",
+  "toolGrants.catalog.confirmAddTitle":
+    "Add {source} to the policy trusted sources?",
+  "toolGrants.catalog.confirmAddEffect":
+    "The source is already trusted in the catalog. Adding it here permits new auto-grants under the class dispositions.",
+  "toolGrants.catalog.confirmRemoveTitle":
+    "Remove {source} from the policy trusted sources?",
+  "toolGrants.catalog.confirmRemoveEffect":
+    "New grants from this source stop auto-granting. Catalog trust is not withdrawn and the source remains visible as provenance.",
+  "toolGrants.catalog.reason": "Decision reason",
+  "toolGrants.catalog.reasonHelp":
+    "Required. Stored in the policy or catalog audit.",
+  "toolGrants.catalog.reasonRequired": "Enter a reason before confirming.",
+  "toolGrants.catalog.entriesTitle": "Catalog entries ({count})",
+  "toolGrants.catalog.entriesDescription":
+    "Immutable tool entries registered by Core or an adapter. Office does not edit them at this candidate; an entry from an untrusted source cannot auto-grant.",
+  "toolGrants.catalog.entriesEmpty": "No catalog entries are registered.",
+  "toolGrants.catalog.tool": "Tool",
+  "toolGrants.catalog.class": "Class",
+  "toolGrants.catalog.flags": "Flags",
+  "toolGrants.catalog.roles": "Roles",
+  "toolGrants.catalog.enabled": "Enabled",
+  "toolGrants.catalog.schema": "Default scope / schema",
+  "toolGrants.catalog.readOnly": "read-only",
+  "toolGrants.catalog.mutating": "mutating",
+  "toolGrants.catalog.sideEffects": "side effects",
+  "toolGrants.catalog.registerTitle": "Register a source",
+  "toolGrants.catalog.registerHelp":
+    "Registration always creates an untrusted source. Trust it explicitly after registration; Office never registers a trusted source.",
+  "toolGrants.catalog.registerAction": "Register untrusted source",
+  "toolGrants.catalog.registerConsequence":
+    "This does not trust the source or grant any tool.",
+  "toolGrants.catalog.sourceId": "Source id",
+  "toolGrants.catalog.sourceIdHelp":
+    "Lowercase letters, digits, dot, dash or underscore; must start with a letter or digit; at most 64 characters.",
+  "toolGrants.catalog.displayName": "Display name",
+  "toolGrants.catalog.sourceUri": "HTTPS URI (optional)",
+  "toolGrants.catalog.sourceUriHelp":
+    "If present, it must be an HTTPS URL. It is provenance, not an execution endpoint.",
+  "toolGrants.catalog.validation.sourceId":
+    "Use a lowercase source id that starts with a letter or digit and contains only letters, digits, dot, dash or underscore (max 64).",
+  "toolGrants.catalog.validation.displayName": "Enter a display name.",
+  "toolGrants.catalog.validation.displayNameLength":
+    "The display name must be at most 128 characters.",
+  "toolGrants.catalog.validation.https":
+    "The URI must be an absolute HTTPS URL with a host.",
+  "toolGrants.catalog.validation.reason": "Enter a registration reason.",
+  "toolGrants.grants.title": "Temporary grants",
+  "toolGrants.grants.description":
+    "Exact Core-issued authority bound to a Campaign, role, session, attempt, Work Unit, tool, source, class, scope and policy revision. TTL and state come from Core; Office does not infer expiry.",
+  "toolGrants.grants.loading": "Loading grants…",
+  "toolGrants.grants.empty": "No grants match these filters.",
+  "toolGrants.grants.tableCaption": "Temporary tool grants",
+  "toolGrants.grants.grant": "Grant",
+  "toolGrants.grants.campaign": "Campaign / attempt",
+  "toolGrants.grants.roleSession": "Role / session",
+  "toolGrants.grants.toolSource": "Tool / source",
+  "toolGrants.grants.class": "Class",
+  "toolGrants.grants.scope": "Scope",
+  "toolGrants.grants.ttl": "TTL",
+  "toolGrants.grants.state": "State",
+  "toolGrants.grants.actions": "Actions",
+  "toolGrants.grants.policyRevision": "policy revision {revision}",
+  "toolGrants.grants.attempt": "attempt {attempt}",
+  "toolGrants.grants.workUnit": "unit {unit}",
+  "toolGrants.grants.issued": "issued {date}",
+  "toolGrants.grants.revoke": "Revoke",
+  "toolGrants.grants.terminal": "Terminal",
+  "toolGrants.grants.revoked":
+    "Core revoked the grant. A new attempt needs a new grant.",
+  "toolGrants.grants.reason": "Revocation reason",
+  "toolGrants.grants.reasonHelp":
+    "Required. Stored in the append-only grant audit.",
+  "toolGrants.grants.reasonRequired": "Enter a revocation reason.",
+  "toolGrants.grants.confirmRevokeTitle": "Revoke the grant for {tool}?",
+  "toolGrants.grants.confirmRevokeEffect":
+    "Core moves the exact grant to REVOKED. It cannot be restored or transferred, and the affected attempt must request a new grant.",
+  "toolGrants.grants.confirmRevokeIdentity":
+    "Grant {grant} · attempt {attempt}",
+  "toolGrants.grants.confirmRevokeAction": "Revoke grant",
+  "toolGrants.grantState.ACTIVE": "Active",
+  "toolGrants.grantState.CONSUMED": "Consumed",
+  "toolGrants.grantState.EXPIRED": "Expired",
+  "toolGrants.grantState.REVOKED": "Revoked",
+  "toolGrants.filters.campaignId": "Campaign id",
+  "toolGrants.filters.attemptId": "Attempt id",
+  "toolGrants.filters.toolId": "Tool id",
+  "toolGrants.filters.state": "Grant state",
+  "toolGrants.filters.allStates": "All states",
+  "toolGrants.filters.apply": "Apply filters",
+  "toolGrants.filters.clear": "Clear filters",
+  "toolGrants.owner.title": "Owner requests",
+  "toolGrants.owner.description":
+    "Pending NETWORK and SECRETS acquisitions. Approval issues one temporary grant for the exact attempt; denial leaves the tool unavailable.",
+  "toolGrants.owner.authorityNote":
+    "NETWORK and SECRETS are Owner-granted by default. A tool grant never grants delivery, PR or merge authorization.",
+  "toolGrants.owner.stateFilter": "Decision state",
+  "toolGrants.owner.tableCaption": "Tool Owner requests",
+  "toolGrants.owner.request": "Request",
+  "toolGrants.owner.campaign": "Campaign",
+  "toolGrants.owner.toolClass": "Tool / class",
+  "toolGrants.owner.scope": "Requested scope",
+  "toolGrants.owner.policy": "Policy",
+  "toolGrants.owner.expiry": "Expires",
+  "toolGrants.owner.state": "State",
+  "toolGrants.owner.actions": "Actions",
+  "toolGrants.owner.created": "created {date}",
+  "toolGrants.owner.anyTool": "Any matching tool",
+  "toolGrants.owner.policyRevision": "policy revision {revision}",
+  "toolGrants.owner.decided": "by {actor} at {date}",
+  "toolGrants.owner.approve": "Approve",
+  "toolGrants.owner.deny": "Deny",
+  "toolGrants.owner.terminal": "Decided",
+  "toolGrants.owner.loading": "Loading Owner requests…",
+  "toolGrants.owner.empty": "No Owner requests match this state.",
+  "toolGrants.owner.reason": "Decision reason",
+  "toolGrants.owner.reasonHelp":
+    "Required. Stored in the append-only Owner-request record.",
+  "toolGrants.owner.reasonRequired": "Enter a decision reason.",
+  "toolGrants.owner.confirmApproveTitle": "Approve Owner access for {tool}?",
+  "toolGrants.owner.confirmApproveEffect":
+    "Core revalidates the exact attempt and current policy revision, then issues one temporary grant with the policy TTL. It cannot extend beyond the ceiling.",
+  "toolGrants.owner.confirmDenyTitle": "Deny Owner access for {tool}?",
+  "toolGrants.owner.confirmDenyEffect":
+    "Core records DENIED. The requesting role keeps only its other usable tools and this tool stays unavailable.",
+  "toolGrants.owner.deliveryNote":
+    "This decision does not grant delivery, PR or merge authorization. Those effects keep their own authorization.",
+  "toolGrants.owner.policyRaceNote":
+    "If the policy revision changed after the request was created, Core fails approval closed with AGENT_TOOL_POLICY_REVISION_CHANGED.",
+  "toolGrants.owner.confirmApproveAction": "Approve request",
+  "toolGrants.owner.confirmDenyAction": "Deny request",
+  "toolGrants.owner.approvedNotice":
+    "Core approved the request and issued the temporary grant.",
+  "toolGrants.owner.deniedNotice":
+    "Core denied the request. The tool remains unavailable.",
+  "toolGrants.ownerState.PENDING": "Pending",
+  "toolGrants.ownerState.APPROVED": "Approved",
+  "toolGrants.ownerState.DENIED": "Denied",
+  "toolGrants.ownerState.EXPIRED": "Expired",
+  "toolGrants.requests.loading": "Loading acquisition requests…",
+  "toolGrants.requests.empty":
+    "No acquisition requests are recorded for this Campaign.",
+  "toolGrants.requests.tableCaption": "Tool acquisition requests",
+  "toolGrants.requests.request": "Request",
+  "toolGrants.requests.roleAttempt": "Role / attempt",
+  "toolGrants.requests.toolClass": "Tool / class",
+  "toolGrants.requests.scope": "Requested scope",
+  "toolGrants.requests.state": "State",
+  "toolGrants.requests.policy": "Policy / grant",
+  "toolGrants.requests.updated": "Updated",
+  "toolGrants.requests.attempt": "attempt {attempt}",
+  "toolGrants.requests.anyTool": "Any matching tool",
+  "toolGrants.requests.replans": "{count} replans recorded",
+  "toolGrants.requests.policyRevision": "policy revision {revision}",
+  "toolGrants.requests.grant": "grant {grant}",
+  "toolGrants.requests.ownerRequest": "Owner request {request}",
+  "toolGrants.requests.replanNote":
+    "Core recorded REPLAN_REQUIRED. The Lead/Planner replan is Core-owned; this projection does not expose a replan handoff id.",
+  "toolGrants.requests.escalatedNote":
+    "Core recorded ESCALATED after the bounded replans. This projection does not invent a handoff or an approval.",
+  "toolGrants.requestState.REPLAN_REQUIRED": "Replan required",
+  "toolGrants.requestState.AUTO_GRANTED": "Auto-granted",
+  "toolGrants.requestState.OWNER_PENDING": "Owner pending",
+  "toolGrants.requestState.ESCALATED": "Escalated",
+  "toolGrants.requestState.BLOCKED": "Blocked",
+  "toolGrants.requestState.RESOLVED": "Resolved",
+  "toolGrants.requestState.DENIED": "Denied",
+  "toolGrants.runtime.grantsTitle": "Tool grants for this Campaign",
+  "toolGrants.runtime.grantsDescription":
+    "Temporary grants Core issued for this Campaign's exact attempts. The list is read from Core; Office does not infer TTL or state.",
+  "toolGrants.runtime.grantAuthorityNote":
+    "A grant authorizes one tool call for an exact attempt. It never grants delivery, PR or merge authorization.",
+  "toolGrants.runtime.grantsEmpty":
+    "No temporary grants are recorded for this Campaign.",
+  "toolGrants.runtime.stateFilter": "Grant state",
+  "toolGrants.runtime.requestsTitle": "Tool acquisition requests",
+  "toolGrants.runtime.requestsDescription":
+    "Requests recorded when the frozen plan needed a tool outside the compiled session set. Core records the state; the model never selects a tool.",
+  "toolGrants.runtime.requestsEmpty":
+    "No tool acquisition requests are recorded for this Campaign.",
+  "toolGrants.runtime.ownerTitle": "Owner approvals for this Campaign",
+  "toolGrants.runtime.ownerDescription":
+    "NETWORK and SECRETS requests recorded for this Campaign. Approval issues one temporary grant for the exact attempt.",
+  "toolGrants.runtime.ownerAuthorityNote":
+    "Owner approval does not grant delivery, PR or merge authorization and does not extend the policy TTL ceiling.",
+  "toolGrants.runtime.ownerEmpty":
+    "No Owner requests are recorded for this Campaign.",
 } as const;
 
 export type MessageKey = keyof typeof en;

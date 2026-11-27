@@ -8,6 +8,7 @@ import type {
 import { CoreApiError, coreApi } from "../../coreApi";
 import { formatTimestamp } from "../../format";
 import { useI18n } from "../../i18n";
+import { AgentRuntimeToolGrants } from "../agent-tools/AgentRuntimeToolGrants";
 import { Button } from "../ui/Button";
 import { ErrorState, LoadingState } from "../ui/Surface";
 import { AgentRuntimeFacts } from "./AgentRuntimeFacts";
@@ -71,6 +72,7 @@ export function CampaignAgentRuntime({
   const [stale, setStale] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
+  const [toolRefreshToken, setToolRefreshToken] = useState(0);
   const [offline, setOffline] = useState(
     typeof navigator !== "undefined" && navigator.onLine === false,
   );
@@ -129,6 +131,7 @@ export function CampaignAgentRuntime({
     setFatalError(null);
     setStale(false);
     setLastLoadedAt(null);
+    setToolRefreshToken(0);
     setPrepareConfirming(false);
     setPrepareTarget(null);
     setPrepareBusy(false);
@@ -223,6 +226,7 @@ export function CampaignAgentRuntime({
       setFatalError(null);
       setStale(errors.handoffs !== null || errors.supervision !== null);
       setLastLoadedAt(new Date().toISOString());
+      setToolRefreshToken((current) => current + 1);
     } else if (dataRef.current === null) {
       setFatalError(errorText(statusResult.reason, t));
     } else {
@@ -507,6 +511,10 @@ export function CampaignAgentRuntime({
         leases={data.status.leases}
         roles={roles}
         rolesError={sectionErrors.roles}
+      />
+      <AgentRuntimeToolGrants
+        key={`${campaignId}:${toolRefreshToken}`}
+        campaignId={campaignId}
       />
       <AgentRuntimeHandoffs
         handoffs={handoffs}
