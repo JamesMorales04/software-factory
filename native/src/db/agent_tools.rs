@@ -543,6 +543,22 @@ async fn active_grant_for(
     }
 }
 
+async fn request_by_handoff(
+    connection: &mut SqliteConnection,
+    handoff_id: &str,
+) -> Result<Option<AgentToolRequestRecord>, Error> {
+    let row: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT request_id FROM agent_tool_requests WHERE replan_handoff_id=?1 LIMIT 1",
+    )
+    .bind(handoff_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    match row {
+        Some((request_id,)) => request_in(connection, &request_id).await,
+        None => Ok(None),
+    }
+}
+
 async fn request_in(
     connection: &mut SqliteConnection,
     request_id: &str,
@@ -1572,7 +1588,11 @@ impl Database {
         rows.iter().map(owner_request_from_row).collect()
     }
 
-    pub async fn resolve_agent_tool_request(
+    /// Deterministic resolver without a model runner. It is used by the claim
+    /// path and by tests that assert fail-closed escalation; the product HTTP
+    /// path uses [`Self::resolve_agent_tool_request_with_runner`] with an
+    /// explicit availability check.
+    pub async fn resolve_agent_tool_request_without_runner(
         &self,
         input: &AgentToolRequestInput,
         actor: &str,
@@ -2234,7 +2254,6 @@ impl Database {
         Ok((resolution(request, Some(grant), None, false), None))
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     async fn missing_tool_in(
         &self,
@@ -3019,6 +3038,75 @@ impl Database {
             .ok_or(Error::AgentTool(AgentToolError::RequestNotFound))
     }
 
+    pub async fn agent_tool_request_for_handoff(
+        &self,
+        handoff_id: &str,
+    ) -> Result<Option<AgentToolRequestRecord>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        request_by_handoff(&mut connection, handoff_id).await
+    }
+
+    /// Apply a completed replan to the tool request. The state guard makes a
+    /// late completion harmless after escalation or a newer request.
+    pub async fn resolve_agent_tool_replan(
+        &self,
+        handoff_id: &str,
+        reason_code: &str,
+    ) -> Result<Option<AgentToolRequestRecord>, Error> {
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let connection = &mut *transaction;
+        let Some(request) = request_by_handoff(connection, handoff_id).await? else {
+            transaction.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query::query(
+            "UPDATE agent_tool_requests
+             SET state='RESOLVED',reason_code=?1,updated_at=?2
+             WHERE request_id=?3 AND state='REPLAN_REQUIRED'
+               AND replan_handoff_id=?4",
+        )
+        .bind(reason_code)
+        .bind(timestamp(now_ms()))
+        .bind(&request.request_id)
+        .bind(handoff_id)
+        .execute(&mut *connection)
+        .await?;
+        let updated = request_in(connection, &request.request_id).await?;
+        transaction.commit().await?;
+        Ok(updated)
+    }
+
+    /// A runner failure is terminal for this request. A later resolution cannot
+    /// overwrite it because `missing_tool_in` only dispatches from
+    /// `REPLAN_REQUIRED` and the escalation path is monotonic.
+    pub async fn fail_agent_tool_replan(
+        &self,
+        handoff_id: &str,
+        reason_code: &str,
+    ) -> Result<Option<AgentToolRequestRecord>, Error> {
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let connection = &mut *transaction;
+        let Some(request) = request_by_handoff(connection, handoff_id).await? else {
+            transaction.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query::query(
+            "UPDATE agent_tool_requests
+             SET state='ESCALATED',reason_code=?1,replan_dispatch_token=NULL,updated_at=?2
+             WHERE request_id=?3 AND state='REPLAN_REQUIRED'",
+        )
+        .bind(reason_code)
+        .bind(timestamp(now_ms()))
+        .bind(&request.request_id)
+        .execute(&mut *connection)
+        .await?;
+        let updated = request_in(connection, &request.request_id).await?;
+        transaction.commit().await?;
+        Ok(updated)
+    }
+
     pub async fn has_agent_v3_tool_pack(&self, campaign_id: &str) -> Result<bool, Error> {
         let row: Option<(i64,)> = sqlx::query_as::query_as(
             "SELECT 1 FROM agent_v3_tool_packs WHERE campaign_id=?1 LIMIT 1",
@@ -3027,6 +3115,36 @@ impl Database {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.is_some())
+    }
+
+    /// Atomically claim a DISPATCHED tool-replan handoff for one runner. The
+    /// handoff transition is state-guarded, so a concurrent runner receives
+    /// `false` instead of starting a second model call.
+    pub async fn claim_agent_tool_replan_handoff(&self, handoff_id: &str) -> Result<bool, Error> {
+        let row: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT state FROM agent_handoffs WHERE handoff_id=?1")
+                .bind(handoff_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((state,)) = row else {
+            return Ok(false);
+        };
+        if state != "DISPATCHED" {
+            return Ok(false);
+        }
+        match self
+            .transition_agent_handoff(
+                handoff_id,
+                HandoffState::Accepted,
+                "core",
+                "tool replan claimed by the Planner runner",
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(Error::Conflict(_)) | Err(Error::Forbidden(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3520,7 +3638,7 @@ mod tests {
         .await
         .unwrap();
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-untrusted".into(),
                     operation_id: None,
@@ -3592,7 +3710,7 @@ mod tests {
         .await
         .unwrap();
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-owner".into(),
                     operation_id: None,
@@ -3773,6 +3891,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fake_replan_runner_claims_completes_and_resolves_without_escalation() {
+        let (path, db) = temp_db("factory-agent-tools-replan-runner").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-replan-runner",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.runner.tool".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "missing tool handled by the fake runner".into(),
+                },
+                "owner",
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resolution.request.state,
+            AgentToolRequestState::ReplanRequired
+        );
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Dispatched);
+        let planner = db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        assert_eq!(planner.state, "ACTIVE");
+        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
+            &planner.provider,
+            &planner.model,
+            graph,
+        );
+        let outcome = crate::agent_runtime::run_tool_replan(&db, &provider, &handoff_id)
+            .await
+            .unwrap();
+        assert_eq!(outcome.graph_units, 1);
+        assert_eq!(outcome.request_state, Some(AgentToolRequestState::Resolved));
+        assert_eq!(provider.calls().len(), 1);
+        let completed = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(completed.state, HandoffState::Completed);
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Resolved);
+        assert_eq!(request.reason_code, "REPLAN_COMPLETED");
+        assert_ne!(request.state, AgentToolRequestState::Escalated);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn replan_runner_failure_escalates_and_never_leaves_the_handoff_running() {
+        let (path, db) = temp_db("factory-agent-tools-replan-runner-fail").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-replan-runner-fail",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.runner.fail".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "runner failure path".into(),
+                },
+                "owner",
+                true,
+            )
+            .await
+            .unwrap();
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        let planner = db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        let provider = crate::agent_runtime::provider::FakeAgentProvider::new().fail(
+            &planner.provider,
+            &planner.model,
+            "fake provider failure",
+        );
+        let error = crate::agent_runtime::run_tool_replan(&db, &provider, &handoff_id)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("fake provider failure"));
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Failed);
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Escalated);
+        assert_eq!(request.reason_code, "REPLAN_RUNNER_FAILED");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn concurrent_missing_tool_resolutions_create_exactly_one_replan() {
         let (path, db) = temp_db("factory-agent-tools-replan-race").await;
         db.seed_agent_v3_bridge_fixture().await.unwrap();
@@ -3829,7 +4082,7 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -3870,7 +4123,7 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -4049,7 +4302,7 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -4158,7 +4411,7 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -4246,7 +4499,7 @@ mod tests {
         .await
         .unwrap();
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-secrets".into(),
                     operation_id: None,
@@ -4302,7 +4555,7 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -4422,7 +4675,7 @@ mod tests {
         .await
         .unwrap();
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -4510,7 +4763,7 @@ mod tests {
             .unwrap();
         assert!(!allowed.requires_delivery_authorization);
         let second = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
@@ -4588,7 +4841,7 @@ mod tests {
         .await
         .unwrap();
         let resolution = db
-            .resolve_agent_tool_request(
+            .resolve_agent_tool_request_without_runner(
                 &AgentToolRequestInput {
                     campaign_id: "campaign-external".into(),
                     operation_id: None,

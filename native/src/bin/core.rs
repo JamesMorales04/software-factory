@@ -26165,10 +26165,110 @@ async fn resolve_agent_tool_request(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let actor = agent_actor(session);
-    match app.db.resolve_agent_tool_request(&input, &actor).await {
-        Ok(resolution) => Json(resolution).into_response(),
-        Err(error) => api_error(error),
+    let runner_available = tool_replan_runner_available(&app, &input.campaign_id).await;
+    let mut resolution = match app
+        .db
+        .resolve_agent_tool_request_with_runner(&input, &actor, runner_available)
+        .await
+    {
+        Ok(resolution) => resolution,
+        Err(error) => return api_error(error),
+    };
+    if runner_available
+        && resolution.request.state
+            == factory_native::agent_tools::AgentToolRequestState::ReplanRequired
+        && let Some(handoff_id) = resolution.request.replan_handoff_id.clone()
+    {
+        match run_tool_replan_for_app(&app, &handoff_id).await {
+            Ok(_) => {}
+            Err(factory_native::agent_runtime::AgentRuntimeError::ToolReplanNotClaimed) => {
+                // Another runner already claimed this handoff. Observe it
+                // rather than starting a second model call or failing it.
+            }
+            Err(error) => {
+                tracing::error!(%error, "tool replan runner failed");
+                let _ = app
+                    .db
+                    .transition_agent_handoff(
+                        &handoff_id,
+                        factory_native::agent_handoff::HandoffState::Failed,
+                        "core",
+                        "tool replan runner failed before completing the handoff",
+                    )
+                    .await;
+                let _ = app
+                    .db
+                    .fail_agent_tool_replan(&handoff_id, "REPLAN_RUNNER_FAILED")
+                    .await;
+            }
+        }
+        if let Ok(request) = app
+            .db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+        {
+            resolution.request = request;
+            resolution.fallback_permitted = false;
+        }
     }
+    Json(resolution).into_response()
+}
+
+async fn tool_replan_runner_available(app: &Arc<App>, campaign_id: &str) -> bool {
+    if app.master_key.is_none() {
+        return false;
+    }
+    let Ok(Some(session)) = app.db.latest_agent_session(campaign_id, "planner").await else {
+        return false;
+    };
+    if !matches!(session.state.as_str(), "ACTIVE" | "IDLE") {
+        return false;
+    }
+    app.db
+        .agent_role_view("planner")
+        .await
+        .is_ok_and(|view| view.executable && view.blockers.is_empty())
+}
+
+async fn run_tool_replan_for_app(
+    app: &Arc<App>,
+    handoff_id: &str,
+) -> Result<
+    factory_native::agent_runtime::ToolReplanOutcome,
+    factory_native::agent_runtime::AgentRuntimeError,
+> {
+    let Some(master_key) = app.master_key.clone() else {
+        return Err(factory_native::agent_runtime::AgentRuntimeError::Provider(
+            factory_native::agent_runtime::provider::AgentProviderError::Refused(
+                "the replan runner has no master key for provider credentials".into(),
+            ),
+        ));
+    };
+    let policy =
+        policy_from_env("FACTORY_AGENT_MODEL", 128_000, 32_768, 1_000_000).map_err(|error| {
+            factory_native::agent_runtime::AgentRuntimeError::Provider(
+                factory_native::agent_runtime::provider::AgentProviderError::Refused(
+                    error.to_string(),
+                ),
+            )
+        })?;
+    let global_policy = policy_from_env("FACTORY_MODEL_GLOBAL", 2_000_000, 100_000, 10_000_000)
+        .map_err(|error| {
+            factory_native::agent_runtime::AgentRuntimeError::Provider(
+                factory_native::agent_runtime::provider::AgentProviderError::Refused(
+                    error.to_string(),
+                ),
+            )
+        })?;
+    let provider = factory_native::agent_runtime::provider::ConfiguredAgentProvider::new(
+        app.db.clone(),
+        master_key,
+        policy,
+        global_policy,
+        env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1"),
+        test_upstream_hosts(),
+    );
+    factory_native::agent_runtime::run_tool_replan(&app.db, &provider, handoff_id).await
 }
 
 async fn agent_tool_owner_requests(
@@ -28979,6 +29079,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(grants.status(), StatusCode::OK);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn agent_tool_resolution_without_a_runner_escalates_over_http() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-tools-no-runner-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db
+            .seed_agent_v3_bridge_fixture()
+            .await
+            .expect("the V3 fixture Campaign");
+        let assignment = app
+            .db
+            .claim_assignment(
+                "http-no-runner",
+                chrono::Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the fixture attempt is claimable");
+        let response = build_router(app)
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/requests/resolve")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "campaignId": "campaign-v3-e2e",
+                            "role": "implementer",
+                            "sessionId": assignment.agent_session_id,
+                            "attemptId": assignment.lease.attempt_id,
+                            "workUnitId": "unit-v3-e2e",
+                            "toolId": "missing.http.tool",
+                            "reason": "no configured replan runner",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["request"]["state"], "ESCALATED");
+        assert_eq!(body["request"]["reasonCode"], "REPLAN_RUNNER_UNAVAILABLE");
+        assert_eq!(body["request"]["replanHandoffId"], Value::Null);
         let _ = std::fs::remove_file(path);
     }
 

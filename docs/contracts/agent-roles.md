@@ -321,11 +321,14 @@ requested names; it is not a grant.
   handoff to the Campaign's active Planner session and stores the real handoff
   id; a per-request dispatch token lease (CAS) ensures concurrent resolutions
   create exactly one handoff, and a repeated resolution reuses the open one.
-  The Planner runner completes the real handoff state machine; after
-  `max_replans_before_escalation` the request becomes `ESCALATED`. Without a
-  consumer, Core escalates immediately with `REPLAN_RUNNER_UNAVAILABLE` instead
-  of waiting. A model only proposes the need and reason; Core owns the dispatch,
-  fence and escalation.
+  The production Core path claims/runs the handoff with `run_planner` and the
+  configured provider, records the Planner verdict, completes the handoff and
+  marks the request `RESOLVED`; after `max_replans_before_escalation` the request
+  becomes `ESCALATED`. Without a master key, active Planner session or
+  executable Planner route, Core escalates immediately with
+  `REPLAN_RUNNER_UNAVAILABLE`; a runner/model failure escalates with
+  `REPLAN_RUNNER_FAILED`. A model only proposes the need and reason; Core owns
+  the dispatch, fence, run and escalation.
 - **Owner authority.** Policy writes, catalog source/entry registration and
   trust, and Owner request decisions require an authenticated browser device
   session plus CSRF; a bearer-only operator credential is rejected with

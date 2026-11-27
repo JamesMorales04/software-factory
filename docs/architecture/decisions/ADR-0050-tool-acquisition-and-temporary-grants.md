@@ -155,19 +155,24 @@ reason and requested scope. Core resolves deterministically:
 3. if the class is Owner-granted, create a non-blocking Owner request
    (`OWNER_PENDING`) and leave the other tools usable;
 4. if the tool does not exist or the policy says `REPLAN_THEN_ESCALATE`, record
-   `REPLAN_REQUIRED`; when a replan consumer is configured, create, admit and
-   dispatch a Planner replan handoff (`task=plan`) to the Campaign's active
-   Planner session. A per-request dispatch token lease fences concurrent
-   resolutions so exactly one may create the handoff; the request carries the
-   real handoff id and is fenced against a second open replan;
-5. the Planner runner accepts, runs and completes (or fails) the handoff through
-   the existing handoff state machine and verdict receipt; after the bounded
-   replan count is exhausted the request becomes `ESCALATED` with a typed reason
-   instead of silently blocking;
-6. without a configured replan consumer, Core fails closed with
-   `REPLAN_RUNNER_UNAVAILABLE` and escalates immediately rather than leaving a
-   `DISPATCHED` handoff waiting. The current product has no production replan
-   consumer; the deterministic test lane injects the fake consumer;
+   `REPLAN_REQUIRED`; create, admit and dispatch a Planner replan handoff
+   (`task=plan`) to the Campaign's active Planner session. A per-request
+   dispatch token lease (CAS) fences concurrent resolutions so exactly one may
+   create the handoff; the request carries the real handoff id and is fenced
+   against a second open replan;
+5. the production Core path claims/runs the handoff through the existing
+   `run_planner` runtime with the configured `ConfiguredAgentProvider`, records
+   the Planner verdict, completes the handoff and marks the tool request
+   `RESOLVED` (`REPLAN_COMPLETED`). The runner transitions the real handoff
+   state machine (DISPATCHED → ACCEPTED → RUNNING → COMPLETED/FAILED); the
+   state-guarded claim means a concurrent runner observes the claim instead of
+   starting a second model call;
+6. without a master key, active Planner session or executable Planner route,
+   Core fails closed with `REPLAN_RUNNER_UNAVAILABLE` and escalates immediately
+   rather than leaving a `DISPATCHED` handoff waiting. A runner/model failure
+   transitions the handoff to FAILED and escalates the request with
+   `REPLAN_RUNNER_FAILED`. The deterministic test lane uses
+   `FakeAgentProvider` through the same runner;
 6. `BLOCK` blocks immediately without replanning.
 
 The model only proposes the need. Lead/Planner replanning is a Core-recorded
@@ -226,9 +231,11 @@ display unbacked trust.
 
 ## Consequences and residual risks
 
-- **A production replan runner is not wired.** A missing tool escalates with
-  `REPLAN_RUNNER_UNAVAILABLE` rather than waiting; wiring the model runner is a
-  follow-up, and the fake-runner tests prove the dispatch/fence/verdict path.
+- **The replan runner is wired through the configured provider** and the real
+  handoff state machine. If provider configuration or the model call fails, the
+  request escalates with `REPLAN_RUNNER_FAILED`; it never stays waiting. The
+  replanned WorkGraph is durable as a validated role verdict but applying it to
+  an already-materialized running Campaign remains a runtime follow-up.
 - **`EXECUTE_ARBITRARY` inside TRUSTED_LOCAL** is currently Owner-gated because
   no Worker `exec` transport exists. The grant/scope design remains lease-bound,
   without network or secrets, but it is not advertised as auto-grantable until
