@@ -5313,8 +5313,12 @@ export const en = {
     "Every capability class must be either automatic or Owner-approved. The sets are disjoint and exhaustive; there is no implicit disposition.",
   "toolGrants.policy.classSource": "Class-set source",
   "toolGrants.policy.ownerOnlyDefault": "Owner-only by default",
-  "toolGrants.policy.ownerOnlyWarning":
-    "Automatic {class} is outside the recorded ADR-0050 default and raises the local blast radius. Core still applies catalog trust and exact scope, but this is not isolation.",
+  "toolGrants.policy.ownerOnlyRequired": "Owner-only (required)",
+  "toolGrants.policy.ownerOnlyLocked":
+    "{class} must remain Owner-granted. Automatic would remove the Owner approval gate; Core rejects that policy.",
+  "toolGrants.policy.ownerOnlyInvalid":
+    "Core returned an invalid automatic disposition for {class}. Restore Owner disposition before saving.",
+  "toolGrants.policy.restoreOwner": "Restore Owner disposition",
   "toolGrants.policy.dispositionFor": "Disposition for {class}",
   "toolGrants.policy.dispositionAuto": "Automatic (Core issues)",
   "toolGrants.policy.dispositionOwner": "Owner approval required",
@@ -5378,6 +5382,8 @@ export const en = {
     "Every trusted source needs a non-empty source id.",
   "toolGrants.policy.validation.classesExhaustive":
     "Every capability class needs an explicit disposition.",
+  "toolGrants.policy.validation.ownerOnlyRequired":
+    "NETWORK, SECRETS and EXECUTE_ARBITRARY must remain Owner-granted.",
   "toolGrants.policy.validation.range":
     "{field} must be an integer between {min} and {max}.",
   "toolGrants.policy.validation.ttlOrder":
@@ -5559,8 +5565,12 @@ export const en = {
     "If the policy revision changed after the request was created, Core fails approval closed with AGENT_TOOL_POLICY_REVISION_CHANGED.",
   "toolGrants.owner.confirmApproveAction": "Approve request",
   "toolGrants.owner.confirmDenyAction": "Deny request",
-  "toolGrants.owner.approvedNotice":
-    "Core approved the request and issued the temporary grant.",
+  "toolGrants.owner.approvedGrantNotice":
+    "Core approved the request and returned a temporary grant.",
+  "toolGrants.owner.approvedNoGrantNotice":
+    "Core recorded the Owner approval, but this response returned no grant. Office does not claim a grant was issued.",
+  "toolGrants.owner.unknownDecisionNotice":
+    "Core returned a decision state Office does not recognize. Refresh before acting.",
   "toolGrants.owner.deniedNotice":
     "Core denied the request. The tool remains unavailable.",
   "toolGrants.ownerState.PENDING": "Pending",

@@ -11,18 +11,22 @@ import {
   expect,
   it,
 } from "vitest";
+import { OWNER_ONLY_CLASSES } from "../components/agent-tools/toolGrantDraft";
 import type {
   AgentToolAcquisitionPolicy,
   AgentToolGrant,
   AgentToolGrantPolicyView,
   AgentToolOwnerRequestRecord,
+  AgentToolRequestRecord,
 } from "../coreApi";
+import type { AgentToolGrantProjection } from "../generated/agentTools";
 import { I18nProvider } from "../i18n";
 import {
   toolCatalogEntriesFixture,
   toolCatalogSourcesFixture,
   toolGrantsFixture,
   toolOwnerRequestsFixture,
+  toolPolicyFixture,
   toolPolicyViewFixture,
   toolRequestsFixture,
 } from "../test/toolGrantsFixture";
@@ -32,8 +36,10 @@ let policyView: AgentToolGrantPolicyView;
 let sources = structuredClone(toolCatalogSourcesFixture);
 let grants: AgentToolGrant[] = [];
 let ownerRequests: AgentToolOwnerRequestRecord[] = [];
+let requests: AgentToolRequestRecord[] = [];
 let policyPutConflict = false;
 let ownerDecisionConflict = false;
+let ownerApprovalWithoutGrant = false;
 let revokeStatus = 200;
 let lastPolicyPut: {
   expectedRevision: number;
@@ -48,8 +54,10 @@ function resetState() {
   sources = structuredClone(toolCatalogSourcesFixture);
   grants = structuredClone(toolGrantsFixture);
   ownerRequests = structuredClone(toolOwnerRequestsFixture);
+  requests = structuredClone(toolRequestsFixture);
   policyPutConflict = false;
   ownerDecisionConflict = false;
+  ownerApprovalWithoutGrant = false;
   revokeStatus = 200;
   lastPolicyPut = null;
   lastGrantQuery = null;
@@ -195,8 +203,8 @@ const server = setupServer(
     const campaignId = new URL(request.url).searchParams.get("campaignId");
     return HttpResponse.json({
       requests: campaignId
-        ? toolRequestsFixture.filter((entry) => entry.campaignId === campaignId)
-        : toolRequestsFixture,
+        ? requests.filter((entry) => entry.campaignId === campaignId)
+        : requests,
     });
   }),
   http.get("*/core-api/agent-tools/owner-requests", ({ request }) => {
@@ -239,15 +247,73 @@ const server = setupServer(
           { status: 409 },
         );
       }
+      const requestRecord = requests.find(
+        (entry) => entry.requestId === owner.requestId,
+      );
+      if (!requestRecord) return new HttpResponse(null, { status: 404 });
       owner.state = body.approve ? "APPROVED" : "DENIED";
       owner.decidedBy = "owner:fixture";
       owner.decidedAt = "2026-11-26T11:25:00Z";
       owner.decisionReason = body.reason;
+      let grant: AgentToolGrantProjection | null = null;
+      let updatedRequest: AgentToolRequestRecord = {
+        ...requestRecord,
+        state: body.approve ? "RESOLVED" : "DENIED",
+        reasonCode: body.approve ? "OWNER_APPROVED" : "OWNER_DENIED",
+        ownerRequestId: owner.ownerRequestId,
+        grantId: null,
+        updatedAt: "2026-11-26T11:25:00Z",
+      };
+      if (body.approve && !ownerApprovalWithoutGrant) {
+        const issued: AgentToolGrant = {
+          grantId: `grant-${owner.ownerRequestId}`,
+          campaignId: owner.campaignId,
+          operationId: requestRecord.operationId,
+          role: requestRecord.role,
+          sessionId: requestRecord.sessionId,
+          attemptId: requestRecord.attemptId,
+          workUnitId: requestRecord.workUnitId,
+          toolId: owner.toolId ?? "write_file",
+          sourceId: "context7",
+          capabilityClass: owner.capabilityClass ?? "NETWORK",
+          scope: owner.requestedScope,
+          policyRevision: owner.policyRevision,
+          issuedBy: "CORE",
+          issuedAt: "2026-11-26T11:25:00Z",
+          expiresAt: "2026-11-26T11:40:00Z",
+          expiresAtMs: 1_764_159_000_000,
+          state: "ACTIVE",
+          requestId: owner.requestId,
+          ownerRequestId: owner.ownerRequestId,
+          consumedAt: null,
+          revokedAt: null,
+          revokeReason: null,
+          grantSha256: "9".repeat(64),
+        };
+        grants = [...grants, issued];
+        updatedRequest = {
+          ...updatedRequest,
+          grantId: issued.grantId,
+        };
+        grant = {
+          grantId: issued.grantId,
+          attemptId: issued.attemptId,
+          sessionId: issued.sessionId,
+          workUnitId: issued.workUnitId,
+          toolId: issued.toolId,
+          sourceId: issued.sourceId,
+          capabilityClass: issued.capabilityClass,
+          scope: issued.scope,
+          expiresAt: issued.expiresAt,
+          expiresAtMs: issued.expiresAtMs,
+        };
+      }
+      requests = requests.map((entry) =>
+        entry.requestId === updatedRequest.requestId ? updatedRequest : entry,
+      );
       return HttpResponse.json({
-        request: toolRequestsFixture.find(
-          (entry) => entry.requestId === owner.requestId,
-        ),
-        grant: null,
+        request: updatedRequest,
+        grant,
         ownerRequest: owner,
         fallbackPermitted: false,
       });
@@ -309,8 +375,8 @@ describe("ToolGrants policy", () => {
     ]) {
       expect(screen.getAllByText(classId).length).toBeGreaterThan(0);
     }
-    expect(screen.getAllByText("Owner-only by default").length).toBe(
-      toolPolicyViewFixture.defaultPolicy.ownerGrantClasses.length,
+    expect(screen.getAllByText("Owner-only (required)").length).toBe(
+      OWNER_ONLY_CLASSES.length,
     );
     expect(screen.getByText("revision 4")).toBeDefined();
     expect(screen.getAllByText("Changed by Owner").length).toBeGreaterThan(0);
@@ -368,16 +434,24 @@ describe("ToolGrants policy", () => {
     renderView();
     await waitForPolicy();
 
+    for (const classId of ["Network", "Secrets", "Execute arbitrary"]) {
+      expect(
+        (
+          screen.getByLabelText(
+            `Disposition for ${classId}`,
+          ) as HTMLSelectElement
+        ).disabled,
+      ).toBe(true);
+    }
     await user.clear(screen.getByLabelText(/Max grants per attempt/));
     await user.type(screen.getByLabelText(/Max grants per attempt/), "4");
     await user.selectOptions(
-      screen.getByLabelText("Disposition for Network"),
-      "AUTO",
+      screen.getByLabelText("Disposition for External side effect"),
+      "OWNER",
     );
-    expect(screen.getByText(/Automatic Network is outside/)).toBeDefined();
     await user.type(
       screen.getByLabelText("Change reason"),
-      "Owner accepts the wider local class split.",
+      "Owner narrows the side-effect class.",
     );
     await user.click(screen.getByRole("button", { name: "Save revision" }));
 
@@ -386,13 +460,68 @@ describe("ToolGrants policy", () => {
     ).toBeDefined();
     expect(lastPolicyPut).toMatchObject({
       expectedRevision: 4,
-      reason: "Owner accepts the wider local class split.",
+      reason: "Owner narrows the side-effect class.",
       policy: {
         maxGrantsPerAttempt: 4,
-        ownerGrantClasses: ["SECRETS"],
       },
     });
-    expect(lastPolicyPut?.policy.autoGrantClasses).toContain("NETWORK");
+    expect(lastPolicyPut?.policy.ownerGrantClasses).toEqual([
+      "EXECUTE_ARBITRARY",
+      "NETWORK",
+      "SECRETS",
+      "EXTERNAL_SIDE_EFFECT",
+    ]);
+    expect(lastPolicyPut?.policy.autoGrantClasses).not.toContain(
+      "EXTERNAL_SIDE_EFFECT",
+    );
+    expect(lastPolicyPut?.policy.autoGrantClasses).not.toContain("NETWORK");
+  });
+
+  it("blocks and explains an invalid automatic disposition for an Owner-only class", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/core-api/agent-tools/policy", () =>
+        HttpResponse.json({
+          ...toolPolicyViewFixture,
+          policy: {
+            ...toolPolicyFixture,
+            autoGrantClasses: [
+              "READ_REPOSITORY",
+              "WRITE_SCOPED",
+              "EXECUTE_FROZEN",
+              "EXECUTE_ARBITRARY",
+              "MCP_READONLY",
+              "NEW_MCP_SERVER",
+              "EXTERNAL_SIDE_EFFECT",
+            ],
+            ownerGrantClasses: ["NETWORK", "SECRETS"],
+          },
+        }),
+      ),
+    );
+    renderView();
+    await waitForPolicy();
+
+    const select = screen.getByLabelText(
+      "Disposition for Execute arbitrary",
+    ) as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("AUTO");
+    expect(
+      screen.getByText(
+        /Core returned an invalid automatic disposition for Execute arbitrary/,
+      ),
+    ).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Restore Owner disposition" }),
+    );
+    expect(
+      (
+        screen.getByLabelText(
+          "Disposition for Execute arbitrary",
+        ) as HTMLSelectElement
+      ).value,
+    ).toBe("OWNER");
   });
 
   it("requires a consequence confirmation before disabling acquisition", async () => {
@@ -655,7 +784,7 @@ describe("ToolGrants grants", () => {
     const grantsPanel = screen.getByTestId("tool-grants-panel");
     expect(
       within(grantsPanel).getAllByText("Active").length,
-    ).toBeGreaterThanOrEqual(2);
+    ).toBeGreaterThanOrEqual(1);
     expect(within(grantsPanel).getAllByText("Consumed").length).toBeGreaterThan(
       0,
     );
@@ -667,12 +796,12 @@ describe("ToolGrants grants", () => {
     );
     expect(
       within(grantsPanel).getAllByRole("button", { name: "Revoke" }),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     expect(within(grantsPanel).getAllByText("Terminal").length).toBe(3);
     expect(
       within(grantsPanel).getByText(/native\/src\/agent_tools\.rs/),
     ).toBeDefined();
-    expect(within(grantsPanel).getByText("network allowed")).toBeDefined();
+    expect(within(grantsPanel).queryByTitle("grant-owner-1")).toBeNull();
   });
 
   it("sends Campaign, attempt, tool and state filters to Core", async () => {
@@ -827,15 +956,23 @@ describe("ToolGrants owner requests", () => {
 
     expect(
       await screen.findByText(
-        "Core approved the request and issued the temporary grant.",
+        "Core approved the request and returned a temporary grant.",
       ),
     ).toBeDefined();
+    const grantsPanel = screen.getByTestId("tool-grants-panel");
+    expect(
+      await within(grantsPanel).findByTitle("grant-owner-1"),
+    ).toBeDefined();
+    expect(within(grantsPanel).getByText("network allowed")).toBeDefined();
     await waitFor(() =>
       expect(
         ownerRequests.find((entry) => entry.ownerRequestId === "owner-1")
           ?.state,
       ).toBe("APPROVED"),
     );
+    expect(
+      requests.find((entry) => entry.requestId === "request-2")?.grantId,
+    ).toBe("grant-owner-1");
   });
 
   it("denies a request with a reason and keeps the tool unavailable", async () => {
@@ -866,6 +1003,54 @@ describe("ToolGrants owner requests", () => {
           ?.state,
       ).toBe("DENIED"),
     );
+    expect(
+      grants.find((entry) => entry.ownerRequestId === "owner-1"),
+    ).toBeUndefined();
+    expect(
+      requests.find((entry) => entry.requestId === "request-2")?.state,
+    ).toBe("DENIED");
+  });
+
+  it("does not claim a grant when Core approves without returning one", async () => {
+    const user = userEvent.setup();
+    ownerApprovalWithoutGrant = true;
+    renderView();
+    await waitForPolicy();
+    const panel = screen.getByTestId("tool-owner-requests-panel");
+    const row = within(panel).getByText("fetch-docs").closest("tr");
+    await user.click(
+      within(row as HTMLElement).getByRole("button", { name: "Approve" }),
+    );
+    const confirmation = confirmationFor(
+      "Approve Owner access for fetch-docs?",
+    );
+    await user.type(
+      within(confirmation).getByLabelText("Decision reason"),
+      "approve without a returned grant",
+    );
+    await user.click(
+      within(confirmation).getByRole("button", {
+        name: "Approve request",
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        /Core recorded the Owner approval, but this response returned no grant/,
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/returned a temporary grant/)).toBeNull();
+    const grantsPanel = screen.getByTestId("tool-grants-panel");
+    expect(within(grantsPanel).queryByTitle("grant-owner-1")).toBeNull();
+    expect(
+      grants.find((entry) => entry.ownerRequestId === "owner-1"),
+    ).toBeUndefined();
+    expect(
+      ownerRequests.find((entry) => entry.ownerRequestId === "owner-1")?.state,
+    ).toBe("APPROVED");
+    expect(
+      requests.find((entry) => entry.requestId === "request-2")?.grantId,
+    ).toBeNull();
   });
 
   it("surfaces a policy-revision race as a closed decision", async () => {
@@ -967,7 +1152,7 @@ describe("ToolGrants states and language", () => {
       screen.getByRole("heading", { name: "Solicitudes del Owner" }),
     ).toBeDefined();
     expect(
-      screen.getAllByText("Solo Owner por defecto").length,
+      screen.getAllByText("Solo Owner (obligatorio)").length,
     ).toBeGreaterThan(0);
     expect(
       screen.getByRole("button", { name: "Guardar revisión" }),

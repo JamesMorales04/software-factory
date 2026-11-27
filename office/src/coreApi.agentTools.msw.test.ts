@@ -55,7 +55,7 @@ describe("tool grant Core API boundary", () => {
       reason: "reviewed the class split",
       policy: {
         maxGrantsPerAttempt: 8,
-        ownerGrantClasses: ["NETWORK", "SECRETS"],
+        ownerGrantClasses: ["NETWORK", "SECRETS", "EXECUTE_ARBITRARY"],
       },
     });
   });

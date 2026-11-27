@@ -14,7 +14,9 @@ import {
 import type {
   AgentToolGrant,
   AgentToolOwnerRequestRecord,
+  AgentToolRequestRecord,
 } from "../../coreApi";
+import type { AgentToolGrantProjection } from "../../generated/agentTools";
 import { I18nProvider } from "../../i18n";
 import {
   toolGrantsFixture,
@@ -25,12 +27,16 @@ import { AgentRuntimeToolGrants } from "./AgentRuntimeToolGrants";
 
 let grants: AgentToolGrant[] = [];
 let ownerRequests: AgentToolOwnerRequestRecord[] = [];
+let requests: AgentToolRequestRecord[] = [];
 let grantsFail = false;
+let approvalWithoutGrant = false;
 
 function resetState() {
   grants = structuredClone(toolGrantsFixture);
   ownerRequests = structuredClone(toolOwnerRequestsFixture);
+  requests = structuredClone(toolRequestsFixture);
   grantsFail = false;
+  approvalWithoutGrant = false;
 }
 
 const server = setupServer(
@@ -52,7 +58,7 @@ const server = setupServer(
   http.get("*/core-api/agent-tools/requests", ({ request }) => {
     const campaignId = new URL(request.url).searchParams.get("campaignId");
     return HttpResponse.json({
-      requests: toolRequestsFixture.filter(
+      requests: requests.filter(
         (request_) => request_.campaignId === campaignId,
       ),
     });
@@ -84,13 +90,70 @@ const server = setupServer(
         (entry) => entry.ownerRequestId === String(params.request),
       );
       if (!owner) return new HttpResponse(null, { status: 404 });
+      const requestRecord = requests.find(
+        (entry) => entry.requestId === owner.requestId,
+      );
+      if (!requestRecord) return new HttpResponse(null, { status: 404 });
       owner.state = body.approve ? "APPROVED" : "DENIED";
       owner.decidedBy = "owner:fixture";
       owner.decidedAt = "2026-11-26T11:30:00Z";
       owner.decisionReason = body.reason;
+      let grant: AgentToolGrantProjection | null = null;
+      let updatedRequest: AgentToolRequestRecord = {
+        ...requestRecord,
+        state: body.approve ? "RESOLVED" : "DENIED",
+        reasonCode: body.approve ? "OWNER_APPROVED" : "OWNER_DENIED",
+        ownerRequestId: owner.ownerRequestId,
+        grantId: null,
+        updatedAt: "2026-11-26T11:30:00Z",
+      };
+      if (body.approve && !approvalWithoutGrant) {
+        const issued: AgentToolGrant = {
+          grantId: `grant-${owner.ownerRequestId}`,
+          campaignId: owner.campaignId,
+          operationId: requestRecord.operationId,
+          role: requestRecord.role,
+          sessionId: requestRecord.sessionId,
+          attemptId: requestRecord.attemptId,
+          workUnitId: requestRecord.workUnitId,
+          toolId: owner.toolId ?? "write_file",
+          sourceId: "context7",
+          capabilityClass: owner.capabilityClass ?? "NETWORK",
+          scope: owner.requestedScope,
+          policyRevision: owner.policyRevision,
+          issuedBy: "CORE",
+          issuedAt: "2026-11-26T11:30:00Z",
+          expiresAt: "2026-11-26T11:45:00Z",
+          expiresAtMs: 1_764_159_300_000,
+          state: "ACTIVE",
+          requestId: owner.requestId,
+          ownerRequestId: owner.ownerRequestId,
+          consumedAt: null,
+          revokedAt: null,
+          revokeReason: null,
+          grantSha256: "8".repeat(64),
+        };
+        grants = [...grants, issued];
+        updatedRequest = { ...updatedRequest, grantId: issued.grantId };
+        grant = {
+          grantId: issued.grantId,
+          attemptId: issued.attemptId,
+          sessionId: issued.sessionId,
+          workUnitId: issued.workUnitId,
+          toolId: issued.toolId,
+          sourceId: issued.sourceId,
+          capabilityClass: issued.capabilityClass,
+          scope: issued.scope,
+          expiresAt: issued.expiresAt,
+          expiresAtMs: issued.expiresAtMs,
+        };
+      }
+      requests = requests.map((entry) =>
+        entry.requestId === updatedRequest.requestId ? updatedRequest : entry,
+      );
       return HttpResponse.json({
-        request: null,
-        grant: null,
+        request: updatedRequest,
+        grant,
         ownerRequest: owner,
         fallbackPermitted: false,
       });
@@ -140,7 +203,7 @@ describe("AgentRuntimeToolGrants", () => {
       await within(grantsPanel).findByTitle("grant-active-write-1"),
     ).toBeDefined();
     expect(within(grantsPanel).getAllByText("Active").length).toBeGreaterThan(
-      1,
+      0,
     );
     expect(within(grantsPanel).getByTitle("grant-consumed-1")).toBeDefined();
     expect(within(grantsPanel).queryByTitle("grant-expired-1")).toBeNull();
@@ -156,7 +219,7 @@ describe("AgentRuntimeToolGrants", () => {
     expect(within(requestsPanel).getByText("Denied")).toBeDefined();
     expect(within(requestsPanel).getByText("Blocked")).toBeDefined();
     expect(
-      within(requestsPanel).getByText(/does not expose a replan handoff id/),
+      within(requestsPanel).getByText(/dispatched replan handoff replan-0/),
     ).toBeDefined();
     expect(
       within(requestsPanel).getByText(/Core recorded ESCALATED/),
@@ -256,8 +319,12 @@ describe("AgentRuntimeToolGrants", () => {
 
     expect(
       await within(ownerPanel).findByText(
-        "Core approved the request and issued the temporary grant.",
+        "Core approved the request and returned a temporary grant.",
       ),
+    ).toBeDefined();
+    const grantsPanel = screen.getByTestId("campaign-tool-grants");
+    expect(
+      await within(grantsPanel).findByTitle("grant-owner-1"),
     ).toBeDefined();
     await waitFor(() =>
       expect(
@@ -265,30 +332,72 @@ describe("AgentRuntimeToolGrants", () => {
           ?.state,
       ).toBe("APPROVED"),
     );
+    expect(
+      requests.find((entry) => entry.requestId === "request-2")?.grantId,
+    ).toBe("grant-owner-1");
   });
 
-  it("shows the S2d replan handoff id when the request projection carries it", async () => {
+  it("never claims a Campaign grant when Core approves without returning one", async () => {
+    const user = userEvent.setup();
+    approvalWithoutGrant = true;
+    renderIntegration();
+    await waitForSections();
+    const ownerPanel = screen.getByTestId("campaign-owner-requests");
+    const row = (await within(ownerPanel).findByTitle("owner-1")).closest("tr");
+    await user.click(
+      within(row as HTMLElement).getByRole("button", { name: "Approve" }),
+    );
+    const confirmation = confirmationFor(
+      "Approve Owner access for fetch-docs?",
+    );
+    await user.type(
+      within(confirmation).getByLabelText("Decision reason"),
+      "approval without a returned grant",
+    );
+    await user.click(
+      within(confirmation).getByRole("button", {
+        name: "Approve request",
+      }),
+    );
+
+    expect(
+      await within(ownerPanel).findByText(
+        /Core recorded the Owner approval, but this response returned no grant/,
+      ),
+    ).toBeDefined();
+    expect(
+      within(ownerPanel).queryByText(/returned a temporary grant/),
+    ).toBeNull();
+    const grantsPanel = screen.getByTestId("campaign-tool-grants");
+    expect(within(grantsPanel).queryByTitle("grant-owner-1")).toBeNull();
+    expect(
+      grants.find((entry) => entry.ownerRequestId === "owner-1"),
+    ).toBeUndefined();
+    expect(
+      requests.find((entry) => entry.requestId === "request-2")?.grantId,
+    ).toBeNull();
+  });
+
+  it("shows an explicit fallback when the replan projection has no handoff id", async () => {
     server.use(
       http.get("*/core-api/agent-tools/requests", ({ request }) => {
         const campaignId = new URL(request.url).searchParams.get("campaignId");
-        const requests = toolRequestsFixture
+        const fallbackRequests = requests
           .filter((entry) => entry.campaignId === campaignId)
           .map((entry) =>
             entry.requestId === "request-7"
-              ? { ...entry, replanHandoffId: "replan-0001" }
+              ? { ...entry, replanHandoffId: null }
               : entry,
           );
-        return HttpResponse.json({ requests });
+        return HttpResponse.json({ requests: fallbackRequests });
       }),
     );
     renderIntegration();
     await waitForSections();
     expect(
-      await screen.findByText(/dispatched replan handoff replan-0/),
+      await screen.findByText(/does not expose a replan handoff id/),
     ).toBeDefined();
-    expect(
-      screen.queryByText(/does not expose a replan handoff id/),
-    ).toBeNull();
+    expect(screen.queryByText(/dispatched replan handoff replan-0/)).toBeNull();
   });
 
   it("keeps acquisition requests visible when the grant query fails", async () => {

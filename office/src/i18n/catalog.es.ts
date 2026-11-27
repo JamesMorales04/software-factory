@@ -5497,8 +5497,12 @@ export const es: Catalog = {
     "Cada clase de capacidad debe ser automática o aprobada por el Owner. Los conjuntos son disjuntos y exhaustivos; no hay disposición implícita.",
   "toolGrants.policy.classSource": "Fuente del conjunto de clases",
   "toolGrants.policy.ownerOnlyDefault": "Solo Owner por defecto",
-  "toolGrants.policy.ownerOnlyWarning":
-    "{class} automático queda fuera del valor registrado en ADR-0050 y amplía el radio de impacto local. Core sigue aplicando la confianza del catálogo y el alcance exacto, pero esto no es aislamiento.",
+  "toolGrants.policy.ownerOnlyRequired": "Solo Owner (obligatorio)",
+  "toolGrants.policy.ownerOnlyLocked":
+    "{class} debe seguir siendo concedida por el Owner. Automático eliminaría la aprobación del Owner; Core rechaza esa política.",
+  "toolGrants.policy.ownerOnlyInvalid":
+    "Core devolvió una disposición automática inválida para {class}. Restaura la disposición Owner antes de guardar.",
+  "toolGrants.policy.restoreOwner": "Restaurar disposición Owner",
   "toolGrants.policy.dispositionFor": "Disposición para {class}",
   "toolGrants.policy.dispositionAuto": "Automática (Core emite)",
   "toolGrants.policy.dispositionOwner": "Requiere aprobación del Owner",
@@ -5565,6 +5569,8 @@ export const es: Catalog = {
     "Cada fuente confiable necesita un id de fuente no vacío.",
   "toolGrants.policy.validation.classesExhaustive":
     "Cada clase de capacidad necesita una disposición explícita.",
+  "toolGrants.policy.validation.ownerOnlyRequired":
+    "NETWORK, SECRETS y EXECUTE_ARBITRARY deben seguir siendo concedidas por el Owner.",
   "toolGrants.policy.validation.range":
     "{field} debe ser un entero entre {min} y {max}.",
   "toolGrants.policy.validation.ttlOrder":
@@ -5751,8 +5757,12 @@ export const es: Catalog = {
     "Si la revisión de política cambió después de crear la solicitud, Core falla la aprobación de forma cerrada con AGENT_TOOL_POLICY_REVISION_CHANGED.",
   "toolGrants.owner.confirmApproveAction": "Aprobar solicitud",
   "toolGrants.owner.confirmDenyAction": "Denegar solicitud",
-  "toolGrants.owner.approvedNotice":
-    "Core aprobó la solicitud y emitió el permiso temporal.",
+  "toolGrants.owner.approvedGrantNotice":
+    "Core aprobó la solicitud y devolvió un permiso temporal.",
+  "toolGrants.owner.approvedNoGrantNotice":
+    "Core registró la aprobación del Owner, pero esta respuesta no devolvió ningún permiso. Office no afirma que se haya emitido un permiso.",
+  "toolGrants.owner.unknownDecisionNotice":
+    "Core devolvió un estado de decisión que Office no reconoce. Actualiza antes de actuar.",
   "toolGrants.owner.deniedNotice":
     "Core denegó la solicitud. La herramienta sigue no disponible.",
   "toolGrants.ownerState.PENDING": "Pendiente",

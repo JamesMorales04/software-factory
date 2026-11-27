@@ -20,17 +20,10 @@ function requestTone(state: AgentToolRequestState): BadgeTone {
   return "neutral";
 }
 
-/**
- * S2d's auto-replan correction adds this field to the request record. It is
- * read defensively until the final S2d binding is rebased and regenerated.
- */
-type AgentToolRequestWithReplan = AgentToolRequestRecord & {
-  replanHandoffId?: string | null;
-};
-
 function replanHandoffId(request: AgentToolRequestRecord): string | null {
-  const value = (request as AgentToolRequestWithReplan).replanHandoffId;
-  return typeof value === "string" && value !== "" ? value : null;
+  return request.replanHandoffId !== null && request.replanHandoffId !== ""
+    ? request.replanHandoffId
+    : null;
 }
 
 const STATE_KEYS: Record<AgentToolRequestState, MessageKey> = {

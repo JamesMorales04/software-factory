@@ -16,6 +16,7 @@ import {
   TOOL_GRANT_STATES,
   TOOL_OWNER_REQUEST_STATES,
 } from "../components/agent-tools/toolGrantDraft";
+import { ownerDecisionOutcome } from "../components/agent-tools/toolGrantResolution";
 import { Button } from "../components/ui/Button";
 import { Input, Select } from "../components/ui/Field";
 import {
@@ -499,15 +500,24 @@ export function ToolGrants() {
     setOwnerError(null);
     setOwnerNotice(null);
     try {
-      await coreApi.decideToolOwnerRequest(ownerRequestId, approve, reason);
-      if (!mounted.current) return false;
-      setOwnerNotice(
-        t(
-          approve
-            ? "toolGrants.owner.approvedNotice"
-            : "toolGrants.owner.deniedNotice",
-        ),
+      const resolution = await coreApi.decideToolOwnerRequest(
+        ownerRequestId,
+        approve,
+        reason,
       );
+      if (!mounted.current) return false;
+      if (resolution.ownerRequest) {
+        const decided = resolution.ownerRequest;
+        setOwnerRequests((current) =>
+          current.map((request) =>
+            request.ownerRequestId === decided.ownerRequestId
+              ? decided
+              : request,
+          ),
+        );
+      }
+      const outcome = ownerDecisionOutcome(resolution);
+      setOwnerNotice(t(outcome.noticeKey));
       await Promise.all([
         fetchOwnerRequests(ownerState),
         fetchGrants(appliedFilters),

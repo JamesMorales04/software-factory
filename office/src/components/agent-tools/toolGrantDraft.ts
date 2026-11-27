@@ -18,6 +18,21 @@ export const TOOL_CAPABILITY_CLASSES: ToolCapabilityClass[] = [
   "EXTERNAL_SIDE_EFFECT",
 ];
 
+/**
+ * Core requires these capability classes to remain Owner-granted. Moving one
+ * to automatic would remove the Owner approval gate, so the editor never
+ * offers AUTO for them and the policy API rejects such a revision.
+ */
+export const OWNER_ONLY_CLASSES: ToolCapabilityClass[] = [
+  "NETWORK",
+  "SECRETS",
+  "EXECUTE_ARBITRARY",
+];
+
+export function isOwnerOnlyClass(classId: ToolCapabilityClass): boolean {
+  return OWNER_ONLY_CLASSES.includes(classId);
+}
+
 export const TOOL_GRANT_STATES = [
   "ACTIVE",
   "CONSUMED",
@@ -137,6 +152,15 @@ export function validateToolGrantDraft(
       );
       break;
     }
+  }
+  if (
+    OWNER_ONLY_CLASSES.some(
+      (classId) => draft.dispositions[classId] !== "OWNER",
+    )
+  ) {
+    errors.ownerGrantClasses = t(
+      "toolGrants.policy.validation.ownerOnlyRequired",
+    );
   }
   const numericChecks: Array<{
     field:

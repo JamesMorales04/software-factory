@@ -86,12 +86,11 @@ const DEFAULT_POLICY = {
     "READ_REPOSITORY",
     "WRITE_SCOPED",
     "EXECUTE_FROZEN",
-    "EXECUTE_ARBITRARY",
     "MCP_READONLY",
     "NEW_MCP_SERVER",
     "EXTERNAL_SIDE_EFFECT",
   ],
-  ownerGrantClasses: ["NETWORK", "SECRETS"],
+  ownerGrantClasses: ["NETWORK", "SECRETS", "EXECUTE_ARBITRARY"],
   maxGrantsPerAttempt: 8,
   grantTtlSecs: 900,
   maxTtlSecs: 3600,
@@ -241,37 +240,6 @@ const state = {
       grantSha256: "d".repeat(64),
     },
     {
-      grantId: "grant-active-network-1",
-      campaignId: "c1",
-      operationId: "c1",
-      role: "librarian",
-      sessionId: "session-librarian-1",
-      attemptId: "attempt-2",
-      workUnitId: null,
-      toolId: "fetch-docs",
-      sourceId: "context7",
-      capabilityClass: "NETWORK",
-      scope: {
-        paths: [],
-        argv: [],
-        urls: ["https://docs.example.com"],
-        leaseId: null,
-        network: true,
-      },
-      policyRevision: 4,
-      issuedBy: "CORE",
-      issuedAt: NOW,
-      expiresAt: "2026-11-26T10:16:00Z",
-      expiresAtMs: 1764158560000,
-      state: "ACTIVE",
-      requestId: "request-2",
-      ownerRequestId: "owner-1",
-      consumedAt: null,
-      revokedAt: null,
-      revokeReason: null,
-      grantSha256: "e".repeat(64),
-    },
-    {
       grantId: "grant-consumed-1",
       campaignId: "c1",
       operationId: "c1",
@@ -322,6 +290,7 @@ const state = {
       grantSha256: "0".repeat(64),
     },
   ],
+  requests: [],
   ownerRequests: [
     {
       ownerRequestId: "owner-1",
@@ -361,6 +330,7 @@ const state = {
     },
   ],
   rejectNextOwnerDecision: false,
+  approvalWithoutGrant: false,
   ownerDecisionCalls: 0,
   grantRevokeCalls: 0,
   registerCalls: 0,
@@ -394,6 +364,7 @@ const requests = [
     policyRevision: 4,
     grantId: "grant-active-write-1",
     ownerRequestId: null,
+    replanHandoffId: null,
     createdAt: NOW,
     updatedAt: NOW,
   },
@@ -422,6 +393,30 @@ const requests = [
     policyRevision: 4,
     grantId: null,
     ownerRequestId: "owner-1",
+    replanHandoffId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  },
+  {
+    requestId: "request-3",
+    campaignId: "c2",
+    operationId: "c2",
+    role: "librarian",
+    sessionId: "session-librarian-2",
+    attemptId: "attempt-10",
+    workUnitId: null,
+    toolId: null,
+    capabilityClass: "SECRETS",
+    requestedScope: EMPTY_SCOPE,
+    requestKey: "class:SECRETS",
+    reason: "The plan requested secret access without a legitimate need.",
+    reasonCode: "OWNER_PENDING",
+    state: "OWNER_PENDING",
+    replanCount: 0,
+    policyRevision: 4,
+    grantId: null,
+    ownerRequestId: "owner-2",
+    replanHandoffId: null,
     createdAt: NOW,
     updatedAt: NOW,
   },
@@ -444,6 +439,7 @@ const requests = [
     policyRevision: 4,
     grantId: null,
     ownerRequestId: null,
+    replanHandoffId: "replan-0001",
     createdAt: NOW,
     updatedAt: NOW,
   },
@@ -466,10 +462,13 @@ const requests = [
     policyRevision: 4,
     grantId: null,
     ownerRequestId: null,
+    replanHandoffId: null,
     createdAt: NOW,
     updatedAt: NOW,
   },
 ];
+
+state.requests = structuredClone(requests);
 
 function policyManifest(policy) {
   const manifest = {};
@@ -833,7 +832,7 @@ async function mockCore(routeHandler) {
 
   if (path === "/agent-tools/requests" && method === "GET")
     return json(routeHandler, {
-      requests: requests.filter(
+      requests: state.requests.filter(
         (entry) =>
           entry.campaignId === (url.searchParams.get("campaignId") ?? "c1"),
       ),
@@ -867,13 +866,70 @@ async function mockCore(routeHandler) {
     if (typeof body.reason !== "string" || body.reason.trim() === "") {
       return json(routeHandler, { error: "reason required" }, 400);
     }
+    const requestRecord = state.requests.find(
+      (entry) => entry.requestId === owner.requestId,
+    );
+    if (!requestRecord) return json(routeHandler, { error: "not found" }, 404);
     owner.state = body.approve ? "APPROVED" : "DENIED";
     owner.decidedBy = "owner:fixture";
     owner.decidedAt = NOW;
     owner.decisionReason = body.reason;
+    let grant = null;
+    let updatedRequest = {
+      ...requestRecord,
+      state: body.approve ? "RESOLVED" : "DENIED",
+      reasonCode: body.approve ? "OWNER_APPROVED" : "OWNER_DENIED",
+      ownerRequestId: owner.ownerRequestId,
+      grantId: null,
+      updatedAt: NOW,
+    };
+    if (body.approve && !state.approvalWithoutGrant) {
+      const issued = {
+        grantId: `grant-${owner.ownerRequestId}`,
+        campaignId: owner.campaignId,
+        operationId: requestRecord.operationId,
+        role: requestRecord.role,
+        sessionId: requestRecord.sessionId,
+        attemptId: requestRecord.attemptId,
+        workUnitId: requestRecord.workUnitId,
+        toolId: owner.toolId ?? "write_file",
+        sourceId: "context7",
+        capabilityClass: owner.capabilityClass ?? "NETWORK",
+        scope: owner.requestedScope,
+        policyRevision: owner.policyRevision,
+        issuedBy: "CORE",
+        issuedAt: NOW,
+        expiresAt: "2026-11-26T10:30:00Z",
+        expiresAtMs: 1764159600000,
+        state: "ACTIVE",
+        requestId: owner.requestId,
+        ownerRequestId: owner.ownerRequestId,
+        consumedAt: null,
+        revokedAt: null,
+        revokeReason: null,
+        grantSha256: "9".repeat(64),
+      };
+      state.grants.push(issued);
+      updatedRequest = { ...updatedRequest, grantId: issued.grantId };
+      grant = {
+        grantId: issued.grantId,
+        attemptId: issued.attemptId,
+        sessionId: issued.sessionId,
+        workUnitId: issued.workUnitId,
+        toolId: issued.toolId,
+        sourceId: issued.sourceId,
+        capabilityClass: issued.capabilityClass,
+        scope: issued.scope,
+        expiresAt: issued.expiresAt,
+        expiresAtMs: issued.expiresAtMs,
+      };
+    }
+    state.requests = state.requests.map((entry) =>
+      entry.requestId === updatedRequest.requestId ? updatedRequest : entry,
+    );
     return json(routeHandler, {
-      request: requests.find((entry) => entry.requestId === owner.requestId),
-      grant: null,
+      request: updatedRequest,
+      grant,
       ownerRequest: owner,
       fallbackPermitted: false,
     });
@@ -1015,8 +1071,8 @@ try {
   );
   record(
     "policy-classes",
-    "all nine capability classes and both owner-only marks are visible",
-    (await page.getByText("Owner-only by default").count()) === 2
+    "all nine capability classes and the three required Owner-only marks are visible",
+    (await page.getByText("Owner-only (required)").count()) === 3
       ? "PASS"
       : "FAIL",
   );
@@ -1047,17 +1103,37 @@ try {
       : "FAIL",
   );
 
-  await page.getByLabel("Disposition for Network").selectOption("AUTO");
-  await page.getByText(/Automatic Network is outside/).waitFor();
+  const networkDisposition = page.getByLabel("Disposition for Network");
+  assert.equal(
+    await networkDisposition.isDisabled(),
+    true,
+    "Network must not offer automatic disposition",
+  );
+  assert.equal(
+    await page.getByLabel("Disposition for Secrets").isDisabled(),
+    true,
+  );
+  assert.equal(
+    await page.getByLabel("Disposition for Execute arbitrary").isDisabled(),
+    true,
+  );
+  await page
+    .getByLabel("Disposition for External side effect")
+    .selectOption("OWNER");
   await page
     .getByLabel("Change reason")
-    .fill("Owner accepts automatic network inside TRUSTED_LOCAL");
+    .fill("Owner narrows the external side-effect class");
   await page.getByRole("button", { name: "Save revision" }).click();
   await page.getByText(/Core saved policy revision/).waitFor();
   record(
     "policy-class-edit",
-    "class disposition is explicit and the owner-only warning is shown",
-    state.policy.autoGrantClasses.includes("NETWORK") ? "PASS" : "FAIL",
+    "Owner-only classes cannot be automatic and a non-protected class can change explicitly",
+    state.policy.ownerGrantClasses.includes("EXTERNAL_SIDE_EFFECT") &&
+      !state.policy.autoGrantClasses.includes("NETWORK") &&
+      !state.policy.autoGrantClasses.includes("SECRETS") &&
+      !state.policy.autoGrantClasses.includes("EXECUTE_ARBITRARY")
+      ? "PASS"
+      : "FAIL",
   );
 
   await page.getByRole("button", { name: "Reset to seeded default" }).click();
@@ -1191,14 +1267,19 @@ try {
     .fill("exact read-only documentation need");
   await approveConfirm.getByRole("button", { name: "Approve request" }).click();
   await page
-    .getByText("Core approved the request and issued the temporary grant.")
+    .getByText("Core approved the request and returned a temporary grant.")
     .waitFor();
+  const issuedGrant = page.getByTitle("grant-owner-1");
+  await issuedGrant.waitFor();
   record(
     "owner-approve",
-    "approval requires a reason and states the delivery/PR/merge boundary",
-    state.ownerDecisionCalls === 1 &&
-      state.ownerRequests.find((entry) => entry.ownerRequestId === "owner-1")
-        ?.state === "APPROVED"
+    "approval requires a reason, states the delivery/PR/merge boundary, and shows the returned grant and resolved request",
+    state.ownerRequests.find((entry) => entry.ownerRequestId === "owner-1")
+      ?.state === "APPROVED" &&
+      state.requests.find((entry) => entry.requestId === "request-2")?.state ===
+        "RESOLVED" &&
+      state.requests.find((entry) => entry.requestId === "request-2")
+        ?.grantId === "grant-owner-1"
       ? "PASS"
       : "FAIL",
   );
@@ -1219,6 +1300,27 @@ try {
     "a CSRF/origin denial is shown as a typed 403 without changing the request",
     state.ownerRequests.find((entry) => entry.ownerRequestId === "owner-2")
       ?.state === "PENDING"
+      ? "PASS"
+      : "FAIL",
+  );
+
+  state.approvalWithoutGrant = true;
+  await denyConfirm.getByRole("button", { name: "Approve request" }).click();
+  await page
+    .getByText(
+      /Core recorded the Owner approval, but this response returned no grant/,
+    )
+    .waitFor();
+  assert.equal(
+    await page.getByTitle("grant-owner-2").count(),
+    0,
+    "a null resolution grant must not be rendered as a grant",
+  );
+  record(
+    "owner-approve-no-grant",
+    "an approval response without a grant is shown as approval only and never as an issued grant",
+    state.requests.find((entry) => entry.requestId === "request-3")?.grantId ===
+      null && state.grants.every((entry) => entry.ownerRequestId !== "owner-2")
       ? "PASS"
       : "FAIL",
   );
@@ -1349,8 +1451,8 @@ try {
   await page.getByText("Owner approvals for this Campaign").waitFor();
   record(
     "campaign-integration",
-    "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED, and owner approvals without inventing a replan handoff id on the current S2d base",
-    (await page.getByText(/does not expose a replan handoff id/).count()) === 1
+    "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state",
+    (await page.getByText(/dispatched replan handoff replan-0/).count()) === 1
       ? "PASS"
       : "FAIL",
   );
@@ -1414,7 +1516,7 @@ try {
     started_at: startedAt,
     finished_at: finishedAt,
     routes: ["/tool-grants", "/campaigns/c1?tab=agentRuntime"],
-    core_base: "e1d54794 (S2d; final S2d rebase pending)",
+    core_base: "df2e0db1 (S2d auto-replan and Owner-gated arbitrary exec)",
     viewports: [1440, 834, 390, 320],
     screenshots,
     console_errors: consoleErrors,

@@ -20,6 +20,7 @@ import { Button } from "../ui/Button";
 import { Checkbox, Input, Select } from "../ui/Field";
 import { Panel } from "../ui/Surface";
 import {
+  isOwnerOnlyClass,
   policyIsSeededDefault,
   TOOL_CAPABILITY_CLASSES,
   TOOL_GRANT_LIMITS,
@@ -365,9 +366,15 @@ export function ToolGrantPolicyEditor({
               {errors.autoGrantClasses}
             </p>
           )}
+          {errors.ownerGrantClasses && (
+            <p className="error" role="alert">
+              {errors.ownerGrantClasses}
+            </p>
+          )}
           <div className="tool-grants-class-grid">
             {TOOL_CAPABILITY_CLASSES.map((classId) => {
-              const ownerOnly =
+              const locked = isOwnerOnlyClass(classId);
+              const defaultOwner =
                 view.defaultPolicy.ownerGrantClasses.includes(classId);
               return (
                 <div className="tool-grants-class-row" key={classId}>
@@ -377,17 +384,38 @@ export function ToolGrantPolicyEditor({
                     <p className="muted">
                       {t(`toolGrants.classHelp.${classId}`)}
                     </p>
-                    {ownerOnly && (
+                    {locked ? (
                       <Badge tone="attention">
-                        {t("toolGrants.policy.ownerOnlyDefault")}
+                        {t("toolGrants.policy.ownerOnlyRequired")}
                       </Badge>
+                    ) : (
+                      defaultOwner && (
+                        <Badge tone="attention">
+                          {t("toolGrants.policy.ownerOnlyDefault")}
+                        </Badge>
+                      )
                     )}
-                    {ownerOnly && draft.dispositions[classId] === "AUTO" && (
-                      <p className="warning" role="status">
-                        {t("toolGrants.policy.ownerOnlyWarning", {
+                    {locked && (
+                      <p className="muted">
+                        {t("toolGrants.policy.ownerOnlyLocked", {
                           class: classLabel(classId, t),
                         })}
                       </p>
+                    )}
+                    {locked && draft.dispositions[classId] !== "OWNER" && (
+                      <>
+                        <p className="error" role="alert">
+                          {t("toolGrants.policy.ownerOnlyInvalid", {
+                            class: classLabel(classId, t),
+                          })}
+                        </p>
+                        <Button
+                          size="sm"
+                          onClick={() => setDisposition(classId, "OWNER")}
+                        >
+                          {t("toolGrants.policy.restoreOwner")}
+                        </Button>
+                      </>
                     )}
                   </div>
                   <Select
@@ -395,6 +423,7 @@ export function ToolGrantPolicyEditor({
                       class: classLabel(classId, t),
                     })}
                     value={draft.dispositions[classId]}
+                    disabled={locked}
                     onChange={(event) =>
                       setDisposition(
                         classId,

@@ -40,7 +40,7 @@ export type CompiledSessionTools = { allowedTools: Array<string>, gatewayTools: 
 
 export type AgentToolRequestState = "REPLAN_REQUIRED" | "AUTO_GRANTED" | "OWNER_PENDING" | "ESCALATED" | "BLOCKED" | "RESOLVED" | "DENIED";
 
-export type AgentToolRequestRecord = { requestId: string, campaignId: string, operationId: string, role: string, sessionId: string, attemptId: string, workUnitId: string | null, toolId: string | null, capabilityClass: ToolCapabilityClass | null, requestedScope: ToolGrantScope, requestKey: string, reason: string, reasonCode: string, state: AgentToolRequestState, replanCount: number, policyRevision: number, grantId: string | null, ownerRequestId: string | null, createdAt: string, updatedAt: string, };
+export type AgentToolRequestRecord = { requestId: string, campaignId: string, operationId: string, role: string, sessionId: string, attemptId: string, workUnitId: string | null, toolId: string | null, capabilityClass: ToolCapabilityClass | null, requestedScope: ToolGrantScope, requestKey: string, reason: string, reasonCode: string, state: AgentToolRequestState, replanCount: number, policyRevision: number, grantId: string | null, ownerRequestId: string | null, replanHandoffId: string | null, createdAt: string, updatedAt: string, };
 
 export type AgentToolOwnerRequestRecord = { ownerRequestId: string, requestId: string, campaignId: string, toolId: string | null, capabilityClass: ToolCapabilityClass | null, requestedScope: ToolGrantScope, policyRevision: number, state: string, decidedBy: string | null, decidedAt: string | null, decisionReason: string | null, createdAt: string, expiresAt: string, };
 

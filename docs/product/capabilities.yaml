@@ -3499,6 +3499,7 @@ capabilities:
     - office/src/components/agent-tools/ToolOwnerRequestList.tsx
     - office/src/components/agent-tools/ToolRequestList.tsx
     - office/src/components/agent-tools/toolGrantDraft.ts
+    - office/src/components/agent-tools/toolGrantResolution.ts
     - scripts/ci/check-agent-runtime-generated.sh
     - scripts/ci/check-agent-tools-generated.sh
     - docs/implementation/agent-tool-grants-office.md
@@ -3518,6 +3519,7 @@ capabilities:
     - office/src/views/ToolGrants.test.tsx
     - office/src/views/ToolGrants.browser.test.tsx
     - office/src/components/agent-tools/AgentRuntimeToolGrants.test.tsx
+    - office/src/components/agent-tools/toolGrantResolution.test.ts
     - office/src/coreApi.agentTools.msw.test.ts
     - office/e2e-browser/tool-grants-acceptance.mjs
     - docs/evidence/agent-roles-office-2026-11-26/manifest.json
@@ -3618,7 +3620,7 @@ capabilities:
     isolation: []
   limitations:
   - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. Prepare requires an AUTHORIZED Campaign plus a live inference envelope or subscription admission; a supervision decision requires an authenticated Owner device session. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection, including the open-handoff count and Core's handoff-detail truncation flags. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call, Owner-session decision or independent acceptance exists. implementation_status in_progress is not a completion claim.
-  - The S6b tool-grant Office surface consumes the S2d policy/catalog/grant/request/Owner-decision APIs through office/src/generated/agentTools.ts. It edits the deployment policy only (Core Campaign-scope policy editing is not exposed), lists immutable catalog entries without an entry-registration editor, and implements the only truthful trust-revocation path Core allows, namely removing a source from the policy trusted sources rather than withdrawing catalog trust. Its browser journey at /tool-grants and /campaigns/c1?tab=agentRuntime is a stateful fixture with fixture CSRF/403/409 paths; no real Core policy, catalog, grant, Owner decision, Campaign, Worker/gateway validation, provider call or paid inference ran. S2d was still under auto-replan correction at implementation time, so the final rebase and any DTO adjustment remain pending.
+  - The S6b tool-grant Office surface consumes the S2d policy/catalog/grant/request/Owner-decision APIs through office/src/generated/agentTools.ts. It edits the deployment policy only (Core Campaign-scope policy editing is not exposed), lists immutable catalog entries without an entry-registration editor, and implements the only truthful trust-revocation path Core allows, namely removing a source from the policy trusted sources rather than withdrawing catalog trust. Its browser journey at /tool-grants and /campaigns/c1?tab=agentRuntime is a stateful fixture with fixture CSRF/403/409 paths; no real Core policy, catalog, grant, Owner decision, Campaign, Worker/gateway validation, provider call or paid inference ran. The slice is rebased on S2d df2e0db1 and regenerates the DTO with replanHandoffId; the S2d worktree still had uncommitted follow-up validation at review time, so the exact server-side owner-only rejection remains to be rechecked after that commit. The Owner approval and grant notice is derived from the Core resolution (ownerRequest/request state and grant presence), and a negative test proves that a null grant is not rendered as issued. The editor prevents automatic disposition for NETWORK, SECRETS and EXECUTE_ARBITRARY and validates the same invariant locally.
   - The retained old-path execution still uses exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls. The S2b per-role path activates Triage, Planner, Spec Manager and an enabled Supervisor with their own sessions, but autonomous intake cutover and old-path removal remain open; Repairer still reuses the Implementer route and Reviewer still reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
   - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate. Implementer self-tests are not independent verification or acceptance.

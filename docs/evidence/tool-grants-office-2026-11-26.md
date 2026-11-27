@@ -32,5 +32,6 @@ are recorded in:
   Worker/gateway validation, provider call, credential or paid inference ran.
 - No independent verifier, reviewer, acceptance oracle or Quality Gate ran on
   this candidate.
-- S2d was still under auto-replan correction. The final rebase and any resulting
-  DTO/API adjustment remain pending.
+- The slice is rebased on S2d `df2e0db1`, but the S2d worktree still had
+  uncommitted follow-up validation at review time. The exact server-side
+  owner-only rejection remains to be rechecked after that commit.

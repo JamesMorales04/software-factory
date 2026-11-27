@@ -11,6 +11,7 @@ import { Panel } from "../ui/Surface";
 import { ToolGrantList } from "./ToolGrantList";
 import { ToolOwnerRequestList } from "./ToolOwnerRequestList";
 import { ToolRequestList } from "./ToolRequestList";
+import { ownerDecisionOutcome } from "./toolGrantResolution";
 
 function errorText(cause: unknown, t: ReturnType<typeof useI18n>["t"]): string {
   if (cause instanceof CoreApiError) {
@@ -128,14 +129,31 @@ export function AgentRuntimeToolGrants({ campaignId }: { campaignId: string }) {
     setBusy("owner");
     setOwnerNotice(null);
     try {
-      await coreApi.decideToolOwnerRequest(ownerRequestId, approve, reason);
-      setOwnerNotice(
-        t(
-          approve
-            ? "toolGrants.owner.approvedNotice"
-            : "toolGrants.owner.deniedNotice",
+      const resolution = await coreApi.decideToolOwnerRequest(
+        ownerRequestId,
+        approve,
+        reason,
+      );
+      if (!mounted.current) return false;
+      if (resolution.ownerRequest) {
+        const decided = resolution.ownerRequest;
+        setOwnerRequests((current) =>
+          current.map((request) =>
+            request.ownerRequestId === decided.ownerRequestId
+              ? decided
+              : request,
+          ),
+        );
+      }
+      setRequests((current) =>
+        current.map((request) =>
+          request.requestId === resolution.request.requestId
+            ? resolution.request
+            : request,
         ),
       );
+      const outcome = ownerDecisionOutcome(resolution);
+      setOwnerNotice(t(outcome.noticeKey));
       await load();
       return true;
     } catch (cause) {
