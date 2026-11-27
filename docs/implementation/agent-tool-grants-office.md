@@ -24,8 +24,8 @@ the [agent roles contract §6.1](../contracts/agent-roles.md) and the
     saved actor/reason and the seeded default revision. Save sends the exact
     `expectedRevision` and a required audit reason; reset requires a reason and
     a confirmation; disabling requires an explicit consequence confirmation;
-    a 409 keeps the prior projection and offers a reload. `NETWORK` and
-    `SECRETS` are visibly marked as Owner-only by the ADR-0050 default, with a
+    a 409 keeps the prior projection and offers a reload. Every class that the
+    effective seeded default Owner-gates is visibly marked Owner-only, with a
     warning if the Owner selects automatic instead.
   - **Trusted catalog**: registered source list with catalog trust and policy
     trust shown separately; registration always creates an untrusted source;
@@ -47,10 +47,12 @@ the [agent roles contract §6.1](../contracts/agent-roles.md) and the
     1440/834/390/320 layouts.
 - **Campaign detail `agentRuntime` tab** — three additional sections backed by
   Campaign-scoped Core reads: temporary grants, acquisition requests (including
-  `REPLAN_REQUIRED`/`ESCALATED` with an explicit statement that no replan
-  handoff id is exposed) and Campaign-filtered Owner requests with the same
-  approve/deny boundary. The component is keyed by Campaign and runtime refresh
-  so no confirmation or projection crosses Campaigns.
+  `REPLAN_REQUIRED`/`ESCALATED`, the Core-provided `replan_handoff_id` when the
+  S2d correction exposes it, and an explicit fallback when the current base does
+  not) and
+  Campaign-filtered Owner requests with the same approve/deny boundary. The
+  component is keyed by Campaign and runtime refresh so no confirmation or
+  projection crosses Campaigns.
 
 ## Core operations consumed
 

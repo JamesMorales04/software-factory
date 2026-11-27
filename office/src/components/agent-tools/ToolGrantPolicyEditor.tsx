@@ -20,7 +20,6 @@ import { Button } from "../ui/Button";
 import { Checkbox, Input, Select } from "../ui/Field";
 import { Panel } from "../ui/Surface";
 import {
-  OWNER_ONLY_BY_DEFAULT,
   policyIsSeededDefault,
   TOOL_CAPABILITY_CLASSES,
   TOOL_GRANT_LIMITS,
@@ -368,7 +367,8 @@ export function ToolGrantPolicyEditor({
           )}
           <div className="tool-grants-class-grid">
             {TOOL_CAPABILITY_CLASSES.map((classId) => {
-              const ownerOnly = OWNER_ONLY_BY_DEFAULT.includes(classId);
+              const ownerOnly =
+                view.defaultPolicy.ownerGrantClasses.includes(classId);
               return (
                 <div className="tool-grants-class-row" key={classId}>
                   <div>
@@ -384,7 +384,9 @@ export function ToolGrantPolicyEditor({
                     )}
                     {ownerOnly && draft.dispositions[classId] === "AUTO" && (
                       <p className="warning" role="status">
-                        {t("toolGrants.policy.ownerOnlyWarning")}
+                        {t("toolGrants.policy.ownerOnlyWarning", {
+                          class: classLabel(classId, t),
+                        })}
                       </p>
                     )}
                   </div>

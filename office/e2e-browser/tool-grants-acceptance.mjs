@@ -1048,7 +1048,7 @@ try {
   );
 
   await page.getByLabel("Disposition for Network").selectOption("AUTO");
-  await page.getByText(/Automatic NETWORK or SECRETS is outside/).waitFor();
+  await page.getByText(/Automatic Network is outside/).waitFor();
   await page
     .getByLabel("Change reason")
     .fill("Owner accepts automatic network inside TRUSTED_LOCAL");
@@ -1308,7 +1308,7 @@ try {
   await page.getByText("Owner approvals for this Campaign").waitFor();
   record(
     "campaign-integration",
-    "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED and owner approvals without inventing a replan handoff",
+    "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED, and owner approvals without inventing a replan handoff id on the current S2d base",
     (await page.getByText(/does not expose a replan handoff id/).count()) === 1
       ? "PASS"
       : "FAIL",

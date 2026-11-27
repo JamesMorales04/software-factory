@@ -1,10 +1,10 @@
 {
   "schema": "factory-tool-grants-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "2a5b5ad86368331f55db68301cf505e68fbdc17f",
-  "candidate_tree": "7f1dc876f11b8c791eb03c1f568ae1754bf2f5bf",
-  "started_at": "2026-11-27T01:03:31.037Z",
-  "finished_at": "2026-11-27T01:03:44.021Z",
+  "candidate_sha": "fdd8d447329526ee2f3465c03b38cdde9c197209",
+  "candidate_tree": "bb0080ec5709d22989850dbed9002f2b9e6fb727",
+  "started_at": "2026-11-27T01:08:40.970Z",
+  "finished_at": "2026-11-27T01:08:53.945Z",
   "routes": [
     "/tool-grants",
     "/campaigns/c1?tab=agentRuntime"
@@ -176,7 +176,7 @@
     },
     {
       "id": "campaign-integration",
-      "control": "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED and owner approvals without inventing a replan handoff",
+      "control": "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED, and owner approvals without inventing a replan handoff id on the current S2d base",
       "result": "PASS",
       "detail": ""
     },

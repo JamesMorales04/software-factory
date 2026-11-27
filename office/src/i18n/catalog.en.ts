@@ -5314,7 +5314,7 @@ export const en = {
   "toolGrants.policy.classSource": "Class-set source",
   "toolGrants.policy.ownerOnlyDefault": "Owner-only by default",
   "toolGrants.policy.ownerOnlyWarning":
-    "Automatic NETWORK or SECRETS is outside the recorded ADR-0050 default and raises the local blast radius. Core still applies catalog trust and exact scope, but this is not isolation.",
+    "Automatic {class} is outside the recorded ADR-0050 default and raises the local blast radius. Core still applies catalog trust and exact scope, but this is not isolation.",
   "toolGrants.policy.dispositionFor": "Disposition for {class}",
   "toolGrants.policy.dispositionAuto": "Automatic (Core issues)",
   "toolGrants.policy.dispositionOwner": "Owner approval required",
@@ -5585,6 +5585,8 @@ export const en = {
   "toolGrants.requests.ownerRequest": "Owner request {request}",
   "toolGrants.requests.replanNote":
     "Core recorded REPLAN_REQUIRED. The Lead/Planner replan is Core-owned; this projection does not expose a replan handoff id.",
+  "toolGrants.requests.replanNoteHandoff":
+    "Core recorded REPLAN_REQUIRED and dispatched replan handoff {handoff}. The Lead/Planner execution remains Core-owned.",
   "toolGrants.requests.escalatedNote":
     "Core recorded ESCALATED after the bounded replans. This projection does not invent a handoff or an approval.",
   "toolGrants.requestState.REPLAN_REQUIRED": "Replan required",

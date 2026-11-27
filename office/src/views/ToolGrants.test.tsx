@@ -309,7 +309,9 @@ describe("ToolGrants policy", () => {
     ]) {
       expect(screen.getAllByText(classId).length).toBeGreaterThan(0);
     }
-    expect(screen.getAllByText("Owner-only by default").length).toBe(2);
+    expect(screen.getAllByText("Owner-only by default").length).toBe(
+      toolPolicyViewFixture.defaultPolicy.ownerGrantClasses.length,
+    );
     expect(screen.getByText("revision 4")).toBeDefined();
     expect(screen.getAllByText("Changed by Owner").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Seeded default").length).toBeGreaterThan(0);
@@ -372,9 +374,7 @@ describe("ToolGrants policy", () => {
       screen.getByLabelText("Disposition for Network"),
       "AUTO",
     );
-    expect(
-      screen.getByText(/Automatic NETWORK or SECRETS is outside/),
-    ).toBeDefined();
+    expect(screen.getByText(/Automatic Network is outside/)).toBeDefined();
     await user.type(
       screen.getByLabelText("Change reason"),
       "Owner accepts the wider local class split.",

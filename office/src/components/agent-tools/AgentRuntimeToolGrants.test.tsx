@@ -267,6 +267,30 @@ describe("AgentRuntimeToolGrants", () => {
     );
   });
 
+  it("shows the S2d replan handoff id when the request projection carries it", async () => {
+    server.use(
+      http.get("*/core-api/agent-tools/requests", ({ request }) => {
+        const campaignId = new URL(request.url).searchParams.get("campaignId");
+        const requests = toolRequestsFixture
+          .filter((entry) => entry.campaignId === campaignId)
+          .map((entry) =>
+            entry.requestId === "request-7"
+              ? { ...entry, replanHandoffId: "replan-0001" }
+              : entry,
+          );
+        return HttpResponse.json({ requests });
+      }),
+    );
+    renderIntegration();
+    await waitForSections();
+    expect(
+      await screen.findByText(/dispatched replan handoff replan-0/),
+    ).toBeDefined();
+    expect(
+      screen.queryByText(/does not expose a replan handoff id/),
+    ).toBeNull();
+  });
+
   it("keeps acquisition requests visible when the grant query fails", async () => {
     grantsFail = true;
     renderIntegration();

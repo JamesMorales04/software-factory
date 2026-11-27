@@ -18,11 +18,6 @@ export const TOOL_CAPABILITY_CLASSES: ToolCapabilityClass[] = [
   "EXTERNAL_SIDE_EFFECT",
 ];
 
-export const OWNER_ONLY_BY_DEFAULT: ToolCapabilityClass[] = [
-  "NETWORK",
-  "SECRETS",
-];
-
 export const TOOL_GRANT_STATES = [
   "ACTIVE",
   "CONSUMED",

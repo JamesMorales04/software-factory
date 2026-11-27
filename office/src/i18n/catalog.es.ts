@@ -5498,7 +5498,7 @@ export const es: Catalog = {
   "toolGrants.policy.classSource": "Fuente del conjunto de clases",
   "toolGrants.policy.ownerOnlyDefault": "Solo Owner por defecto",
   "toolGrants.policy.ownerOnlyWarning":
-    "NETWORK o SECRETS automáticos quedan fuera del valor registrado en ADR-0050 y amplían el radio de impacto local. Core sigue aplicando la confianza del catálogo y el alcance exacto, pero esto no es aislamiento.",
+    "{class} automático queda fuera del valor registrado en ADR-0050 y amplía el radio de impacto local. Core sigue aplicando la confianza del catálogo y el alcance exacto, pero esto no es aislamiento.",
   "toolGrants.policy.dispositionFor": "Disposición para {class}",
   "toolGrants.policy.dispositionAuto": "Automática (Core emite)",
   "toolGrants.policy.dispositionOwner": "Requiere aprobación del Owner",
@@ -5778,6 +5778,8 @@ export const es: Catalog = {
   "toolGrants.requests.ownerRequest": "Solicitud del Owner {request}",
   "toolGrants.requests.replanNote":
     "Core registró REPLAN_REQUIRED. La replanificación de Lead/Planner es propiedad de Core; esta proyección no expone un id de handoff de replanificación.",
+  "toolGrants.requests.replanNoteHandoff":
+    "Core registró REPLAN_REQUIRED y despachó el handoff de replanificación {handoff}. La ejecución de Lead/Planner sigue siendo propiedad de Core.",
   "toolGrants.requests.escalatedNote":
     "Core registró ESCALATED tras las replanificaciones acotadas. Esta proyección no inventa un handoff ni una aprobación.",
   "toolGrants.requestState.REPLAN_REQUIRED": "Replanificación requerida",
