@@ -39,10 +39,12 @@ been granted and collapsed the distinction between "known to Core" and
 compiler every caller must use.
 
 The product is still `TRUSTED_LOCAL` under
-[ADR-0035](ADR-0035-sec01-accepted-risk-scope.md). Auto-acquiring
-`EXECUTE_ARBITRARY` therefore raises the blast radius inside an already trusted
-local boundary. It does not create isolation and it does not authorize network,
-secrets or external delivery effects.
+[ADR-0035](ADR-0035-sec01-accepted-risk-scope.md). Executing arbitrary argv
+would raise the blast radius inside an already trusted local boundary if a
+Worker transport existed. It does not create isolation and it does not authorize
+network, secrets or external delivery effects. Because the current Worker has no
+`exec` transport, this revision keeps `EXECUTE_ARBITRARY` Owner-gated instead of
+advertising an effect that cannot run.
 
 ## Decision drivers and invariants
 
@@ -78,8 +80,8 @@ audit. Each revision contains:
 |---|---|---|
 | `enabled` | `true` | Disabling acquisition fails V3 dispatch closed |
 | `trusted_sources` | `core`, `workspace`, `context7`, `github-read`, `playwright` | Catalog source ids the policy trusts |
-| `auto_grant_classes` | all classes except `NETWORK`/`SECRETS` | Core may issue without Owner involvement |
-| `owner_grant_classes` | `NETWORK`, `SECRETS` | Only an explicit Owner decision issues a grant |
+| `auto_grant_classes` | all classes except `NETWORK`, `SECRETS` and `EXECUTE_ARBITRARY` | Core may issue without Owner involvement |
+| `owner_grant_classes` | `NETWORK`, `SECRETS`, `EXECUTE_ARBITRARY` | Only an explicit Owner decision issues a grant |
 | `max_grants_per_attempt` | `8` | Hard per-attempt grant count |
 | `grant_ttl_secs` | `900` | Default grant lifetime |
 | `max_ttl_secs` | `3600` | Hard TTL ceiling |
@@ -88,8 +90,13 @@ audit. Each revision contains:
 | `source_manifest` | field-level provenance | `SEEDED_DEFAULT` or `OWNER` per field |
 
 The class sets must be disjoint and together cover every capability class.
-There is no implicit disposition. `NETWORK` and `SECRETS` are the only
-Owner-granted classes.
+There is no implicit disposition. `NETWORK` and `SECRETS` are Owner-granted
+because they expose external or secret authority. `EXECUTE_ARBITRARY` is
+**temporarily** Owner-gated as a follow-up correction: the catalog and grant
+machinery understand the class, but the current Worker exposes no `exec`
+transport, so announcing it as auto-grantable would promise an effect the
+Worker cannot perform. It becomes auto-grantable only when a lease-bound,
+no-network/no-secret `exec` tool is implemented and tested.
 
 ### 2. Trusted catalog
 
@@ -126,13 +133,15 @@ Grants are short-lived and scoped:
   the outer limit. `../secret`, absolute paths, `.git` and paths outside the
   boundary are rejected at issuance.
 - `EXECUTE_FROZEN` contains the exact frozen check argv.
-- `EXECUTE_ARBITRARY` is bound to the live lease/WorkUnit, without network or
-  secret access. It may run arbitrary argv only inside that sandbox/lease.
+- `EXECUTE_ARBITRARY` is designed to be bound to the live lease/WorkUnit,
+  without network or secret access, but is currently Owner-gated until a Worker
+  `exec` transport exists. It may never run arbitrary argv outside that
+  sandbox/lease.
 - `MCP_READONLY` keeps the Core-mediated gateway and repository scope.
 - `NEW_MCP_SERVER` still requires the source to be registered/trusted.
 - `EXTERNAL_SIDE_EFFECT` grants the tool call only; delivery authorization is
   separate.
-- `NETWORK` and `SECRETS` require an approved Owner request.
+- `NETWORK`, `SECRETS` and `EXECUTE_ARBITRARY` require an approved Owner request.
 
 ### 4. Missing-tool resolution
 
@@ -146,9 +155,13 @@ reason and requested scope. Core resolves deterministically:
 3. if the class is Owner-granted, create a non-blocking Owner request
    (`OWNER_PENDING`) and leave the other tools usable;
 4. if the tool does not exist or the policy says `REPLAN_THEN_ESCALATE`, record
-   `REPLAN_REQUIRED` up to the bound;
-5. after the bound, record `ESCALATED` with a typed reason instead of silently
-   blocking;
+   `REPLAN_REQUIRED` and immediately create, admit and dispatch a Planner replan
+   handoff (`task=plan`) to the Campaign's active Planner session; the request
+   carries the handoff id and is fenced against a second open replan;
+5. the Planner runner accepts, runs and completes (or fails) the handoff through
+   the existing handoff state machine and verdict receipt; after the bounded
+   replan count is exhausted the request becomes `ESCALATED` with a typed reason
+   instead of silently blocking;
 6. `BLOCK` blocks immediately without replanning.
 
 The model only proposes the need. Lead/Planner replanning is a Core-recorded
@@ -203,11 +216,11 @@ display unbacked trust.
 
 ## Consequences and residual risks
 
-- **`EXECUTE_ARBITRARY` inside TRUSTED_LOCAL** is intentionally auto-granted by
-  the Owner decision. The lease/sandbox, path/argv scope, absence of network and
-  secrets, TTL and audit bound it, but it is not isolation. This risk is
-  accepted only for the current `TRUSTED_LOCAL` product; isolated dispatch
-  remains fail-closed and is not improved by this ADR.
+- **`EXECUTE_ARBITRARY` inside TRUSTED_LOCAL** is currently Owner-gated because
+  no Worker `exec` transport exists. The grant/scope design remains lease-bound,
+  without network or secrets, but it is not advertised as auto-grantable until
+  the tool is real. It is not isolation; isolated dispatch remains fail-closed
+  and is not improved by this ADR.
 - **`EXTERNAL_SIDE_EFFECT` auto-grant** may call a write-capable tool. The grant
   does not bypass delivery/PR/merge authorization; that path revalidates its own
   evidence and credentials.
@@ -222,15 +235,18 @@ display unbacked trust.
 
 ## Verification
 
-Deterministic tests cover: the default class split (only `NETWORK`/`SECRETS`
-Owner-granted); auto-grant of `WRITE_SCOPED`, `EXECUTE_FROZEN`,
-`EXECUTE_ARBITRARY` (within lease) and `MCP_READONLY`; `EXTERNAL_SIDE_EFFECT` not
-bypassing delivery; an untrusted/new MCP source not auto-granting; a trusted
-source auto-granting by class; exact TTL/expiry; unit-path vs project-boundary
-scope with `../secret` rejection; a grant from another attempt/session rejected;
-a forged grant id rejected; a tool absent from the pack never reaching the
-Worker; missing tool replanning before escalation; V3 pack projection; and the
-API auth/CSRF/typed-error surface. No paid inference is required.
+Deterministic tests cover: the default class split (`NETWORK`, `SECRETS` and
+`EXECUTE_ARBITRARY` Owner-granted); auto-grant of `WRITE_SCOPED`, `EXECUTE_FROZEN`
+and `MCP_READONLY`; `EXECUTE_ARBITRARY` Owner-gated without a Worker transport;
+`EXTERNAL_SIDE_EFFECT` not bypassing delivery; an untrusted/new MCP source not
+auto-granting; a trusted source auto-granting by class; exact TTL/expiry and
+revocation; unit-path vs project-boundary scope with `../secret` rejection; a
+grant from another attempt/session rejected; a forged grant id rejected; a tool
+absent from the pack never reaching the Worker; missing tool replan creating,
+dispatching and fake-executing a Planner handoff, a repeated request reusing the
+open handoff, and a second failure escalating; a catalog/grant-resolvable tool
+never dispatching a replan or model; V3 pack projection; and the API
+auth/CSRF/typed-error surface. No paid inference is required.
 
 ## Follow-ups
 

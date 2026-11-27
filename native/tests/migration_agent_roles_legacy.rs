@@ -1116,10 +1116,10 @@ async fn migration_0108_seeds_the_owner_tool_policy_and_preserves_v3_packs() {
     .await
     .unwrap();
     assert_eq!(revision, 1);
-    assert!(auto.contains("EXECUTE_ARBITRARY"));
+    assert!(!auto.contains("EXECUTE_ARBITRARY"));
     assert!(auto.contains("EXTERNAL_SIDE_EFFECT"));
     assert!(!auto.contains("NETWORK"));
-    assert_eq!(owner, "[\"NETWORK\",\"SECRETS\"]");
+    assert_eq!(owner, "[\"NETWORK\",\"SECRETS\",\"EXECUTE_ARBITRARY\"]");
     let (sources,): (i64,) =
         sqlx::query_as::query_as("SELECT COUNT(*) FROM agent_tool_catalog_sources")
             .fetch_one(&pool)
@@ -1149,6 +1149,33 @@ async fn migration_0108_seeds_the_owner_tool_policy_and_preserves_v3_packs() {
         .is_err(),
         "policy revisions are immutable"
     );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn migration_0109_adds_the_replan_handoff_fence_without_rewriting_0108() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-agent-tool-replan-migration-0109-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (_, pool) = apply_through(&root, 108).await;
+    let before: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('agent_tool_requests')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(!before.iter().any(|(name,)| name == "replan_handoff_id"));
+    pool.close().await;
+
+    let (_, pool) = apply_through(&root, 109).await;
+    let after: Vec<(String,)> =
+        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('agent_tool_requests')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(after.iter().any(|(name,)| name == "replan_handoff_id"));
     pool.close().await;
     let _ = std::fs::remove_dir_all(root);
 }

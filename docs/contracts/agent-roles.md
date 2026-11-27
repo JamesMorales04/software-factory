@@ -288,11 +288,13 @@ requested names; it is not a grant.
 
 - **Policy.** Core persists revisioned `agent_tool_grant_policy_revisions` for
   the deployment and optional Campaign scope. The default auto-grants
-  `READ_REPOSITORY`, `WRITE_SCOPED`, `EXECUTE_FROZEN`, `EXECUTE_ARBITRARY`,
-  `MCP_READONLY`, `NEW_MCP_SERVER` and `EXTERNAL_SIDE_EFFECT`; only `NETWORK` and
-  `SECRETS` are Owner-granted. Class sets are disjoint, exhaustive and
-  explicit. `source_manifest` records whether each field is the seeded default
-  or an Owner change.
+  `READ_REPOSITORY`, `WRITE_SCOPED`, `EXECUTE_FROZEN`, `MCP_READONLY`,
+  `NEW_MCP_SERVER` and `EXTERNAL_SIDE_EFFECT`; `NETWORK`, `SECRETS` and
+  `EXECUTE_ARBITRARY` are Owner-granted. `EXECUTE_ARBITRARY` is temporarily
+  Owner-gated because the Worker exposes no `exec` transport yet; it must not be
+  announced as auto-grantable. Class sets are disjoint, exhaustive and explicit.
+  `source_manifest` records whether each field is the seeded default or an Owner
+  change.
 - **Catalog.** `agent_tool_catalog_sources` and `agent_tool_catalog_entries`
   record registered Core/adapter/MCP sources, validated schemas, class,
   read-only/side-effect flags, roles and default scope. Registration creates an
@@ -307,14 +309,20 @@ requested names; it is not a grant.
 - **Scope.** `WRITE_SCOPED` uses the exact frozen WorkGraph unit paths, bounded
   by the project boundary; `../secret`, absolute paths and `.git` are rejected.
   `EXECUTE_FROZEN` carries exact argv. `EXECUTE_ARBITRARY` is lease-bound,
-  without network or secrets. `NETWORK` and `SECRETS` require an approved Owner
-  request. `EXTERNAL_SIDE_EFFECT` authorizes the tool call only and never
+  without network or secrets, but remains Owner-gated until a Worker `exec`
+  transport exists. `NETWORK` and `SECRETS` require an approved Owner request;
+  a `NETWORK` grant only accepts an explicit permitted `url` argument and fails
+  closed for any other argument shape. `EXTERNAL_SIDE_EFFECT` authorizes the tool call only and never
   replaces delivery/PR/merge authorization.
 - **Missing tool.** Core searches the trusted catalog by exact id or capability,
   auto-grants when the class/source/role/scope permit, otherwise creates a
-  non-blocking Owner request, otherwise records `REPLAN_REQUIRED` up to
-  `max_replans_before_escalation`, then `ESCALATED`. A model only proposes the
-  need and reason; Lead/Planner replanning and escalation are Core-recorded.
+  non-blocking Owner request. A missing tool records `REPLAN_REQUIRED`, admits
+  and dispatches a Planner `plan` handoff to the Campaign's active Planner
+  session, and stores the handoff id; a repeated resolution reuses the open
+  handoff rather than creating a second one. The Planner runner completes the
+  real handoff state machine; after `max_replans_before_escalation` the request
+  becomes `ESCALATED`. A model only proposes the need and reason; Core owns the
+  dispatch, fence and escalation.
 - **Compilation and validation.** One Core function intersects pack, trusted
   catalog, ACTIVE grants and scope; the model and Worker receive only that set.
   The Worker revalidates the exact local grant (attempt, WorkUnit, TTL,

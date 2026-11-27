@@ -6,6 +6,7 @@
 //! before executing a gateway call.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use chrono::{SecondsFormat, TimeZone, Utc};
 use serde_json::Value;
@@ -13,6 +14,9 @@ use sqlx::Row;
 use sqlx_sqlite::SqliteConnection;
 use uuid::Uuid;
 
+use crate::agent_handoff::{EvidenceRef, HandoffState, HandoffTask};
+use crate::agent_runtime::routing::{RoutingDecision, RoutingSnapshot};
+use crate::agent_runtime::{lead_handoff_context, routing_handoff};
 use crate::agent_tools::{
     AgentToolAcquisitionPolicy, AgentToolCatalogEntry, AgentToolCatalogSource,
     AgentToolCatalogSourceKind, AgentToolError, AgentToolGrant, AgentToolGrantPolicyView,
@@ -546,7 +550,7 @@ async fn request_in(
         "SELECT request_id,campaign_id,operation_id,role,session_id,attempt_id,
                 work_unit_id,tool_id,capability_class,requested_scope_json,request_key,
                 reason,reason_code,state,replan_count,policy_revision,grant_id,
-                owner_request_id,created_at,updated_at
+                owner_request_id,replan_handoff_id,created_at,updated_at
          FROM agent_tool_requests WHERE request_id=?1",
     )
     .bind(request_id)
@@ -587,6 +591,7 @@ fn request_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<AgentToolRequestReco
             .map_err(|_| Error::Conflict("agent tool request policy revision"))?,
         grant_id: row.try_get("grant_id")?,
         owner_request_id: row.try_get("owner_request_id")?,
+        replan_handoff_id: row.try_get("replan_handoff_id")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -672,6 +677,14 @@ async fn write_owner_request(
     owner_request_in(connection, &owner_request_id)
         .await?
         .ok_or(Error::Conflict("agent tool Owner request disappeared"))
+}
+
+#[derive(Debug, Clone)]
+struct ReplanDispatch {
+    request_id: String,
+    campaign_id: String,
+    operation_id: String,
+    replan_count: u32,
 }
 
 struct RequestWrite<'a> {
@@ -1503,7 +1516,7 @@ impl Database {
             "SELECT request_id,campaign_id,operation_id,role,session_id,attempt_id,
                     work_unit_id,tool_id,capability_class,requested_scope_json,
                     request_key,reason,reason_code,state,replan_count,policy_revision,
-                    grant_id,owner_request_id,created_at,updated_at
+                    grant_id,owner_request_id,replan_handoff_id,created_at,updated_at
              FROM agent_tool_requests WHERE campaign_id=?1
              ORDER BY updated_at DESC,request_id",
         )
@@ -1545,13 +1558,19 @@ impl Database {
             return Err(Error::Invalid("agent tool request actor"));
         }
         input.validate().map_err(Error::AgentTool)?;
-        let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let connection = &mut *transaction;
-        let resolution = self
-            .resolve_agent_tool_request_in(connection, input, actor)
+        let mut resolution;
+        let dispatch;
+        {
+            let _write = self.write_lock.lock().await;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let connection = &mut *transaction;
+            (resolution, dispatch) = self
+                .resolve_agent_tool_request_in(connection, input, actor)
+                .await?;
+            transaction.commit().await?;
+        }
+        self.finish_replan_dispatch(&mut resolution, dispatch)
             .await?;
-        transaction.commit().await?;
         Ok(resolution)
     }
 
@@ -1560,7 +1579,7 @@ impl Database {
         connection: &mut SqliteConnection,
         input: &AgentToolRequestInput,
         actor: &str,
-    ) -> Result<AgentToolRequestResolution, Error> {
+    ) -> Result<(AgentToolRequestResolution, Option<ReplanDispatch>), Error> {
         let now = now_ms();
         expire_grants_in(connection, now).await?;
         if !campaign_exists(connection, &input.campaign_id).await? {
@@ -1622,7 +1641,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         }
 
         let trusted = trusted_source_ids(connection).await?;
@@ -1658,7 +1677,7 @@ impl Database {
                         None => None,
                     };
                     if grant.as_ref().is_some_and(|grant| grant.is_live_at(now)) {
-                        return Ok(resolution(existing, grant, owner_request, false));
+                        return Ok((resolution(existing, grant, owner_request, false), None));
                     }
                 }
                 AgentToolRequestState::OwnerPending => {
@@ -1666,10 +1685,10 @@ impl Database {
                         Some(id) => owner_request_in(connection, id).await?,
                         None => None,
                     };
-                    return Ok(resolution(existing, None, owner_request, false));
+                    return Ok((resolution(existing, None, owner_request, false), None));
                 }
                 AgentToolRequestState::Denied => {
-                    return Ok(resolution(existing, None, None, false));
+                    return Ok((resolution(existing, None, None, false), None));
                 }
                 _ => {}
             }
@@ -1719,7 +1738,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         };
         if !policy.source_is_trusted(&source.source_id) {
             let request = upsert_request_in(
@@ -1746,7 +1765,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         }
         if !entry.role_allowed(&input.role) {
             let request = upsert_request_in(
@@ -1773,7 +1792,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         }
 
         if policy.class_is_owner_granted(entry.capability_class) {
@@ -1838,10 +1857,10 @@ impl Database {
                         },
                     )
                     .await?;
-                    return Ok(resolution(updated, None, Some(owner), false));
+                    return Ok((resolution(updated, None, Some(owner), false), None));
                 }
             };
-            return Ok(resolution(request, None, owner_request, false));
+            return Ok((resolution(request, None, owner_request, false), None));
         }
 
         match policy.on_missing_tool {
@@ -1870,7 +1889,7 @@ impl Database {
                     },
                 )
                 .await?;
-                return Ok(resolution(request, None, None, false));
+                return Ok((resolution(request, None, None, false), None));
             }
             MissingToolAction::ReplanThenEscalate if input.tool_id.is_none() => {
                 return self
@@ -1924,7 +1943,7 @@ impl Database {
                     },
                 )
                 .await?;
-                return Ok(resolution(request, None, None, false));
+                return Ok((resolution(request, None, None, false), None));
             }
         };
 
@@ -1953,7 +1972,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         }
         if !attempt_belongs_to_campaign(connection, &attempt_id, &input.campaign_id).await? {
             let request = upsert_request_in(
@@ -1980,7 +1999,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         }
         if matches!(
             entry.capability_class,
@@ -2013,7 +2032,7 @@ impl Database {
                     },
                 )
                 .await?;
-                return Ok(resolution(request, None, None, false));
+                return Ok((resolution(request, None, None, false), None));
             };
             let within_scope = match entry.capability_class {
                 ToolCapabilityClass::WriteScoped => write_scope_within_attempt(&scope, &attempt),
@@ -2046,7 +2065,7 @@ impl Database {
                     },
                 )
                 .await?;
-                return Ok(resolution(request, None, None, false));
+                return Ok((resolution(request, None, None, false), None));
             }
         }
 
@@ -2075,7 +2094,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, Some(grant), None, false));
+            return Ok((resolution(request, Some(grant), None, false), None));
         }
 
         let count = grant_count_for_attempt(connection, &attempt_id).await?;
@@ -2104,7 +2123,7 @@ impl Database {
                 },
             )
             .await?;
-            return Ok(resolution(request, None, None, false));
+            return Ok((resolution(request, None, None, false), None));
         }
 
         let staged_request = upsert_request_in(
@@ -2175,9 +2194,10 @@ impl Database {
         )
         .await?;
         let _ = actor;
-        Ok(resolution(request, Some(grant), None, false))
+        Ok((resolution(request, Some(grant), None, false), None))
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     async fn missing_tool_in(
         &self,
@@ -2192,7 +2212,7 @@ impl Database {
         policy_revision: u32,
         existing_id: Option<&str>,
         now: i64,
-    ) -> Result<AgentToolRequestResolution, Error> {
+    ) -> Result<(AgentToolRequestResolution, Option<ReplanDispatch>), Error> {
         let prior = match existing_id {
             Some(id) => request_in(connection, id).await?,
             None => None,
@@ -2201,24 +2221,108 @@ impl Database {
             .as_ref()
             .map(|request| request.replan_count)
             .unwrap_or(0);
+        if policy.on_missing_tool == MissingToolAction::Block {
+            let request = upsert_request_in(
+                connection,
+                RequestWrite {
+                    campaign_id: &input.campaign_id,
+                    operation_id,
+                    role: &input.role,
+                    session_id,
+                    attempt_id,
+                    work_unit_id: input.work_unit_id.as_deref(),
+                    tool_id: input.tool_id.as_deref(),
+                    capability_class: input.capability_class,
+                    requested_scope,
+                    request_key,
+                    reason: &input.reason,
+                    reason_code: "ON_MISSING_TOOL_BLOCKED",
+                    state: AgentToolRequestState::Blocked,
+                    replan_count: 0,
+                    policy_revision,
+                    grant_id: None,
+                    owner_request_id: None,
+                    at_ms: now,
+                },
+            )
+            .await?;
+            return Ok((resolution(request, None, None, false), None));
+        }
+        // An open replan handoff is the durable "already replanning" fence. A
+        // second resolution must observe it rather than dispatch a duplicate.
+        if prior
+            .as_ref()
+            .is_some_and(|request| request.state == AgentToolRequestState::ReplanRequired)
+            && let Some(handoff_id) = prior
+                .as_ref()
+                .and_then(|request| request.replan_handoff_id.as_deref())
+        {
+            let state: Option<(String,)> =
+                sqlx::query_as::query_as("SELECT state FROM agent_handoffs WHERE handoff_id=?1")
+                    .bind(handoff_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if let Some((state,)) = state
+                && !matches!(
+                    state.as_str(),
+                    "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED" | "EXPIRED"
+                )
+            {
+                let request = upsert_request_in(
+                    connection,
+                    RequestWrite {
+                        campaign_id: &input.campaign_id,
+                        operation_id,
+                        role: &input.role,
+                        session_id,
+                        attempt_id,
+                        work_unit_id: input.work_unit_id.as_deref(),
+                        tool_id: input.tool_id.as_deref(),
+                        capability_class: input.capability_class,
+                        requested_scope,
+                        request_key,
+                        reason: &input.reason,
+                        reason_code: "REPLAN_ALREADY_DISPATCHED",
+                        state: AgentToolRequestState::ReplanRequired,
+                        replan_count: prior_count,
+                        policy_revision,
+                        grant_id: None,
+                        owner_request_id: None,
+                        at_ms: now,
+                    },
+                )
+                .await?;
+                return Ok((resolution(request, None, None, true), None));
+            }
+        }
         let next_count = prior_count.saturating_add(1);
-        let (state, reason_code, fallback) = match policy.on_missing_tool {
-            MissingToolAction::Block => (
-                AgentToolRequestState::Blocked,
-                "ON_MISSING_TOOL_BLOCKED",
-                false,
-            ),
-            _ if next_count <= policy.max_replans_before_escalation => (
-                AgentToolRequestState::ReplanRequired,
-                "MISSING_TOOL_REPLAN_REQUIRED",
-                true,
-            ),
-            _ => (
-                AgentToolRequestState::Escalated,
-                "REPLAN_LIMIT_REACHED",
-                false,
-            ),
-        };
+        if next_count > policy.max_replans_before_escalation {
+            let request = upsert_request_in(
+                connection,
+                RequestWrite {
+                    campaign_id: &input.campaign_id,
+                    operation_id,
+                    role: &input.role,
+                    session_id,
+                    attempt_id,
+                    work_unit_id: input.work_unit_id.as_deref(),
+                    tool_id: input.tool_id.as_deref(),
+                    capability_class: input.capability_class,
+                    requested_scope,
+                    request_key,
+                    reason: &input.reason,
+                    reason_code: "REPLAN_LIMIT_REACHED",
+                    state: AgentToolRequestState::Escalated,
+                    replan_count: next_count,
+                    policy_revision,
+                    grant_id: None,
+                    owner_request_id: None,
+                    at_ms: now,
+                },
+            )
+            .await?;
+            return Ok((resolution(request, None, None, false), None));
+        }
         let request = upsert_request_in(
             connection,
             RequestWrite {
@@ -2233,13 +2337,9 @@ impl Database {
                 requested_scope,
                 request_key,
                 reason: &input.reason,
-                reason_code,
-                state,
-                replan_count: if policy.on_missing_tool == MissingToolAction::Block {
-                    0
-                } else {
-                    next_count
-                },
+                reason_code: "MISSING_TOOL_REPLAN_REQUIRED",
+                state: AgentToolRequestState::ReplanRequired,
+                replan_count: next_count,
                 policy_revision,
                 grant_id: None,
                 owner_request_id: None,
@@ -2247,7 +2347,15 @@ impl Database {
             },
         )
         .await?;
-        Ok(resolution(request, None, None, fallback))
+        Ok((
+            resolution(request.clone(), None, None, true),
+            Some(ReplanDispatch {
+                request_id: request.request_id,
+                campaign_id: input.campaign_id.clone(),
+                operation_id: operation_id.to_string(),
+                replan_count: next_count,
+            }),
+        ))
     }
 
     pub async fn decide_agent_tool_owner_request(
@@ -2567,13 +2675,240 @@ impl Database {
         &self,
         input: &AgentToolRequestInput,
     ) -> Result<AgentToolRequestResolution, Error> {
-        let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let resolution = self
-            .resolve_agent_tool_request_in(&mut transaction, input, "CORE")
+        let mut resolution;
+        let dispatch;
+        {
+            let _write = self.write_lock.lock().await;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            (resolution, dispatch) = self
+                .resolve_agent_tool_request_in(&mut transaction, input, "CORE")
+                .await?;
+            transaction.commit().await?;
+        }
+        self.finish_replan_dispatch(&mut resolution, dispatch)
             .await?;
-        transaction.commit().await?;
         Ok(resolution)
+    }
+
+    async fn finish_replan_dispatch(
+        &self,
+        resolution: &mut AgentToolRequestResolution,
+        dispatch: Option<ReplanDispatch>,
+    ) -> Result<(), Error> {
+        let Some(dispatch) = dispatch else {
+            return Ok(());
+        };
+        let outcome = self.dispatch_tool_replan_handoff(&dispatch).await;
+        match outcome {
+            Ok(Some(handoff_id)) => {
+                if let Err(error) = self
+                    .attach_agent_tool_replan(&dispatch.request_id, &handoff_id)
+                    .await
+                {
+                    let detail = error.to_string();
+                    let _ = self
+                        .escalate_agent_tool_replan(&dispatch, "REPLAN_ATTACH_FAILED", &detail)
+                        .await;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let detail = error.to_string();
+                let _ = self
+                    .escalate_agent_tool_replan(&dispatch, "REPLAN_DISPATCH_FAILED", &detail)
+                    .await;
+            }
+        }
+        if let Ok(request) = self.agent_tool_request(&dispatch.request_id).await {
+            resolution.fallback_permitted = request.state == AgentToolRequestState::ReplanRequired;
+            resolution.request = request;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_tool_replan_handoff(
+        &self,
+        dispatch: &ReplanDispatch,
+    ) -> Result<Option<String>, Error> {
+        let Some(lead) = self
+            .latest_agent_session(&dispatch.campaign_id, "lead")
+            .await?
+            .filter(|session| matches!(session.state.as_str(), "ACTIVE" | "IDLE"))
+        else {
+            self.escalate_agent_tool_replan(
+                dispatch,
+                "REPLAN_RUNNER_UNAVAILABLE",
+                "no active Lead session can produce a tool replan",
+            )
+            .await?;
+            return Ok(None);
+        };
+        let Some(planner) = self
+            .latest_agent_session(&dispatch.campaign_id, "planner")
+            .await?
+            .filter(|session| matches!(session.state.as_str(), "ACTIVE" | "IDLE"))
+        else {
+            self.escalate_agent_tool_replan(
+                dispatch,
+                "REPLAN_RUNNER_UNAVAILABLE",
+                "no active Planner session can consume a tool replan",
+            )
+            .await?;
+            return Ok(None);
+        };
+        let facts = self.agent_campaign_facts(&dispatch.campaign_id).await?;
+        let Some(tool_pack_revision) = facts.tool_pack_revisions.get("planner") else {
+            self.escalate_agent_tool_replan(
+                dispatch,
+                "REPLAN_CONFIGURATION_MISSING",
+                "the frozen Campaign has no Planner tool-pack revision",
+            )
+            .await?;
+            return Ok(None);
+        };
+        let handoff_id = format!("tool-replan-{}", Uuid::new_v4());
+        let reason = format!(
+            "tool replan {} for request {} (attempt {})",
+            dispatch.replan_count, dispatch.request_id, dispatch.campaign_id
+        );
+        let inputs = serde_json::json!({
+            "kind": "TOOL_REPLAN",
+            "requestId": dispatch.request_id,
+            "replanCount": dispatch.replan_count,
+            "campaignId": dispatch.campaign_id,
+            "operationId": dispatch.operation_id,
+        });
+        let evidence = vec![EvidenceRef {
+            r#ref: format!("tool-request:{}", dispatch.request_id),
+            sha256: super::sha256_hex(dispatch.request_id.as_bytes()),
+        }];
+        let context = lead_handoff_context(
+            &handoff_id,
+            &dispatch.request_id,
+            &format!(
+                "tool-replan:{}:{}",
+                dispatch.request_id, dispatch.replan_count
+            ),
+            &lead,
+            facts.risk,
+            facts.assurance,
+            tool_pack_revision,
+            facts.allowed_paths.clone(),
+            facts.forbidden_paths.clone(),
+            facts.max_output_bytes,
+            inputs,
+            evidence,
+            None,
+            None,
+            None,
+            Duration::from_secs(900),
+        );
+        let snapshot = RoutingSnapshot::new(&dispatch.campaign_id, &dispatch.operation_id);
+        let decision = RoutingDecision::route(&snapshot, "planner", HandoffTask::Plan, reason, 100);
+        let Some(mut envelope) = routing_handoff(&decision, &context)
+            .map_err(|error| Error::Forbidden(format!("AGENT_TOOL_REPLAN: {error}")))?
+        else {
+            self.escalate_agent_tool_replan(
+                dispatch,
+                "REPLAN_CONFIGURATION_MISSING",
+                "the Planner task has no expected schema",
+            )
+            .await?;
+            return Ok(None);
+        };
+        envelope.to_session_id = Some(planner.session_id.clone());
+        if let Err(error) = self
+            .admit_agent_handoff(&envelope, Utc::now(), "core")
+            .await
+        {
+            self.escalate_agent_tool_replan(dispatch, "REPLAN_DISPATCH_FAILED", &error.to_string())
+                .await?;
+            return Ok(None);
+        }
+        self.transition_agent_handoff(
+            &handoff_id,
+            HandoffState::Dispatched,
+            "core",
+            "tool replan dispatched to the Planner session",
+        )
+        .await?;
+        self.record_agent_runtime_event(
+            &dispatch.campaign_id,
+            &dispatch.operation_id,
+            "TOOL_REPLAN_DISPATCHED",
+            serde_json::json!({
+                "requestId": dispatch.request_id,
+                "handoffId": handoff_id,
+                "replanCount": dispatch.replan_count,
+                "plannerSessionId": planner.session_id,
+            }),
+            "core",
+        )
+        .await?;
+        Ok(Some(handoff_id))
+    }
+
+    async fn attach_agent_tool_replan(
+        &self,
+        request_id: &str,
+        handoff_id: &str,
+    ) -> Result<(), Error> {
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "UPDATE agent_tool_requests
+             SET replan_handoff_id=?1,reason_code='REPLAN_DISPATCHED',updated_at=?2
+             WHERE request_id=?3",
+        )
+        .bind(handoff_id)
+        .bind(timestamp(now_ms()))
+        .bind(request_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn escalate_agent_tool_replan(
+        &self,
+        dispatch: &ReplanDispatch,
+        reason_code: &str,
+        detail: &str,
+    ) -> Result<(), Error> {
+        {
+            let _write = self.write_lock.lock().await;
+            sqlx::query::query(
+                "UPDATE agent_tool_requests
+                 SET state='ESCALATED',reason_code=?1,updated_at=?2
+                 WHERE request_id=?3",
+            )
+            .bind(reason_code)
+            .bind(timestamp(now_ms()))
+            .bind(&dispatch.request_id)
+            .execute(&self.pool)
+            .await?;
+        }
+        self.record_agent_runtime_event(
+            &dispatch.campaign_id,
+            &dispatch.operation_id,
+            "TOOL_REPLAN_ESCALATED",
+            serde_json::json!({
+                "requestId": dispatch.request_id,
+                "reasonCode": reason_code,
+                "detail": detail.chars().take(1_024).collect::<String>(),
+            }),
+            "core",
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn agent_tool_request(
+        &self,
+        request_id: &str,
+    ) -> Result<AgentToolRequestRecord, Error> {
+        let mut connection = self.pool.acquire().await?;
+        request_in(&mut connection, request_id)
+            .await?
+            .ok_or(Error::AgentTool(AgentToolError::RequestNotFound))
     }
 
     pub async fn has_agent_v3_tool_pack(&self, campaign_id: &str) -> Result<bool, Error> {
@@ -2929,10 +3264,14 @@ mod tests {
             .unwrap();
         assert_eq!(view.revision, 1);
         assert_eq!(view.default_revision, 1);
-        assert_eq!(view.policy.auto_grant_classes.len(), 7);
+        assert_eq!(view.policy.auto_grant_classes.len(), 6);
         assert_eq!(
             view.policy.owner_grant_classes,
-            vec![ToolCapabilityClass::Network, ToolCapabilityClass::Secrets]
+            vec![
+                ToolCapabilityClass::Network,
+                ToolCapabilityClass::Secrets,
+                ToolCapabilityClass::ExecuteArbitrary
+            ]
         );
         assert_eq!(view.source_manifest.len(), 9);
         assert!(
@@ -3178,16 +3517,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_tool_replans_before_escalating() {
-        let (path, db) = temp_db("factory-agent-tools-replan").await;
-        seed_campaign(&db, "campaign-replan").await;
+    async fn missing_tool_dispatches_and_executes_a_replan_handoff() {
+        let (path, db) = temp_db("factory-agent-tools-replan-dispatch").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-replan-dispatch",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let mut policy = AgentToolAcquisitionPolicy::builtin_default();
+        policy.max_replans_before_escalation = 1;
+        db.update_agent_tool_grant_policy(
+            &ToolPolicyScopeRef::campaign("campaign-v3-e2e"),
+            0,
+            &policy,
+            "owner",
+            "one bounded replan",
+        )
+        .await
+        .unwrap();
         let input = AgentToolRequestInput {
-            campaign_id: "campaign-replan".into(),
+            campaign_id: "campaign-v3-e2e".into(),
             operation_id: None,
             role: "implementer".into(),
-            session_id: None,
-            attempt_id: Some("attempt-replan".into()),
-            work_unit_id: None,
+            session_id: Some(assignment.agent_session_id.clone()),
+            attempt_id: Some(assignment.lease.attempt_id.clone()),
+            work_unit_id: Some("unit-v3-e2e".into()),
             tool_id: Some("missing.tool".into()),
             capability_class: None,
             requested_scope: None,
@@ -3199,20 +3558,150 @@ mod tests {
             .unwrap();
         assert_eq!(first.request.state, AgentToolRequestState::ReplanRequired);
         assert_eq!(first.request.replan_count, 1);
+        assert_eq!(first.request.reason_code, "REPLAN_DISPATCHED");
         assert!(first.fallback_permitted);
-        let second = db
+        let handoff_id = first
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("a replan handoff");
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Dispatched);
+        assert_eq!(handoff.envelope.task, HandoffTask::Plan);
+        assert_eq!(handoff.envelope.from_role, "lead");
+        assert_eq!(handoff.envelope.to_role, "planner");
+        let planner_session = handoff.envelope.to_session_id.clone().unwrap();
+        assert_eq!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Re-resolving while the handoff is open must observe it, not mint a
+        // second replan or increment the bounded count.
+        let repeated = db
             .resolve_agent_tool_request(&input, "owner")
             .await
             .unwrap();
-        assert_eq!(second.request.state, AgentToolRequestState::ReplanRequired);
-        assert_eq!(second.request.replan_count, 2);
-        let third = db
+        assert_eq!(repeated.request.replan_count, 1);
+        assert_eq!(
+            repeated.request.replan_handoff_id.as_deref(),
+            Some(handoff_id.as_str())
+        );
+        assert_eq!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Fake Planner execution: accept, run, record a VALID verdict and
+        // complete the real handoff state machine.
+        db.transition_agent_handoff(
+            &handoff_id,
+            HandoffState::Accepted,
+            "fake-planner",
+            "replan accepted",
+        )
+        .await
+        .unwrap();
+        db.transition_agent_handoff(
+            &handoff_id,
+            HandoffState::Running,
+            "fake-planner",
+            "replan running",
+        )
+        .await
+        .unwrap();
+        db.record_role_verdict(
+            &handoff_id,
+            "planner",
+            &planner_session,
+            &handoff.envelope.expected_schema,
+            "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}",
+            "VALID",
+            "fake planner replan",
+        )
+        .await
+        .unwrap();
+        db.transition_agent_handoff(
+            &handoff_id,
+            HandoffState::Completed,
+            "fake-planner",
+            "replan completed",
+        )
+        .await
+        .unwrap();
+
+        let escalated = db
             .resolve_agent_tool_request(&input, "owner")
             .await
             .unwrap();
-        assert_eq!(third.request.state, AgentToolRequestState::Escalated);
-        assert_eq!(third.request.reason_code, "REPLAN_LIMIT_REACHED");
-        assert!(!third.fallback_permitted);
+        assert_eq!(escalated.request.state, AgentToolRequestState::Escalated);
+        assert_eq!(escalated.request.replan_count, 2);
+        assert_eq!(escalated.request.reason_code, "REPLAN_LIMIT_REACHED");
+        assert!(!escalated.fallback_permitted);
+        assert_eq!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "escalation must not create a second replan after the limit"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn catalog_resolvable_tool_never_dispatches_a_replan_or_model() {
+        let (path, db) = temp_db("factory-agent-tools-no-replan").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment("worker-no-replan", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("run_command".into()),
+                    capability_class: None,
+                    requested_scope: Some(ToolGrantScope {
+                        argv: vec![vec!["true".into()]],
+                        lease_id: Some("unit-v3-e2e".into()),
+                        ..ToolGrantScope::default()
+                    }),
+                    reason: "frozen check already catalogued".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolution.request.state, AgentToolRequestState::AutoGranted);
+        assert!(resolution.request.replan_handoff_id.is_none());
+        assert!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .is_empty(),
+            "a catalog/grant-resolvable tool must not dispatch a replan handoff"
+        );
+        let (sessions,): (i64,) =
+            sqlx::query_as::query_as("SELECT COUNT(*) FROM provider_sessions WHERE attempt_id=?1")
+                .bind(&assignment.lease.attempt_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(sessions, 0, "emission must not call a provider/model");
         let _ = std::fs::remove_file(path);
     }
 
@@ -3429,11 +3918,29 @@ mod tests {
             other_tool,
             Err(Error::AgentTool(AgentToolError::GrantBindingMismatch))
         ));
+        db.revoke_agent_tool_grant(&grant.grant_id, "owner", "revoked in test")
+            .await
+            .unwrap();
+        let revoked = db
+            .authorize_agent_tool_gateway_call(
+                "worker-v3-gateway",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "context7.query-docs",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert!(matches!(
+            revoked,
+            Err(Error::AgentTool(AgentToolError::GrantRevoked))
+        ));
         let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
-    async fn execute_arbitrary_is_auto_granted_only_inside_the_exact_lease() {
+    async fn execute_arbitrary_is_owner_gated_without_a_worker_transport() {
         let (path, db) = temp_db("factory-agent-tools-exec-arbitrary").await;
         db.seed_agent_v3_bridge_fixture().await.unwrap();
         let assignment = db
@@ -3451,7 +3958,7 @@ mod tests {
                     campaign_id: "campaign-v3-e2e".into(),
                     operation_id: None,
                     role: "implementer".into(),
-                    session_id: Some(format!("attempt:{}", assignment.lease.attempt_id)),
+                    session_id: Some(assignment.agent_session_id.clone()),
                     attempt_id: Some(assignment.lease.attempt_id.clone()),
                     work_unit_id: Some("unit-v3-e2e".into()),
                     tool_id: Some("exec".into()),
@@ -3463,8 +3970,19 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resolution.request.state, AgentToolRequestState::AutoGranted);
-        let grant = resolution.grant.expect("auto-granted exec tool");
+        assert_eq!(
+            resolution.request.state,
+            AgentToolRequestState::OwnerPending,
+            "EXECUTE_ARBITRARY must not be announced as auto-grantable while no Worker exec transport exists"
+        );
+        assert!(resolution.grant.is_none());
+        assert!(resolution.owner_request.is_some());
+        let owner = resolution.owner_request.expect("Owner request");
+        let approved = db
+            .decide_agent_tool_owner_request(&owner.owner_request_id, true, "owner", "explicit")
+            .await
+            .unwrap();
+        let grant = approved.grant.expect("Owner-approved exec grant");
         assert_eq!(
             grant.capability_class,
             ToolCapabilityClass::ExecuteArbitrary
@@ -3475,16 +3993,6 @@ mod tests {
         );
         assert!(!grant.scope.network);
         assert!(grant.expires_at_ms > Utc::now().timestamp_millis());
-        crate::agent_tools::validate_worker_local_grant_call(
-            &grant,
-            &assignment.lease.attempt_id,
-            &assignment.agent_session_id,
-            Some("unit-v3-e2e"),
-            Utc::now().timestamp_millis(),
-            None,
-            &["cargo".into(), "test".into()],
-        )
-        .unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -3564,6 +4072,251 @@ mod tests {
         let grant = approved.grant.expect("Owner-approved grant");
         assert_eq!(grant.capability_class, ToolCapabilityClass::Secrets);
         assert!(!grant.scope.network);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn expired_grant_is_rejected_by_core_and_the_worker_projection() {
+        let (path, db) = temp_db("factory-agent-tools-ttl").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let mut policy = AgentToolAcquisitionPolicy::builtin_default();
+        policy.grant_ttl_secs = 1;
+        policy.max_ttl_secs = 1;
+        db.update_agent_tool_grant_policy(
+            &ToolPolicyScopeRef::campaign("campaign-v3-e2e"),
+            0,
+            &policy,
+            "owner",
+            "one-second TTL",
+        )
+        .await
+        .unwrap();
+        let assignment = db
+            .claim_assignment("worker-ttl", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("context7.query-docs".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "short-lived docs access".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        let grant = resolution.grant.expect("short-lived auto grant");
+        assert!(grant.expires_at_ms > Utc::now().timestamp_millis());
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let expired = db
+            .authorize_agent_tool_gateway_call(
+                "worker-ttl",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "context7.query-docs",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert!(matches!(
+            expired,
+            Err(Error::AgentTool(AgentToolError::GrantExpired))
+        ));
+        let grants = db
+            .agent_tool_grants(
+                Some("campaign-v3-e2e"),
+                Some(&assignment.lease.attempt_id),
+                Some("EXPIRED"),
+                Some("context7.query-docs"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grants.len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn network_scope_requires_a_permitted_url_argument() {
+        let (path, db) = temp_db("factory-agent-tools-network-scope").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment("worker-net", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        db.register_agent_tool_source(
+            "net-mcp",
+            AgentToolCatalogSourceKind::McpServer,
+            "Network MCP",
+            "https://example.com/mcp",
+            "owner",
+            "register",
+        )
+        .await
+        .unwrap();
+        db.trust_agent_tool_source("net-mcp", "owner", "trusted")
+            .await
+            .unwrap();
+        db.register_agent_tool_entry(
+            "net-mcp.fetch",
+            "net-mcp",
+            ToolCapabilityClass::Network,
+            true,
+            false,
+            serde_json::json!({"type":"object","additionalProperties":true}),
+            ToolGrantScope {
+                urls: vec!["https://example.com".into()],
+                network: true,
+                ..ToolGrantScope::default()
+            },
+            &["implementer".to_string()],
+            true,
+            "owner",
+            "register",
+        )
+        .await
+        .unwrap();
+        db.register_agent_tool_entry(
+            "net-mcp.fetch2",
+            "net-mcp",
+            ToolCapabilityClass::Network,
+            true,
+            false,
+            serde_json::json!({"type":"object","additionalProperties":true}),
+            ToolGrantScope {
+                urls: vec!["https://example.com".into()],
+                network: true,
+                ..ToolGrantScope::default()
+            },
+            &["implementer".to_string()],
+            true,
+            "owner",
+            "register",
+        )
+        .await
+        .unwrap();
+        let mut policy = AgentToolAcquisitionPolicy::builtin_default();
+        policy.trusted_sources.push("net-mcp".into());
+        db.update_agent_tool_grant_policy(
+            &ToolPolicyScopeRef::campaign("campaign-v3-e2e"),
+            0,
+            &policy,
+            "owner",
+            "trust net mcp",
+        )
+        .await
+        .unwrap();
+        let resolution = db
+            .resolve_agent_tool_request(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("net-mcp.fetch".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "bounded network read".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        let owner = resolution.owner_request.expect("Owner request");
+        let approved = db
+            .decide_agent_tool_owner_request(&owner.owner_request_id, true, "owner", "approve")
+            .await
+            .unwrap();
+        let grant = approved.grant.expect("Owner-approved network grant");
+        let wrong_shape = db
+            .authorize_agent_tool_gateway_call(
+                "worker-net",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "net-mcp.fetch",
+                &serde_json::json!({"endpoint":"https://example.com/docs"}),
+            )
+            .await;
+        assert!(
+            matches!(
+                wrong_shape,
+                Err(Error::AgentTool(AgentToolError::GrantScopeMismatch))
+            ),
+            "only an explicit url argument may satisfy a NETWORK grant"
+        );
+        let wrong_url = db
+            .authorize_agent_tool_gateway_call(
+                "worker-net",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "net-mcp.fetch",
+                &serde_json::json!({"url":"https://evil.example/docs"}),
+            )
+            .await;
+        assert!(matches!(
+            wrong_url,
+            Err(Error::AgentTool(AgentToolError::GrantScopeMismatch))
+        ));
+        let allowed = db
+            .authorize_agent_tool_gateway_call(
+                "worker-net",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "net-mcp.fetch",
+                &serde_json::json!({"url":"https://example.com/docs"}),
+            )
+            .await
+            .unwrap();
+        assert!(!allowed.requires_delivery_authorization);
+        let second = db
+            .resolve_agent_tool_request(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("net-mcp.fetch2".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "second network request".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        let second_owner = second.owner_request.expect("second Owner request");
+        let denied = db
+            .decide_agent_tool_owner_request(
+                &second_owner.owner_request_id,
+                false,
+                "owner",
+                "denied",
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.request.state, AgentToolRequestState::Denied);
+        assert!(denied.grant.is_none());
+        assert!(denied.owner_request.is_none());
         let _ = std::fs::remove_file(path);
     }
 

@@ -540,9 +540,11 @@ on S2c `951e1191`):
 - **Migration 0108** adds revisioned `agent_tool_grant_policy_revisions`/heads
   and append-only policy audit, trusted `agent_tool_catalog_sources`/entries,
   immutable `agent_tool_grants` with one-way state transitions and grant audit,
-  plus acquisition and Owner-request ledgers. The deployment policy seeds the
-  S2d Owner split: every class except `NETWORK`/`SECRETS` is auto-granted, with
-  explicit field-level `source_manifest` and TTL/replan bounds.
+  plus acquisition and Owner-request ledgers. **0109** adds the
+  `replan_handoff_id` fence. The deployment policy seeds the S2d Owner split:
+  every class except `NETWORK`, `SECRETS` and the not-yet-transportable
+  `EXECUTE_ARBITRARY` is auto-granted, with explicit field-level
+  `source_manifest` and TTL/replan bounds.
 - **Deterministic domain** (`native/src/agent_tools.rs`): capability classes,
   policy validation (disjoint/exhaustive class sets), trusted-source and role
   checks, scope/TTL validation, missing-tool resolution states, grant digests
@@ -565,14 +567,20 @@ on S2c `951e1191`):
   calls; Core revalidates it against the live lease, attempt, tool, TTL and
   scope before calling the gateway. Forged, expired, revoked, cross-attempt and
   class/source-mismatched grants are rejected.
-- **Owner-only classes.** `NETWORK`/`SECRETS` create a non-blocking
-  `OWNER_PENDING` request; approval rechecks the policy revision and issues the
-  grant. The default auto policy does not grant them.
+- **Owner-only classes.** `NETWORK`/`SECRETS`/`EXECUTE_ARBITRARY` create a
+  non-blocking `OWNER_PENDING` request; approval rechecks the policy revision
+  and issues the grant. The default auto policy does not grant them.
 - **External effects.** `EXTERNAL_SIDE_EFFECT` grants are one-shot at the
   gateway and never replace delivery/PR/merge authorization.
-- **`EXECUTE_ARBITRARY`.** Auto-granted only inside the exact lease/WorkUnit,
-  with no network/secret scope; the grant is not isolation and does not change
-  the `TRUSTED_LOCAL` risk acceptance.
+- **`EXECUTE_ARBITRARY`.** Owner-gated because the Worker has no `exec`
+  transport; the catalog/grant path is lease-bound and no-network/no-secret, but
+  the class is not announced as auto-grantable until the tool is real.
+- **Missing-tool replan dispatch.** A `REPLAN_REQUIRED` request admits and
+  dispatches a real Lead→Planner `plan` handoff to the active Planner session,
+  records `TOOL_REPLAN_DISPATCHED`, and stores the handoff id. A repeated
+  resolution reuses the open handoff; after the bound it escalates. The tests
+  fake-accept/run/verdict/complete the handoff; a catalog/grant-resolvable tool
+  must not dispatch a replan or touch a provider session.
 
 Deterministic tests cover the default class split, trusted/untrusted sources,
 new-MCP trust, auto-grant for write/frozen/arbitrary/MCP, Owner-only

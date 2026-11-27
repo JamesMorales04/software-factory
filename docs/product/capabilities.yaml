@@ -3462,6 +3462,8 @@ capabilities:
     - native/src/agent_tools.rs
     - native/src/db/agent_roles.rs
     - native/src/db/agent_tools.rs
+    - migrations/0108_agent_tool_grants.sql
+    - migrations/0109_agent_tool_replan_handoffs.sql
     - native/src/agent_capability_probe.rs
     - native/src/agent_handoff.rs
     - native/src/agent_runtime/api.rs
@@ -3548,7 +3550,8 @@ capabilities:
       capability classes are explicit; Core issues short-lived attempt-bound
       grants; the model and Worker receive only the pack ∩ trusted-catalog ∩
       ACTIVE-grant ∩ role/scope intersection; a missing tool replans before
-      escalation; NETWORK and SECRETS remain Owner-granted; and
+      escalation through a dispatched Planner replan handoff; NETWORK, SECRETS
+      and the not-yet-transportable EXECUTE_ARBITRARY remain Owner-granted; and
       EXTERNAL_SIDE_EFFECT never replaces delivery authorization.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec

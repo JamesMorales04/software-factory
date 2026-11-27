@@ -200,10 +200,13 @@ pub struct AgentToolAcquisitionPolicy {
 }
 
 impl AgentToolAcquisitionPolicy {
-    /// Owner decision for S2d: every class except NETWORK and SECRETS is
-    /// auto-granted from a trusted source. `NEW_MCP_SERVER` only auto-grants a
-    /// tool whose source is already registered and trusted; a new server is a
-    /// one-time trust decision, not a per-tool escalation.
+    /// Owner decision for S2d. NETWORK, SECRETS and EXECUTE_ARBITRARY are
+    /// Owner-gated: the first two expose external/secret authority, and the
+    /// last has no Worker `exec` transport yet, so announcing it as
+    /// auto-grantable would promise an effect the Worker cannot perform.
+    /// `NEW_MCP_SERVER` auto-grants only a tool whose source is already
+    /// registered and trusted; a new server is a one-time trust decision, not
+    /// a per-tool escalation.
     pub fn builtin_default() -> Self {
         Self {
             enabled: true,
@@ -218,12 +221,15 @@ impl AgentToolAcquisitionPolicy {
                 ToolCapabilityClass::ReadRepository,
                 ToolCapabilityClass::WriteScoped,
                 ToolCapabilityClass::ExecuteFrozen,
-                ToolCapabilityClass::ExecuteArbitrary,
                 ToolCapabilityClass::McpReadonly,
                 ToolCapabilityClass::NewMcpServer,
                 ToolCapabilityClass::ExternalSideEffect,
             ],
-            owner_grant_classes: vec![ToolCapabilityClass::Network, ToolCapabilityClass::Secrets],
+            owner_grant_classes: vec![
+                ToolCapabilityClass::Network,
+                ToolCapabilityClass::Secrets,
+                ToolCapabilityClass::ExecuteArbitrary,
+            ],
             max_grants_per_attempt: DEFAULT_MAX_GRANTS_PER_ATTEMPT,
             grant_ttl_secs: DEFAULT_GRANT_TTL_SECS,
             max_ttl_secs: DEFAULT_MAX_TTL_SECS,
@@ -749,6 +755,7 @@ pub struct AgentToolRequestRecord {
     pub policy_revision: u32,
     pub grant_id: Option<String>,
     pub owner_request_id: Option<String>,
+    pub replan_handoff_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1598,10 +1605,10 @@ mod tests {
     }
 
     #[test]
-    fn builtin_policy_auto_grants_everything_except_network_and_secrets() {
+    fn builtin_policy_owner_gates_network_secrets_and_arbitrary_exec() {
         let policy = AgentToolAcquisitionPolicy::builtin_default();
         policy.validate().unwrap();
-        assert!(policy.class_is_auto_granted(ToolCapabilityClass::ExecuteArbitrary));
+        assert!(policy.class_is_owner_granted(ToolCapabilityClass::ExecuteArbitrary));
         assert!(policy.class_is_auto_granted(ToolCapabilityClass::ExternalSideEffect));
         assert!(policy.class_is_owner_granted(ToolCapabilityClass::Network));
         assert!(policy.class_is_owner_granted(ToolCapabilityClass::Secrets));
@@ -1685,6 +1692,26 @@ mod tests {
         );
         assert_eq!(compiled.allowed_tools, vec!["write_file"]);
         assert_eq!(compiled.grants.len(), 1);
+
+        let mut revoked = test_grant(
+            "write_file",
+            ToolCapabilityClass::WriteScoped,
+            "attempt",
+            1_000,
+        );
+        revoked.state = AgentToolGrantState::Revoked;
+        let compiled = compile_session_tools(
+            "implementer",
+            &["write_file".into()],
+            &[],
+            &catalog,
+            &trusted,
+            &[revoked],
+            "attempt",
+            1_000,
+        );
+        assert!(compiled.allowed_tools.is_empty());
+        assert_eq!(compiled.denied[0].reason_code, "AGENT_TOOL_NO_ACTIVE_GRANT");
     }
 
     #[test]
@@ -1783,7 +1810,38 @@ mod tests {
             )
             .is_err()
         );
+        let worker_grant = grant.clone();
+        validate_worker_local_grant_call(
+            &worker_grant,
+            "attempt",
+            "session",
+            Some("unit"),
+            1_000,
+            Some("web/index.html"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_worker_local_grant_call(
+                &worker_grant,
+                "attempt",
+                "other-session",
+                Some("unit"),
+                1_000,
+                Some("web/index.html"),
+                &[],
+            ),
+            Err(AgentToolError::GrantBindingMismatch)
+        );
 
+        let mut exec_policy = policy.clone();
+        exec_policy
+            .owner_grant_classes
+            .retain(|class| *class != ToolCapabilityClass::ExecuteArbitrary);
+        exec_policy
+            .auto_grant_classes
+            .push(ToolCapabilityClass::ExecuteArbitrary);
+        exec_policy.validate().unwrap();
         let exec = test_grant(
             "exec",
             ToolCapabilityClass::ExecuteArbitrary,
@@ -1793,7 +1851,7 @@ mod tests {
         .projection();
         validate_local_grant_call(
             &exec,
-            &policy,
+            &exec_policy,
             "attempt",
             1_000,
             None,
@@ -1805,7 +1863,7 @@ mod tests {
         assert!(
             validate_local_grant_call(
                 &exec,
-                &policy,
+                &exec_policy,
                 "attempt",
                 1_000 + 120_000,
                 None,

@@ -28502,6 +28502,45 @@ mod tests {
             .unwrap();
         assert_eq!(allowed_tool_reset.status(), StatusCode::OK);
 
+        let owner_decision_body = serde_json::json!({"approve": true, "reason": "CSRF check"});
+        let denied_owner_decision = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/owner-requests/missing/decision")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&owner_decision_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_owner_decision.status(), StatusCode::FORBIDDEN);
+        let allowed_owner_decision = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/owner-requests/missing/decision")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&owner_decision_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_owner_decision.status(), StatusCode::NOT_FOUND);
+
         let probe_body = serde_json::json!({
             "provider": "opencode-go",
             "model": "deepseek-v4.1-flash",
@@ -28598,7 +28637,7 @@ mod tests {
         .unwrap();
         assert_eq!(policy["revision"], 1);
         assert!(
-            policy["policy"]["autoGrantClasses"]
+            !policy["policy"]["autoGrantClasses"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -28606,7 +28645,7 @@ mod tests {
         );
         assert_eq!(
             policy["policy"]["ownerGrantClasses"],
-            serde_json::json!(["NETWORK", "SECRETS"])
+            serde_json::json!(["NETWORK", "SECRETS", "EXECUTE_ARBITRARY"])
         );
 
         let stale_policy =
@@ -28699,6 +28738,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(owner_requests.status(), StatusCode::OK);
+
+        let owner_decision_body = serde_json::json!({"approve": true, "reason": "owner review"});
+        let unauthenticated_decision = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/owner-requests/missing/decision")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&owner_decision_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated_decision.status(), StatusCode::UNAUTHORIZED);
+        let missing_decision = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/owner-requests/missing/decision")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&owner_decision_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_decision.status(), StatusCode::NOT_FOUND);
         let grants = router
             .oneshot(
                 axum::http::Request::builder()
