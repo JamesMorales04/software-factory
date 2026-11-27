@@ -25407,6 +25407,26 @@ fn agent_actor(session: Option<Extension<factory_native::db::DeviceSessionRecord
     authenticated_operator(session.as_ref().map(|Extension(device)| device)).0
 }
 
+/// Owner-sensitive tool actions require a real browser device session. The
+/// shared bearer token is an operator credential, not an Owner identity, and
+/// the global middleware already enforces CSRF for this non-GET path.
+fn owner_device_actor(
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+) -> Option<String> {
+    session.map(|Extension(device)| format!("device:{}", device.id))
+}
+
+fn owner_device_required() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "agent tool owner action requires a browser device session",
+            "code": "OWNER_DEVICE_SESSION_REQUIRED"
+        })),
+    )
+        .into_response()
+}
+
 async fn agent_roles_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -25898,7 +25918,9 @@ async fn update_agent_tool_policy(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     let scope = agent_tool_scope(&query);
     match app
         .db
@@ -25926,7 +25948,9 @@ async fn reset_agent_tool_policy(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     let scope = agent_tool_scope(&query);
     match app
         .db
@@ -25972,7 +25996,9 @@ async fn register_agent_tool_source(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     match app
         .db
         .register_agent_tool_source(
@@ -26000,7 +26026,9 @@ async fn trust_agent_tool_source(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     match app
         .db
         .trust_agent_tool_source(&source, &actor, &input.reason)
@@ -26030,7 +26058,9 @@ async fn register_agent_tool_entry(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     match app
         .db
         .register_agent_tool_entry(
@@ -26169,7 +26199,9 @@ async fn decide_agent_tool_owner_request(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let actor = agent_actor(session);
+    let Some(actor) = owner_device_actor(session) else {
+        return owner_device_required();
+    };
     match app
         .db
         .decide_agent_tool_owner_request(&request, input.approve, &actor, &input.reason)
@@ -28502,6 +28534,126 @@ mod tests {
             .unwrap();
         assert_eq!(allowed_tool_reset.status(), StatusCode::OK);
 
+        let register_source_body = serde_json::json!({
+            "sourceId": "csrf-source",
+            "sourceKind": "MCP_SERVER",
+            "displayName": "CSRF source",
+            "sourceUri": "",
+            "reason": "CSRF owner write",
+        });
+        let registered_source = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/catalog/sources")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&register_source_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(registered_source.status(), StatusCode::CREATED);
+
+        let trust_source_body = serde_json::json!({"reason": "CSRF trust"});
+        let trusted_source = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/catalog/sources/csrf-source/trust")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&trust_source_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(trusted_source.status(), StatusCode::OK);
+
+        let register_entry_body = serde_json::json!({
+            "toolId": "csrf-source.read",
+            "sourceId": "csrf-source",
+            "capabilityClass": "MCP_READONLY",
+            "readOnly": true,
+            "sideEffects": false,
+            "schemaJson": {"type": "object", "additionalProperties": true},
+            "defaultScope": {},
+            "roles": ["implementer"],
+            "enabled": true,
+            "reason": "CSRF owner write",
+        });
+        let registered_entry = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/catalog")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&register_entry_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(registered_entry.status(), StatusCode::CREATED);
+
+        let mut moved_policy =
+            factory_native::agent_tools::AgentToolAcquisitionPolicy::builtin_default();
+        moved_policy
+            .owner_grant_classes
+            .retain(|class| *class != factory_native::agent_tools::ToolCapabilityClass::Network);
+        moved_policy
+            .auto_grant_classes
+            .push(factory_native::agent_tools::ToolCapabilityClass::Network);
+        let moved_policy_body = serde_json::json!({
+            "expectedRevision": 1,
+            "policy": moved_policy,
+            "reason": "attempt to move an Owner class",
+        });
+        let rejected_policy = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/agent-tools/policy")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&moved_policy_body).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected_policy.status(), StatusCode::BAD_REQUEST);
+        let rejected_policy: Value = serde_json::from_slice(
+            &axum::body::to_bytes(rejected_policy.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rejected_policy["code"], "AGENT_TOOL_INVALID");
+
         let owner_decision_body = serde_json::json!({"approve": true, "reason": "CSRF check"});
         let denied_owner_decision = router
             .clone()
@@ -28670,7 +28822,14 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(stale.status(), StatusCode::FORBIDDEN);
+        let stale: Value = serde_json::from_slice(
+            &axum::body::to_bytes(stale.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stale["code"], "OWNER_DEVICE_SESSION_REQUIRED");
 
         let source = router
             .clone()
@@ -28694,14 +28853,52 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(source.status(), StatusCode::CREATED);
-        let source: Value = serde_json::from_slice(
-            &axum::body::to_bytes(source.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(source["trusted"], false);
+        assert_eq!(source.status(), StatusCode::FORBIDDEN);
+
+        let trust = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/catalog/sources/missing/trust")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({"reason": "bearer only"})).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(trust.status(), StatusCode::FORBIDDEN);
+
+        let entry = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/catalog")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "toolId": "bearer.tool",
+                            "sourceId": "workspace",
+                            "capabilityClass": "READ_REPOSITORY",
+                            "readOnly": true,
+                            "sideEffects": false,
+                            "schemaJson": {"type": "object"},
+                            "roles": ["implementer"],
+                            "enabled": true,
+                            "reason": "bearer only",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(entry.status(), StatusCode::FORBIDDEN);
 
         let missing_campaign = router
             .clone()
@@ -28770,7 +28967,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(missing_decision.status(), StatusCode::NOT_FOUND);
+        assert_eq!(missing_decision.status(), StatusCode::FORBIDDEN);
         let grants = router
             .oneshot(
                 axum::http::Request::builder()

@@ -316,13 +316,22 @@ requested names; it is not a grant.
   replaces delivery/PR/merge authorization.
 - **Missing tool.** Core searches the trusted catalog by exact id or capability,
   auto-grants when the class/source/role/scope permit, otherwise creates a
-  non-blocking Owner request. A missing tool records `REPLAN_REQUIRED`, admits
-  and dispatches a Planner `plan` handoff to the Campaign's active Planner
-  session, and stores the handoff id; a repeated resolution reuses the open
-  handoff rather than creating a second one. The Planner runner completes the
-  real handoff state machine; after `max_replans_before_escalation` the request
-  becomes `ESCALATED`. A model only proposes the need and reason; Core owns the
-  dispatch, fence and escalation.
+  non-blocking Owner request. A missing tool records `REPLAN_REQUIRED`. When a
+  replan consumer is configured, Core admits and dispatches a Planner `plan`
+  handoff to the Campaign's active Planner session and stores the real handoff
+  id; a per-request dispatch token lease (CAS) ensures concurrent resolutions
+  create exactly one handoff, and a repeated resolution reuses the open one.
+  The Planner runner completes the real handoff state machine; after
+  `max_replans_before_escalation` the request becomes `ESCALATED`. Without a
+  consumer, Core escalates immediately with `REPLAN_RUNNER_UNAVAILABLE` instead
+  of waiting. A model only proposes the need and reason; Core owns the dispatch,
+  fence and escalation.
+- **Owner authority.** Policy writes, catalog source/entry registration and
+  trust, and Owner request decisions require an authenticated browser device
+  session plus CSRF; a bearer-only operator credential is rejected with
+  `OWNER_DEVICE_SESSION_REQUIRED`. `NETWORK`, `SECRETS` and
+  `EXECUTE_ARBITRARY` are permanently Owner-granted and cannot be moved to
+  `auto_grant_classes` by a policy revision.
 - **Compilation and validation.** One Core function intersects pack, trusted
   catalog, ACTIVE grants and scope; the model and Worker receive only that set.
   The Worker revalidates the exact local grant (attempt, WorkUnit, TTL,

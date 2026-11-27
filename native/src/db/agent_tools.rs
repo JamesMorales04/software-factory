@@ -31,6 +31,7 @@ use crate::agent_tools::{
 use super::{Database, Error};
 
 const OWNER_REQUEST_TTL_SECS: i64 = 86_400;
+const REPLAN_DISPATCH_LEASE_MS: i64 = 60_000;
 
 fn map_sql(error: sqlx::Error) -> Error {
     match &error {
@@ -685,6 +686,28 @@ struct ReplanDispatch {
     campaign_id: String,
     operation_id: String,
     replan_count: u32,
+    token: String,
+}
+
+fn replan_dispatch_token_is_stale(token: &str, now_ms: i64) -> bool {
+    token
+        .strip_prefix("dispatch:")
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|value| value.parse::<i64>().ok())
+        .is_none_or(|started| now_ms.saturating_sub(started) > REPLAN_DISPATCH_LEASE_MS)
+}
+
+async fn request_dispatch_token(
+    connection: &mut SqliteConnection,
+    request_id: &str,
+) -> Result<Option<String>, Error> {
+    let row: Option<(Option<String>,)> = sqlx::query_as::query_as(
+        "SELECT replan_dispatch_token FROM agent_tool_requests WHERE request_id=?1",
+    )
+    .bind(request_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(row.and_then(|(token,)| token))
 }
 
 struct RequestWrite<'a> {
@@ -1554,6 +1577,20 @@ impl Database {
         input: &AgentToolRequestInput,
         actor: &str,
     ) -> Result<AgentToolRequestResolution, Error> {
+        self.resolve_agent_tool_request_with_runner(input, actor, false)
+            .await
+    }
+
+    /// `runner_available` is the explicit production-consumer fence. Without a
+    /// wired replan runner, a missing tool escalates with
+    /// `REPLAN_RUNNER_UNAVAILABLE` instead of leaving a DISPATCHED handoff
+    /// waiting forever. Tests inject `true` and then fake-execute the handoff.
+    pub async fn resolve_agent_tool_request_with_runner(
+        &self,
+        input: &AgentToolRequestInput,
+        actor: &str,
+        runner_available: bool,
+    ) -> Result<AgentToolRequestResolution, Error> {
         if actor.trim().is_empty() {
             return Err(Error::Invalid("agent tool request actor"));
         }
@@ -1569,7 +1606,7 @@ impl Database {
                 .await?;
             transaction.commit().await?;
         }
-        self.finish_replan_dispatch(&mut resolution, dispatch)
+        self.finish_replan_dispatch(&mut resolution, dispatch, runner_available)
             .await?;
         Ok(resolution)
     }
@@ -2248,11 +2285,23 @@ impl Database {
             .await?;
             return Ok((resolution(request, None, None, false), None));
         }
-        // An open replan handoff is the durable "already replanning" fence. A
-        // second resolution must observe it rather than dispatch a duplicate.
-        if prior
-            .as_ref()
-            .is_some_and(|request| request.state == AgentToolRequestState::ReplanRequired)
+        // An in-flight dispatch token or an open replan handoff is the
+        // durable "already replanning" fence. A second resolution must observe
+        // it rather than dispatch a duplicate.
+        let prior_token = match prior.as_ref() {
+            Some(request) => request_dispatch_token(connection, &request.request_id).await?,
+            None => None,
+        };
+        let mut already_replanning = prior.as_ref().is_some_and(|request| {
+            request.state == AgentToolRequestState::ReplanRequired
+                && prior_token
+                    .as_deref()
+                    .is_some_and(|token| !replan_dispatch_token_is_stale(token, now))
+        });
+        if !already_replanning
+            && prior
+                .as_ref()
+                .is_some_and(|request| request.state == AgentToolRequestState::ReplanRequired)
             && let Some(handoff_id) = prior
                 .as_ref()
                 .and_then(|request| request.replan_handoff_id.as_deref())
@@ -2262,38 +2311,39 @@ impl Database {
                     .bind(handoff_id)
                     .fetch_optional(&mut *connection)
                     .await?;
-            if let Some((state,)) = state
-                && !matches!(
+            already_replanning = state.as_ref().is_some_and(|(state,)| {
+                !matches!(
                     state.as_str(),
                     "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED" | "EXPIRED"
                 )
-            {
-                let request = upsert_request_in(
-                    connection,
-                    RequestWrite {
-                        campaign_id: &input.campaign_id,
-                        operation_id,
-                        role: &input.role,
-                        session_id,
-                        attempt_id,
-                        work_unit_id: input.work_unit_id.as_deref(),
-                        tool_id: input.tool_id.as_deref(),
-                        capability_class: input.capability_class,
-                        requested_scope,
-                        request_key,
-                        reason: &input.reason,
-                        reason_code: "REPLAN_ALREADY_DISPATCHED",
-                        state: AgentToolRequestState::ReplanRequired,
-                        replan_count: prior_count,
-                        policy_revision,
-                        grant_id: None,
-                        owner_request_id: None,
-                        at_ms: now,
-                    },
-                )
-                .await?;
-                return Ok((resolution(request, None, None, true), None));
-            }
+            });
+        }
+        if already_replanning {
+            let request = upsert_request_in(
+                connection,
+                RequestWrite {
+                    campaign_id: &input.campaign_id,
+                    operation_id,
+                    role: &input.role,
+                    session_id,
+                    attempt_id,
+                    work_unit_id: input.work_unit_id.as_deref(),
+                    tool_id: input.tool_id.as_deref(),
+                    capability_class: input.capability_class,
+                    requested_scope,
+                    request_key,
+                    reason: &input.reason,
+                    reason_code: "REPLAN_ALREADY_DISPATCHED",
+                    state: AgentToolRequestState::ReplanRequired,
+                    replan_count: prior_count,
+                    policy_revision,
+                    grant_id: None,
+                    owner_request_id: None,
+                    at_ms: now,
+                },
+            )
+            .await?;
+            return Ok((resolution(request, None, None, true), None));
         }
         let next_count = prior_count.saturating_add(1);
         if next_count > policy.max_replans_before_escalation {
@@ -2337,7 +2387,7 @@ impl Database {
                 requested_scope,
                 request_key,
                 reason: &input.reason,
-                reason_code: "MISSING_TOOL_REPLAN_REQUIRED",
+                reason_code: "REPLAN_DISPATCHING",
                 state: AgentToolRequestState::ReplanRequired,
                 replan_count: next_count,
                 policy_revision,
@@ -2347,6 +2397,26 @@ impl Database {
             },
         )
         .await?;
+        let token = format!("dispatch:{now}:{}", Uuid::new_v4());
+        let changed = sqlx::query::query(
+            "UPDATE agent_tool_requests
+             SET replan_dispatch_token=?1,reason_code='REPLAN_DISPATCHING',updated_at=?2
+             WHERE request_id=?3
+               AND ((?4 IS NULL AND replan_dispatch_token IS NULL)
+                    OR replan_dispatch_token=?4)",
+        )
+        .bind(&token)
+        .bind(timestamp(now))
+        .bind(&request.request_id)
+        .bind(prior_token.as_deref())
+        .execute(&mut *connection)
+        .await?;
+        if changed.rows_affected() == 0 {
+            let request = request_in(connection, &request.request_id)
+                .await?
+                .ok_or(Error::Conflict("agent tool request disappeared"))?;
+            return Ok((resolution(request, None, None, true), None));
+        }
         Ok((
             resolution(request.clone(), None, None, true),
             Some(ReplanDispatch {
@@ -2354,6 +2424,7 @@ impl Database {
                 campaign_id: input.campaign_id.clone(),
                 operation_id: operation_id.to_string(),
                 replan_count: next_count,
+                token,
             }),
         ))
     }
@@ -2622,7 +2693,9 @@ impl Database {
                 requested_scope: Some(requested_scope),
                 reason: "V3 session tool compilation".into(),
             };
-            let _ = self.resolve_agent_tool_request_in_unlocked(&input).await?;
+            let _ = self
+                .resolve_agent_tool_request_in_unlocked(&input, false)
+                .await?;
         }
         let mut connection = self.pool.acquire().await?;
         let _write = self.write_lock.lock().await;
@@ -2674,6 +2747,7 @@ impl Database {
     async fn resolve_agent_tool_request_in_unlocked(
         &self,
         input: &AgentToolRequestInput,
+        runner_available: bool,
     ) -> Result<AgentToolRequestResolution, Error> {
         let mut resolution;
         let dispatch;
@@ -2685,7 +2759,7 @@ impl Database {
                 .await?;
             transaction.commit().await?;
         }
-        self.finish_replan_dispatch(&mut resolution, dispatch)
+        self.finish_replan_dispatch(&mut resolution, dispatch, runner_available)
             .await?;
         Ok(resolution)
     }
@@ -2694,21 +2768,50 @@ impl Database {
         &self,
         resolution: &mut AgentToolRequestResolution,
         dispatch: Option<ReplanDispatch>,
+        runner_available: bool,
     ) -> Result<(), Error> {
         let Some(dispatch) = dispatch else {
             return Ok(());
         };
+        if !runner_available {
+            self.escalate_agent_tool_replan(
+                &dispatch,
+                "REPLAN_RUNNER_UNAVAILABLE",
+                "no production tool-replan consumer is wired",
+            )
+            .await?;
+            if let Ok(request) = self.agent_tool_request(&dispatch.request_id).await {
+                resolution.fallback_permitted = false;
+                resolution.request = request;
+            }
+            return Ok(());
+        }
         let outcome = self.dispatch_tool_replan_handoff(&dispatch).await;
         match outcome {
             Ok(Some(handoff_id)) => {
-                if let Err(error) = self
-                    .attach_agent_tool_replan(&dispatch.request_id, &handoff_id)
+                match self
+                    .attach_agent_tool_replan(&dispatch.request_id, &dispatch.token, &handoff_id)
                     .await
                 {
-                    let detail = error.to_string();
-                    let _ = self
-                        .escalate_agent_tool_replan(&dispatch, "REPLAN_ATTACH_FAILED", &detail)
-                        .await;
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // The request was escalated or another resolver won
+                        // the CAS. Do not leave a dispatched handoff orphaned.
+                        let _ = self
+                            .transition_agent_handoff(
+                                &handoff_id,
+                                HandoffState::Cancelled,
+                                "core",
+                                "tool request no longer awaits this replan",
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        let detail = error.to_string();
+                        let _ = self
+                            .escalate_agent_tool_replan(&dispatch, "REPLAN_ATTACH_FAILED", &detail)
+                            .await;
+                    }
                 }
             }
             Ok(None) => {}
@@ -2851,20 +2954,24 @@ impl Database {
     async fn attach_agent_tool_replan(
         &self,
         request_id: &str,
+        token: &str,
         handoff_id: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let _write = self.write_lock.lock().await;
-        sqlx::query::query(
+        let result = sqlx::query::query(
             "UPDATE agent_tool_requests
-             SET replan_handoff_id=?1,reason_code='REPLAN_DISPATCHED',updated_at=?2
-             WHERE request_id=?3",
+             SET replan_handoff_id=?1,replan_dispatch_token=NULL,
+                 reason_code='REPLAN_DISPATCHED',updated_at=?2
+             WHERE request_id=?3 AND replan_dispatch_token=?4
+               AND state='REPLAN_REQUIRED'",
         )
         .bind(handoff_id)
         .bind(timestamp(now_ms()))
         .bind(request_id)
+        .bind(token)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     async fn escalate_agent_tool_replan(
@@ -2877,7 +2984,8 @@ impl Database {
             let _write = self.write_lock.lock().await;
             sqlx::query::query(
                 "UPDATE agent_tool_requests
-                 SET state='ESCALATED',reason_code=?1,updated_at=?2
+                 SET state='ESCALATED',reason_code=?1,
+                     replan_dispatch_token=NULL,updated_at=?2
                  WHERE request_id=?3",
             )
             .bind(reason_code)
@@ -2969,13 +3077,22 @@ impl Database {
         if campaign.as_ref().map(|(id,)| id) != Some(&grant.campaign_id) {
             return Err(Error::AgentTool(AgentToolError::GrantBindingMismatch));
         }
-        let url = arguments.get("url").and_then(Value::as_str);
-        validate_gateway_grant_call(&grant, tool_id, attempt_id, now, url)
-            .map_err(Error::AgentTool)?;
-        if grant.capability_class == ToolCapabilityClass::Network
-            && (url.is_none() || !grant.scope.network)
-        {
-            return Err(Error::AgentTool(AgentToolError::GrantScopeMismatch));
+        if grant.capability_class == ToolCapabilityClass::Network {
+            let Some(object) = arguments.as_object() else {
+                return Err(Error::AgentTool(AgentToolError::GrantScopeMismatch));
+            };
+            if object.len() != 1 || !grant.scope.network {
+                return Err(Error::AgentTool(AgentToolError::GrantScopeMismatch));
+            }
+            let Some(url) = object.get("url").and_then(Value::as_str) else {
+                return Err(Error::AgentTool(AgentToolError::GrantScopeMismatch));
+            };
+            validate_gateway_grant_call(&grant, tool_id, attempt_id, now, Some(url))
+                .map_err(Error::AgentTool)?;
+        } else {
+            let url = arguments.get("url").and_then(Value::as_str);
+            validate_gateway_grant_call(&grant, tool_id, attempt_id, now, url)
+                .map_err(Error::AgentTool)?;
         }
         insert_grant_audit(
             connection,
@@ -3553,7 +3670,7 @@ mod tests {
             reason: "missing helper".into(),
         };
         let first = db
-            .resolve_agent_tool_request(&input, "owner")
+            .resolve_agent_tool_request_with_runner(&input, "owner", true)
             .await
             .unwrap();
         assert_eq!(first.request.state, AgentToolRequestState::ReplanRequired);
@@ -3582,7 +3699,7 @@ mod tests {
         // Re-resolving while the handoff is open must observe it, not mint a
         // second replan or increment the bounded count.
         let repeated = db
-            .resolve_agent_tool_request(&input, "owner")
+            .resolve_agent_tool_request_with_runner(&input, "owner", true)
             .await
             .unwrap();
         assert_eq!(repeated.request.replan_count, 1);
@@ -3637,7 +3754,7 @@ mod tests {
         .unwrap();
 
         let escalated = db
-            .resolve_agent_tool_request(&input, "owner")
+            .resolve_agent_tool_request_with_runner(&input, "owner", true)
             .await
             .unwrap();
         assert_eq!(escalated.request.state, AgentToolRequestState::Escalated);
@@ -3651,6 +3768,94 @@ mod tests {
                 .len(),
             1,
             "escalation must not create a second replan after the limit"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn concurrent_missing_tool_resolutions_create_exactly_one_replan() {
+        let (path, db) = temp_db("factory-agent-tools-replan-race").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment("worker-replan-race", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let input = AgentToolRequestInput {
+            campaign_id: "campaign-v3-e2e".into(),
+            operation_id: None,
+            role: "implementer".into(),
+            session_id: Some(assignment.agent_session_id.clone()),
+            attempt_id: Some(assignment.lease.attempt_id.clone()),
+            work_unit_id: Some("unit-v3-e2e".into()),
+            tool_id: Some("missing.race.tool".into()),
+            capability_class: None,
+            requested_scope: None,
+            reason: "concurrent missing tool".into(),
+        };
+        let first_db = db.clone();
+        let second_db = db.clone();
+        let first_input = input.clone();
+        let (first, second) = tokio::join!(
+            first_db.resolve_agent_tool_request_with_runner(&first_input, "owner", true),
+            second_db.resolve_agent_tool_request_with_runner(&input, "owner", true),
+        );
+        assert!(first.is_ok(), "{first:?}");
+        assert!(second.is_ok(), "{second:?}");
+        let request = db
+            .agent_tool_request(&first.unwrap().request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.replan_count, 1);
+        assert!(request.replan_handoff_id.is_some());
+        let handoffs = db.agent_campaign_handoffs("campaign-v3-e2e").await.unwrap();
+        assert_eq!(
+            handoffs.len(),
+            1,
+            "concurrent resolution must not double-dispatch"
+        );
+        assert_eq!(handoffs[0].state, HandoffState::Dispatched);
+        assert_eq!(handoffs[0].envelope.task, HandoffTask::Plan);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn missing_tool_without_a_replan_consumer_escalates_instead_of_waiting() {
+        let (path, db) = temp_db("factory-agent-tools-no-replan-consumer").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment("worker-no-consumer", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.no.consumer".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "no production runner".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolution.request.state, AgentToolRequestState::Escalated);
+        assert_eq!(resolution.request.reason_code, "REPLAN_RUNNER_UNAVAILABLE");
+        assert!(!resolution.fallback_permitted);
+        assert!(resolution.request.replan_handoff_id.is_none());
+        assert!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .is_empty(),
+            "without a consumer Core must not leave a DISPATCHED handoff waiting"
         );
         let _ = std::fs::remove_file(path);
     }
@@ -4257,6 +4462,24 @@ mod tests {
                 Err(Error::AgentTool(AgentToolError::GrantScopeMismatch))
             ),
             "only an explicit url argument may satisfy a NETWORK grant"
+        );
+        let extra_key = db
+            .authorize_agent_tool_gateway_call(
+                "worker-net",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "net-mcp.fetch",
+                &serde_json::json!({"url":"https://example.com/docs","endpoint":"https://evil.example"}),
+            )
+            .await;
+        assert!(
+            matches!(
+                extra_key,
+                Err(Error::AgentTool(AgentToolError::GrantScopeMismatch))
+            ),
+            "a NETWORK payload with an extra key must be rejected even when url is permitted"
         );
         let wrong_url = db
             .authorize_agent_tool_gateway_call(

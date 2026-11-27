@@ -275,6 +275,17 @@ impl AgentToolAcquisitionPolicy {
                 "a capability class cannot be both auto and owner granted",
             ));
         }
+        for protected in [
+            ToolCapabilityClass::Network,
+            ToolCapabilityClass::Secrets,
+            ToolCapabilityClass::ExecuteArbitrary,
+        ] {
+            if !owner.contains(&protected) {
+                return Err(AgentToolError::Invalid(
+                    "NETWORK, SECRETS and EXECUTE_ARBITRARY must remain owner-granted",
+                ));
+            }
+        }
         for class in ToolCapabilityClass::ALL {
             if !auto.contains(&class) && !owner.contains(&class) {
                 return Err(AgentToolError::Invalid(
@@ -1639,6 +1650,22 @@ mod tests {
             .owner_grant_classes
             .push(ToolCapabilityClass::WriteScoped);
         assert!(policy.validate().is_err());
+
+        for protected in [
+            ToolCapabilityClass::Network,
+            ToolCapabilityClass::Secrets,
+            ToolCapabilityClass::ExecuteArbitrary,
+        ] {
+            let mut policy = AgentToolAcquisitionPolicy::builtin_default();
+            policy
+                .owner_grant_classes
+                .retain(|class| *class != protected);
+            policy.auto_grant_classes.push(protected);
+            assert!(
+                policy.validate().is_err(),
+                "{protected:?} must not move to auto-grant"
+            );
+        }
     }
 
     #[test]
@@ -1834,14 +1861,6 @@ mod tests {
             Err(AgentToolError::GrantBindingMismatch)
         );
 
-        let mut exec_policy = policy.clone();
-        exec_policy
-            .owner_grant_classes
-            .retain(|class| *class != ToolCapabilityClass::ExecuteArbitrary);
-        exec_policy
-            .auto_grant_classes
-            .push(ToolCapabilityClass::ExecuteArbitrary);
-        exec_policy.validate().unwrap();
         let exec = test_grant(
             "exec",
             ToolCapabilityClass::ExecuteArbitrary,
@@ -1849,36 +1868,38 @@ mod tests {
             1_000,
         )
         .projection();
-        validate_local_grant_call(
+        validate_worker_local_grant_call(
             &exec,
-            &exec_policy,
             "attempt",
+            "session",
+            Some("unit"),
             1_000,
             None,
             &["ls".into()],
-            &[],
-            &[],
         )
         .unwrap();
-        assert!(
-            validate_local_grant_call(
+        assert_eq!(
+            validate_worker_local_grant_call(
                 &exec,
-                &exec_policy,
                 "attempt",
+                "session",
+                Some("unit"),
                 1_000 + 120_000,
                 None,
                 &["ls".into()],
-                &[],
-                &[],
-            )
-            .is_err()
+            ),
+            Err(AgentToolError::GrantExpired)
         );
     }
 
     #[test]
     fn owner_classes_never_execute_from_an_auto_projection() {
         let policy = AgentToolAcquisitionPolicy::builtin_default();
-        for class in [ToolCapabilityClass::Network, ToolCapabilityClass::Secrets] {
+        for class in [
+            ToolCapabilityClass::Network,
+            ToolCapabilityClass::Secrets,
+            ToolCapabilityClass::ExecuteArbitrary,
+        ] {
             let grant = test_grant("secret-tool", class, "attempt", 1_000).projection();
             assert_eq!(
                 validate_local_grant_call(&grant, &policy, "attempt", 1_000, None, &[], &[], &[]),

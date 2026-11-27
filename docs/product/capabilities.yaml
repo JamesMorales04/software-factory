@@ -3550,9 +3550,12 @@ capabilities:
       capability classes are explicit; Core issues short-lived attempt-bound
       grants; the model and Worker receive only the pack ∩ trusted-catalog ∩
       ACTIVE-grant ∩ role/scope intersection; a missing tool replans before
-      escalation through a dispatched Planner replan handoff; NETWORK, SECRETS
-      and the not-yet-transportable EXECUTE_ARBITRARY remain Owner-granted; and
-      EXTERNAL_SIDE_EFFECT never replaces delivery authorization.
+      escalation through a dispatched Planner replan handoff when a consumer is
+      configured (otherwise a typed runner-unavailable escalation); NETWORK,
+      SECRETS and the not-yet-transportable EXECUTE_ARBITRARY remain
+      Owner-granted and cannot be moved to auto-grant; Owner-sensitive writes
+      require device session plus CSRF; and EXTERNAL_SIDE_EFFECT never replaces
+      delivery authorization.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
       Manager, Implementer or Repairer, Reviewer and Supervisor in distinct

@@ -576,11 +576,19 @@ on S2c `951e1191`):
   transport; the catalog/grant path is lease-bound and no-network/no-secret, but
   the class is not announced as auto-grantable until the tool is real.
 - **Missing-tool replan dispatch.** A `REPLAN_REQUIRED` request admits and
-  dispatches a real Lead→Planner `plan` handoff to the active Planner session,
-  records `TOOL_REPLAN_DISPATCHED`, and stores the handoff id. A repeated
-  resolution reuses the open handoff; after the bound it escalates. The tests
-  fake-accept/run/verdict/complete the handoff; a catalog/grant-resolvable tool
-  must not dispatch a replan or touch a provider session.
+  dispatches a real Lead→Planner `plan` handoff to the active Planner session
+  when a replan consumer is injected, records `TOOL_REPLAN_DISPATCHED`, and
+  stores the handoff id under a CAS dispatch-token lease. Concurrent resolutions
+  create exactly one handoff; a repeated resolution reuses the open one; after
+  the bound it escalates. Without a consumer Core escalates immediately with
+  `REPLAN_RUNNER_UNAVAILABLE` instead of waiting. The tests fake-accept/run/
+  verdict/complete the handoff; a catalog/grant-resolvable tool must not
+  dispatch a replan or touch a provider session.
+- **Owner authority.** Policy writes, catalog registration/trust and Owner
+  request decisions require a browser device session plus CSRF; bearer-only
+  operator requests are rejected. NETWORK, SECRETS and EXECUTE_ARBITRARY cannot
+  be moved to auto-grant. A NETWORK call must send exactly `{url}`; extra keys
+  fail closed.
 
 Deterministic tests cover the default class split, trusted/untrusted sources,
 new-MCP trust, auto-grant for write/frozen/arbitrary/MCP, Owner-only

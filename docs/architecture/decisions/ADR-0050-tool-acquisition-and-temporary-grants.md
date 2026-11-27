@@ -155,13 +155,19 @@ reason and requested scope. Core resolves deterministically:
 3. if the class is Owner-granted, create a non-blocking Owner request
    (`OWNER_PENDING`) and leave the other tools usable;
 4. if the tool does not exist or the policy says `REPLAN_THEN_ESCALATE`, record
-   `REPLAN_REQUIRED` and immediately create, admit and dispatch a Planner replan
-   handoff (`task=plan`) to the Campaign's active Planner session; the request
-   carries the handoff id and is fenced against a second open replan;
+   `REPLAN_REQUIRED`; when a replan consumer is configured, create, admit and
+   dispatch a Planner replan handoff (`task=plan`) to the Campaign's active
+   Planner session. A per-request dispatch token lease fences concurrent
+   resolutions so exactly one may create the handoff; the request carries the
+   real handoff id and is fenced against a second open replan;
 5. the Planner runner accepts, runs and completes (or fails) the handoff through
    the existing handoff state machine and verdict receipt; after the bounded
    replan count is exhausted the request becomes `ESCALATED` with a typed reason
    instead of silently blocking;
+6. without a configured replan consumer, Core fails closed with
+   `REPLAN_RUNNER_UNAVAILABLE` and escalates immediately rather than leaving a
+   `DISPATCHED` handoff waiting. The current product has no production replan
+   consumer; the deterministic test lane injects the fake consumer;
 6. `BLOCK` blocks immediately without replanning.
 
 The model only proposes the need. Lead/Planner replanning is a Core-recorded
@@ -192,8 +198,12 @@ an authority for a tool it cannot see.
 Core exposes authenticated policy get/put/reset/audit, catalog source/entry
 registration and trust, grants list/get/revoke, acquisition requests,
 missing-tool resolution and pending Owner requests. DTOs are ts-rs types.
-CSRF and origin checks reuse the global device-session middleware; the bearer
-operator token remains the local owner credential.
+Policy writes, source/entry registration and trust, and Owner request decisions
+require a **real browser device session plus CSRF**; a bearer-only operator
+request is rejected with `OWNER_DEVICE_SESSION_REQUIRED`. The bearer token
+remains an operator credential, not an Owner identity. `NETWORK`, `SECRETS` and
+`EXECUTE_ARBITRARY` cannot be moved to `auto_grant_classes` by any policy
+revision; the validator rejects such a write.
 
 Office UI is **not** part of S2d. The owner-facing acquire/trust/approve surface
 is S6b and must consume these Core operations; it must not invent grants or
@@ -216,6 +226,9 @@ display unbacked trust.
 
 ## Consequences and residual risks
 
+- **A production replan runner is not wired.** A missing tool escalates with
+  `REPLAN_RUNNER_UNAVAILABLE` rather than waiting; wiring the model runner is a
+  follow-up, and the fake-runner tests prove the dispatch/fence/verdict path.
 - **`EXECUTE_ARBITRARY` inside TRUSTED_LOCAL** is currently Owner-gated because
   no Worker `exec` transport exists. The grant/scope design remains lease-bound,
   without network or secrets, but it is not advertised as auto-grantable until
@@ -244,9 +257,13 @@ revocation; unit-path vs project-boundary scope with `../secret` rejection; a
 grant from another attempt/session rejected; a forged grant id rejected; a tool
 absent from the pack never reaching the Worker; missing tool replan creating,
 dispatching and fake-executing a Planner handoff, a repeated request reusing the
-open handoff, and a second failure escalating; a catalog/grant-resolvable tool
-never dispatching a replan or model; V3 pack projection; and the API
-auth/CSRF/typed-error surface. No paid inference is required.
+open handoff, concurrent resolutions producing exactly one handoff, a second
+failure escalating, and a missing production consumer escalating with
+`REPLAN_RUNNER_UNAVAILABLE`; a catalog/grant-resolvable tool never dispatching a
+replan or model; V3 pack projection; bearer-only rejection for every
+Owner-sensitive write; attempts to move NETWORK/SECRETS/EXECUTE_ARBITRARY to
+auto-grant being rejected; a NETWORK payload with an extra key being rejected;
+and the API auth/CSRF/typed-error surface. No paid inference is required.
 
 ## Follow-ups
 

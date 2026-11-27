@@ -1176,6 +1176,19 @@ async fn migration_0109_adds_the_replan_handoff_fence_without_rewriting_0108() {
             .await
             .unwrap();
     assert!(after.iter().any(|(name,)| name == "replan_handoff_id"));
+    assert!(after.iter().any(|(name,)| name == "replan_dispatch_token"));
+    let foreign_keys: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT \"table\", \"from\" FROM pragma_foreign_key_list('agent_tool_requests')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        foreign_keys
+            .iter()
+            .any(|(table, from)| table == "agent_handoffs" && from == "replan_handoff_id"),
+        "replan_handoff_id must reference agent_handoffs"
+    );
     pool.close().await;
     let _ = std::fs::remove_dir_all(root);
 }
