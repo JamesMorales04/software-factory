@@ -1561,7 +1561,12 @@
         "tool-owner-policy-revision-race",
         "tool-replan-required",
         "tool-request-escalated",
-        "tool-runtime-partial-error"
+        "tool-runtime-partial-error",
+        "tool-owner-only-locked",
+        "tool-owner-only-invalid-projection",
+        "tool-owner-approved-grant",
+        "tool-owner-approved-no-grant",
+        "tool-replan-handoff-id"
       ],
       "acceptance": [
         "office/src/views/AgentRoles.test.tsx",

@@ -13,13 +13,15 @@ are recorded in:
 
 ## What the fixture journey covers
 
-- `/tool-grants`: policy load, all nine class dispositions, Owner-only
-  NETWORK/SECRETS marks, inline numeric/audit validation, save with the exact
-  revision and CSRF, class edit, reset confirmation, stale-revision 409 and
-  reload, catalog registration/trust/one-way explanation, policy trust removal,
-  grant filters, ACTIVE-only revoke with reason, pending Owner request
-  approval/denial, a 403 CSRF/origin denial, offline notice, EN/ES and
-  `1440/834/390/320` layouts with axe, including Spanish at 320px.
+- `/tool-grants`: policy load, all nine class dispositions, locked Owner-only
+  NETWORK/SECRETS/EXECUTE_ARBITRARY marks, inline numeric/audit validation,
+  save with the exact revision and CSRF, a permitted class edit, reset
+  confirmation, stale-revision 409 and reload, catalog registration/trust/
+  one-way explanation, policy trust removal, grant filters, ACTIVE-only revoke
+  with reason, pending Owner request approval/denial, a 403 CSRF/origin denial,
+  an approval with a returned grant, an approval with a null grant that is
+  never rendered as issued, offline notice, EN/ES and `1440/834/390/320`
+  layouts with axe, including Spanish at 320px.
 - `/campaigns/c1?tab=agentRuntime`: Campaign-scoped grants, acquisition
   requests including `REPLAN_REQUIRED`/`ESCALATED` without an invented replan
   handoff id, and Campaign Owner approvals.

@@ -81,12 +81,15 @@ button that pretends to request a tool would invent authority.
   grant, owner-request, resolution and Campaign-integration tests, plus the
   null-grant negative path.
 - `npm run test:browser` — the tool-grant browser component layout/focus test.
+- `npm run test:a11y` — the Office automated accessibility floor against the
+  running Vite shell.
 - `bash scripts/ci/check-agent-tools-generated.sh` — Rust-derived DTO drift gate
   inside the canonical development container.
-- `node office/e2e-browser/tool-grants-acceptance.mjs` — stateful `/core-api`
-  fixture journey at `/tool-grants` and
-  `/campaigns/c1?tab=agentRuntime`, axe at 1440/834/390/320, EN/ES,
-  screenshots and a candidate-bound manifest under
+- `node office/e2e-browser/tool-grants-acceptance.mjs` — 21-check stateful
+  `/core-api` fixture journey at `/tool-grants` and
+  `/campaigns/c1?tab=agentRuntime`, axe at 1440/834/390/320 plus ES 320,
+  returned-grant and null-grant approval paths, screenshots and a
+  candidate-bound manifest under
   `docs/evidence/tool-grants-office-2026-11-26/`.
 
 ## S2d rebase note
