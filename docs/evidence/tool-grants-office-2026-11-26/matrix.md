@@ -1,7 +1,7 @@
 # Tool grants Office evidence — 2026-11-26
 
-**Tested candidate:** `3169b52de21843d7d1593b10568d148fc916a0d5`  
-**Tested tree:** `c69f806880ca803816f11f6972e1f7f8f0b78f7a`  
+**Tested candidate:** `0d7a0d969ab33da049f937d6a3724f1776e8bc17`  
+**Tested tree:** `09caf98eb976605578adea19563c64e979bce1a1`  
 **Routes:** `/tool-grants`, `/campaigns/c1?tab=agentRuntime`  
 **Result:** PASS against a stateful `/core-api` fixture.
 This is not independent acceptance, a real Core policy/catalog/grant, a real Campaign or provider run, or a Quality Gate decision.
@@ -24,6 +24,7 @@ This is not independent acceptance, a real Core policy/catalog/grant, a real Cam
 | policy-409 | PASS | a stale policy revision shows the stale state and a reload action |
 | responsive-axe | PASS | no horizontal overflow and no serious/critical axe findings at 1440, 834, 390 and 320 px |
 | i18n-es | PASS | the complete tool-grant surface renders in Spanish |
+| responsive-es-320 | PASS | the Spanish surface has no horizontal overflow and no serious/critical axe findings at 320px |
 | campaign-integration | PASS | the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED, and owner approvals without inventing a replan handoff id on the current S2d base |
 | offline | PASS | an offline event keeps the projection visible and announces the state |
 | console-network | PASS | no unexpected console, page, 404 or 5xx failure — {"consoleErrors":[],"pageErrors":[],"httpFailures":[],"httpNotFound":["http://127.0.0.1:5201/core-api/campaigns/c1/telemetry","http://127.0.0.1:5201/core-api/campaigns/c1/telemetry"]} |

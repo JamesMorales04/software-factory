@@ -1,10 +1,10 @@
 {
   "schema": "factory-tool-grants-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "3169b52de21843d7d1593b10568d148fc916a0d5",
-  "candidate_tree": "c69f806880ca803816f11f6972e1f7f8f0b78f7a",
-  "started_at": "2026-11-27T01:10:28.486Z",
-  "finished_at": "2026-11-27T01:10:41.342Z",
+  "candidate_sha": "0d7a0d969ab33da049f937d6a3724f1776e8bc17",
+  "candidate_tree": "09caf98eb976605578adea19563c64e979bce1a1",
+  "started_at": "2026-11-27T01:11:23.143Z",
+  "finished_at": "2026-11-27T01:11:37.341Z",
   "routes": [
     "/tool-grants",
     "/campaigns/c1?tab=agentRuntime"
@@ -22,6 +22,7 @@
     "tool-grants-390.png",
     "tool-grants-320.png",
     "tool-grants-es-1440.png",
+    "tool-grants-es-320.png",
     "campaign-tool-grants-1440.png"
   ],
   "console_errors": [],
@@ -72,6 +73,13 @@
     },
     {
       "width": 320,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 320,
+      "locale": "es",
       "violations": 0,
       "blocking": 0,
       "ids": []
@@ -171,6 +179,12 @@
     {
       "id": "i18n-es",
       "control": "the complete tool-grant surface renders in Spanish",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "responsive-es-320",
+      "control": "the Spanish surface has no horizontal overflow and no serious/critical axe findings at 320px",
       "result": "PASS",
       "detail": ""
     },
