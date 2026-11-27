@@ -1,11 +1,11 @@
 
-  VITE v7.3.7  ready in 96 ms
+  VITE v7.3.7  ready in 117 ms
 
   ➜  Local:   http://127.0.0.1:5201/
 
 {
   "result": "PASS",
-  "checks": 20,
+  "checks": 21,
   "axe": [
     {
       "width": 1440,

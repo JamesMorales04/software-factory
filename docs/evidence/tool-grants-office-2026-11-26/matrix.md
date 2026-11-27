@@ -1,7 +1,7 @@
 # Tool grants Office evidence — 2026-11-26
 
-**Tested candidate:** `807a5fb2b80027c2a20826d1222f5dfdd97e988d`  
-**Tested tree:** `8306f8ef69a20b5366b9d9b972a5c390ac868a68`  
+**Tested candidate:** `65f6e01bf68161149b02304e67cfeb42e0066a3c`  
+**Tested tree:** `f7c9e6b4985f4a2f4abee6de0a0766e243579b8d`  
 **Routes:** `/tool-grants`, `/campaigns/c1?tab=agentRuntime`  
 **Result:** PASS against a stateful `/core-api` fixture.
 This is not independent acceptance, a real Core policy/catalog/grant, a real Campaign or provider run, or a Quality Gate decision.
@@ -9,23 +9,24 @@ This is not independent acceptance, a real Core policy/catalog/grant, a real Cam
 | Check | Result | Evidence |
 |---|---|---|
 | policy-load | PASS | the deployment policy loads with revision, source manifest and all fields |
-| policy-classes | PASS | all nine capability classes and both owner-only marks are visible |
+| policy-classes | PASS | all nine capability classes and the three required Owner-only marks are visible |
 | policy-validation | PASS | an invalid numeric field renders inline and never calls Core |
 | policy-save | PASS | save sends the exact revision with CSRF and renders the new revision |
-| policy-class-edit | PASS | class disposition is explicit and the owner-only warning is shown |
+| policy-class-edit | PASS | Owner-only classes cannot be automatic and a non-protected class can change explicitly |
 | policy-reset | PASS | reset requires a reason and a confirmation, then writes a new revision |
 | catalog-register | PASS | registration creates an untrusted source and states the consequence |
 | catalog-trust | PASS | catalog trust is a one-way Owner decision with a required reason |
 | catalog-policy-revoke | PASS | a source is removed from the effective policy without claiming catalog untrust |
 | grants-filter | PASS | Campaign and state filters are sent to Core and only matching grants remain |
 | grant-revoke | PASS | revoke requires a reason and moves the exact grant to REVOKED |
-| owner-approve | PASS | approval requires a reason and states the delivery/PR/merge boundary |
+| owner-approve | PASS | approval requires a reason, states the delivery/PR/merge boundary, and shows the returned grant and resolved request |
 | owner-403 | PASS | a CSRF/origin denial is shown as a typed 403 without changing the request |
+| owner-approve-no-grant | PASS | an approval response without a grant is shown as approval only and never as an issued grant |
 | policy-409 | PASS | a stale policy revision shows the stale state and a reload action |
 | responsive-axe | PASS | no horizontal overflow and no serious/critical axe findings at 1440, 834, 390 and 320 px |
 | i18n-es | PASS | the complete tool-grant surface renders in Spanish |
 | responsive-es-320 | PASS | the Spanish surface has no horizontal overflow and no serious/critical axe findings at 320px |
-| campaign-integration | PASS | the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED, and owner approvals without inventing a replan handoff id on the current S2d base |
+| campaign-integration | PASS | the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state |
 | offline | PASS | an offline event keeps the projection visible and announces the state |
 | console-network | PASS | no unexpected console, page, 404 or 5xx failure — {"consoleErrors":[],"pageErrors":[],"httpFailures":[],"httpNotFound":["http://127.0.0.1:5201/core-api/campaigns/c1/telemetry","http://127.0.0.1:5201/core-api/campaigns/c1/telemetry"]} |
 

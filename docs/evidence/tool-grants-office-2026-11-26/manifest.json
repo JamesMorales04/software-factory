@@ -1,15 +1,15 @@
 {
   "schema": "factory-tool-grants-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "807a5fb2b80027c2a20826d1222f5dfdd97e988d",
-  "candidate_tree": "8306f8ef69a20b5366b9d9b972a5c390ac868a68",
-  "started_at": "2026-11-27T01:14:40.280Z",
-  "finished_at": "2026-11-27T01:14:54.558Z",
+  "candidate_sha": "65f6e01bf68161149b02304e67cfeb42e0066a3c",
+  "candidate_tree": "f7c9e6b4985f4a2f4abee6de0a0766e243579b8d",
+  "started_at": "2026-11-27T01:52:07.133Z",
+  "finished_at": "2026-11-27T01:52:21.434Z",
   "routes": [
     "/tool-grants",
     "/campaigns/c1?tab=agentRuntime"
   ],
-  "core_base": "e1d54794 (S2d; final S2d rebase pending)",
+  "core_base": "df2e0db1 (S2d auto-replan and Owner-gated arbitrary exec)",
   "viewports": [
     1440,
     834,
@@ -94,7 +94,7 @@
     },
     {
       "id": "policy-classes",
-      "control": "all nine capability classes and both owner-only marks are visible",
+      "control": "all nine capability classes and the three required Owner-only marks are visible",
       "result": "PASS",
       "detail": ""
     },
@@ -112,7 +112,7 @@
     },
     {
       "id": "policy-class-edit",
-      "control": "class disposition is explicit and the owner-only warning is shown",
+      "control": "Owner-only classes cannot be automatic and a non-protected class can change explicitly",
       "result": "PASS",
       "detail": ""
     },
@@ -154,13 +154,19 @@
     },
     {
       "id": "owner-approve",
-      "control": "approval requires a reason and states the delivery/PR/merge boundary",
+      "control": "approval requires a reason, states the delivery/PR/merge boundary, and shows the returned grant and resolved request",
       "result": "PASS",
       "detail": ""
     },
     {
       "id": "owner-403",
       "control": "a CSRF/origin denial is shown as a typed 403 without changing the request",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "owner-approve-no-grant",
+      "control": "an approval response without a grant is shown as approval only and never as an issued grant",
       "result": "PASS",
       "detail": ""
     },
@@ -190,7 +196,7 @@
     },
     {
       "id": "campaign-integration",
-      "control": "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED, and owner approvals without inventing a replan handoff id on the current S2d base",
+      "control": "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state",
       "result": "PASS",
       "detail": ""
     },
