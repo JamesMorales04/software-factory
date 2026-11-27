@@ -50,6 +50,7 @@ export function ToolCatalogPanel({
   entriesError,
   policyTrustedSources,
   policyEditsPending,
+  policyProjectionInvalid,
   busy,
   actionError,
   notice,
@@ -65,6 +66,7 @@ export function ToolCatalogPanel({
   entriesError: string | null;
   policyTrustedSources: string[];
   policyEditsPending: boolean;
+  policyProjectionInvalid: boolean;
   busy: boolean;
   actionError: string | null;
   notice: string | null;
@@ -242,6 +244,11 @@ export function ToolCatalogPanel({
           {t("toolGrants.catalog.savePolicyFirst")}
         </p>
       )}
+      {policyProjectionInvalid && (
+        <p className="ui-callout ui-callout--danger" role="alert">
+          {t("toolGrants.catalog.invalidPolicy")}
+        </p>
+      )}
 
       {sourcesLoading && sources.length === 0 && (
         <p className="muted" role="status">
@@ -330,7 +337,11 @@ export function ToolCatalogPanel({
                         {source.trusted && !policyTrusted && (
                           <Button
                             size="sm"
-                            disabled={busy || policyEditsPending}
+                            disabled={
+                              busy ||
+                              policyEditsPending ||
+                              policyProjectionInvalid
+                            }
                             onClick={() =>
                               requestAction(source, "ADD_TO_POLICY")
                             }
@@ -342,7 +353,11 @@ export function ToolCatalogPanel({
                           <Button
                             size="sm"
                             variant="danger"
-                            disabled={busy || policyEditsPending}
+                            disabled={
+                              busy ||
+                              policyEditsPending ||
+                              policyProjectionInvalid
+                            }
                             onClick={() =>
                               requestAction(source, "REMOVE_FROM_POLICY")
                             }

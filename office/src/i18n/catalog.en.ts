@@ -5244,6 +5244,8 @@ export const en = {
     "This grant is no longer ACTIVE. Core only revokes ACTIVE grants; refresh to see its terminal state.",
   "toolGrants.error.policyDisabled":
     "Tool acquisition is disabled in the effective policy. Core fails V3 dispatch closed until the Owner enables it.",
+  "toolGrants.error.ownerSessionRequired":
+    "Core requires an authenticated Owner device session for this action. The shared operator bearer is not an Owner identity.",
   "toolGrants.error.typed": "Core request failed ({status}, {code}): {message}",
   "toolGrants.error.unknown": "The request failed without a typed Core error.",
   "toolGrants.source.owner": "Changed by Owner",
@@ -5430,6 +5432,8 @@ export const en = {
     "Core removed {source} from the policy trusted sources. Catalog trust is unchanged.",
   "toolGrants.catalog.savePolicyFirst":
     "Save or discard the policy edits before changing policy source trust here.",
+  "toolGrants.catalog.invalidPolicy":
+    "The effective policy projection is invalid, so Office will not write a source-trust policy revision. Repair the policy first.",
   "toolGrants.catalog.policyStale":
     "The policy changed in Core. Reload the policy before changing its trusted sources.",
   "toolGrants.catalog.confirmTrustTitle": "Trust {source}?",

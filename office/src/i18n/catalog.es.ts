@@ -5425,6 +5425,8 @@ export const es: Catalog = {
     "Este permiso ya no está ACTIVE. Core solo revoca permisos ACTIVE; actualiza para ver su estado terminal.",
   "toolGrants.error.policyDisabled":
     "La adquisición de herramientas está deshabilitada en la política efectiva. Core falla el despacho V3 de forma cerrada hasta que el Owner la habilite.",
+  "toolGrants.error.ownerSessionRequired":
+    "Core requiere una sesión de dispositivo del Owner autenticada para esta acción. El bearer compartido del operador no es una identidad del Owner.",
   "toolGrants.error.typed":
     "La solicitud a Core falló ({status}, {code}): {message}",
   "toolGrants.error.unknown": "La solicitud falló sin un error tipado de Core.",
@@ -5618,6 +5620,8 @@ export const es: Catalog = {
     "Core quitó {source} de las fuentes confiables de la política. La confianza del catálogo no cambió.",
   "toolGrants.catalog.savePolicyFirst":
     "Guarda o descarta los cambios de la política antes de cambiar aquí la confianza de sus fuentes.",
+  "toolGrants.catalog.invalidPolicy":
+    "La proyección de la política efectiva es inválida, así que Office no escribirá una revisión de confianza de fuentes. Repara la política primero.",
   "toolGrants.catalog.policyStale":
     "La política cambió en Core. Recarga la política antes de cambiar sus fuentes confiables.",
   "toolGrants.catalog.confirmTrustTitle": "¿Confiar en {source}?",

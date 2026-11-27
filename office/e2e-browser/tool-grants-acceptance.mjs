@@ -1516,7 +1516,8 @@ try {
     started_at: startedAt,
     finished_at: finishedAt,
     routes: ["/tool-grants", "/campaigns/c1?tab=agentRuntime"],
-    core_base: "df2e0db1 (S2d auto-replan and Owner-gated arbitrary exec)",
+    core_base:
+      "e6ba562e (S2d auto-replan, Owner-gated arbitrary exec and Owner device authority)",
     viewports: [1440, 834, 390, 320],
     screenshots,
     console_errors: consoleErrors,

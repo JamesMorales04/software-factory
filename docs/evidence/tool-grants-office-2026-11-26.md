@@ -34,6 +34,6 @@ are recorded in:
   Worker/gateway validation, provider call, credential or paid inference ran.
 - No independent verifier, reviewer, acceptance oracle or Quality Gate ran on
   this candidate.
-- The slice is rebased on S2d `df2e0db1`, but the S2d worktree still had
-  uncommitted follow-up validation at review time. The exact server-side
-  owner-only rejection remains to be rechecked after that commit.
+- The slice is rebased on S2d `e6ba562e`. The rebased Core tests prove the
+  protected-class auto rejection and Owner-device/CSRF denial; real Core HTTP
+  behavior was not exercised by this fixture.

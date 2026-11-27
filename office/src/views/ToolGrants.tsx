@@ -15,6 +15,8 @@ import { ToolOwnerRequestList } from "../components/agent-tools/ToolOwnerRequest
 import {
   TOOL_GRANT_STATES,
   TOOL_OWNER_REQUEST_STATES,
+  toolGrantPolicyDraftFromPolicy,
+  validateToolGrantDraft,
 } from "../components/agent-tools/toolGrantDraft";
 import { ownerDecisionOutcome } from "../components/agent-tools/toolGrantResolution";
 import { Button } from "../components/ui/Button";
@@ -62,6 +64,9 @@ const EMPTY_AUDIT: ToolPolicyAuditState = {
 function errorText(cause: unknown, t: ReturnType<typeof useI18n>["t"]): string {
   if (cause instanceof CoreApiError) {
     if (cause.status === 401) return t("toolGrants.error.unauthorized");
+    if (cause.code === "OWNER_DEVICE_SESSION_REQUIRED") {
+      return t("toolGrants.error.ownerSessionRequired");
+    }
     if (cause.status === 403) {
       return cause.code
         ? t("toolGrants.error.forbiddenCode", { code: cause.code })
@@ -421,9 +426,26 @@ export function ToolGrants() {
       setCatalogError(t("toolGrants.catalog.savePolicyFirst"));
       return false;
     }
+    const currentErrors = validateToolGrantDraft(
+      toolGrantPolicyDraftFromPolicy(policy.policy),
+      t,
+    );
+    if (Object.keys(currentErrors).length > 0) {
+      setCatalogError(t("toolGrants.catalog.invalidPolicy"));
+      return false;
+    }
     const trustedSources = trusted
       ? [...new Set([...policy.policy.trustedSources, sourceId])]
       : policy.policy.trustedSources.filter((source) => source !== sourceId);
+    const nextPolicy = { ...policy.policy, trustedSources };
+    const nextErrors = validateToolGrantDraft(
+      toolGrantPolicyDraftFromPolicy(nextPolicy),
+      t,
+    );
+    if (Object.keys(nextErrors).length > 0) {
+      setCatalogError(t("toolGrants.catalog.invalidPolicy"));
+      return false;
+    }
     const unchanged =
       trustedSources.length === policy.policy.trustedSources.length &&
       trustedSources.every((source) =>
@@ -436,7 +458,7 @@ export function ToolGrants() {
     try {
       const view = await coreApi.updateToolGrantPolicy(
         policy.revision,
-        { ...policy.policy, trustedSources },
+        nextPolicy,
         reason,
       );
       if (!mounted.current) return false;
@@ -548,6 +570,12 @@ export function ToolGrants() {
     setAppliedFilters(EMPTY_FILTERS);
   }
 
+  const policyProjectionInvalid =
+    policy !== null &&
+    Object.keys(
+      validateToolGrantDraft(toolGrantPolicyDraftFromPolicy(policy.policy), t),
+    ).length > 0;
+
   return (
     <div className="tool-grants-page">
       <PageHeader
@@ -655,6 +683,7 @@ export function ToolGrants() {
         entriesError={entriesError}
         policyTrustedSources={policy?.policy.trustedSources ?? []}
         policyEditsPending={policyDirty}
+        policyProjectionInvalid={policyProjectionInvalid}
         busy={catalogBusy}
         actionError={catalogError}
         notice={catalogNotice}

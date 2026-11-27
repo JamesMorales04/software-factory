@@ -512,6 +512,21 @@ describe("ToolGrants policy", () => {
         /Core returned an invalid automatic disposition for Execute arbitrary/,
       ),
     ).toBeDefined();
+    const catalog = screen.getByTestId("tool-catalog-panel");
+    const coreRow = within(catalog)
+      .getByText("Core tool gateway")
+      .closest("tr") as HTMLElement;
+    expect(
+      (
+        within(coreRow).getByRole("button", {
+          name: "Remove from policy",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      within(catalog).getByText(/effective policy projection is invalid/),
+    ).toBeDefined();
+
     await user.type(screen.getByLabelText("Change reason"), "invalid policy");
     await user.click(screen.getByRole("button", { name: "Save revision" }));
     expect(
@@ -538,6 +553,19 @@ describe("ToolGrants policy", () => {
     expect(lastPolicyPut?.policy.ownerGrantClasses).toContain(
       "EXECUTE_ARBITRARY",
     );
+    await waitFor(() => {
+      const refreshedCatalog = screen.getByTestId("tool-catalog-panel");
+      const refreshedCoreRow = within(refreshedCatalog)
+        .getByText("Core tool gateway")
+        .closest("tr") as HTMLElement;
+      expect(
+        (
+          within(refreshedCoreRow).getByRole("button", {
+            name: "Remove from policy",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    });
   });
 
   it("requires a consequence confirmation before disabling acquisition", async () => {
@@ -652,6 +680,31 @@ describe("ToolGrants policy", () => {
     await user.click(screen.getByRole("button", { name: "Save revision" }));
     expect(
       await screen.findByText(/Core rejected the request \(403\)/),
+    ).toBeDefined();
+  });
+
+  it("surfaces the Owner device-session requirement on a policy write", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.put("*/core-api/agent-tools/policy", () =>
+        HttpResponse.json(
+          {
+            error: "agent tool owner action requires a browser device session",
+            code: "OWNER_DEVICE_SESSION_REQUIRED",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderView();
+    await waitForPolicy();
+
+    await user.type(screen.getByLabelText("Change reason"), "owner check");
+    await user.click(screen.getByRole("button", { name: "Save revision" }));
+    expect(
+      await screen.findByText(
+        /Core requires an authenticated Owner device session/,
+      ),
     ).toBeDefined();
   });
 });
@@ -790,6 +843,91 @@ describe("ToolGrants catalog", () => {
     expect(sources.find((entry) => entry.sourceId === "core")?.trusted).toBe(
       true,
     );
+  });
+
+  it("surfaces the Owner device-session requirement when registering a source", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post("*/core-api/agent-tools/catalog/sources", () =>
+        HttpResponse.json(
+          {
+            error: "agent tool owner action requires a browser device session",
+            code: "OWNER_DEVICE_SESSION_REQUIRED",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderView();
+    await waitForPolicy();
+    const catalog = screen.getByTestId("tool-catalog-panel");
+    await user.click(within(catalog).getByText("Register a source"));
+    const form = within(catalog)
+      .getByRole("button", { name: "Register untrusted source" })
+      .closest("form") as HTMLFormElement;
+    await user.type(
+      within(form).getByLabelText("Source id"),
+      "owner-session-test",
+    );
+    await user.type(
+      within(form).getByLabelText("Display name"),
+      "Owner session test",
+    );
+    await user.type(
+      within(form).getByLabelText("Decision reason"),
+      "owner session check",
+    );
+    await user.click(
+      within(form).getByRole("button", {
+        name: "Register untrusted source",
+      }),
+    );
+    expect(
+      await within(catalog).findByText(
+        /Core requires an authenticated Owner device session/,
+      ),
+    ).toBeDefined();
+    expect(
+      sources.some((entry) => entry.sourceId === "owner-session-test"),
+    ).toBe(false);
+  });
+
+  it("surfaces the Owner device-session requirement when trusting a source", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post("*/core-api/agent-tools/catalog/sources/:source/trust", () =>
+        HttpResponse.json(
+          {
+            error: "agent tool owner action requires a browser device session",
+            code: "OWNER_DEVICE_SESSION_REQUIRED",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderView();
+    await waitForPolicy();
+    const catalog = screen.getByTestId("tool-catalog-panel");
+    const acmeRow = within(catalog)
+      .getByText("Acme internal MCP")
+      .closest("tr") as HTMLElement;
+    await user.click(
+      within(acmeRow).getByRole("button", { name: "Trust source" }),
+    );
+    const confirmation = confirmationFor("Trust Acme internal MCP?");
+    await user.type(
+      within(confirmation).getByLabelText("Decision reason"),
+      "owner session check",
+    );
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Trust source" }),
+    );
+    expect(
+      await within(catalog).findByText(
+        /Core requires an authenticated Owner device session/,
+      ),
+    ).toBeDefined();
+    expect(sources[3].trusted).toBe(false);
   });
 });
 
@@ -1094,6 +1232,48 @@ describe("ToolGrants owner requests", () => {
     expect(
       await screen.findByText(
         /The acquisition policy revision changed after this request was created/,
+      ),
+    ).toBeDefined();
+    expect(
+      ownerRequests.find((entry) => entry.ownerRequestId === "owner-1")?.state,
+    ).toBe("PENDING");
+  });
+
+  it("surfaces the Owner device-session requirement on an approval", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post("*/core-api/agent-tools/owner-requests/:request/decision", () =>
+        HttpResponse.json(
+          {
+            error: "agent tool owner action requires a browser device session",
+            code: "OWNER_DEVICE_SESSION_REQUIRED",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderView();
+    await waitForPolicy();
+    const panel = screen.getByTestId("tool-owner-requests-panel");
+    const row = within(panel).getByText("fetch-docs").closest("tr");
+    await user.click(
+      within(row as HTMLElement).getByRole("button", { name: "Approve" }),
+    );
+    const confirmation = confirmationFor(
+      "Approve Owner access for fetch-docs?",
+    );
+    await user.type(
+      within(confirmation).getByLabelText("Decision reason"),
+      "owner session check",
+    );
+    await user.click(
+      within(confirmation).getByRole("button", {
+        name: "Approve request",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        /Core requires an authenticated Owner device session/,
       ),
     ).toBeDefined();
     expect(

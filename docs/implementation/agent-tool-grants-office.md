@@ -1,10 +1,10 @@
 # S6b — Tool grants, trusted catalog and Owner acquisition in Factory Office
 
 **Status:** Implemented Office slice on branch
-`factory/agent-tool-grants-office-20261125`, rebased on S2d `df2e0db1`
-(auto-replan dispatch and Owner-gated arbitrary exec). It consumes the
+`factory/agent-tool-grants-office-20261125`, rebased on S2d `e6ba562e`
+(auto-replan dispatch, Owner-gated arbitrary exec and Owner device authority). It consumes the
 authenticated Core APIs through the generated ts-rs binding
-`office/src/generated/agentTools.ts`, including `replan_handoff_id`. It is
+`office/src/generated/agentTools.ts`, including `replan_handoff_id` and the Owner-device-session error code. It is
 **implementer self-test evidence only**: no real Core policy revision, trusted
 catalog, grant, Owner request, Campaign or provider call was exercised.
 
@@ -21,13 +21,16 @@ the [agent roles contract §6.1](../contracts/agent-roles.md) and the
     replan bound and missing-tool action. Every field shows its
     `source_manifest` value (`SEEDED_DEFAULT`/`OWNER`), the exact revision, the
     saved actor/reason and the seeded default revision. Save sends the exact
-    `expectedRevision` and a required audit reason; reset requires a reason and
+    `expectedRevision` and a required audit reason; the same validation runs
+    before catalog source-trust policy writes, so an invalid projection cannot
+    be persisted by adding or removing a trusted source; reset requires a reason and
     a confirmation; disabling requires an explicit consequence confirmation;
     a 409 keeps the prior projection and offers a reload. `NETWORK`, `SECRETS`
     and `EXECUTE_ARBITRARY` are locked to Owner disposition: the select is
     disabled, the UI explains that automatic would remove the Owner approval
-    gate, and local validation blocks a policy payload that would move one to
-    automatic. If Core ever returns such an invalid projection, Office shows it
+    gate, local validation blocks a policy payload that would move one to
+    automatic, and Core rejects the same payload with `AGENT_TOOL_INVALID`
+    (verified by the rebased Core test). If Core ever returns such an invalid projection, Office shows it
     and offers a one-click Owner-disposition repair instead of hiding it.
   - **Trusted catalog**: registered source list with catalog trust and policy
     trust shown separately; registration always creates an untrusted source;
@@ -47,7 +50,10 @@ the [agent roles contract §6.1](../contracts/agent-roles.md) and the
     notice is derived from `AgentToolRequestResolution`: approval is claimed
     only from `ownerRequest.state`/`request.state`, and grant issuance only when
     `resolution.grant !== null`. A no-grant approval is shown as approval
-    without claiming a grant.
+    without claiming a grant. Policy, reset, source register/trust, entry
+    register and Owner decision require a real Owner device session; a
+    bearer-only operator gets `OWNER_DEVICE_SESSION_REQUIRED`, which Office
+    explains explicitly.
   - State filter, typed 401/403/404/409/503 messages, inline validation,
     offline notice, partial section failures, empty/loading states, EN/ES and
     1440/834/390/320 layouts.
@@ -77,14 +83,21 @@ button that pretends to request a tool would invent authority.
 
 - `npm run typecheck`, `npm run build`, `npm run lint`, `npm run lint:typed`,
   `npm run knip`.
-- `npm test` — 64 files / 590 tests, including MSW-backed API, policy, catalog,
+- `npm test` — 64 files / 594 tests, including MSW-backed API, policy, catalog,
   grant, owner-request, resolution and Campaign-integration tests, plus the
-  null-grant negative path.
+  null-grant negative path, the invalid-projection catalog guard, and the
+  Owner-device-session denials for policy/register/trust/approve.
 - `npm run test:browser` — the tool-grant browser component layout/focus test.
 - `npm run test:a11y` — the Office automated accessibility floor against the
   running Vite shell.
 - `bash scripts/ci/check-agent-tools-generated.sh` — Rust-derived DTO drift gate
   inside the canonical development container.
+- Core verification in the canonical container:
+  `cargo test --locked -p factory-native --lib policy_rejects_an_unclassified_capability_and_inverted_ttl`
+  and
+  `cargo test --locked --features test-support --bin factory-core agent_role_and_policy_writes_enforce_browser_csrf`
+  — both PASS; the latter covers Owner-device/CSRF denial and the protected-class
+  auto rejection.
 - `node office/e2e-browser/tool-grants-acceptance.mjs` — 21-check stateful
   `/core-api` fixture journey at `/tool-grants` and
   `/campaigns/c1?tab=agentRuntime`, axe at 1440/834/390/320 plus ES 320,
@@ -94,12 +107,12 @@ button that pretends to request a tool would invent authority.
 
 ## S2d rebase note
 
-This slice is rebased on `df2e0db1` and regenerated from its Rust DTOs. The
-S2d worktree still contained uncommitted follow-up changes at review time,
-including a server-side validation that `NETWORK`, `SECRETS` and
-`EXECUTE_ARBITRARY` remain Owner-granted. Office enforces the same invariant
-locally so the UI cannot submit an invalid revision; if S2d lands that
-validation later, no Office contract changes are expected. Re-run the generated
+This slice is rebased on `e6ba562e` and regenerated from its Rust DTOs. Core
+now rejects moving `NETWORK`, `SECRETS` or `EXECUTE_ARBITRARY` to auto-grant
+with `AGENT_TOOL_INVALID`; the rebased Core tests `policy_rejects_an_unclassified_capability_and_inverted_ttl` and
+`agent_role_and_policy_writes_enforce_browser_csrf` pass. Owner-sensitive
+policy/trust/register/decision handlers require a browser device session plus
+CSRF and return `OWNER_DEVICE_SESSION_REQUIRED` otherwise. Re-run the generated
 DTO drift gate if the Rust DTOs change again.
 
 ## Exact gaps / NOT_TESTED
@@ -125,10 +138,9 @@ DTO drift gate if the Rust DTOs change again.
 - **Trust withdrawal.** Core forbids withdrawing catalog trust in place. Office
   therefore offers the only truthful revoke path: removing the source from the
   policy `trusted_sources` and explaining that catalog trust remains.
-- **S2d follow-up validation.** This slice is rebased on `df2e0db1`; the S2d
-  worktree still had uncommitted changes at review time. The Office owner-only
-  lock and local validation match the expected final invariant, but the exact
-  server-side rejection must be rechecked when S2d commits those changes.
+- **S2d follow-up validation.** This slice is rebased on `e6ba562e`; Core
+  rejects the protected-class auto payload and requires an Owner device
+  session. Real Core HTTP behavior was not exercised by the Office fixture.
 - **Browser evidence** is implementation self-test only; it does not prove real
   Core truth, real trust, real grants, real CSRF enforcement or real Owner
   approval.
