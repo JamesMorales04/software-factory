@@ -211,7 +211,7 @@ export function ToolCatalogPanel({
           <p className="muted">{t("toolGrants.catalog.description")}</p>
         </div>
         <Button size="sm" busy={sourcesLoading} onClick={onRefresh}>
-          {t("common.retry")}
+          {t("toolGrants.catalog.refresh")}
         </Button>
       </div>
 

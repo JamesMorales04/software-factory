@@ -5586,6 +5586,7 @@ export const es: Catalog = {
     "Fuentes Core, adaptador y MCP registradas. El registro siempre crea una fuente no confiable; la confianza es una decisión explícita y auditada del Owner.",
   "toolGrants.catalog.trustOneWay":
     "La confianza de Core es unidireccional: una fuente confiable existente no puede dejar de serlo en el mismo registro. Para dejar de usarla, quítala de las fuentes confiables de la política; la entrada del catálogo permanece como procedencia durable.",
+  "toolGrants.catalog.refresh": "Actualizar catálogo",
   "toolGrants.catalog.loading": "Cargando fuentes del catálogo…",
   "toolGrants.catalog.empty": "No hay fuentes registradas en el catálogo.",
   "toolGrants.catalog.source": "Fuente",

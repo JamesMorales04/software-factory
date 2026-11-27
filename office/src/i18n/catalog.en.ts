@@ -5398,6 +5398,7 @@ export const en = {
     "Registered Core, adapter and MCP sources. Registration always creates an untrusted source; trust is an explicit, audited Owner decision.",
   "toolGrants.catalog.trustOneWay":
     "Core trust is one-way: an existing trusted source cannot be untrusted in place. To stop using a source, remove it from the policy's trusted sources; the catalog entry remains as durable provenance.",
+  "toolGrants.catalog.refresh": "Refresh catalog",
   "toolGrants.catalog.loading": "Loading catalog sources…",
   "toolGrants.catalog.empty": "No catalog sources are registered.",
   "toolGrants.catalog.source": "Source",
