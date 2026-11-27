@@ -14,6 +14,7 @@ const server = setupServer();
 beforeAll(() => server.listen());
 afterEach(() => {
   server.resetHandlers();
+  // biome-ignore lint/suspicious/noDocumentCookie: jsdom lacks the Cookie Store API and the request helper reads document.cookie.
   document.cookie = "factory_csrf=; Max-Age=0; path=/";
 });
 afterAll(() => server.close());
@@ -31,6 +32,7 @@ describe("tool grant Core API boundary", () => {
   });
 
   it("sends the exact revision, policy and reason with CSRF on a policy write", async () => {
+    // biome-ignore lint/suspicious/noDocumentCookie: jsdom lacks the Cookie Store API and the request helper reads document.cookie.
     document.cookie = "factory_csrf=csrf-token";
     let received: unknown = null;
     let csrf: string | null = null;
