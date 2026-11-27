@@ -1,7 +1,7 @@
 # Tool grants Office evidence — 2026-11-26
 
-**Tested candidate:** `37d137084a91ad54623ea12a9aa59cb3632cb665`  
-**Tested tree:** `15bbc042dd438e467c7bbad60b002a7dd0690c28`  
+**Tested candidate:** `d80032b635e008f0c0ee818b7b547f1c81f91c89`  
+**Tested tree:** `bacb8ad24edc0b859c780ee22c9301f1abd8108a`  
 **Routes:** `/tool-grants`, `/campaigns/c1?tab=agentRuntime`  
 **Result:** PASS against a stateful `/core-api` fixture.
 This is not independent acceptance, a real Core policy/catalog/grant, a real Campaign or provider run, or a Quality Gate decision.
