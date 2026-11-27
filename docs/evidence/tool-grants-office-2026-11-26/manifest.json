@@ -1,15 +1,15 @@
 {
   "schema": "factory-tool-grants-office-acceptance-v1",
   "result": "PASS",
-  "candidate_sha": "bfb57626bf13f78b6fb968b420f5286c000993c0",
-  "candidate_tree": "e02ece25a53acede0bd534c98f04be0651188e36",
-  "started_at": "2026-11-27T02:47:26.840Z",
-  "finished_at": "2026-11-27T02:47:42.863Z",
+  "candidate_sha": "c661d1e8c3002809bce901444b4c3d362af88284",
+  "candidate_tree": "08a44879ded8da3df97a2f906d7e1ffcc2929fc5",
+  "started_at": "2026-11-27T02:51:50.172Z",
+  "finished_at": "2026-11-27T02:52:04.372Z",
   "routes": [
     "/tool-grants",
     "/campaigns/c1?tab=agentRuntime"
   ],
-  "core_base": "e6ba562e (S2d auto-replan, Owner-gated arbitrary exec and Owner device authority)",
+  "core_base": "f6198104 (S2d auto-replan, Owner-gated arbitrary exec and Owner device authority)",
   "viewports": [
     1440,
     834,
