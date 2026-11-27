@@ -71,7 +71,7 @@ export function ProjectDetail() {
         if (!mounted) return;
         setSummary(nextSummary);
         setDiscovery(nextDiscovery.discovery);
-        setApplyPaths(nextSummary.config.allowed_paths.join(", "));
+        setApplyPaths(nextSummary.config.allowed_paths.join(", ") || ".");
       } catch (cause) {
         if (mounted) {
           setError(errorMessage(cause, t("projects.detail.error")));
@@ -119,10 +119,13 @@ export function ProjectDetail() {
       }
       const next = await coreApi.updateProjectConfig(projectId, {
         expectedRevision: summary.config.revision,
-        allowedPaths: applyPaths
-          .split(",")
-          .map((path) => path.trim())
-          .filter(Boolean),
+        allowedPaths: (() => {
+          const paths = applyPaths
+            .split(",")
+            .map((path) => path.trim())
+            .filter(Boolean);
+          return paths.length > 0 ? paths : ["."];
+        })(),
         capabilities: [...capabilities],
         qualityProfile: summary.config.quality_profile,
         active: summary.config.active,
@@ -414,9 +417,15 @@ export function ProjectDetail() {
             <dd>{summary.config.revision}</dd>
             <dt>{t("projects.detail.allowedPaths")}</dt>
             <dd>
-              <code>{summary.config.allowed_paths.join(", ") || "—"}</code>
+              <code>{summary.config.allowed_paths.join(", ") || "."}</code>
             </dd>
           </dl>
+          <p className="muted">{t("projects.detail.allowedPathsHelp")}</p>
+          {summary.config.allowed_paths.length === 0 && (
+            <p className="muted">
+              {t("projects.detail.allowedPathsEmptyNote")}
+            </p>
+          )}
         </Panel>
       </div>
 
@@ -505,18 +514,13 @@ export function ProjectDetail() {
                   <input
                     value={applyPaths}
                     onChange={(event) => setApplyPaths(event.target.value)}
-                    placeholder="src, tests"
+                    placeholder="."
                   />
                 </label>
+                <p className="muted">{t("projects.detail.allowedPathsHelp")}</p>
                 <Button
                   variant="primary"
-                  disabled={
-                    applying ||
-                    applyPaths
-                      .split(",")
-                      .map((path) => path.trim())
-                      .filter(Boolean).length === 0
-                  }
+                  disabled={applying}
                   onClick={() => void applyCapabilities()}
                 >
                   {applying

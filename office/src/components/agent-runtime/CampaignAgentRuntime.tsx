@@ -13,6 +13,7 @@ import { Button } from "../ui/Button";
 import { ErrorState, LoadingState } from "../ui/Surface";
 import { AgentRuntimeFacts } from "./AgentRuntimeFacts";
 import { AgentRuntimeHandoffs, type HandoffBusy } from "./AgentRuntimeHandoffs";
+import { AgentRuntimePlanPaths } from "./AgentRuntimePlanPaths";
 import { AgentRuntimePolicy } from "./AgentRuntimePolicy";
 import { AgentRuntimePreparation } from "./AgentRuntimePreparation";
 import { AgentRuntimeSupervision } from "./AgentRuntimeSupervision";
@@ -57,9 +58,11 @@ function errorText(cause: unknown, t: ReturnType<typeof useI18n>["t"]): string {
 export function CampaignAgentRuntime({
   campaignId,
   campaignStatus,
+  planRequestId = null,
 }: {
   campaignId: string;
   campaignStatus: string;
+  planRequestId?: string | null;
 }) {
   const { t } = useI18n();
   const [data, setData] = useState<RuntimeProjection | null>(null);
@@ -511,6 +514,10 @@ export function CampaignAgentRuntime({
         leases={data.status.leases}
         roles={roles}
         rolesError={sectionErrors.roles}
+      />
+      <AgentRuntimePlanPaths
+        key={`${planRequestId ?? "no-plan"}:${toolRefreshToken}`}
+        requestId={planRequestId}
       />
       <AgentRuntimeToolGrants
         key={`${campaignId}:${toolRefreshToken}`}

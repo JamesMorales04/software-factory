@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   listCampaignAgentHandoffs: vi.fn(),
   getCampaignAgentSupervision: vi.fn(),
   listAgentRoles: vi.fn(),
+  getAgenticPlan: vi.fn(),
   prepareCampaignAgentRuntime: vi.fn(),
   getCampaignAgentHandoff: vi.fn(),
   replayCampaignAgentHandoff: vi.fn(),
@@ -52,6 +53,7 @@ function prepareMocks(handoffs = runtimeHandoffsFixture) {
     runtimeSupervisionFixture,
   );
   mocks.listAgentRoles.mockResolvedValue({ roles: rolesFixture });
+  mocks.getAgenticPlan.mockResolvedValue({ graph: null });
   mocks.prepareCampaignAgentRuntime.mockResolvedValue(undefined);
   mocks.listToolGrants.mockResolvedValue({ grants: [] });
   mocks.listToolRequests.mockResolvedValue({ requests: [] });

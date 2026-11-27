@@ -729,7 +729,9 @@ export function Projects() {
                             .getProjectConfig(project.id)
                             .then((next) => {
                               setConfig(next);
-                              setConfigPaths(next.allowedPaths.join(", "));
+                              setConfigPaths(
+                                next.allowedPaths.join(", ") || ".",
+                              );
                               setConfigCapabilities(next.capabilities);
                               setQualityProfile(next.qualityProfile);
                               setActive(next.active);
@@ -765,10 +767,13 @@ export function Projects() {
             void coreApi
               .updateProjectConfig(selected.id, {
                 expectedRevision: config.revision,
-                allowedPaths: configPaths
-                  .split(",")
-                  .map((path) => path.trim())
-                  .filter(Boolean),
+                allowedPaths: (() => {
+                  const paths = configPaths
+                    .split(",")
+                    .map((path) => path.trim())
+                    .filter(Boolean);
+                  return paths.length > 0 ? paths : ["."];
+                })(),
                 capabilities: configCapabilities,
                 qualityProfile,
                 active,
@@ -804,6 +809,10 @@ export function Projects() {
               placeholder={t("projects.config.allowedPathsPlaceholder")}
             />
           </label>
+          <p className="muted">{t("projects.config.allowedPathsHelp")}</p>
+          <p className="muted">
+            {t("projects.config.allowedPathsDefaultNote")}
+          </p>
           <fieldset>
             <legend>{t("projects.config.capabilities")}</legend>
             {[

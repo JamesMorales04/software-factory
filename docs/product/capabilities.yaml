@@ -3492,6 +3492,9 @@ capabilities:
     - office/src/components/agent-runtime/AgentRuntimeSupervision.tsx
     - office/src/components/agent-runtime/AgentRuntimeUsage.tsx
     - office/src/views/ToolGrants.tsx
+    - office/src/views/Projects.tsx
+    - office/src/views/ProjectDetail.tsx
+    - office/src/components/agent-runtime/AgentRuntimePlanPaths.tsx
     - office/src/components/agent-tools/AgentRuntimeToolGrants.tsx
     - office/src/components/agent-tools/ToolGrantPolicyEditor.tsx
     - office/src/components/agent-tools/ToolCatalogPanel.tsx
@@ -3518,6 +3521,8 @@ capabilities:
     - office/e2e-browser/campaign-agent-runtime-acceptance.mjs
     - office/src/views/ToolGrants.test.tsx
     - office/src/views/ToolGrants.browser.test.tsx
+    - office/src/views/Projects.test.tsx
+    - office/src/views/ProjectDetail.test.tsx
     - office/src/components/agent-tools/AgentRuntimeToolGrants.test.tsx
     - office/src/components/agent-tools/toolGrantResolution.test.ts
     - office/src/coreApi.agentTools.msw.test.ts
@@ -3594,8 +3599,13 @@ capabilities:
       an invalid protected-class projection, a changed policy on approval, a
       null grant on approval, an Owner-device-session denial, a CSRF/origin
       denial, offline reads and partial section failures are covered by
-      component/MSW tests and a fixture-core Chromium journey. None of this is
-      real-Core, real-Campaign, independent or Quality Gate evidence.
+      component/MSW tests and a fixture-core Chromium journey. A new or empty
+      Project repository boundary defaults to `.` in Projects and ProjectDetail;
+      an empty field sends `["."]`, and the UI explains that this is only the
+      outer limit. The Campaign Agent runtime reads the frozen Planner work
+      graph and shows each unit's exact paths read-only, without an edit
+      control. None of this is real-Core, real-Campaign, independent or Quality
+      Gate evidence.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
       Manager, Implementer or Repairer, Reviewer and Supervisor in distinct

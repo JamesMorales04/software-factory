@@ -587,6 +587,74 @@ const project = {
   name: "Fixture project",
 };
 
+const leadRecord = {
+  id: "lead-1",
+  project_id: "project-1",
+  action_id: "a1",
+  delegation_id: "delegation-1",
+  objective: "Fixture Campaign for the tool-grant surface.",
+  request_hash: "d".repeat(64),
+  project_config_hash: "e".repeat(64),
+  state: "PLANNED",
+  assessment_mechanism: "DETERMINISTIC",
+  failure_reason: null,
+  campaign_id: "c1",
+  created_at: NOW,
+  updated_at: NOW,
+};
+
+const leadProjection = {
+  request: leadRecord,
+  assessment: null,
+  proposal: null,
+  plan: {
+    id: "plan-1",
+    request_id: leadRecord.id,
+    proposal_id: "proposal-1",
+    plan_hash: "f".repeat(64),
+    config_hash: "e".repeat(64),
+    delegation_hash: "1".repeat(64),
+    created_at: NOW,
+  },
+  start_binding: null,
+  model_calls: [],
+};
+
+const planGraph = {
+  requestId: leadRecord.id,
+  graphJson: JSON.stringify({
+    units: [
+      {
+        id: "unit-1",
+        title: "Tool grant Office surface",
+        objective: "Add the Office surface",
+        dependsOn: [],
+        paths: [
+          "office/src/views/ToolGrants.tsx",
+          "office/src/components/agent-tools/ToolGrantPolicyEditor.tsx",
+        ],
+        acceptance: [],
+      },
+    ],
+    assumptions: [],
+    risks: [],
+    topologicalOrder: ["unit-1"],
+    graphSha256: "2".repeat(64),
+  }),
+  graphSha256: "2".repeat(64),
+  topologicalOrderJson: '["unit-1"]',
+  plannerProvider: "opencode-go",
+  plannerModel: "deepseek-v4.1-flash",
+  schemaSha256: "3".repeat(64),
+  requestSha256: "4".repeat(64),
+  inputTokens: 10,
+  outputTokens: 5,
+  totalTokens: 15,
+  costMicros: 0,
+  usageKnown: false,
+  createdAt: NOW,
+};
+
 const schedulerPolicy = {
   revision: 1,
   source: "SEEDED_DEFAULT",
@@ -944,7 +1012,11 @@ async function mockCore(routeHandler) {
   if (path === "/projects" && method === "GET")
     return json(routeHandler, [project]);
   if (path === "/lead/requests" && method === "GET")
-    return json(routeHandler, []);
+    return json(routeHandler, [leadRecord]);
+  if (path === "/lead/requests/lead-1" && method === "GET")
+    return json(routeHandler, leadProjection);
+  if (path === "/agentic/requests/lead-1/plan" && method === "GET")
+    return json(routeHandler, { graph: planGraph });
   if (path === "/provider/sessions" && method === "GET")
     return json(routeHandler, []);
   if (path === "/campaigns/c1/agent-runtime" && method === "GET")
@@ -1446,12 +1518,20 @@ try {
   await page
     .getByRole("heading", { name: "Tool grants for this Campaign" })
     .waitFor();
+  await page.getByRole("heading", { name: "Planned unit paths" }).waitFor();
+  const planPanel = page.getByTestId("agent-runtime-plan-paths");
+  await planPanel.getByText(/office\/src\/views\/ToolGrants\.tsx/).waitFor();
+  assert.equal(
+    await planPanel.getByRole("textbox").count(),
+    0,
+    "plan paths must be read-only",
+  );
   await page.getByText("Replan required", { exact: true }).waitFor();
   await page.getByText("Escalated", { exact: true }).waitFor();
   await page.getByText("Owner approvals for this Campaign").waitFor();
   record(
     "campaign-integration",
-    "the Campaign runtime tab shows Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state",
+    "the Campaign runtime tab shows read-only Planner unit paths, Campaign-scoped grants, REPLAN_REQUIRED/ESCALATED with the Core replan handoff id, and owner approvals without inventing state",
     (await page.getByText(/dispatched replan handoff replan-0/).count()) === 1
       ? "PASS"
       : "FAIL",

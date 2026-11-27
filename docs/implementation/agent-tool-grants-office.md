@@ -57,8 +57,16 @@ the [agent roles contract §6.1](../contracts/agent-roles.md) and the
   - State filter, typed 401/403/404/409/503 messages, inline validation,
     offline notice, partial section failures, empty/loading states, EN/ES and
     1440/834/390/320 layouts.
-- **Campaign detail `agentRuntime` tab** — three additional sections backed by
-  Campaign-scoped Core reads: temporary grants, acquisition requests (including
+- **Project repository boundary** — a new/empty Project configuration defaults
+  the allowed-paths field to `.` (the disposable repository root) instead of
+  demanding a file list. The UI explains that this is only the outer boundary;
+  the Planner decides the exact WorkGraph unit paths and Office displays them
+  read-only. An empty field submits `["."]` in both the Projects configuration
+  form and the ProjectDetail suggested-capabilities path.
+- **Campaign detail `agentRuntime` tab** — four additional sections backed by
+  Campaign-scoped Core reads: read-only Planner unit paths from the frozen
+  work graph (`paths` per unit, no edit control), temporary grants, acquisition
+  requests (including
   `REPLAN_REQUIRED`/`ESCALATED`, the Core-provided `replan_handoff_id`, and an
   explicit fallback if a projection lacks it) and Campaign-filtered Owner
   requests with the same approve/deny boundary and resolution-derived notice.
@@ -83,10 +91,11 @@ button that pretends to request a tool would invent authority.
 
 - `npm run typecheck`, `npm run build`, `npm run lint`, `npm run lint:typed`,
   `npm run knip`.
-- `npm test` — 64 files / 594 tests, including MSW-backed API, policy, catalog,
+- `npm test` — 64 files / 597 tests, including MSW-backed API, policy, catalog,
   grant, owner-request, resolution and Campaign-integration tests, plus the
-  null-grant negative path, the invalid-projection catalog guard, and the
-  Owner-device-session denials for policy/register/trust/approve.
+  null-grant negative path, the invalid-projection catalog guard, the
+  Owner-device-session denials for policy/register/trust/approve, the `.`
+  project-boundary default, and read-only plan unit paths.
 - `npm run test:browser` — the tool-grant browser component layout/focus test.
 - `npm run test:a11y` — the Office automated accessibility floor against the
   running Vite shell.

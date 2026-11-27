@@ -22,9 +22,13 @@ are recorded in:
   an approval with a returned grant, an approval with a null grant that is
   never rendered as issued, offline notice, EN/ES and `1440/834/390/320`
   layouts with axe, including Spanish at 320px.
-- `/campaigns/c1?tab=agentRuntime`: Campaign-scoped grants, acquisition
-  requests including `REPLAN_REQUIRED`/`ESCALATED` without an invented replan
-  handoff id, and Campaign Owner approvals.
+- `/campaigns/c1?tab=agentRuntime`: read-only Planner unit paths from the
+  frozen work graph, Campaign-scoped grants, acquisition requests including
+  `REPLAN_REQUIRED`/`ESCALATED` with the Core replan handoff id, and Campaign
+  Owner approvals.
+- Projects/ProjectDetail component tests cover the `.` repository-boundary
+  default and a blank field sending `["."]`; the e2e fixture also renders the
+  read-only plan paths in the Campaign runtime.
 
 ## Honest limits
 

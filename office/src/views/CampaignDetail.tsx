@@ -1144,6 +1144,7 @@ export function CampaignDetail() {
                 key={campaignId}
                 campaignId={campaignId}
                 campaignStatus={campaign.status}
+                planRequestId={lead?.request.id ?? null}
               />
             </TabPanel>
           )}

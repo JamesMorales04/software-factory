@@ -2288,8 +2288,12 @@ export const es: Catalog = {
   "projects.config.base": "base",
   "projects.config.hash": "hash",
   "projects.config.allowedPaths":
-    "Rutas permitidas del repositorio (separadas por comas)",
-  "projects.config.allowedPathsPlaceholder": "src, tests",
+    "Boundary del repositorio (límite exterior, separado por comas)",
+  "projects.config.allowedPathsPlaceholder": ".",
+  "projects.config.allowedPathsHelp":
+    "`.` significa la raíz del repositorio desechable. Es sólo el límite exterior: el Planner decide las rutas exactas de cada unidad del WorkGraph y Office las muestra en modo lectura en la Campaña. No enumeres archivos aquí.",
+  "projects.config.allowedPathsDefaultNote":
+    "Un campo vacío usa `.` (el boundary de la raíz del repositorio) al guardar.",
   "projects.config.capabilities": "Capacidades",
   "projects.config.qualityProfile": "Perfil de calidad",
   "projects.config.active": "Activo",
@@ -2418,7 +2422,7 @@ export const es: Catalog = {
     "No se concede ninguna capacidad. Configúralas explícitamente antes de ejecutar.",
   "projects.detail.qualityProfile": "Perfil de calidad",
   "projects.detail.configRevision": "Revisión de configuración",
-  "projects.detail.allowedPaths": "Rutas permitidas del repositorio",
+  "projects.detail.allowedPaths": "Boundary del repositorio (límite exterior)",
   "projects.detail.toolingTitle": "Descubrimiento de toolchain",
   "projects.detail.toolingDescription":
     "Un escaneo acotado lee manifiestos conocidos del commit base congelado. El resultado es evidencia orientativa, no prueba de que un comando funcione ni una concesión de capacidad.",
@@ -2439,7 +2443,11 @@ export const es: Catalog = {
   "projects.detail.noSuggestedChecks":
     "No se dedujo ningún comando de comprobación a partir de la evidencia disponible.",
   "projects.detail.allowedPathsRequired":
-    "Rutas permitidas del repositorio (obligatorias antes de aplicar capacidades)",
+    "Boundary del repositorio (límite exterior) para las capacidades sugeridas",
+  "projects.detail.allowedPathsHelp":
+    "`.` es la raíz del repositorio desechable y sólo el límite exterior. El Planner decide las rutas exactas de las unidades del WorkGraph; Office las muestra en modo lectura en la Campaña. Deja el campo vacío para enviar `.`.",
+  "projects.detail.allowedPathsEmptyNote":
+    "No hay un boundary de proyecto más estrecho guardado; `.` representa la raíz del repositorio desechable.",
   "projects.detail.applyCapabilities": "Aplicar capacidades sugeridas",
   "projects.detail.applying": "Aplicando…",
   "projects.detail.applied":
@@ -5159,6 +5167,25 @@ export const es: Catalog = {
   "agentRuntime.facts.toolPackRevisions": "Revisiones de tool packs",
   "agentRuntime.facts.routeRevisions": "Revisiones de rutas",
   "agentRuntime.facts.definitionRevisions": "Revisiones de definición",
+
+  "agentRuntime.planPaths.title": "Rutas planificadas de las unidades",
+  "agentRuntime.planPaths.description":
+    "Rutas de solo lectura del work graph congelado del Planner. El boundary del repositorio del Proyecto es sólo el límite exterior; estas rutas de unidad son el alcance exacto planificado y no pueden editarse aquí.",
+  "agentRuntime.planPaths.loading": "Cargando las rutas del plan congelado…",
+  "agentRuntime.planPaths.emptyNoRequest":
+    "Aún no hay una solicitud de work graph del Planner vinculada a esta Campaña.",
+  "agentRuntime.planPaths.emptyNoGraph":
+    "Core aún no tiene un work graph congelado del Planner para esta solicitud.",
+  "agentRuntime.planPaths.error":
+    "No se pudieron cargar las rutas del plan congelado: {error}",
+  "agentRuntime.planPaths.invalid":
+    "Core devolvió una proyección del plan que Office no pudo interpretar; no se muestran rutas del plan.",
+  "agentRuntime.planPaths.unit": "Unidad",
+  "agentRuntime.planPaths.titleColumn": "Título",
+  "agentRuntime.planPaths.paths": "Rutas planificadas",
+  "agentRuntime.planPaths.readOnly": "Solo lectura",
+  "agentRuntime.planPaths.noPaths": "No hay rutas registradas para esta unidad",
+  "agentRuntime.planPaths.graphDigest": "Digest del plan {digest}",
 
   "agentRuntime.sessions.title": "Sesiones por rol",
   "agentRuntime.sessions.hint":

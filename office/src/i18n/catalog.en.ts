@@ -2216,8 +2216,13 @@ export const en = {
   "projects.config.revision": "Revision {revision}",
   "projects.config.base": "base",
   "projects.config.hash": "hash",
-  "projects.config.allowedPaths": "Allowed repository paths (comma separated)",
-  "projects.config.allowedPathsPlaceholder": "src, tests",
+  "projects.config.allowedPaths":
+    "Repository boundary (outer limit, comma separated)",
+  "projects.config.allowedPathsPlaceholder": ".",
+  "projects.config.allowedPathsHelp":
+    "`.` means the disposable repository root. This is only the outer boundary: the Planner decides each WorkGraph unit's exact paths and Office shows them read-only in the Campaign. Do not enumerate files here.",
+  "projects.config.allowedPathsDefaultNote":
+    "An empty field defaults to `.` (the repository root boundary) on save.",
   "projects.config.capabilities": "Capabilities",
   "projects.config.qualityProfile": "Quality profile",
   "projects.config.active": "Active",
@@ -2342,7 +2347,7 @@ export const en = {
     "No capabilities are granted. Configure them explicitly before execution.",
   "projects.detail.qualityProfile": "Quality profile",
   "projects.detail.configRevision": "Configuration revision",
-  "projects.detail.allowedPaths": "Allowed repository paths",
+  "projects.detail.allowedPaths": "Repository boundary (outer limit)",
   "projects.detail.toolingTitle": "Toolchain discovery",
   "projects.detail.toolingDescription":
     "A bounded scan reads known manifests from the frozen base commit. The result is advisory evidence, not proof that a command succeeds and not a capability grant.",
@@ -2363,7 +2368,11 @@ export const en = {
   "projects.detail.noSuggestedChecks":
     "No check command was inferred from the available evidence.",
   "projects.detail.allowedPathsRequired":
-    "Allowed repository paths (required before applying capabilities)",
+    "Repository boundary (outer limit) for suggested capabilities",
+  "projects.detail.allowedPathsHelp":
+    "`.` is the disposable repository root and only the outer boundary. The Planner decides the exact WorkGraph unit paths; Office shows them read-only in the Campaign. Leave the field empty to send `.`.",
+  "projects.detail.allowedPathsEmptyNote":
+    "No narrower project boundary is stored; `.` represents the disposable repository root.",
   "projects.detail.applyCapabilities": "Apply suggested capabilities",
   "projects.detail.applying": "Applying…",
   "projects.detail.applied":
@@ -4982,6 +4991,25 @@ export const en = {
   "agentRuntime.facts.toolPackRevisions": "Tool-pack revisions",
   "agentRuntime.facts.routeRevisions": "Route revisions",
   "agentRuntime.facts.definitionRevisions": "Definition revisions",
+
+  "agentRuntime.planPaths.title": "Planned unit paths",
+  "agentRuntime.planPaths.description":
+    "Read-only paths from the frozen Planner work graph. The Project repository boundary is only the outer limit; these unit paths are the exact planned scope and cannot be edited here.",
+  "agentRuntime.planPaths.loading": "Loading the frozen plan paths…",
+  "agentRuntime.planPaths.emptyNoRequest":
+    "No Planner work-graph request is linked to this Campaign yet.",
+  "agentRuntime.planPaths.emptyNoGraph":
+    "Core has no frozen Planner work graph for this request yet.",
+  "agentRuntime.planPaths.error":
+    "The frozen plan paths could not be loaded: {error}",
+  "agentRuntime.planPaths.invalid":
+    "Core returned a plan projection Office could not parse; no plan paths are displayed.",
+  "agentRuntime.planPaths.unit": "Unit",
+  "agentRuntime.planPaths.titleColumn": "Title",
+  "agentRuntime.planPaths.paths": "Planned paths",
+  "agentRuntime.planPaths.readOnly": "Read-only",
+  "agentRuntime.planPaths.noPaths": "No paths recorded for this unit",
+  "agentRuntime.planPaths.graphDigest": "Plan digest {digest}",
 
   "agentRuntime.sessions.title": "Role sessions",
   "agentRuntime.sessions.hint":
