@@ -83,6 +83,23 @@ button that pretends to request a tool would invent authority.
   screenshots and a candidate-bound manifest under
   `docs/evidence/tool-grants-office-2026-11-26/`.
 
+## Rebase checklist for the final S2d SHA
+
+1. Rebase this branch onto the final S2d commit. The current base is
+   `e1d54794`; the S2d worktree still has uncommitted auto-replan changes.
+2. Regenerate `office/src/generated/agentTools.ts` with
+   `scripts/ci/check-agent-tools-generated.sh`. The expected final record adds
+   `replanHandoffId`; `ToolRequestList` already reads it defensively.
+3. Update `toolPolicyViewFixture.defaultPolicy` to the final Core default. The
+   in-progress correction makes `EXECUTE_ARBITRARY` Owner-gated in addition to
+   `NETWORK`/`SECRETS`; the UI marks every default Owner-gated class
+   dynamically, but the policy-save test expectation and the seed policy in
+   the e2e fixture must match the final values.
+4. Add `replanHandoffId` to the e2e request fixture and change the Campaign
+   check from the no-id fallback to the Core replan handoff id.
+5. Rerun the Office quality lane, the generated drift gate and the browser
+   journey; bind the evidence manifest to the new exact candidate SHA/tree.
+
 ## Exact gaps / NOT_TESTED
 
 - **No real Core.** The S2d routers, database writes, typed API errors and CSRF
