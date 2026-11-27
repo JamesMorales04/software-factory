@@ -1,7 +1,7 @@
 # S6b — Tool grants, trusted catalog and Owner acquisition in Factory Office
 
 **Status:** Implemented Office slice on branch
-`factory/agent-tool-grants-office-20261125`, rebased on S2d `e6ba562e`
+`factory/agent-tool-grants-office-20261125`, rebased on S2d `f6198104`
 (auto-replan dispatch, Owner-gated arbitrary exec and Owner device authority). It consumes the
 authenticated Core APIs through the generated ts-rs binding
 `office/src/generated/agentTools.ts`, including `replan_handoff_id` and the Owner-device-session error code. It is
@@ -116,7 +116,7 @@ button that pretends to request a tool would invent authority.
 
 ## S2d rebase note
 
-This slice is rebased on `e6ba562e` and regenerated from its Rust DTOs. Core
+This slice is rebased on `f6198104` and regenerated from its Rust DTOs. Core
 now rejects moving `NETWORK`, `SECRETS` or `EXECUTE_ARBITRARY` to auto-grant
 with `AGENT_TOOL_INVALID`; the rebased Core tests `policy_rejects_an_unclassified_capability_and_inverted_ttl` and
 `agent_role_and_policy_writes_enforce_browser_csrf` pass. Owner-sensitive
@@ -147,7 +147,7 @@ DTO drift gate if the Rust DTOs change again.
 - **Trust withdrawal.** Core forbids withdrawing catalog trust in place. Office
   therefore offers the only truthful revoke path: removing the source from the
   policy `trusted_sources` and explaining that catalog trust remains.
-- **S2d follow-up validation.** This slice is rebased on `e6ba562e`; Core
+- **S2d follow-up validation.** This slice is rebased on `f6198104`; Core
   rejects the protected-class auto payload and requires an Owner device
   session. Real Core HTTP behavior was not exercised by the Office fixture.
 - **Browser evidence** is implementation self-test only; it does not prove real
