@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-23",
+  "updated_at": "2026-11-24",
   "route_base_note": "Current Office uses hash routes. The design-foundation slice moves to a stable /office browser base while preserving these logical routes.",
   "capabilities": {
     "CAP-011": {
@@ -302,7 +302,6 @@
         "native/src/project_import.rs",
         "native/src/github.rs",
         "native/src/db/projects.rs",
-        "scripts/compose-e2e.sh",
         "scripts/compose-product-browser-uat.mjs",
         "office/src/views/Home.styles.test.ts",
         "office/e2e-browser/office-home-visual-polish.mjs",
@@ -435,6 +434,7 @@
       "core_api": [
         "GET /campaigns",
         "GET /campaigns/{id}",
+        "GET /campaigns/{id}/telemetry",
         "GET /campaigns/{id}/candidates/{candidate_id}/diff",
         "GET /projects/{id}/github",
         "GET /campaigns/{id}/candidates/{candidate_id}/pull-request",
@@ -462,7 +462,8 @@
         "merge only after explicit confirmation and a fresh PR/check read; no auto-merge",
         "cancel a Campaign after an explicit consequence confirmation",
         "inspect the interactive WorkGraph dependency layout and select a WorkUnit",
-        "follow a selected WorkUnit to its exact Run, Attempt, participant session, candidate, receipts and Gate"
+        "follow a selected WorkUnit to its exact Run, Attempt, participant session, candidate, receipts and Gate",
+        "inspect bounded read-only Campaign stage telemetry with typed causes, measured usage subtotals and explicit unknown/inconsistent states"
       ],
       "states": [
         "loading",
@@ -485,7 +486,11 @@
         "graph-inconsistent",
         "graph-stale",
         "missing-candidate",
-        "missing-gate-evidence"
+        "missing-gate-evidence",
+        "telemetry-unavailable",
+        "telemetry-partial",
+        "telemetry-unknown",
+        "telemetry-inconsistent"
       ],
       "acceptance": [
         "office/e2e-browser/rust-journey.mjs",
@@ -500,9 +505,11 @@
         "office/src/components/office/workGraphLayout.test.ts",
         "office/src/components/office/CampaignPulse.test.tsx",
         "scripts/compose-agent-office-smoke.mjs",
-        "docs/evidence/live-vlog-acceptance-2026-11-10.md"
+        "docs/evidence/live-vlog-acceptance-2026-11-10.md",
+        "office/src/components/office/StageTelemetry.test.tsx",
+        "office/src/components/office/StageTelemetryPanel.test.tsx"
       ],
-      "notes": "Campaign authorization, Run state, Attempt state and Gate outcome are displayed separately. The Campaign and Request views consume the camelCase V2 `CampaignAuthorizationRecord`: schema version, risk/execution mode, route, authorized paths/tools, `policy.operations`, `policy.progress` and `monetaryEnvelopeId`. Historical V1 caps are optional `legacy` evidence only; missing/empty arrays never crash the Budget & usage tab. The WorkGraph now includes a deterministic dependency layout, keyboard selection and a WorkUnit inspector while preserving the authoritative table. Graph presentation states are explicitly derived from recorded task status and dependencies; malformed data is surfaced, not repaired. Candidate diffs are bounded Core projections from the frozen base to the exact candidate commit/tree: changed-file status, additions/deletions, unified patches, binary/large/non-file omissions, file/patch/byte caps and exact candidate/Gate identity. GitHub pull request reads and actions use the encrypted Core connection; tokens stay server-side. Merge requires explicit confirmation and a fresh PR/check read, never bypasses GitHub branch protection and is never automatic. Real GitHub execution is NOT_TESTED until performed. Participant, tool-event and visual Office projections are provided by Agent Office. The Campaign pulse derives the Lead completion/blocking status from the Gate and Campaign state rather than the raw Lead request state, so an accepted Campaign cannot display a running Lead. The 2026-11-10 vlog Campaign `d61a09f9-1564-4625-bb74-8e4a0ceded19` exercised the real Campaign detail: candidate `be5eb14f`, one verifier plus five reviewer PASS receipts, an initial `REPAIR_REQUIRED` on five informational findings, and a re-evaluated `ACCEPTED` Gate at `2026-11-10T16:51:03Z`. The Gate tab showed the two acceptance reasons and no operator attention signal at 1440/768/390 with no overflow or unnamed controls. The old repair-authorization banner was removed by `fc2b957`, included in code candidate `7960123`; the final 12:47 1440 px browser check against that candidate reported no repair-authorization banner (`has repair banner: false`) while retaining the Accepted Gate, candidate and reasons. The Campaign candidate and Gate surfaces now label the recorded `final_source` as Model final or Stagnation salvage; R1+ salvage also carries the typed `SALVAGE_HUMAN_REVIEW_REQUIRED` hold. Candidate `be5eb14f` predates this field and is not claimed as salvage; migration `0075` assigns the safe `MODEL_FINAL` default and no historical row is rewritten. This is implementer browser evidence, not independent acceptance."
+      "notes": "Campaign authorization, Run state, Attempt state and Gate outcome are displayed separately. The Campaign and Request views consume the camelCase V2 `CampaignAuthorizationRecord`: schema version, risk/execution mode, route, authorized paths/tools, `policy.operations`, `policy.progress` and `monetaryEnvelopeId`. Historical V1 caps are optional `legacy` evidence only; missing/empty arrays never crash the Budget & usage tab. The WorkGraph now includes a deterministic dependency layout, keyboard selection and a WorkUnit inspector while preserving the authoritative table. Graph presentation states are explicitly derived from recorded task status and dependencies; malformed data is surfaced, not repaired. Candidate diffs are bounded Core projections from the frozen base to the exact candidate commit/tree: changed-file status, additions/deletions, unified patches, binary/large/non-file omissions, file/patch/byte caps and exact candidate/Gate identity. GitHub pull request reads and actions use the encrypted Core connection; tokens stay server-side. Merge requires explicit confirmation and a fresh PR/check read, never bypasses GitHub branch protection and is never automatic. Real GitHub execution is NOT_TESTED until performed. Participant, tool-event and visual Office projections are provided by Agent Office. The Campaign pulse derives the Lead completion/blocking status from the Gate and Campaign state rather than the raw Lead request state, so an accepted Campaign cannot display a running Lead. The 2026-11-10 vlog Campaign `d61a09f9-1564-4625-bb74-8e4a0ceded19` exercised the real Campaign detail: candidate `be5eb14f`, one verifier plus five reviewer PASS receipts, an initial `REPAIR_REQUIRED` on five informational findings, and a re-evaluated `ACCEPTED` Gate at `2026-11-10T16:51:03Z`. The Gate tab showed the two acceptance reasons and no operator attention signal at 1440/768/390 with no overflow or unnamed controls. The old repair-authorization banner was removed by `fc2b957`, included in code candidate `7960123`; the final 12:47 1440 px browser check against that candidate reported no repair-authorization banner (`has repair banner: false`) while retaining the Accepted Gate, candidate and reasons. The Campaign candidate and Gate surfaces now label the recorded `final_source` as Model final or Stagnation salvage; R1+ salvage also carries the typed `SALVAGE_HUMAN_REVIEW_REQUIRED` hold. Candidate `be5eb14f` predates this field and is not claimed as salvage; migration `0075` assigns the safe `MODEL_FINAL` default and no historical row is rewritten. This is implementer browser evidence, not independent acceptance. Stage telemetry is a bounded read-only projection from GET /campaigns/{id}/telemetry. Telemetry coverage COMPLETE describes the read, not lifecycle completion or Campaign acceptance; only the exact ACCEPTED Gate claims acceptance. A missing route is rendered as an explicit unavailable state with no retry storm. Usage token/cost values are measured subtotals; calls=0 with UNKNOWN/PARTIAL coverage is not presented as an observed zero. Real browser/axe acceptance remains pending the integrated Core route."
     },
     "CAP-051": {
       "name": "Runtime operational console",
@@ -663,7 +670,6 @@
         "unauthorized"
       ],
       "acceptance": [
-        "scripts/compose-e2e.sh",
         "scripts/compose-onboarding-smoke.mjs",
         "scripts/compose-provider-smoke.mjs"
       ],
@@ -1385,7 +1391,7 @@
       ],
       "acceptance": [
         "office/src/views/LicenseDecisions.test.tsx",
-        "deploy/environment-builder/tests/test_license_decision.py",
+        "native/src/planning/license_decision/tests.rs",
         "office/e2e-browser/one-prompt-autonomy.mjs"
       ],
       "notes": "Core owns the delegation, decision, stage, revocation and audit records. Office never creates a decision or approves a name/version/package family; every button calls an authenticated Core operation. The retained plan is STALE against the current catalogue until a new revision and Lead environment review exist. The separate source proof is exact cache/store evidence, not a fabricated manifest fact. GET /agentic/requests/{id}/license-evidence-review is scoped to the exact current plan/spec/identity receipt/delegation context; it returns an explicit stale/empty projection instead of a historical rev5 review. The v4 decision records the Lead-selected role=licensing fact per atom and the unique compatible purpose=license-text asset Core derives (with both hashes and the derivation rule); raw model output is immutable. Office shows the selected fact and derived text separately and does not present a derived text as the model's raw choice. No Office browser acceptance for this projection or the v4 fact/text labels is claimed; real Compose/browser acceptance remains NOT_TESTED."

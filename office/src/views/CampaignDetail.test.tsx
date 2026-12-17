@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   getCandidateDiff: vi.fn(),
   getProjectGitHub: vi.fn(),
   getCandidateDelivery: vi.fn(),
+  getCampaignStageTelemetry: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -197,6 +198,11 @@ describe("CampaignDetail", () => {
       binding: null,
       sync_state: null,
     });
+    mocks.getCampaignStageTelemetry.mockReset().mockRejectedValue(
+      Object.assign(new Error("stage telemetry route unavailable"), {
+        status: 404,
+      }),
+    );
   });
 
   it("opens the Overview tab by default and separates lifecycle facts", async () => {

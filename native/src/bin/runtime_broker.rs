@@ -34,6 +34,8 @@ use axum::{
     routing::{get, post},
 };
 use factory_native::dependency_egress::{self, EgressAllowlist, PeerSubnet};
+use factory_native::podman_adapter::{self, DiscoveryEnv, EngineApi, PodmanEngine};
+use factory_native::secure_compare::constant_time_eq;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -642,6 +644,7 @@ struct App {
     active: Arc<ActiveExecutions>,
     check_cancellations: Arc<CheckCancellations>,
     podman: PathBuf,
+    engine: Arc<dyn EngineApi>,
     images: Arc<BTreeSet<String>>,
     provider_images: Arc<BTreeSet<String>>,
     provider_kind: String,
@@ -669,6 +672,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?
         .block_on(run())
+}
+
+/// Connect the narrowed typed engine client once at startup. Discovery is
+/// fail-closed: an unavailable private socket never falls back to a host
+/// socket, Docker, TCP, SSH or a rootful endpoint.
+fn connect_private_engine() -> Result<PodmanEngine, Box<dyn std::error::Error>> {
+    let env = DiscoveryEnv::from_process()
+        .map_err(|error| format!("private podman engine discovery failed: {error}"))?;
+    let endpoint = podman_adapter::discover(&env)
+        .map_err(|error| format!("private podman engine endpoint rejected: {error}"))?;
+    PodmanEngine::connect(&endpoint)
+        .map_err(|error| format!("private podman engine connection failed: {error}").into())
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -734,6 +749,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("runtime broker requires loopback or explicit container IPv4 binding".into());
     }
 
+    let engine = connect_private_engine()?;
     let app = Arc::new(App {
         tokens: Arc::new(tokens),
         resource_locks: Arc::new(ResourceLocks::new()),
@@ -741,6 +757,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         active: Arc::new(ActiveExecutions::new()),
         check_cancellations: Arc::new(CheckCancellations::new()),
         podman,
+        engine: Arc::new(engine),
         images: Arc::new(images),
         provider_images: Arc::new(provider_images),
         provider_kind,
@@ -1211,7 +1228,7 @@ impl App {
                 "--change",
                 policy_label.as_str(),
                 "--change",
-                "ENTRYPOINT [\"/opt/factory-environment-builder/entrypoint.py\"]",
+                "ENTRYPOINT [\"/usr/local/bin/factory-environment-builder\"]",
                 "--change",
                 "WORKDIR /cache",
                 "--change",
@@ -1377,8 +1394,8 @@ impl App {
                 failures = failures.saturating_add(1);
                 continue;
             }
-            match self.podman_output(["volume", "exists", name]).await {
-                Ok(output) if output.status.code() == Some(1) => {
+            match self.volume_present(name).await {
+                Ok(false) => {
                     removed = removed.saturating_add(1);
                 }
                 _ => failures = failures.saturating_add(1),
@@ -1441,24 +1458,15 @@ impl App {
         if has_host_root_mapping(&uid_map) {
             return Err("runtime broker must run inside a rootless outer user namespace".into());
         }
-        let output = self
-            .podman_command(["--version"])
-            .output()
+        self.engine
+            .version()
             .await
-            .map_err(|error| format!("podman is unavailable: {error}"))?;
-        if !output.status.success() {
-            return Err(format!("podman --version failed: {}", stderr(&output)).into());
-        }
-        let output = self
-            .podman_command(["info", "--format", "json"])
-            .output()
+            .map_err(|error| format!("podman API version failed: {error}"))?;
+        let info = self
+            .engine
+            .info()
             .await
-            .map_err(|error| format!("podman info failed: {error}"))?;
-        if !output.status.success() {
-            return Err(format!("podman info failed: {}", stderr(&output)).into());
-        }
-        let info: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|error| format!("podman info returned invalid JSON: {error}"))?;
+            .map_err(|error| format!("podman API info failed: {error}"))?;
         if info
             .pointer("/host/security/rootless")
             .and_then(serde_json::Value::as_bool)
@@ -1489,10 +1497,7 @@ impl App {
             if !environment_image.is_empty() && image == &environment_image {
                 continue;
             }
-            let exists = self
-                .podman_output(["image", "exists", image.as_str()])
-                .await?;
-            if exists.status.success() {
+            if self.image_present(image).await? {
                 continue;
             }
             let output = time::timeout(
@@ -1517,10 +1522,7 @@ impl App {
             .await?;
         }
         for image in self.provider_images.iter() {
-            let output = self
-                .podman_output(["image", "exists", image.as_str()])
-                .await?;
-            if !output.status.success() {
+            if !self.image_present(image).await? {
                 return Err(format!("provider image {image} is not available").into());
             }
         }
@@ -1715,11 +1717,11 @@ impl App {
             .await
             .map_err(MutationError::Failed)?;
         if !output.status.success() {
-            let exists = self
-                .podman_output(["volume", "exists", volume])
+            if !self
+                .volume_present(volume)
                 .await
-                .map_err(MutationError::Failed)?;
-            if exists.status.code() == Some(1) {
+                .map_err(MutationError::Failed)?
+            {
                 return Ok(());
             }
             return Err(MutationError::Failed(format!(
@@ -1795,11 +1797,11 @@ impl App {
             .await
             .map_err(MutationError::Failed)?;
         if !output.status.success() {
-            let exists = self
-                .podman_output(["container", "exists", container])
+            if !self
+                .container_present(container)
                 .await
-                .map_err(MutationError::Failed)?;
-            if exists.status.code() == Some(1) {
+                .map_err(MutationError::Failed)?
+            {
                 return Ok(());
             }
             return Err(MutationError::Failed(format!(
@@ -1848,9 +1850,9 @@ impl App {
             tracing::warn!(%container, %error, "execution cleanup removal failed; volume remains blocked");
             return false;
         }
-        match self.podman_output(["container", "exists", container]).await {
-            Ok(output) if output.status.code() == Some(1) => true,
-            Ok(_) => {
+        match self.container_present(container).await {
+            Ok(false) => true,
+            Ok(true) => {
                 tracing::warn!(%container, "execution container still present; volume remains blocked");
                 false
             }
@@ -1895,8 +1897,7 @@ impl App {
         let labels = match output {
             Ok(bytes) => parse_volume_labels(&bytes)?,
             Err(error) => {
-                let exists = self.podman_output(["volume", "exists", volume]).await?;
-                if exists.status.code() == Some(1) {
+                if !self.volume_present(volume).await? {
                     return Ok(None);
                 }
                 return Err(error);
@@ -1919,10 +1920,7 @@ impl App {
         let labels = match output {
             Ok(bytes) => parse_container_labels(&bytes)?,
             Err(error) => {
-                let exists = self
-                    .podman_output(["container", "exists", container])
-                    .await?;
-                if exists.status.code() == Some(1) {
+                if !self.container_present(container).await? {
                     return Ok(None);
                 }
                 return Err(error);
@@ -1931,18 +1929,28 @@ impl App {
         Ok(Some(labels))
     }
 
+    /// Typed existence checks replace the CLI `* exists` shell-out. The typed
+    /// API reports 200/404, preserving the CLI's present/absent distinction;
+    /// any other transport or server error fails closed.
+    async fn volume_present(&self, volume: &str) -> Result<bool, String> {
+        self.engine
+            .volume_exists(volume)
+            .await
+            .map_err(|error| format!("volume existence check failed: {error}"))
+    }
+
     async fn container_present(&self, container: &str) -> Result<bool, String> {
-        let output = self
-            .podman_output(["container", "exists", container])
-            .await?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(format!(
-                "container existence check failed: {}",
-                stderr(&output)
-            )),
-        }
+        self.engine
+            .container_exists(container)
+            .await
+            .map_err(|error| format!("container existence check failed: {error}"))
+    }
+
+    async fn image_present(&self, image: &str) -> Result<bool, String> {
+        self.engine
+            .image_exists(image)
+            .await
+            .map_err(|error| format!("image existence check failed: {error}"))
     }
 
     async fn run_bounded<I, S>(
@@ -2530,17 +2538,6 @@ async fn list_resources(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
         Ok(resources) => Json(resources).into_response(),
         Err(error) => operation_error(error),
     }
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in left.iter().zip(right) {
-        diff |= left ^ right;
-    }
-    diff == 0
 }
 
 fn valid_workspace_id(value: &str) -> bool {
@@ -4071,9 +4068,9 @@ async fn cleanup_environment_check_container(app: &Arc<App>, container: &str) ->
     let _ = app
         .podman_output(["rm", "--force", "--time=0", container])
         .await;
-    match app.podman_output(["container", "exists", container]).await {
-        Ok(output) if output.status.code() == Some(1) => true,
-        Ok(_) => {
+    match app.container_present(container).await {
+        Ok(false) => true,
+        Ok(true) => {
             tracing::warn!(%container, "environment check container still present after cleanup");
             false
         }
@@ -4096,12 +4093,12 @@ async fn purge_environment_cache(app: &Arc<App>, volume: &str) -> Result<(), Str
     let lock = app.resource_lock(volume);
     let _guard = lock.lock().await;
     let _ = app.podman_output(["volume", "rm", "--force", volume]).await;
-    match app.podman_output(["volume", "exists", volume]).await {
-        Ok(output) if output.status.code() == Some(1) => {
+    match app.volume_present(volume).await {
+        Ok(false) => {
             tracing::warn!(%volume, "purged over-budget environment cache");
             Ok(())
         }
-        Ok(_) => {
+        Ok(true) => {
             tracing::error!(%volume, "over-budget environment cache is still present");
             app.environment_cache_quarantine
                 .block(volume)
@@ -4624,9 +4621,9 @@ async fn cleanup_environment_resources(
     }
     for volume in volumes {
         let _ = app.podman_output(["volume", "rm", "--force", volume]).await;
-        match app.podman_output(["volume", "exists", volume]).await {
-            Ok(output) if output.status.code() == Some(1) => {}
-            Ok(_) => {
+        match app.volume_present(volume).await {
+            Ok(false) => {}
+            Ok(true) => {
                 confirmed = false;
                 tracing::warn!(%volume, "environment volume still present after cleanup");
             }
@@ -4636,9 +4633,9 @@ async fn cleanup_environment_resources(
             }
         }
     }
-    match app.podman_output(["container", "exists", container]).await {
-        Ok(output) if output.status.code() == Some(1) => {}
-        Ok(_) => {
+    match app.container_present(container).await {
+        Ok(false) => {}
+        Ok(true) => {
             confirmed = false;
             tracing::warn!(%container, "environment container still present after cleanup");
         }
@@ -5526,9 +5523,27 @@ async fn bound_environment_caches(
         }
         let lock = app.resource_lock(&volume);
         let _guard = lock.lock().await;
-        let _ = app
+        let output = app
             .podman_output(["volume", "rm", "--force", volume.as_str()])
             .await;
+        let removed = output.as_ref().is_ok_and(|output| output.status.success());
+        let absent = matches!(app.volume_present(&volume).await, Ok(false));
+        if !removed || !absent {
+            if let Err(error) = app.environment_cache_quarantine.block(&volume) {
+                return Err(EnvironmentBrokerFailure::new(
+                    "ENVIRONMENT_BUILDER_UNAVAILABLE",
+                    format!(
+                        "environment cache eviction could not remove {volume} and the quarantine ledger failed: {error}"
+                    ),
+                ));
+            }
+            return Err(EnvironmentBrokerFailure::new(
+                "ENVIRONMENT_BUILDER_UNAVAILABLE",
+                format!(
+                    "environment cache eviction could not confirm removal of {volume}; the volume is quarantined"
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -5653,11 +5668,8 @@ async fn create_environment_volume(
         }
         let mut blocked = app.environment_cache_quarantine.is_blocked(volume);
         let legacy_marker = environment_cache_is_quarantined(volume);
-        match app
-            .podman_output(["volume", "exists", legacy_marker.as_str()])
-            .await
-        {
-            Ok(output) if output.status.success() => {
+        match app.volume_present(legacy_marker.as_str()).await {
+            Ok(true) => {
                 blocked = true;
                 if let Err(error) = app.environment_cache_quarantine.block(volume) {
                     tracing::error!(%volume, %error, "legacy quarantine ledger write failed");
@@ -5666,7 +5678,7 @@ async fn create_environment_volume(
                     .podman_output(["volume", "rm", "--force", legacy_marker.as_str()])
                     .await;
             }
-            Ok(_) => {}
+            Ok(false) => {}
             Err(error) => {
                 return Err(EnvironmentBrokerFailure::new(
                     "ENVIRONMENT_BUILDER_UNAVAILABLE",
@@ -5675,13 +5687,13 @@ async fn create_environment_volume(
             }
         }
         if blocked {
-            match app.podman_output(["volume", "exists", volume]).await {
-                Ok(output) if output.status.code() == Some(1) => {
+            match app.volume_present(volume).await {
+                Ok(false) => {
                     // The over-budget cache is gone; clear the stale ledger
                     // entry so a fresh cache can be created for this spec.
                     app.environment_cache_quarantine.clear(volume);
                 }
-                Ok(_) => {
+                Ok(true) => {
                     return Err(EnvironmentBrokerFailure::new(
                         "ENVIRONMENT_BUILDER_UNAVAILABLE",
                         "the environment cache is quarantined after an unconfirmed resource-limit purge",
@@ -6409,6 +6421,7 @@ mod tests {
         LicenseInventory, NetworkPolicy, ProjectConventions, ResourceLimits, SandboxAttestation,
         SandboxPolicy,
     };
+    use factory_native::podman_adapter::{EngineFuture, PodmanDiscoveryError};
     use factory_native::runtime_broker::{EnvironmentCheckSpec, bounded_check_diagnostic};
     use tower::ServiceExt;
 
@@ -6773,7 +6786,105 @@ mod tests {
         test_app_with_lock_limit(podman, RESOURCE_LOCK_ENTRIES)
     }
 
+    /// Deterministic in-memory typed-engine double. It never shells out to
+    /// the fake CLI: typed existence is modelled as API 200/404/500 responses.
+    /// Tests seed presence explicitly, and CLI removal paths remain observable
+    /// through their own fake scripts.
+    #[derive(Clone)]
+    enum FakeExistence {
+        Absent,
+        Present,
+        Error,
+        File(PathBuf),
+    }
+
+    #[derive(Default)]
+    struct FakeEngineState {
+        volumes: std::sync::Mutex<HashMap<String, FakeExistence>>,
+        containers: std::sync::Mutex<HashMap<String, FakeExistence>>,
+        images: std::sync::Mutex<HashMap<String, FakeExistence>>,
+    }
+
+    static FAKE_ENGINE_STATE: std::sync::LazyLock<FakeEngineState> =
+        std::sync::LazyLock::new(FakeEngineState::default);
+
+    fn fake_engine_state() -> &'static FakeEngineState {
+        &FAKE_ENGINE_STATE
+    }
+
+    fn set_fake_existence(
+        map: &std::sync::Mutex<HashMap<String, FakeExistence>>,
+        name: &str,
+        value: FakeExistence,
+    ) {
+        map.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(name.to_owned(), value);
+    }
+
+    fn expect_volume(name: &str, value: FakeExistence) {
+        set_fake_existence(&fake_engine_state().volumes, name, value);
+    }
+
+    fn expect_container(name: &str, value: FakeExistence) {
+        set_fake_existence(&fake_engine_state().containers, name, value);
+    }
+
+    fn expect_image(name: &str, value: FakeExistence) {
+        set_fake_existence(&fake_engine_state().images, name, value);
+    }
+
+    fn fake_existence(
+        map: &std::sync::Mutex<HashMap<String, FakeExistence>>,
+        name: &str,
+    ) -> Result<bool, PodmanDiscoveryError> {
+        let value = map
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+            .cloned()
+            .unwrap_or(FakeExistence::Absent);
+        match value {
+            FakeExistence::Absent => Ok(false),
+            FakeExistence::Present => Ok(true),
+            FakeExistence::Error => Err(PodmanDiscoveryError::Api(
+                "fake typed engine returned 500".into(),
+            )),
+            FakeExistence::File(path) => Ok(path.exists()),
+        }
+    }
+
+    struct InMemoryEngine;
+
+    impl EngineApi for InMemoryEngine {
+        fn version(&self) -> EngineFuture<'_, Value> {
+            Box::pin(async {
+                let version = podman_adapter::api_version();
+                Ok(json!({
+                    "ApiVersion": format!("{}.{}", version.major_version, version.minor_version)
+                }))
+            })
+        }
+
+        fn info(&self) -> EngineFuture<'_, Value> {
+            Box::pin(async { Ok(json!({ "host": { "security": { "rootless": false } } })) })
+        }
+
+        fn volume_exists<'a>(&'a self, name: &'a str) -> EngineFuture<'a, bool> {
+            Box::pin(async move { fake_existence(&fake_engine_state().volumes, name) })
+        }
+
+        fn container_exists<'a>(&'a self, name: &'a str) -> EngineFuture<'a, bool> {
+            Box::pin(async move { fake_existence(&fake_engine_state().containers, name) })
+        }
+
+        fn image_exists<'a>(&'a self, image: &'a str) -> EngineFuture<'a, bool> {
+            Box::pin(async move { fake_existence(&fake_engine_state().images, image) })
+        }
+    }
+
     fn test_app_with_lock_limit(podman: PathBuf, lock_limit: usize) -> Arc<App> {
+        let engine = Arc::new(InMemoryEngine);
         Arc::new(App {
             tokens: Arc::new(OwnerTokens {
                 entries: vec![
@@ -6788,6 +6899,7 @@ mod tests {
             active: Arc::new(ActiveExecutions::new()),
             check_cancellations: Arc::new(CheckCancellations::new()),
             podman,
+            engine,
             images: Arc::new(BTreeSet::from(["test/image:1".to_owned()])),
             provider_images: Arc::new(BTreeSet::new()),
             provider_kind: String::new(),
@@ -7103,6 +7215,68 @@ exit 1
         )
         .await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn forced_volume_removal_uses_the_cli_not_the_typed_api() {
+        let volume = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let log =
+            std::env::temp_dir().join(format!("factory-cli-removal-log-{}", uuid::Uuid::new_v4()));
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+if [ "$1" = "volume" ] && [ "$2" = "inspect" ]; then
+  printf '%s\n' '[{{"Name":"{volume}","Labels":{{"io.software-factory.managed":"true","io.software-factory.owner":"supervisor"}}}}]'
+  exit 0
+fi
+if [ "$1" = "volume" ] && [ "$2" = "rm" ]; then
+  exit 0
+fi
+exit 1
+"#,
+            log = log.display()
+        );
+        let (podman, _serial) = fake_podman(&script).await;
+        let app = test_app(podman);
+        assert!(
+            app.remove_volume_locked(&volume, ResourceOwner::Supervisor)
+                .await
+                .is_ok()
+        );
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(
+            log.lines()
+                .any(|line| line == format!("volume rm --force {volume}")),
+            "forced removal must stay on the CLI: {log}"
+        );
+    }
+
+    #[test]
+    fn engine_api_exposes_no_forced_volume_removal() {
+        let source = include_str!("../podman_adapter.rs");
+        assert!(
+            !source.contains("fn remove_volume"),
+            "EngineApi must not expose typed volume removal"
+        );
+        assert!(
+            !source.contains("remove_volume("),
+            "the typed client must not call a volume removal endpoint"
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_engine_existence_errors_fail_closed() {
+        let (podman, _serial) = fake_podman("#!/bin/sh\nexit 1\n").await;
+        let app = test_app(podman);
+        let volume = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let container = format!("factory-exec-{}", uuid::Uuid::new_v4());
+        let image = format!("test/image:{}", uuid::Uuid::new_v4());
+        expect_volume(&volume, FakeExistence::Error);
+        expect_container(&container, FakeExistence::Error);
+        expect_image(&image, FakeExistence::Error);
+        assert!(app.volume_present(&volume).await.is_err());
+        assert!(app.container_present(&container).await.is_err());
+        assert!(app.image_present(&image).await.is_err());
     }
 
     #[tokio::test]
@@ -7517,6 +7691,7 @@ exit 1
 "#;
         let (podman, _serial) = fake_podman(script).await;
         let app = test_app(podman);
+        expect_volume(&volume, FakeExistence::Present);
         assert!(app.volume_labels(&volume).await.is_err());
     }
 
@@ -8160,6 +8335,7 @@ exit 1
         );
         let (podman, _serial) = fake_podman(&script).await;
         let app = test_app(podman);
+        expect_container(&container, FakeExistence::Present);
         let response = run_container(
             State(Arc::clone(&app)),
             test_headers(ResourceOwner::Supervisor),
@@ -10229,7 +10405,8 @@ exit 0
         );
         let (podman, _serial) = fake_podman(&script).await;
         let app = test_app(podman);
-        let cache = format!("factory-env-cache-{}", "a".repeat(32));
+        let cache = format!("factory-env-cache-{}", uuid::Uuid::new_v4().simple());
+        expect_volume(&cache, FakeExistence::Present);
         let error = purge_environment_cache(&app, &cache)
             .await
             .expect_err("failed removal must be quarantined and returned");
@@ -10282,7 +10459,8 @@ exit 0
             blocker.join("ledger.json"),
         ));
         let app = Arc::new(app);
-        let cache = format!("factory-env-cache-{}", "b".repeat(32));
+        let cache = format!("factory-env-cache-{}", uuid::Uuid::new_v4().simple());
+        expect_volume(&cache, FakeExistence::Present);
         let error = purge_environment_cache(&app, &cache)
             .await
             .expect_err("failed removal and ledger write must fail closed");
@@ -10292,6 +10470,99 @@ exit 0
             .await
             .expect_err("all cache reuse must be denied");
         assert_eq!(refusal.code, "ENVIRONMENT_BUILDER_UNAVAILABLE");
+    }
+
+    async fn bound_cache_fixture(
+        rm_exit: u8,
+    ) -> (
+        Arc<App>,
+        Vec<String>,
+        String,
+        PathBuf,
+        tokio::sync::MutexGuard<'static, ()>,
+    ) {
+        let directory = std::env::temp_dir().join(format!(
+            "factory-env-bound-failure-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let log_path = directory.join("podman.log");
+        let caches = (0..9)
+            .map(|_| format!("factory-env-cache-{}", uuid::Uuid::new_v4().simple()))
+            .collect::<Vec<_>>();
+        let keep = format!("factory-env-cache-{}", uuid::Uuid::new_v4().simple());
+        let inventory = caches
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                json!({
+                    "Name": name,
+                    "CreatedAt": format!("2026-01-01T00:00:{index:02}Z"),
+                    "Labels": {
+                        "io.software-factory.managed": "true",
+                        "io.software-factory.owner": "environment",
+                        "io.software-factory.environment-cache": "true"
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+if [ "$1" = "volume" ] && [ "$2" = "ls" ]; then
+  printf '%s\n' '{}'
+  exit 0
+fi
+if [ "$1" = "volume" ] && [ "$2" = "rm" ]; then
+  exit {rm_exit}
+fi
+exit 1
+"#,
+            log_path.display(),
+            serde_json::to_string(&inventory).unwrap()
+        );
+        let (podman, serial) = fake_podman(&script).await;
+        let app = test_app(podman);
+        (app, caches, keep, log_path, serial)
+    }
+
+    #[tokio::test]
+    async fn bound_environment_caches_quarantines_unconfirmed_evictions() {
+        let (app, caches, keep, log_path, _serial) = bound_cache_fixture(1).await;
+        for cache in &caches {
+            expect_volume(cache, FakeExistence::Present);
+        }
+        let error = bound_environment_caches(&app, &keep)
+            .await
+            .expect_err("a failed removal must fail closed");
+        assert_eq!(error.code, "ENVIRONMENT_BUILDER_UNAVAILABLE");
+        assert!(app.environment_cache_quarantine.is_blocked(&caches[0]));
+        let log = std::fs::read_to_string(log_path).unwrap();
+        assert!(log.contains("volume rm --force"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn bound_environment_caches_quarantines_when_api_still_reports_present() {
+        let (app, caches, keep, _log_path, _serial) = bound_cache_fixture(0).await;
+        for cache in &caches {
+            expect_volume(cache, FakeExistence::Present);
+        }
+        let error = bound_environment_caches(&app, &keep)
+            .await
+            .expect_err("a successful CLI exit with a present volume must fail closed");
+        assert_eq!(error.code, "ENVIRONMENT_BUILDER_UNAVAILABLE");
+        assert!(app.environment_cache_quarantine.is_blocked(&caches[0]));
+    }
+
+    #[tokio::test]
+    async fn bound_environment_caches_succeeds_when_api_confirms_absent() {
+        let (app, caches, keep, _log_path, _serial) = bound_cache_fixture(0).await;
+        for cache in &caches {
+            expect_volume(cache, FakeExistence::Absent);
+        }
+        bound_environment_caches(&app, &keep)
+            .await
+            .expect("a confirmed absent volume must allow eviction");
     }
 
     #[tokio::test]
@@ -10324,8 +10595,9 @@ exit 0
         );
         let (podman, _serial) = fake_podman(&script).await;
         let app = test_app(podman);
-        for index in 0..3u8 {
-            let cache = format!("factory-env-cache-{:032x}", index);
+        for _ in 0..3u8 {
+            let cache = format!("factory-env-cache-{}", uuid::Uuid::new_v4().simple());
+            expect_volume(&cache, FakeExistence::Present);
             assert!(purge_environment_cache(&app, &cache).await.is_err());
         }
         let entries = app.environment_cache_quarantine.entries();
@@ -10422,7 +10694,7 @@ exit 0
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&directory).unwrap();
-        let cache = format!("factory-env-cache-{}", "d".repeat(32));
+        let cache = format!("factory-env-cache-{}", uuid::Uuid::new_v4().simple());
         let marker = directory.join("cache-volume");
         let fail_rm = directory.join("fail-rm");
         std::fs::write(&marker, b"present").unwrap();
@@ -10465,6 +10737,7 @@ exit 0
             marker.display()
         );
         let (podman, _serial) = fake_podman(&script).await;
+        expect_volume(&cache, FakeExistence::File(marker.clone()));
         let mut first = Arc::try_unwrap(test_app(podman.clone())).ok().unwrap();
         let blocker = directory.join("not-a-directory");
         std::fs::write(&blocker, b"blocker").unwrap();
@@ -10687,7 +10960,15 @@ exit 1
         let log = std::fs::read_to_string(log).unwrap();
         let workspaces = log
             .match_indices("factory-env-ws-")
-            .map(|(index, _)| &log[index..index + 49])
+            .map(|(index, _)| {
+                let rest = &log[index..];
+                let end = rest
+                    .find(|character: char| {
+                        !(character.is_ascii_alphanumeric() || character == '-' || character == '_')
+                    })
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
             .collect::<BTreeSet<_>>();
         assert!(workspaces.len() >= 2, "{log}");
     }

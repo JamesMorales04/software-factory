@@ -2112,7 +2112,7 @@ fn model_call_records(rows: Vec<sqlx_sqlite::SqliteRow>) -> Result<Vec<ModelCall
 /// exhausted (fail-closed) and never grants additional authority.
 async fn model_call_totals(
     connection: &mut SqliteConnection,
-    sql: &str,
+    sql: &'static str,
     key: &str,
     field: &'static str,
 ) -> Result<(u64, u64, u64), Error> {

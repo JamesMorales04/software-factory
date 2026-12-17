@@ -793,6 +793,137 @@ export const es: Catalog = {
   "request.plan.plannerPendingDescription":
     "El Lead coordina y ya no redacta unidades ejecutables. Core espera un WorkGraph validado del Planner, así que todavía no existe unidad, Campaign ni start.",
 
+  "stageTelemetry.title": "Telemetría de etapas",
+  "stageTelemetry.description":
+    "Observado en registros durables de Core. Los tiempos y el uso desconocidos no se estiman.",
+  "stageTelemetry.refresh": "Actualizar telemetría",
+  "stageTelemetry.loading": "Cargando telemetría de etapas…",
+  "stageTelemetry.errorTitle": "Telemetría de etapas no disponible",
+  "stageTelemetry.errorBody":
+    "Core no devolvió la proyección de telemetría de etapas.",
+  "stageTelemetry.invalidPayload":
+    "Core devolvió una carga de telemetría de etapas inválida: {reason}.",
+  "stageTelemetry.unavailableTitle":
+    "La telemetría de etapas no está disponible",
+  "stageTelemetry.unavailableBody":
+    "Esta compilación de Core no expone la ruta de solo lectura de telemetría de etapas. No se infiere ningún dato.",
+  "stageTelemetry.emptyTitle": "Aún no hay telemetría de etapas",
+  "stageTelemetry.emptyDescription":
+    "La telemetría aparece cuando Core registra una ejecución durable para esta Campaña.",
+  "stageTelemetry.coverageLabel": "Cobertura de telemetría",
+  "stageTelemetry.coverage.complete": "Lectura completa",
+  "stageTelemetry.coverage.partial": "Lectura parcial",
+  "stageTelemetry.coverage.unknown": "Desconocida",
+  "stageTelemetry.coverageIncomplete":
+    "La cobertura de telemetría está incompleta",
+  "stageTelemetry.coverageIncompleteBody":
+    "Faltan valores o están truncados. Se muestran como desconocidos en lugar de estimarse.",
+  "stageTelemetry.coverageReasons": "Limitaciones de cobertura",
+  "stageTelemetry.truncatedTitle": "La lectura de telemetría se truncó",
+  "stageTelemetry.truncatedBody":
+    "Al menos una lectura acotada se truncó; los contadores y subtotales son cotas inferiores.",
+  "stageTelemetry.ledgerSequence": "Secuencia #{sequence}",
+  "stageTelemetry.staleTitle": "Mostrando la última telemetría cargada.",
+  "stageTelemetry.staleBody":
+    "Falló la actualización más reciente. Última secuencia cargada: #{sequence}. No es una vista en vivo.",
+  "stageTelemetry.stagesTitle": "Etapas",
+  "stageTelemetry.stagesEmpty": "No se registraron etapas para esta ejecución.",
+  "stageTelemetry.stageName": "Etapa",
+  "stageTelemetry.status.noRun": "Sin ejecutar",
+  "stageTelemetry.status.skipped": "Omitida",
+  "stageTelemetry.status.waiting": "En espera",
+  "stageTelemetry.status.succeeded": "Completada",
+  "stageTelemetry.stageStarted": "Inicio",
+  "stageTelemetry.stageFinished": "Fin",
+  "stageTelemetry.stageDuration": "Duración observada",
+  "stageTelemetry.timingBasis": "Base temporal",
+  "stageTelemetry.timing.record": "Registro",
+  "stageTelemetry.timing.event": "Transición de evento",
+  "stageTelemetry.timing.mixed": "Mixta",
+  "stageTelemetry.timing.unknown": "Desconocida",
+  "stageTelemetry.stageWait": "Espera registrada",
+  "stageTelemetry.wait.none": "Ninguna",
+  "stageTelemetry.wait.operator": "Operador",
+  "stageTelemetry.wait.worker": "Worker",
+  "stageTelemetry.wait.lease": "Lease",
+  "stageTelemetry.wait.model": "Modelo",
+  "stageTelemetry.wait.recovery": "Recuperación",
+  "stageTelemetry.wait.external": "Externa",
+  "stageTelemetry.cleanupLabel": "Limpieza",
+  "stageTelemetry.cleanup.notApplicable": "No aplicable",
+  "stageTelemetry.cleanup.confirmed": "Confirmada",
+  "stageTelemetry.cleanup.pending": "Pendiente",
+  "stageTelemetry.cleanup.unconfirmed": "Sin confirmar",
+  "stageTelemetry.records": "Observaciones registradas",
+  "stageTelemetry.retries": "Reintentos",
+  "stageTelemetry.expectedRecords": "Recibos de revisor esperados",
+  "stageTelemetry.recordId": "Registro",
+  "stageTelemetry.runId": "Ejecución",
+  "stageTelemetry.attemptId": "Intento",
+  "stageTelemetry.candidateId": "Candidato",
+  "stageTelemetry.causeLabel": "Causa",
+  "stageTelemetry.sourceStatus": "Estado de origen",
+  "stageTelemetry.stageAccepted": "Gate aceptado",
+  "stageTelemetry.stageInconsistent": "Registro inconsistente",
+  "stageTelemetry.stageTruncated": "Truncada",
+  "stageTelemetry.recovery.title": "Recuperación y esperas",
+  "stageTelemetry.recovery.openHolds": "Retenciones abiertas",
+  "stageTelemetry.recovery.stagnant": "Checkpoints estancados",
+  "stageTelemetry.recovery.diagnose": "Decisiones de diagnóstico",
+  "stageTelemetry.recovery.replan": "Decisiones de replanificación",
+  "stageTelemetry.recovery.escalate": "Decisiones de escalado",
+  "stageTelemetry.recovery.awaitingAuthorization": "Esperando autorización",
+  "stageTelemetry.recovery.awaitingReconciliation": "Esperando reconciliación",
+  "stageTelemetry.recovery.latestCheckpoint": "Último checkpoint",
+  "stageTelemetry.recovery.holdsTitle": "Retenciones abiertas",
+  "stageTelemetry.recovery.truncated":
+    "Los registros de recuperación se truncaron; los contadores son cotas inferiores.",
+  "stageTelemetry.usage.title": "Llamadas al modelo observadas",
+  "stageTelemetry.usage.loading": "Cargando uso observado…",
+  "stageTelemetry.usage.empty":
+    "No hay uso de etapas disponible para esta Campaña.",
+  "stageTelemetry.usage.stale":
+    "El uso corresponde a la última secuencia cargada #{sequence}.",
+  "stageTelemetry.usage.coverageLabel": "Cobertura de uso",
+  "stageTelemetry.usage.attribution": "Atribución",
+  "stageTelemetry.usage.known": "Conocido",
+  "stageTelemetry.usage.partial": "Parcial",
+  "stageTelemetry.usage.unknown": "Desconocido",
+  "stageTelemetry.usage.notApplicable": "No aplicable",
+  "stageTelemetry.usage.calls": "Llamadas",
+  "stageTelemetry.usage.measured": "Medidas",
+  "stageTelemetry.usage.unknownCalls": "Llamadas desconocidas",
+  "stageTelemetry.usage.pendingCalls": "Llamadas pendientes",
+  "stageTelemetry.usage.releasedCalls": "Llamadas liberadas",
+  "stageTelemetry.usage.input": "Tokens de entrada (subtotal medido)",
+  "stageTelemetry.usage.output": "Tokens de salida (subtotal medido)",
+  "stageTelemetry.usage.cost": "Coste (subtotal medido)",
+  "stageTelemetry.usage.measuredSubtotalNote":
+    "Las columnas de tokens y coste son subtotales medidos, nunca totales completos.",
+  "stageTelemetry.usage.noProviderStages":
+    "No se registró ninguna etapa con llamadas a proveedor para esta Campaña.",
+  "stageTelemetry.usage.truncatedNote":
+    "Esta tabla incluye lecturas truncadas; los contadores y subtotales son cotas inferiores.",
+  "stageTelemetry.usage.partialNote":
+    "Las llamadas desconocidas o parcialmente medidas no se cuentan como cero.",
+  "stageTelemetry.usage.zeroUnmeasuredNote":
+    "No se observaron llamadas, pero la fuente no confirmó cero. Es desconocido, no un cero observado.",
+  "stageTelemetry.attribution.providerFree":
+    "Sin llamada a proveedor por diseño",
+  "stageTelemetry.attribution.complete": "Completa",
+  "stageTelemetry.attribution.incomplete": "Incompleta",
+  "stageTelemetry.reason.usageUnmeasured":
+    "Algunas llamadas no tienen uso medido.",
+  "stageTelemetry.reason.truncated": "La lectura se truncó.",
+  "stageTelemetry.reason.missingTiming":
+    "Una etapa terminada no tiene hora de fin registrada.",
+  "stageTelemetry.reason.noDurableRun": "No se registró una ejecución durable.",
+  "stageTelemetry.reason.inconsistent":
+    "Se encontraron registros durables contradictorios.",
+  "stageTelemetry.duration.ms": "{value} ms",
+  "stageTelemetry.duration.seconds": "{value} s",
+  "stageTelemetry.duration.minutes": "{value} min",
+
   "request.trace.title": "Traza del flujo de trabajo",
   "request.trace.description":
     "Eventos duraderos acotados y redactados, junto con la proyección determinista de repetición de la última ejecución de este flujo. Los eventos se ordenan por secuencia duradera.",

@@ -24,6 +24,9 @@ When `FACTORY_PROJECT_ROOTS` is set it also starts a private host Supervisor and
 Worker, creates a separate Supervisor token file, and stops both on
 `factory stop`.
 
+Argument parsing uses `clap` with `--help`/`-h`/`help`, exit code `2` for usage
+errors and the existing caller-facing messages preserved by contract tests.
+
 `stop` keeps the data volume unless `--purge` is given and explicitly confirmed
 by typing `purge` on a terminal. `logs` follows `podman logs`. `status` reports
 container state, Core health and managed host services. The image serves the

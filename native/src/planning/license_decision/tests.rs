@@ -1506,7 +1506,7 @@ fn a_plan_wide_receipt_without_a_source_fact_uses_the_separate_source_proof() {
 #[test]
 fn the_shared_source_proof_vector_is_the_single_canonical_representation() {
     let vector: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../deploy/environment-builder/environment_builder/source_evidence_proof_vector.json"
+        "../../../../deploy/environment-builder/policy/source_evidence_proof_vector.json"
     ))
     .expect("the shared source-proof vector is valid JSON");
     assert_eq!(vector["schemaVersion"], 1);

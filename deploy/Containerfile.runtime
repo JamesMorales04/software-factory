@@ -1,16 +1,18 @@
 # Dedicated nested Podman engine plus the narrow Factory runtime broker.
 #
 # The outer container is rootless on the host. Inside it, the dedicated engine
-# runs a private Podman instance with its own VFS storage. The engine socket is
-# never created or exposed; the broker shells out to the private local CLI and
-# exposes only typed operations. This is a candidate TRUSTED_LOCAL boundary,
-# not certified isolation.
+# runs a private Podman instance with its own VFS storage. The entrypoint starts
+# a root-owned Unix API socket inside this container; the broker is the only
+# external interface and exposes only typed operations. The socket is never
+# published, mounted into another container or replaced by a host socket. This
+# is a candidate TRUSTED_LOCAL boundary, not certified isolation.
 
 ARG RUST_VERSION=1.90.0
 FROM rust:${RUST_VERSION}-bookworm AS builder
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor vendor
 COPY factory-cli/Cargo.toml factory-cli/Cargo.toml
 COPY factory-cli/src factory-cli/src
 COPY native/Cargo.toml native/Cargo.toml
@@ -19,6 +21,8 @@ COPY native/fixtures native/fixtures
 COPY xtask/Cargo.toml xtask/Cargo.toml
 COPY xtask/src xtask/src
 COPY migrations migrations
+COPY .sqlx .sqlx
+ENV SQLX_OFFLINE=true
 RUN cargo build --locked --release -p factory-native --bin factory-runtime-broker
 
 FROM quay.io/podman/stable:v5.8.9
@@ -41,7 +45,8 @@ RUN sed -i \
       'runroot = "/run/containers/storage"' \
       'graphroot = "/var/lib/containers/storage"' \
       > /etc/containers/storage.conf \
-    && mkdir -p /var/lib/containers/storage /run/containers/storage /provider-sessions \
+    && mkdir -p /var/lib/containers/storage /run/containers/storage /run/podman /provider-sessions \
+    && chmod 700 /run/podman \
     && chmod 755 /usr/local/bin/factory-runtime-entrypoint /usr/local/bin/factory-runtime-broker
 
 ENV HOME=/tmp \

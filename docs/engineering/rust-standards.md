@@ -228,13 +228,13 @@ Every long-lived task has:
 - Keep SQLx pool types, row structs and query macros out of the domain layer. Use persistence-local row types and convert to domain types at the boundary.
 - Prefer concrete repository functions over a trait per entity. A trait needs a genuine test seam or second implementation.
 - Use runtime-typed `query_as` for dynamic or conditional SQL. Use `query!`/`query_as!`/`query_file_as!` for stable, integrity-critical queries where compile-time validation is meaningful.
-- **Current repository decision:** depend on `sqlx-core` + `sqlx-sqlite` directly (aliased as `sqlx`) with `sqlx-macros` only for embedded migrations. This avoids pulling unused MySQL/PostgreSQL backends and their unpatched RSA advisory into the lockfile. Queries are runtime-typed and covered by migration/negative tests. Do not add the `sqlx` meta-crate solely for macros; if compile-time query macros are adopted later, add `.sqlx` metadata, a reproducible prepare command and the CI check atomically.
+- **Current repository decision:** depend on `sqlx-core` + `sqlx-sqlite` directly (aliased as `sqlx` through the first-party `vendor/sqlx-facade`) with `sqlx-macros` for embedded migrations and compile-time query macros. This avoids pulling unused MySQL/PostgreSQL backends and their unpatched RSA advisory into the lockfile while still enabling `query!`/`query_as!`/`query_scalar!`. Do not add the `sqlx` meta-crate solely for macros. Compile-time queries use committed workspace `.sqlx` metadata generated only in the pinned development image; see [SQLx offline metadata](sqlx-offline.md). Runtime-typed SQL remains allowed only for legitimate dynamic cases with equivalent closed-set validation.
 
 ### 11.2 Migrations and query metadata
 
 - All schema changes are versioned files under `migrations/`. Startup runs SQLx migrations or fails with a diagnostic; never recreate a damaged or incompatible database silently.
 - Migrations are deterministic, tracked in Git and append-only once shared. Experimental internal schemas may break under ADR-0006, but persisted user data requires an explicit migration decision.
-- Commit SQLx offline query metadata (`.sqlx/`) whenever compile-time query macros are used. Provide a reproducible preparation command and verify it in CI.
+- Commit SQLx offline query metadata (`.sqlx/`) whenever compile-time query macros are used. Provide a reproducible preparation command and verify it in CI. The canonical pipeline is [SQLx offline metadata](sqlx-offline.md): `cargo xtask sqlx-check` / `cargo xtask sqlx-prepare` inside the pinned development image.
 - Schema, migration history and query metadata must not silently diverge. A schema change reruns migration tests and query preparation.
 
 ### 11.3 Transactions, concurrency and pooling

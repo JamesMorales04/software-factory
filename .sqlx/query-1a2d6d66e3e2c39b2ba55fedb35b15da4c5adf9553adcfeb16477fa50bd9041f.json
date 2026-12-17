@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device_pairing_audit(challenge_id,action,actor,occurred_at_ms) VALUES (?1,'cancelled',?2,?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "1a2d6d66e3e2c39b2ba55fedb35b15da4c5adf9553adcfeb16477fa50bd9041f"
+}

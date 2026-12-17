@@ -158,10 +158,8 @@ impl super::Database {
         let failed_attempts: i64 = row.get("failed_attempts");
         if approve {
             let supplied = verification_code.unwrap_or("");
-            if !super::device_sessions::constant_time_eq(
-                stored_code.as_bytes(),
-                supplied.as_bytes(),
-            ) {
+            if !crate::secure_compare::constant_time_eq(stored_code.as_bytes(), supplied.as_bytes())
+            {
                 let attempts = failed_attempts.saturating_add(1);
                 if attempts >= MAX_FAILED_APPROVALS {
                     sqlx::query::query(

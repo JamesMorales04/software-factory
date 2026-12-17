@@ -28,6 +28,7 @@ use factory_native::{
         NewIntegratedCandidate, NewProjectConfig, Project, QualityReceiptInput, QualityRole,
         WorkerAssignment, WorkerReport,
     },
+    secure_compare::constant_time_eq,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1345,6 +1346,7 @@ fn office_api_router(app: Arc<App>) -> Router {
         )
         .route("/campaigns", get(campaigns).post(create_campaign))
         .route("/campaigns/{id}", get(campaign_detail))
+        .route("/campaigns/{id}/telemetry", get(campaign_telemetry))
         .route(
             "/campaigns/{id}/candidates/{candidate_id}/diff",
             get(candidate_diff),
@@ -1696,6 +1698,7 @@ fn api_router(app: Arc<App>) -> Router {
         )
         .route("/campaigns", get(campaigns).post(create_campaign))
         .route("/campaigns/{id}", get(campaign_detail))
+        .route("/campaigns/{id}/telemetry", get(campaign_telemetry))
         .route(
             "/campaigns/{id}/candidates/{candidate_id}/diff",
             get(candidate_diff),
@@ -8423,6 +8426,25 @@ async fn campaign_detail(
     }
 }
 
+/// Read-only, bounded stage telemetry for one Campaign. This is a projection of
+/// durable rows; it never writes, calls a model or grants authority.
+async fn campaign_telemetry(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.db.campaign_stage_telemetry(&id).await {
+        Ok(value) => {
+            app.observability.record_stage_telemetry(&value);
+            Json(value).into_response()
+        }
+        Err(error) => api_error(error),
+    }
+}
+
 /// Shared Campaign detail projection used by the Campaign route and the
 /// unified-intake projection. It never infers a status beyond recorded rows.
 async fn campaign_detail_projection(app: &App, id: &str) -> Result<serde_json::Value, Error> {
@@ -13532,6 +13554,28 @@ async fn run_lead_environment_review(
     Ok(Some((review, Some(spec))))
 }
 
+fn receipt_contexts_coherent(
+    original: &factory_native::planning::identity_facts::VerifiedIdentityFacts,
+    fresh: &factory_native::planning::identity_facts::VerifiedIdentityFacts,
+) -> bool {
+    let original = original.receipt();
+    let fresh = fresh.receipt();
+    original.envelope.challenge.pin == fresh.envelope.challenge.pin
+        && original.envelope.challenge.plan_sha256 == fresh.envelope.challenge.plan_sha256
+        && original.envelope.challenge.spec_sha256 == fresh.envelope.challenge.spec_sha256
+        && original.envelope.challenge.stage == fresh.envelope.challenge.stage
+        && original.envelope.challenge.mode == fresh.envelope.challenge.mode
+        && original.envelope.challenge.questions == fresh.envelope.challenge.questions
+        && original.envelope.challenge.root == fresh.envelope.challenge.root
+        && original.envelope.challenge.runtime_id == fresh.envelope.challenge.runtime_id
+        && original.envelope.challenge.resolution_key == fresh.envelope.challenge.resolution_key
+        && original.envelope.manifest.observed_root == fresh.envelope.manifest.observed_root
+        && original.envelope.manifest.fact_count == fresh.envelope.manifest.fact_count
+        && original.envelope.manifest.facts == fresh.envelope.manifest.facts
+        && original.envelope.manifest.closure_manifest_sha256
+            == fresh.envelope.manifest.closure_manifest_sha256
+}
+
 async fn freeze_reviewed_environment(
     app: &App,
     record: &factory_native::db::IntakeRequestRecord,
@@ -13628,21 +13672,8 @@ async fn freeze_reviewed_environment(
             .into_response());
     }
     let mut license_decisions = Vec::new();
+    let mut decision_receipts = Vec::new();
     if has_license_decision_for_plan {
-        let stored_receipt = app
-            .db
-            .latest_identity_facts_receipt(&plan.plan_sha256)
-            .await
-            .map_err(|error| {
-                (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": format!("the exact identity-facts receipt is required before an overlay: {error}"),
-                        "code": "LICENSE_IDENTITY_FACTS_REQUIRED",
-                    })),
-                )
-                    .into_response()
-            })?;
         let bearer =
             factory_native::secrets::required("FACTORY_RUNTIME_BROKER_TOKEN").map_err(|_| {
                 (
@@ -13654,25 +13685,6 @@ async fn freeze_reviewed_environment(
             )
                 .into_response()
             })?;
-        let verified_facts =
-            factory_native::planning::license_decision::verify_stored_identity_facts(
-                &stored_receipt,
-                bearer.as_bytes(),
-            )
-            .map_err(|error| {
-                (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": error.to_string(),
-                        "code": "LICENSE_IDENTITY_FACTS_INVALID",
-                    })),
-                )
-                    .into_response()
-            })?;
-        let identity_facts =
-            factory_native::planning::identity_facts::BoundIdentityFacts::spec_cache_observation(
-                verified_facts,
-            );
         let evidence_bundle =
             factory_native::planning::license_decision::InventoryEvidenceBundle::from_plan(&plan);
         let evidence_bundle_sha256 = evidence_bundle.canonical_sha256().map_err(|error| {
@@ -13686,6 +13698,74 @@ async fn freeze_reviewed_environment(
                 .into_response()
         })?;
         for decision in active_plan_decisions {
+            let receipts = app
+                .db
+                .identity_facts_receipts_for_plan(&plan.plan_sha256)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": format!("the exact identity-facts receipt is required before an overlay: {error}"),
+                            "code": "LICENSE_IDENTITY_FACTS_REQUIRED",
+                        })),
+                    )
+                        .into_response()
+                })?;
+            let mut matched = Vec::new();
+            let mut refused = None;
+            for stored in receipts {
+                match factory_native::planning::license_decision::verify_stored_identity_facts(
+                    &stored,
+                    bearer.as_bytes(),
+                ) {
+                    Ok(verified) => {
+                        if factory_native::planning::license_decision::identity_facts_receipt_digest(
+                            &verified,
+                        ) == decision.identity_facts_receipt_digest
+                        {
+                            matched.push(verified);
+                        }
+                    }
+                    Err(error) => refused = Some(error),
+                }
+            }
+            if matched.is_empty() {
+                if let Some(error) = refused {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": format!("the identity-facts receipt could not be verified: {error}"),
+                            "code": "LICENSE_IDENTITY_FACTS_INVALID",
+                        })),
+                    )
+                        .into_response());
+                }
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "the decision-bound identity-facts receipt is missing for the exact plan/stage",
+                        "code": "LICENSE_IDENTITY_FACTS_REQUIRED",
+                    })),
+                )
+                    .into_response());
+            }
+            if matched.len() > 1 {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "multiple identity-facts receipts match the decision digest",
+                        "code": "LICENSE_IDENTITY_FACTS_AMBIGUOUS",
+                    })),
+                )
+                    .into_response());
+            }
+            let original_receipt = matched.remove(0);
+            decision_receipts.push(original_receipt.clone());
+            let identity_facts =
+                factory_native::planning::identity_facts::BoundIdentityFacts::spec_cache_observation(
+                    original_receipt,
+                );
             let delegation_revoked = app
                 .db
                 .license_delegation_revoked(&decision.delegation_id)
@@ -13741,6 +13821,60 @@ async fn freeze_reviewed_environment(
             })),
         )
             .into_response());
+    }
+    if build_receipt.is_some() && !decision_receipts.is_empty() {
+        let bearer =
+            factory_native::secrets::required("FACTORY_RUNTIME_BROKER_TOKEN").map_err(|_| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "the broker bearer is not available to verify the fresh identity-facts receipt",
+                        "code": "LICENSE_IDENTITY_FACTS_UNAVAILABLE",
+                    })),
+                )
+                    .into_response()
+            })?;
+        let fresh = app
+            .db
+            .latest_identity_facts_receipt(&plan.plan_sha256)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": format!("the fresh build identity receipt is missing: {error}"),
+                        "code": "LICENSE_IDENTITY_FACTS_REQUIRED",
+                    })),
+                )
+                    .into_response()
+            })?;
+        let fresh = factory_native::planning::license_decision::verify_stored_identity_facts(
+            &fresh,
+            bearer.as_bytes(),
+        )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": error.to_string(),
+                    "code": "LICENSE_IDENTITY_FACTS_INVALID",
+                })),
+            )
+                .into_response()
+        })?;
+        if !decision_receipts
+            .iter()
+            .all(|original| receipt_contexts_coherent(original, &fresh))
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "the fresh build identity receipt diverges from the decision-bound receipt",
+                    "code": "LICENSE_IDENTITY_FACTS_DIVERGED",
+                })),
+            )
+                .into_response());
+        }
     }
     if let Some(response) = withdrawn_conflict(app, &record.lead_request_id).await {
         return Err(response);
@@ -21008,6 +21142,9 @@ fn autopilot_step_error(step: &str, status: StatusCode, value: &Value) -> Error 
         "LICENSE_PLAN_REQUIRED" => "LICENSE_PLAN_REQUIRED",
         "LICENSE_IDENTITY_FACTS_REQUIRED" => "LICENSE_IDENTITY_FACTS_REQUIRED",
         "LICENSE_IDENTITY_FACTS_UNAVAILABLE" => "LICENSE_IDENTITY_FACTS_UNAVAILABLE",
+        "LICENSE_IDENTITY_FACTS_INVALID" => "LICENSE_IDENTITY_FACTS_INVALID",
+        "LICENSE_IDENTITY_FACTS_AMBIGUOUS" => "LICENSE_IDENTITY_FACTS_AMBIGUOUS",
+        "LICENSE_IDENTITY_FACTS_DIVERGED" => "LICENSE_IDENTITY_FACTS_DIVERGED",
         "LICENSE_SOURCE_EVIDENCE_INVALID" => "LICENSE_SOURCE_EVIDENCE_INVALID",
         "LICENSE_EVIDENCE_REQUIRED" => "LICENSE_EVIDENCE_REQUIRED",
         "LICENSE_EVIDENCE_MODEL_UNAVAILABLE" => "LICENSE_EVIDENCE_MODEL_UNAVAILABLE",
@@ -21124,6 +21261,7 @@ fn autopilot_stop(error: &Error) -> AutopilotStop {
             | "LICENSE_DELEGATION_REVOKED"
             | "LICENSE_DECISION_INVALID"
             | "LICENSE_EVIDENCE_REVIEW_INVALID"
+            | "LICENSE_IDENTITY_FACTS_AMBIGUOUS"
             | "AUTOPILOT_OWNER_DECLARATION_REQUIRED" => AutopilotStop::WaitOwner,
             "AUTOPILOT_ASSESSMENT_IN_PROGRESS"
             | "ASSESSMENT_OUTCOME_UNKNOWN"
@@ -21138,6 +21276,8 @@ fn autopilot_stop(error: &Error) -> AutopilotStop {
             | "LICENSE_PLAN_REQUIRED"
             | "LICENSE_IDENTITY_FACTS_REQUIRED"
             | "LICENSE_IDENTITY_FACTS_UNAVAILABLE"
+            | "LICENSE_IDENTITY_FACTS_INVALID"
+            | "LICENSE_IDENTITY_FACTS_DIVERGED"
             | "LICENSE_SOURCE_EVIDENCE_INVALID"
             | "LICENSE_EVIDENCE_REQUIRED"
             | "LICENSE_EVIDENCE_MODEL_UNAVAILABLE"
@@ -21715,6 +21855,28 @@ async fn run_autonomous_licence_step(
             },
             other => other,
         })?;
+    let decisions = app
+        .db
+        .license_decisions(&record.project_id)
+        .await
+        .unwrap_or_default();
+    if decisions.iter().any(|decision| {
+        factory_native::planning::license_decision::license_decision_matches_plan(
+            decision,
+            &record.lead_request_id,
+            &plan.plan_sha256,
+            plan.revision,
+        ) && factory_native::planning::license_decision::license_decision_is_active_accepted(
+            decision,
+        )
+    }) {
+        // An exact current acceptance already exists. Never re-enter the
+        // review/decision: their model output and immutable content must stay
+        // byte-identical. Returning Ok lets the caller retry preparation, whose
+        // overlay path still enforces receipt MAC, delegation, inventory,
+        // source, candidate and exact-plan/spec/stage guards.
+        return Ok(());
+    }
     let _receipt = app
         .db
         .latest_identity_facts_receipt(&plan.plan_sha256)
@@ -23730,16 +23892,6 @@ fn quality_identity(app: &App, headers: &HeaderMap) -> Option<AuthenticatedQuali
 
 fn quality_role(app: &App, headers: &HeaderMap) -> Option<QualityRole> {
     quality_identity(app, headers).map(|identity| identity.role)
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
 }
 
 #[derive(Deserialize)]
@@ -29465,7 +29617,7 @@ mod tests {
             .unwrap();
             std::fs::write(
                 repository.join("devenv.lock"),
-                "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"1111111111111111111111111111111111111111\"}}}}\n",
+                "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"ac62194c3917d5f474c1a844b6fd6da2db95077d\"}}}}\n",
             )
             .unwrap();
             for arguments in [vec!["add", "--all"], vec!["commit", "-qm", "seed"]] {
@@ -29918,6 +30070,160 @@ mod tests {
                 .intake_approval_context(intake_id)
                 .await
                 .unwrap()
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn campaign_telemetry_route_requires_operator_and_serves_a_seeded_campaign() {
+            use axum::body::Body;
+            use axum::http::{Request, StatusCode};
+            use tower::ServiceExt;
+
+            // Normal Core fixture APIs only: a real temporary project, a normal
+            // Action and a normal (truthfully BLOCKED_AUTHORIZATION) Campaign.
+            // No raw SQL, synthetic Campaign row, model or Gate bypass.
+            let fixture = setup_with_projects_root(
+                None,
+                "https://provider.example/v1",
+                "https://provider.example/v1",
+                profile_content(),
+                None,
+            )
+            .await;
+            let action = fixture
+                .app
+                .db
+                .create_action(
+                    &fixture.project_id,
+                    "Expose bounded Campaign stage telemetry.",
+                    "opencode",
+                    "deepseek-v4.1-flash",
+                    "telemetry-route-action",
+                )
+                .await
+                .unwrap();
+            let campaign = fixture
+                .app
+                .db
+                .create_campaign(&action.id, "telemetry-route-campaign")
+                .await
+                .unwrap();
+            let telemetry = format!("/campaigns/{}/telemetry", campaign.id);
+
+            for (label, router) in [
+                ("api", api_router(fixture.app.clone())),
+                (
+                    "office",
+                    build_office_access_router(fixture.app.clone(), None),
+                ),
+            ] {
+                let no_token = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(telemetry.as_str())
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    no_token.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{label}: telemetry requires the operator bearer"
+                );
+
+                let wrong_token = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(telemetry.as_str())
+                            .header("authorization", "Bearer wrong-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    wrong_token.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{label}: a wrong bearer is never accepted"
+                );
+
+                let missing = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri("/campaigns/does-not-exist/telemetry")
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    missing.status(),
+                    StatusCode::NOT_FOUND,
+                    "{label}: an unknown Campaign is not found"
+                );
+
+                let ok = router
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(telemetry.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    ok.status(),
+                    StatusCode::OK,
+                    "{label}: a seeded Campaign serves bounded telemetry"
+                );
+                let bytes = axum::body::to_bytes(ok.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    body["campaignId"].as_str(),
+                    Some(campaign.id.as_str()),
+                    "{label}: campaign id"
+                );
+                assert_eq!(
+                    body["accepted"].as_bool(),
+                    Some(false),
+                    "{label}: no Gate acceptance"
+                );
+                assert_eq!(
+                    body["stages"].as_array().map(Vec::len),
+                    Some(12),
+                    "{label}: fixed 12-stage projection"
+                );
+            }
+
+            // The real Office mount nests the same router at `/core-api`.
+            let nested = build_office_access_router(fixture.app.clone(), None)
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/core-api/campaigns/{}/telemetry", campaign.id))
+                        .header("authorization", "Bearer operator-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(nested.status(), StatusCode::OK);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
         }
 
         #[tokio::test]
@@ -30733,6 +31039,212 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
+        const LICENCE_TEST_BEARER: &[u8] = b"scoped-environment-bearer-0123456789abcdef";
+
+        #[cfg(feature = "test-support")]
+        fn licence_asset() -> Value {
+            serde_json::from_str(
+                factory_native::planning::license_decision::VERSIONED_SOURCE_EVIDENCE_JSON,
+            )
+            .expect("shared licence asset")
+        }
+
+        #[cfg(feature = "test-support")]
+        fn licence_output_store_path() -> String {
+            licence_asset()["identities"][0]["output"]["storePath"]
+                .as_str()
+                .expect("ed output store path")
+                .to_owned()
+        }
+
+        #[cfg(feature = "test-support")]
+        fn licence_review_content() -> String {
+            let asset = licence_asset();
+            let identity = &asset["identities"][0];
+            let evidence = identity["licenseEvidence"]
+                .as_array()
+                .expect("licence evidence");
+            let fact = evidence
+                .iter()
+                .find(|entry| entry["path"] == "ed.h")
+                .expect("ed.h fact");
+            let output_files = identity["outputFiles"].as_array().expect("output files");
+            let info = output_files
+                .iter()
+                .find(|entry| entry["path"] == "share/info/ed.info")
+                .expect("ed.info");
+            let man = output_files
+                .iter()
+                .find(|entry| entry["path"] == "share/man/man1/ed.1.gz")
+                .expect("ed man page");
+            let fdl = evidence
+                .iter()
+                .find(|entry| entry["path"] == "doc/fdl.texi")
+                .expect("fdl text");
+            json!({
+                "decision": "ACCEPT",
+                "pin": identity["pin"],
+                "name": identity["name"],
+                "version": identity["version"],
+                "outputDrvPath": identity["output"]["drvPath"],
+                "outputStorePath": identity["output"]["storePath"],
+                "outputNarHash": identity["output"]["narHash"],
+                "sourceDrvPath": identity["source"]["drvPath"],
+                "sourceStorePath": identity["source"]["storePath"],
+                "sourceOutputHash": identity["source"]["outputHash"],
+                "licenseExpression": identity["license"],
+                "softwareTextSha256": fact["sha256"],
+                "softwareTexts": [{
+                    "path": fact["path"],
+                    "license": fact["license"],
+                    "sha256": fact["sha256"]
+                }],
+                "selectedBranch": identity["license"],
+                "documentation": [
+                    {
+                        "path": info["path"],
+                        "license": info["license"],
+                        "outputSha256": info["sha256"],
+                        "licenseTextPath": fdl["path"],
+                        "licenseTextSha256": fdl["sha256"],
+                        "obligations": ["notice", "source"]
+                    },
+                    {
+                        "path": man["path"],
+                        "license": man["license"],
+                        "outputSha256": man["sha256"],
+                        "licenseTextPath": fact["path"],
+                        "licenseTextSha256": fact["sha256"],
+                        "obligations": ["notice", "source"]
+                    }
+                ],
+                "useContext": "commercial-development",
+                "commercialUse": true,
+                "paymentRequired": false,
+                "obligationsReviewed": true,
+                "softwareObligations": ["notice", "source"],
+                "documentationObligations": ["notice", "source"]
+            })
+            .to_string()
+        }
+
+        #[cfg(feature = "test-support")]
+        fn licence_identity_receipt(
+            challenge: &factory_native::planning::identity_facts::IdentityFactsChallenge,
+        ) -> factory_native::planning::identity_facts::IdentityFactsReceipt {
+            use factory_native::planning::identity_facts::{
+                IDENTITY_FACTS_CONTEXT, IdentityFact, IdentityFactsEnvelope, IdentityFactsManifest,
+                closure_manifest_sha256, sign,
+            };
+            let asset = licence_asset();
+            let output = &asset["identities"][0]["output"];
+            let store_path = output["storePath"]
+                .as_str()
+                .expect("asset output store path")
+                .to_owned();
+            let fact = IdentityFact {
+                store_path: store_path.clone(),
+                deriver: output["drvPath"].as_str().map(str::to_owned),
+                nar_hash: output["narHash"]
+                    .as_str()
+                    .expect("asset output nar")
+                    .to_owned(),
+                outputs: vec![store_path.clone()],
+            };
+            let facts = vec![fact];
+            let envelope = IdentityFactsEnvelope {
+                schema_version: 1,
+                context: IDENTITY_FACTS_CONTEXT.into(),
+                challenge: challenge.clone(),
+                manifest: IdentityFactsManifest {
+                    observed_root: store_path,
+                    fact_count: 1,
+                    closure_manifest_sha256: closure_manifest_sha256(&facts),
+                    facts,
+                    truncated: false,
+                },
+            };
+            let signature = sign(&envelope, LICENCE_TEST_BEARER).expect("signed licence receipt");
+            factory_native::planning::identity_facts::IdentityFactsReceipt {
+                envelope,
+                signature,
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        fn divergent_identity_receipt(
+            challenge: &factory_native::planning::identity_facts::IdentityFactsChallenge,
+        ) -> factory_native::planning::identity_facts::IdentityFactsReceipt {
+            use factory_native::planning::identity_facts::{
+                IDENTITY_FACTS_CONTEXT, IdentityFact, IdentityFactsEnvelope, IdentityFactsManifest,
+                closure_manifest_sha256, sign,
+            };
+            // Keep the observed root equal to the successful build store path so
+            // the divergence is proven by the signed facts, not by an earlier
+            // root/builder mismatch. A different NAR hash and closure are still
+            // the same plan/spec/stage/root but different identity evidence.
+            let path = licence_output_store_path();
+            let facts = vec![IdentityFact {
+                store_path: path.clone(),
+                deriver: None,
+                nar_hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                outputs: vec![path.clone()],
+            }];
+            let envelope = IdentityFactsEnvelope {
+                schema_version: 1,
+                context: IDENTITY_FACTS_CONTEXT.into(),
+                challenge: challenge.clone(),
+                manifest: IdentityFactsManifest {
+                    observed_root: path,
+                    fact_count: 1,
+                    closure_manifest_sha256: closure_manifest_sha256(&facts),
+                    facts,
+                    truncated: false,
+                },
+            };
+            let signature = sign(&envelope, LICENCE_TEST_BEARER).expect("signed divergent receipt");
+            factory_native::planning::identity_facts::IdentityFactsReceipt {
+                envelope,
+                signature,
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        fn licence_identity_challenge()
+        -> factory_native::planning::identity_facts::IdentityFactsChallenge {
+            use factory_native::planning::identity_facts::{
+                IdentityFactsChallenge, IdentityFactsMode, IdentityFactsStage, OperationRoot,
+            };
+            IdentityFactsChallenge {
+                operation_id: "identity-facts:test-operation".into(),
+                runtime_id: "runtime:test".into(),
+                nonce: "identity-facts:test-nonce".into(),
+                pin: "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d".into(),
+                plan_sha256: "a".repeat(64),
+                spec_sha256: "b".repeat(64),
+                mode: IdentityFactsMode::Enumerate,
+                root: OperationRoot::Operation,
+                questions: Vec::new(),
+                stage: IdentityFactsStage::Spec,
+                resolution_key: String::new(),
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        fn verified_licence_receipt_with(
+            challenge: &factory_native::planning::identity_facts::IdentityFactsChallenge,
+            mutate: impl FnOnce(&mut factory_native::planning::identity_facts::IdentityFactsEnvelope),
+        ) -> factory_native::planning::identity_facts::VerifiedIdentityFacts {
+            use factory_native::planning::identity_facts::{sign, verify};
+            let mut receipt = licence_identity_receipt(challenge);
+            mutate(&mut receipt.envelope);
+            receipt.signature =
+                sign(&receipt.envelope, LICENCE_TEST_BEARER).expect("signed mutated receipt");
+            let expected = receipt.envelope.challenge.clone();
+            verify(&receipt, LICENCE_TEST_BEARER, &expected).expect("verified mutated receipt")
+        }
+
+        #[cfg(feature = "test-support")]
         async fn autopilot_upstream() -> (String, Arc<Mutex<Vec<Value>>>) {
             use axum::{Router, routing::post};
             async fn chat(
@@ -30754,6 +31266,10 @@ mod tests {
                     .unwrap_or_default();
                 let content = if system.contains("Software Factory Planner") {
                     planner_model_content()
+                } else if user.contains(
+                    "bounded Intelligent Lead reviewing the exact licence identity evidence",
+                ) {
+                    licence_review_content()
                 } else if user.contains("Review exactly one frozen Candidate EnvironmentPlan") {
                     let marker = "EnvironmentPlan:\n";
                     let start = user
@@ -35852,6 +36368,321 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
+        async fn approve_licence_delegation(
+            app: &Arc<App>,
+            request: &factory_native::db::IntakeRequestRecord,
+        ) {
+            let owner = app
+                .db
+                .create_agentic_owner_decision(&factory_native::db::NewAgenticOwnerDecision {
+                    project_id: &request.project_id,
+                    request_id: None,
+                    campaign_id: None,
+                    matter: factory_native::db::LICENSE_DELEGATION_MATTER,
+                    risk: factory_native::lead::RiskClass::R0,
+                    options: &[
+                        factory_native::db::LICENSE_DELEGATION_OPTION.into(),
+                        "DENY_DELEGATION".into(),
+                    ],
+                    evidence: &json!({
+                        "domain": "licenses-identity-evidence",
+                        "pin": "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d",
+                        "useContext": "commercial-development",
+                        "economicCriterion": "no-mandatory-fee-commercial-use",
+                        "revision": 1
+                    }),
+                    recommendation: "Project-scoped bounded licence delegation.",
+                    deadline: &(chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                })
+                .await
+                .unwrap();
+            app.db
+                .resolve_agentic_owner_decision(
+                    &owner.id,
+                    factory_native::db::LICENSE_DELEGATION_OPTION,
+                    "Owner approved the project/pin bounded delegation.",
+                    "operator-token",
+                )
+                .await
+                .unwrap();
+        }
+
+        /// Recovery must select the original decision-bound receipt by the
+        /// existing `identity_facts_receipt_digest`, not the latest fresh build
+        /// receipt. The fresh nonce-only proof may let the build continue but
+        /// never substitutes or rebinds the decision evidence. Exactly one
+        /// Campaign starts with zero additional model calls.
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn autopilot_licence_gate_reuses_original_receipt_and_recovers() {
+            let (fixture, app, calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-licence-gate").await;
+            let builder = std::sync::Arc::new(LicenceGateBuilder::new());
+            app.set_environment_builder(builder.clone());
+            unsafe {
+                std::env::set_var(
+                    "FACTORY_RUNTIME_BROKER_TOKEN",
+                    std::str::from_utf8(LICENCE_TEST_BEARER).expect("test bearer"),
+                );
+            }
+            let request = app.db.intake_request(&intake_id).await.unwrap();
+            approve_licence_delegation(&app, &request).await;
+
+            let first = run_autopilot_inner(&app, &intake_id).await;
+            assert!(
+                first.is_err(),
+                "the deterministic second build failure must stop the first run: {first:?}"
+            );
+            let after_first = app.db.intake_request(&intake_id).await.unwrap();
+            assert!(
+                after_first.campaign_id.is_none(),
+                "no Campaign before the recovery build"
+            );
+            let decisions = app.db.license_decisions(&request.project_id).await.unwrap();
+            assert_eq!(decisions.len(), 1, "exactly one v4 decision");
+            assert_eq!(decisions[0].decision, "ACCEPT");
+            let man = decisions[0]
+                .documentation
+                .iter()
+                .find(|document| document.path == "share/man/man1/ed.1.gz")
+                .expect("man page decision");
+            assert_eq!(man.licensing_fact_path, "ed.h");
+            assert_eq!(man.license_text_path, "COPYING");
+            let decision_before = serde_json::to_value(&decisions[0]).unwrap();
+            let decision_digest = decisions[0].identity_facts_receipt_digest.clone();
+            let calls_after_first = calls.lock().unwrap().len();
+
+            run_autopilot_inner(&app, &intake_id)
+                .await
+                .expect("recovery must use the original receipt and continue");
+            let after_second = app.db.intake_request(&intake_id).await.unwrap();
+            assert!(
+                after_second.campaign_id.is_some(),
+                "recovery must start exactly one Campaign"
+            );
+            let decisions_after = app.db.license_decisions(&request.project_id).await.unwrap();
+            assert_eq!(decisions_after.len(), 1, "decision must not be duplicated");
+            assert_eq!(
+                serde_json::to_value(&decisions_after[0]).unwrap(),
+                decision_before,
+                "decision content/stage/provenance/digest/raw bytes must remain unchanged"
+            );
+            assert_eq!(
+                decisions_after[0].identity_facts_receipt_digest,
+                decision_digest
+            );
+            assert_eq!(
+                calls_after_first,
+                calls.lock().unwrap().len(),
+                "recovery must not repeat assessment, planner or licence review inference"
+            );
+            let latest = app
+                .db
+                .latest_identity_facts_receipt(
+                    &app.db
+                        .latest_environment_plan(&intake_id)
+                        .await
+                        .unwrap()
+                        .plan_sha256,
+                )
+                .await
+                .unwrap();
+            let envelope: Value = serde_json::from_str(&latest.envelope_json).unwrap();
+            eprintln!(
+                "receipt-diff {}",
+                json!({
+                    "decisionDigest": decision_digest,
+                    "latestNonce": envelope["challenge"]["nonce"],
+                    "latestOperationId": envelope["challenge"]["operationId"],
+                    "latestPin": envelope["challenge"]["pin"],
+                    "latestPlanSha256": envelope["challenge"]["planSha256"],
+                    "latestSpecSha256": envelope["challenge"]["specSha256"],
+                    "latestStage": envelope["challenge"]["stage"],
+                    "latestObservedRoot": envelope["manifest"]["observedRoot"],
+                    "latestFactCount": envelope["manifest"]["factCount"],
+                    "latestClosureSha256": envelope["manifest"]["closureManifestSha256"],
+                    "campaignId": after_second.campaign_id
+                })
+            );
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        /// A fresh receipt whose signed identity facts diverge from the
+        /// decision-bound receipt must fail closed. The original decision
+        /// remains the only overlay receipt and no Campaign or model call may
+        /// be created; the divergence is never hidden behind the decision.
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn autopilot_licence_gate_divergent_fresh_proof_fails_closed() {
+            let (fixture, app, calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-licence-gate-divergent").await;
+            let builder = std::sync::Arc::new(LicenceGateBuilder::with_divergence());
+            app.set_environment_builder(builder);
+            unsafe {
+                std::env::set_var(
+                    "FACTORY_RUNTIME_BROKER_TOKEN",
+                    std::str::from_utf8(LICENCE_TEST_BEARER).expect("test bearer"),
+                );
+            }
+            let request = app.db.intake_request(&intake_id).await.unwrap();
+            approve_licence_delegation(&app, &request).await;
+
+            let first = run_autopilot_inner(&app, &intake_id).await;
+            assert!(
+                first.is_err(),
+                "the deterministic second build failure must stop the first run: {first:?}"
+            );
+            let after_first = app.db.intake_request(&intake_id).await.unwrap();
+            assert!(
+                after_first.campaign_id.is_none(),
+                "no Campaign before the divergent recovery build"
+            );
+            let decisions = app.db.license_decisions(&request.project_id).await.unwrap();
+            assert_eq!(decisions.len(), 1, "exactly one v4 decision");
+            let decision_before = serde_json::to_value(&decisions[0]).unwrap();
+            let calls_after_first = calls.lock().unwrap().len();
+
+            let second = run_autopilot_inner(&app, &intake_id).await;
+            let error = second.expect_err("a divergent fresh proof must fail closed");
+            assert!(
+                matches!(
+                    &error,
+                    Error::IntakeConflict { code, .. }
+                        if *code == "LICENSE_IDENTITY_FACTS_DIVERGED"
+                ),
+                "the divergence must keep its typed code: {error:?}"
+            );
+            let after_second = app.db.intake_request(&intake_id).await.unwrap();
+            assert!(
+                after_second.campaign_id.is_none(),
+                "a divergent fresh proof must never start a Campaign"
+            );
+            let decisions_after = app.db.license_decisions(&request.project_id).await.unwrap();
+            assert_eq!(decisions_after.len(), 1, "decision must not be duplicated");
+            assert_eq!(
+                serde_json::to_value(&decisions_after[0]).unwrap(),
+                decision_before,
+                "a divergent fresh proof must never rewrite the decision"
+            );
+            assert_eq!(
+                calls_after_first,
+                calls.lock().unwrap().len(),
+                "divergence must not repeat assessment, planner or licence review inference"
+            );
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        /// The fresh-proof comparison allows only nonce/operation/MAC metadata
+        /// differences. Pin, plan, spec, stage, mode, runtime and signed
+        /// facts/root/closure differences are never equivalent.
+        #[cfg(feature = "test-support")]
+        #[test]
+        fn receipt_context_comparison_allows_only_nonce_operation_and_mac_metadata() {
+            use factory_native::planning::identity_facts::{
+                IdentityFact, IdentityFactsMode, IdentityFactsStage, IdentityQuestion,
+                closure_manifest_sha256, fixture_store_path, verify,
+            };
+            let challenge = licence_identity_challenge();
+            let base = verify(
+                &licence_identity_receipt(&challenge),
+                LICENCE_TEST_BEARER,
+                &challenge,
+            )
+            .expect("base receipt verifies");
+
+            let nonce_only = verified_licence_receipt_with(&challenge, |envelope| {
+                envelope.challenge.nonce = "identity-facts:another-nonce".into();
+                envelope.challenge.operation_id = "identity-facts:another-operation".into();
+            });
+            assert!(
+                receipt_contexts_coherent(&base, &nonce_only),
+                "nonce/operation/MAC metadata is the only allowed fresh-proof difference"
+            );
+
+            let pin = verified_licence_receipt_with(&challenge, |envelope| {
+                envelope.challenge.pin =
+                    "github:NixOS/nixpkgs/0000000000000000000000000000000000000000".into();
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &pin),
+                "a pin difference must fail closed"
+            );
+
+            let plan = verified_licence_receipt_with(&challenge, |envelope| {
+                envelope.challenge.plan_sha256 = "c".repeat(64);
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &plan),
+                "a plan difference must fail closed"
+            );
+
+            let spec = verified_licence_receipt_with(&challenge, |envelope| {
+                envelope.challenge.spec_sha256 = "d".repeat(64);
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &spec),
+                "a spec difference must fail closed"
+            );
+
+            let stage = verified_licence_receipt_with(&challenge, |envelope| {
+                envelope.challenge.stage = IdentityFactsStage::Resolution;
+                envelope.challenge.spec_sha256.clear();
+                envelope.challenge.resolution_key = "e".repeat(64);
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &stage),
+                "a stage difference must fail closed"
+            );
+
+            let mode = verified_licence_receipt_with(&challenge, |envelope| {
+                let fact = envelope.manifest.facts[0].clone();
+                envelope.challenge.mode = IdentityFactsMode::Questions;
+                envelope.challenge.questions = vec![IdentityQuestion {
+                    store_path: fact.store_path,
+                    deriver: fact.deriver,
+                    nar_hash: fact.nar_hash,
+                    outputs: fact.outputs,
+                }];
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &mode),
+                "a mode difference must fail closed"
+            );
+
+            let runtime = verified_licence_receipt_with(&challenge, |envelope| {
+                envelope.challenge.runtime_id = "runtime:another".into();
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &runtime),
+                "a runtime difference must fail closed"
+            );
+
+            let facts = verified_licence_receipt_with(&challenge, |envelope| {
+                let path = fixture_store_path("coherence-other-root");
+                let next = vec![IdentityFact {
+                    store_path: path.clone(),
+                    deriver: None,
+                    nar_hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                    outputs: vec![path.clone()],
+                }];
+                envelope.manifest.observed_root = path;
+                envelope.manifest.fact_count = next.len();
+                envelope.manifest.closure_manifest_sha256 = closure_manifest_sha256(&next);
+                envelope.manifest.facts = next;
+            });
+            assert!(
+                !receipt_contexts_coherent(&base, &facts),
+                "different signed facts/root/closure must fail closed"
+            );
+        }
+
+        #[cfg(feature = "test-support")]
         #[tokio::test]
         async fn autopilot_prepares_unseeded_planning_and_starts_a_campaign() {
             let (fixture, app, calls, intake_id) =
@@ -38910,7 +39741,7 @@ mod tests {
             fn identity_facts<'a>(
                 &'a self,
                 challenge: &'a factory_native::planning::identity_facts::IdentityFactsChallenge,
-                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _plan: &'a factory_native::planning::environment::EnvironmentPlan,
                 _spec: &'a factory_native::planning::environment::EnvironmentSpec,
             ) -> factory_native::planning::environment::EnvironmentIdentityFactsFuture<'a>
             {
@@ -38918,9 +39749,224 @@ mod tests {
                     Ok(
                         factory_native::planning::identity_facts::fixture_verified_receipt(
                             challenge,
-                            &plan.plan_sha256,
+                            &_plan.plan_sha256,
                         ),
                     )
+                })
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        struct LicenceGateBuilder {
+            builds: std::sync::atomic::AtomicUsize,
+            first_receipt: std::sync::Mutex<Option<Value>>,
+            diverge_success: bool,
+        }
+
+        #[cfg(feature = "test-support")]
+        impl LicenceGateBuilder {
+            fn with_divergence() -> Self {
+                Self {
+                    diverge_success: true,
+                    ..Self::new()
+                }
+            }
+
+            fn new() -> Self {
+                Self {
+                    builds: std::sync::atomic::AtomicUsize::new(0),
+                    first_receipt: std::sync::Mutex::new(None),
+                    diverge_success: false,
+                }
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        impl factory_native::planning::environment::EnvironmentBuilder for LicenceGateBuilder {
+            fn descriptor(
+                &self,
+            ) -> factory_native::planning::environment::EnvironmentBuilderDescriptor {
+                use factory_native::planning::environment::{
+                    ENVIRONMENT_POLICY_REVISION, EnvironmentBuilderDescriptor,
+                    EnvironmentBuilderStatus,
+                };
+                EnvironmentBuilderDescriptor {
+                    image: "factory/environment-builder".into(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    platform: "x86_64-linux".into(),
+                    policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
+                    default_nixpkgs:
+                        "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d".into(),
+                    status: EnvironmentBuilderStatus::Ready,
+                }
+            }
+
+            fn resolve<'a>(
+                &'a self,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _workspace: Option<&'a std::path::Path>,
+            ) -> factory_native::planning::environment::EnvironmentResolutionFuture<'a>
+            {
+                Box::pin(async move {
+                    use factory_native::planning::environment::{
+                        ClosureLicense, ENVIRONMENT_SCHEMA_VERSION, EnvironmentFile,
+                        EnvironmentFileOrigin, EnvironmentResolution, VerifiedPackage,
+                    };
+                    let content = "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"ac62194c3917d5f474c1a844b6fd6da2db95077d\"}}}}"
+                        .to_string();
+                    let packages = plan
+                        .packages
+                        .iter()
+                        .map(|package| {
+                            let attr = if package.attr.trim().is_empty() {
+                                package.name.trim().to_owned()
+                            } else {
+                                package.attr.trim().to_owned()
+                            };
+                            VerifiedPackage {
+                                name: package.name.clone(),
+                                attr,
+                                store_path: format!(
+                                    "/nix/store/{}-{}",
+                                    "c".repeat(32),
+                                    package.name
+                                ),
+                                version: package.version.clone(),
+                                version_constraint: package.version.clone(),
+                                license: package.license.clone(),
+                                unfree: package.unfree,
+                            }
+                        })
+                        .collect();
+                    Ok(EnvironmentResolution {
+                        schema_version: ENVIRONMENT_SCHEMA_VERSION,
+                        plan_sha256: plan.plan_sha256.clone(),
+                        files: vec![EnvironmentFile {
+                            path: "flake.lock".into(),
+                            sha256: factory_native::planning::environment::sha256_hex(
+                                content.as_bytes(),
+                            ),
+                            origin: EnvironmentFileOrigin::Generated,
+                            content: Some(content),
+                        }],
+                        nix_version: "2.28.3".into(),
+                        devenv_version: "1.11.2".into(),
+                        packages,
+                        closure_licenses: vec![ClosureLicense {
+                            path: format!("/nix/store/{}-bash-5.2", "b".repeat(32)),
+                            name: "bash".into(),
+                            version: "5.2".into(),
+                            version_state:
+                                factory_native::planning::environment::LicenseVersionState::Known,
+                            license: "GPL-3.0-or-later".into(),
+                            unfree: false,
+                            source_origin: None,
+                        }],
+                    })
+                })
+            }
+
+            fn build<'a>(
+                &'a self,
+                spec: &'a factory_native::planning::environment::EnvironmentSpec,
+                _plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _workspace: Option<&'a std::path::Path>,
+            ) -> factory_native::planning::environment::EnvironmentBuilderFuture<'a> {
+                Box::pin(async move {
+                    use factory_native::planning::environment::{
+                        ENVIRONMENT_POLICY_REVISION, ENVIRONMENT_SCHEMA_VERSION,
+                        EnvironmentBlockerCode, EnvironmentBuildReceipt, EnvironmentBuilderStatus,
+                        EnvironmentError, SandboxAttestation,
+                    };
+                    let call = self
+                        .builds
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1;
+                    if call == 1 {
+                        return Err(EnvironmentError::new(
+                            EnvironmentBlockerCode::EnvironmentLicenseUnknown,
+                            "Python-2.0 helper requires the exact licence decision",
+                        ));
+                    }
+                    if call == 2 {
+                        return Err(EnvironmentError::new(
+                            EnvironmentBlockerCode::EnvironmentBuildFailed,
+                            "deterministic second build failure for restart recovery",
+                        ));
+                    }
+                    Ok(EnvironmentBuildReceipt {
+                        schema_version: ENVIRONMENT_SCHEMA_VERSION,
+                        receipt_id: "licence-gate-receipt".into(),
+                        spec_sha256: spec.spec_sha256.clone(),
+                        platform: spec.platform.clone(),
+                        builder_image: spec.builder_image.clone(),
+                        builder_image_digest: spec.builder_image_digest.clone(),
+                        builder_policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
+                        status: EnvironmentBuilderStatus::Succeeded,
+                        store_path: licence_output_store_path(),
+                        output_sha256: "b".repeat(64),
+                        sbom_sha256: spec.sbom_sha256.clone(),
+                        log_ref: "evidence/licence-gate.log".into(),
+                        sandbox_attestation: SandboxAttestation {
+                            non_root: true,
+                            no_secrets: true,
+                            no_host_network: true,
+                            no_host_socket: true,
+                            no_host_mount: true,
+                            sandbox: true,
+                            impure: false,
+                            bounded_resources: true,
+                        },
+                        blockers: Vec::new(),
+                        duration_ms: 1,
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    })
+                })
+            }
+
+            fn identity_facts<'a>(
+                &'a self,
+                challenge: &'a factory_native::planning::identity_facts::IdentityFactsChallenge,
+                _plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _spec: &'a factory_native::planning::environment::EnvironmentSpec,
+            ) -> factory_native::planning::environment::EnvironmentIdentityFactsFuture<'a>
+            {
+                Box::pin(async move {
+                    use factory_native::planning::environment::{
+                        EnvironmentBlockerCode, EnvironmentError,
+                    };
+                    let builds = self.builds.load(std::sync::atomic::Ordering::SeqCst);
+                    let receipt = if builds >= 3 && self.diverge_success {
+                        divergent_identity_receipt(challenge)
+                    } else {
+                        licence_identity_receipt(challenge)
+                    };
+                    if builds == 1 {
+                        *self.first_receipt.lock().unwrap() = Some(json!({
+                            "nonce": receipt.envelope.challenge.nonce,
+                            "operationId": receipt.envelope.challenge.operation_id,
+                            "pin": receipt.envelope.challenge.pin,
+                            "planSha256": receipt.envelope.challenge.plan_sha256,
+                            "specSha256": receipt.envelope.challenge.spec_sha256,
+                            "stage": format!("{:?}", receipt.envelope.challenge.stage),
+                            "observedRoot": receipt.envelope.manifest.observed_root,
+                            "factCount": receipt.envelope.manifest.fact_count,
+                            "closureManifestSha256": receipt.envelope.manifest.closure_manifest_sha256,
+                            "facts": receipt.envelope.manifest.facts,
+                            "signatureLen": receipt.signature.len()
+                        }));
+                    }
+                    factory_native::planning::identity_facts::verify(
+                        &receipt,
+                        LICENCE_TEST_BEARER,
+                        challenge,
+                    )
+                    .map_err(|error| {
+                        EnvironmentError::new(
+                            EnvironmentBlockerCode::EnvironmentIdentityFactsRefused,
+                            error.to_string(),
+                        )
+                    })
                 })
             }
         }
@@ -38979,7 +40025,7 @@ mod tests {
             fn identity_facts<'a>(
                 &'a self,
                 challenge: &'a factory_native::planning::identity_facts::IdentityFactsChallenge,
-                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                _plan: &'a factory_native::planning::environment::EnvironmentPlan,
                 _spec: &'a factory_native::planning::environment::EnvironmentSpec,
             ) -> factory_native::planning::environment::EnvironmentIdentityFactsFuture<'a>
             {
@@ -38987,7 +40033,7 @@ mod tests {
                     Ok(
                         factory_native::planning::identity_facts::fixture_verified_receipt(
                             challenge,
-                            &plan.plan_sha256,
+                            &_plan.plan_sha256,
                         ),
                     )
                 })

@@ -1,29 +1,48 @@
 //! Durable, best-effort OTLP/HTTP log export for Factory events.
 //!
 //! The `events` ledger remains the source of truth. This module only reads it
-//! in sequence order and posts sanitized OTLP JSON logs to the collector named
-//! by `FACTORY_OTLP_ENDPOINT`. It never participates in Core authorization,
+//! in sequence order and exports sanitized log records through the
+//! OpenTelemetry OTLP log SDK to the collector named by
+//! `FACTORY_OTLP_ENDPOINT`. It never participates in Core authorization,
 //! transactions or request handling. Exports use a bounded SQLite batch and a
 //! bounded wake-up queue; a full queue drops only wake-up hints, which are
 //! accounted for, because the next poll still reads the durable suffix. The
-//! durable cursor advances only after a successful export, so a restart resumes
-//! without replaying accepted records.
+//! durable cursor advances only after the SDK reports a successful export, so a
+//! restart resumes without replaying accepted records.
 
 use std::{
+    future::Future,
+    io,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use serde::Serialize;
-use serde_json::{Value, json};
+use bytes::Bytes;
+use http::{Request, Response};
+
+use opentelemetry::logs::{AnyValue, Severity};
+use opentelemetry::{
+    InstrumentationScope, KeyValue,
+    logs::{LogRecord as _, Logger as _, LoggerProvider as _},
+};
+use opentelemetry_http::{HttpClient, HttpError};
+use opentelemetry_otlp::{LogExporter, Protocol, RetryPolicy, WithExportConfig, WithHttpConfig};
+use opentelemetry_sdk::{
+    Resource,
+    logs::{LogBatch, LogExporter as _, SdkLoggerProvider},
+};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-    db::{Database, EVENTS_PAGE_MAX, Event},
+    db::{Database, EVENTS_PAGE_MAX},
+    otel_sink::StageSignalSink,
+    stage_telemetry::CampaignStageTelemetry,
     telemetry,
 };
 
@@ -38,6 +57,9 @@ const MAX_ERROR_CHARS: usize = 512;
 const MAX_KIND_CHARS: usize = 128;
 const MAX_SUBJECT_CHARS: usize = 256;
 const MAX_CORRELATION_CHARS: usize = 320;
+/// OTLP partial-success responses are tiny. Bound the body before JSON parse;
+/// the SDK transport already enforces its larger 4 MiB response cap.
+const MAX_PARTIAL_SUCCESS_BODY: usize = 64 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -45,8 +67,8 @@ pub enum ConfigError {
         "FACTORY_OTLP_ENDPOINT must be an absolute http(s) URL without credentials or fragments"
     )]
     Endpoint,
-    #[error("OTLP HTTP client could not be initialized")]
-    Client,
+    #[error("OTLP log exporter could not be initialized")]
+    Exporter,
     #[error("OTLP exporter requires a Tokio runtime")]
     Runtime,
 }
@@ -55,10 +77,99 @@ pub enum ConfigError {
 pub enum ExportError {
     #[error("database error: {0}")]
     Database(#[from] crate::db::Error),
-    #[error("OTLP request failed")]
-    Request(#[source] reqwest::Error),
-    #[error("OTLP collector returned HTTP {0}")]
-    Upstream(u16),
+    #[error("OTLP export failed: {0}")]
+    Sdk(String),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogsPartialSuccessEnvelope {
+    #[serde(default)]
+    partial_success: Option<LogsPartialSuccess>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogsPartialSuccess {
+    #[serde(default, deserialize_with = "deserialize_i64_flexible")]
+    rejected_log_records: i64,
+    #[serde(default)]
+    error_message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum FlexibleI64 {
+    Number(i64),
+    Text(String),
+}
+
+fn deserialize_i64_flexible<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match FlexibleI64::deserialize(deserializer)? {
+        FlexibleI64::Number(value) => Ok(value),
+        FlexibleI64::Text(value) => value
+            .parse()
+            .map_err(|_| serde::de::Error::custom("OTLP int64 field is not a decimal integer")),
+    }
+}
+
+/// SDK HTTP transport guard: the OTLP SDK treats an HTTP 2xx as success even
+/// when the collector reports a partial rejection in the response body. Factory
+/// must not advance the durable cursor over rejected records, so this wrapper
+/// turns a non-zero partial-success counter into an export error.
+#[derive(Debug)]
+struct PartialSuccessGuard {
+    inner: reqwest_rmcp::Client,
+}
+
+impl HttpClient for PartialSuccessGuard {
+    fn send_bytes<'life0, 'async_trait>(
+        &'life0 self,
+        request: Request<Bytes>,
+    ) -> Pin<Box<dyn Future<Output = Result<Response<Bytes>, HttpError>> + Send + 'async_trait>>
+    where
+        Self: 'async_trait,
+        'life0: 'async_trait,
+    {
+        Box::pin(async move {
+            let response = HttpClient::send_bytes(&self.inner, request)
+                .await
+                .map_err(|error| {
+                    Box::new(io::Error::other(format!(
+                        "OTLP HTTP client failed: {error}"
+                    ))) as HttpError
+                })?;
+            reject_partial_success(response.body())?;
+            Ok(response)
+        })
+    }
+}
+
+fn reject_partial_success(body: &Bytes) -> Result<(), HttpError> {
+    if body.is_empty() {
+        return Ok(());
+    }
+    if body.len() > MAX_PARTIAL_SUCCESS_BODY {
+        return Err(Box::new(io::Error::other(format!(
+            "OTLP response body exceeded {MAX_PARTIAL_SUCCESS_BODY} bytes"
+        ))));
+    }
+    let response: LogsPartialSuccessEnvelope = serde_json::from_slice(body)
+        .map_err(|_| io::Error::other("OTLP response body is not valid log-response JSON"))?;
+    let Some(partial_success) = response.partial_success else {
+        return Ok(());
+    };
+    let _ = partial_success.error_message;
+    if partial_success.rejected_log_records > 0 {
+        return Err(Box::new(io::Error::other(format!(
+            "OTLP partial success rejected {} log record(s)",
+            partial_success.rejected_log_records
+        ))));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -188,6 +299,7 @@ struct Control {
 pub struct ExporterHandle {
     status: Arc<ExporterStatus>,
     control: Option<Control>,
+    signals: Option<Arc<StageSignalSink>>,
 }
 
 impl ExporterHandle {
@@ -208,6 +320,7 @@ impl ExporterHandle {
         Self {
             status: Arc::new(status),
             control: None,
+            signals: None,
         }
     }
 
@@ -223,7 +336,18 @@ impl ExporterHandle {
         }
     }
 
+    /// Record one bounded stage projection as best-effort spans/metrics. The
+    /// call is synchronous and never changes business state.
+    pub fn record_stage_telemetry(&self, view: &CampaignStageTelemetry) {
+        if let Some(signals) = &self.signals {
+            signals.record(view);
+        }
+    }
+
     pub async fn shutdown(&self) {
+        if let Some(signals) = &self.signals {
+            signals.shutdown().await;
+        }
         let Some(control) = &self.control else {
             return;
         };
@@ -251,8 +375,9 @@ struct Exporter {
     db: Database,
     config: Config,
     status: Arc<ExporterStatus>,
-    client: reqwest::Client,
-    endpoint: reqwest::Url,
+    exporter: LogExporter,
+    provider: SdkLoggerProvider,
+    scope: InstrumentationScope,
 }
 
 impl Exporter {
@@ -262,18 +387,36 @@ impl Exporter {
         config.queue_capacity = config.queue_capacity.clamp(1, MAX_QUEUE_CAPACITY);
         config.interval = config.interval.max(Duration::from_millis(50));
         config.timeout = config.timeout.max(Duration::from_millis(100));
-        let client = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+        let mut exporter = LogExporter::builder()
+            .with_http()
+            .with_http_client(PartialSuccessGuard {
+                inner: reqwest_rmcp::Client::builder()
+                    .timeout(config.timeout)
+                    .no_proxy()
+                    .redirect(reqwest_rmcp::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| ConfigError::Exporter)?,
+            })
+            .with_retry_policy(RetryPolicy::disabled())
+            .with_endpoint(endpoint)
+            .with_protocol(Protocol::HttpJson)
+            .with_timeout(config.timeout)
             .build()
-            .map_err(|_| ConfigError::Client)?;
+            .map_err(|_| ConfigError::Exporter)?;
+        let resource = Resource::builder()
+            .with_service_name("software-factory-core")
+            .with_attribute(KeyValue::new("service.version", env!("CARGO_PKG_VERSION")))
+            .build();
+        exporter.set_resource(&resource);
+        let provider = SdkLoggerProvider::builder().build();
+        let scope = InstrumentationScope::builder("factory.core.events").build();
         Ok(Self {
             db,
             config,
             status: Arc::new(ExporterStatus::new(true)),
-            client,
-            endpoint,
+            exporter,
+            provider,
+            scope,
         })
     }
 
@@ -334,16 +477,52 @@ impl Exporter {
         let Some(last) = events.last().map(|event| event.sequence) else {
             return Ok(0);
         };
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .json(&otlp_payload(&events))
-            .send()
+        let logger = self.provider.logger("factory.core.events");
+        let records = events
+            .iter()
+            .map(|event| {
+                let mut record = logger.create_log_record();
+                record.set_severity_number(Severity::Info);
+                record.set_severity_text("INFO");
+                record.set_body(AnyValue::from(bounded_redacted(
+                    &event.kind,
+                    MAX_KIND_CHARS,
+                )));
+                if let Some(timestamp) = system_time(&event.recorded_at) {
+                    record.set_timestamp(timestamp);
+                }
+                record.set_observed_timestamp(SystemTime::now());
+                record.add_attribute("factory.event.sequence", AnyValue::Int(event.sequence));
+                record.add_attribute(
+                    "factory.event.kind",
+                    AnyValue::from(bounded_redacted(&event.kind, MAX_KIND_CHARS)),
+                );
+                record.add_attribute(
+                    "factory.event.subject_id",
+                    AnyValue::from(bounded_redacted(&event.subject_id, MAX_SUBJECT_CHARS)),
+                );
+                record.add_attribute(
+                    "factory.event.correlation_id",
+                    AnyValue::from(bounded_redacted(
+                        &format!("{}:{}", event.kind, event.subject_id),
+                        MAX_CORRELATION_CHARS,
+                    )),
+                );
+                record.add_attribute(
+                    "factory.event.recorded_at",
+                    AnyValue::from(bounded_redacted(&event.recorded_at, 64)),
+                );
+                record
+            })
+            .collect::<Vec<_>>();
+        let pairs = records
+            .iter()
+            .map(|record| (record, &self.scope))
+            .collect::<Vec<_>>();
+        self.exporter
+            .export(LogBatch::new(&pairs))
             .await
-            .map_err(ExportError::Request)?;
-        if !response.status().is_success() {
-            return Err(ExportError::Upstream(u16::from(response.status())));
-        }
+            .map_err(|error| ExportError::Sdk(error.to_string()))?;
         self.db.advance_observability_cursor(last).await?;
         self.status.cursor.store(last, Ordering::Relaxed);
         self.status.pending.store(
@@ -363,6 +542,13 @@ pub fn start(db: Database, config: Config) -> Result<ExporterHandle, ConfigError
     if tokio::runtime::Handle::try_current().is_err() {
         return Err(ConfigError::Runtime);
     }
+    let signals = match StageSignalSink::new(&config.endpoint, config.timeout) {
+        Ok(signals) => Some(Arc::new(signals)),
+        Err(error) => {
+            tracing::warn!(%error, "OTLP metrics/traces disabled; log export remains active");
+            None
+        }
+    };
     let exporter = Exporter::new(db, config)?;
     let status = Arc::clone(&exporter.status);
     let capacity = exporter.config.queue_capacity;
@@ -380,6 +566,7 @@ pub fn start(db: Database, config: Config) -> Result<ExporterHandle, ConfigError
             wake,
             join: Mutex::new(Some(join)),
         }),
+        signals,
     })
 }
 
@@ -395,7 +582,15 @@ async fn wait(
     }
 }
 
-fn validate_endpoint(raw: &str) -> Result<reqwest::Url, ConfigError> {
+fn system_time(value: &str) -> Option<SystemTime> {
+    let nanos = chrono::DateTime::parse_from_rfc3339(value)
+        .ok()?
+        .timestamp_nanos_opt()?;
+    let nanos = u64::try_from(nanos).ok()?;
+    Some(UNIX_EPOCH + Duration::from_nanos(nanos))
+}
+
+fn validate_endpoint(raw: &str) -> Result<String, ConfigError> {
     let mut url = reqwest::Url::parse(raw.trim()).map_err(|_| ConfigError::Endpoint)?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -407,7 +602,7 @@ fn validate_endpoint(raw: &str) -> Result<reqwest::Url, ConfigError> {
     if url.path().is_empty() || url.path() == "/" {
         url.set_path("/v1/logs");
     }
-    Ok(url)
+    Ok(url.to_string())
 }
 
 fn unbounded_redacted(value: &str) -> String {
@@ -416,68 +611,6 @@ fn unbounded_redacted(value: &str) -> String {
 
 fn bounded_redacted(value: &str, max_chars: usize) -> String {
     unbounded_redacted(value).chars().take(max_chars).collect()
-}
-
-fn unix_nanos(recorded_at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(recorded_at)
-        .ok()
-        .and_then(|timestamp| timestamp.timestamp_nanos_opt())
-        .map_or_else(|| "0".to_owned(), |nanos| nanos.to_string())
-}
-
-fn otlp_payload(events: &[Event]) -> Value {
-    let records = events.iter().map(log_record).collect::<Vec<_>>();
-    json!({
-        "resourceLogs": [{
-            "resource": {
-                "attributes": [
-                    {"key": "service.name", "value": {"stringValue": "software-factory-core"}},
-                    {"key": "service.version", "value": {"stringValue": env!("CARGO_PKG_VERSION")}}
-                ]
-            },
-            "scopeLogs": [{
-                "scope": {"name": "factory.core.events", "version": "1"},
-                "logRecords": records
-            }]
-        }]
-    })
-}
-
-fn log_record(event: &Event) -> Value {
-    let kind = bounded_redacted(&event.kind, MAX_KIND_CHARS);
-    let subject = bounded_redacted(&event.subject_id, MAX_SUBJECT_CHARS);
-    let correlation = bounded_redacted(
-        &format!("{}:{}", event.kind, event.subject_id),
-        MAX_CORRELATION_CHARS,
-    );
-    json!({
-        "timeUnixNano": unix_nanos(&event.recorded_at),
-        "severityNumber": 9,
-        "severityText": "INFO",
-        "body": {"stringValue": kind},
-        "attributes": [
-            {
-                "key": "factory.event.sequence",
-                "value": {"intValue": event.sequence.to_string()}
-            },
-            {
-                "key": "factory.event.kind",
-                "value": {"stringValue": kind}
-            },
-            {
-                "key": "factory.event.subject_id",
-                "value": {"stringValue": subject}
-            },
-            {
-                "key": "factory.event.correlation_id",
-                "value": {"stringValue": correlation}
-            },
-            {
-                "key": "factory.event.recorded_at",
-                "value": {"stringValue": bounded_redacted(&event.recorded_at, 64)}
-            }
-        ]
-    })
 }
 
 #[cfg(test)]
@@ -490,8 +623,8 @@ mod tests {
         },
     };
 
-    use axum::{Router, body::Bytes, extract::State, http::StatusCode, routing::post};
-    use serde_json::Value;
+    use axum::{Json, Router, body::Bytes, extract::State, http::StatusCode, routing::post};
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -649,6 +782,68 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    async fn partial_collector() -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "partialSuccess": {
+                    "rejectedLogRecords": "1",
+                    "errorMessage": "collector rejected one record"
+                }
+            })),
+        )
+    }
+
+    #[tokio::test]
+    async fn guard_sends_to_a_local_collector() {
+        let (endpoint, _capture, server) = mock_collector().await;
+        let guard = PartialSuccessGuard {
+            inner: reqwest_rmcp::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .no_proxy()
+                .redirect(reqwest_rmcp::redirect::Policy::none())
+                .build()
+                .unwrap(),
+        };
+        let request = http::Request::post(endpoint)
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(Bytes::from_static(b"{}"))
+            .unwrap();
+        let response = HttpClient::send_bytes(&guard, request)
+            .await
+            .expect("guard transport");
+        assert_eq!(response.status(), http::StatusCode::OK);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn partial_success_does_not_advance_the_durable_cursor() {
+        let (path, db) = temp_db("partial-success").await;
+        db.insert_event_for_test("subject", "action.created", "created")
+            .await
+            .unwrap();
+        let app = Router::new().route("/v1/logs", post(partial_collector));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let exporter =
+            Exporter::new(db.clone(), Config::new(format!("http://{address}/v1/logs"))).unwrap();
+
+        let error = exporter.export_once().await.unwrap_err();
+        // The SDK collapses any HttpClient error into its generic network error;
+        // the typed guard test below proves the rejection itself.
+        assert!(matches!(&error, ExportError::Sdk(_)), "{error:?}");
+        assert_eq!(db.observability_cursor().await.unwrap(), 0);
+        assert_eq!(exporter.status().failed_attempts, 1);
+        assert_eq!(exporter.status().exported, 0);
+
+        server.abort();
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn full_wake_queue_drops_only_accounted_hints() {
         let status = Arc::new(ExporterStatus::new(true));
@@ -660,6 +855,26 @@ mod tests {
         wake.notify();
         wake.notify();
         assert_eq!(status.snapshot().dropped, 1);
+    }
+
+    #[test]
+    fn malformed_and_oversized_partial_success_bodies_are_errors() {
+        let malformed =
+            Bytes::from_static(br#"{"partialSuccess":{"rejectedLogRecords":"not-a-number"}}"#);
+        assert!(reject_partial_success(&malformed).is_err());
+
+        let oversized = Bytes::from(vec![b' '; MAX_PARTIAL_SUCCESS_BODY + 1]);
+        assert!(reject_partial_success(&oversized).is_err());
+
+        let canonical_zero = Bytes::from_static(
+            br#"{"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"warning"}}"#,
+        );
+        assert!(reject_partial_success(&canonical_zero).is_ok());
+
+        let canonical_one = Bytes::from_static(
+            br#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"rejected"}}"#,
+        );
+        assert!(reject_partial_success(&canonical_one).is_err());
     }
 
     #[tokio::test]
@@ -677,7 +892,7 @@ mod tests {
 
         assert!(matches!(
             exporter.export_once().await,
-            Err(ExportError::Request(_))
+            Err(ExportError::Sdk(_))
         ));
         let status = exporter.status();
         assert_eq!(status.exported, 0);
@@ -742,7 +957,7 @@ mod tests {
                 Err(ConfigError::Endpoint)
             ));
         }
-        let url = validate_endpoint("http://collector.invalid").unwrap();
-        assert_eq!(url.path(), "/v1/logs");
+        let endpoint = validate_endpoint("http://collector.invalid").unwrap();
+        assert!(endpoint.ends_with("/v1/logs"));
     }
 }

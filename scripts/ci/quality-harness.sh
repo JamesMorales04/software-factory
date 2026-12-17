@@ -86,4 +86,9 @@ if [[ "${QUALITY_HARNESS_SKIP_A11Y:-0}" != "1" ]]; then
   trap - EXIT
 fi
 
+if [[ "${QUALITY_HARNESS_STAGE_TELEMETRY:-0}" == "1" ]]; then
+  log "Stage telemetry focused checks"
+  cargo xtask stage-telemetry node
+fi
+
 log "Quality harness lane PASS"

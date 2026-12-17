@@ -2,8 +2,8 @@
 
 **Status:** tested host-managed Linux developer workflow. For the
 **container-native product path**, use
-[Compose deployment](../operations/compose-deployment.md) and
-[`scripts/compose-e2e.sh`](../../scripts/compose-e2e.sh). This guide remains the
+[Compose deployment](../operations/compose-deployment.md) and the stage-addressed
+`cargo xtask e2e scenario` runner. This guide remains the
 host development/regression workflow and is **not** production deployment,
 SEC-01 isolation certification or live paid model certification. TRUSTED_LOCAL
 processes have broad host access.

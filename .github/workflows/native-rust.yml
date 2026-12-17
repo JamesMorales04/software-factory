@@ -115,6 +115,12 @@ jobs:
         env:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
         run: podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev cargo xtask check-container
+      - name: Stage telemetry generated drift
+        env:
+          PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
+        run: |
+          podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
+            cargo xtask stage-telemetry codegen
       - name: Containerized Office gates
         env:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose

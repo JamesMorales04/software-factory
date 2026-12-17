@@ -396,17 +396,19 @@ fetch/resolve.
   real_podman_environment_check_staging` — 1 passed: restaging a real rootless
   Podman volume removes a deleted file, applies a modified file, and preserves
   the volume identity/labels.
-- `python3 -W error::ResourceWarning -m unittest discover -s deploy/environment-builder/tests`
-  — 87 passed, including description bounds, failed-check
-  exit-code/stdout/stderr preservation, bounded redacted stderr tail,
-  requested-cwd propagation, typed timeout, offline npm cache, proof that a
-  check uses the candidate workspace rather than the build cache, over-budget
-  build/check termination, unreadable-scan fail-closed behavior, mount-source
-  attestation for root/system targets, epoch-sweep restart safety, bounded
-  noisy-output capture, pipe cleanup and disk failure evidence.
-- `TMPDIR=… bash scripts/environment-check-reproduce.sh` — PASS in the real
-  builder image: empty workspace volume → npm exit 254; Git worktree and plain
-  project → exit 0. See the
+- The former Python builder discovery
+  (`python3 -W error::ResourceWarning -m unittest discover -s
+  deploy/environment-builder/tests`, 87 tests) is retired with the 2026-11-25
+  Python builder cutover. Equivalent deterministic coverage now lives in the
+  Rust `environment_builder::` tests; the remaining host-script tests are
+  `test_paths`, `test_wrapper` and `test_disk` (11 tests).
+- `TMPDIR=/tmp/opencode bash scripts/environment-check-reproduce.sh` — manual
+  staging reproduction against the real builder image. With
+  `FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF` set it exercises the former Python
+  `prepare_workspace`/`run_check`; against the current Rust image it reproduces
+  the same copy-and-run contract (empty volume → npm exit 254; Git worktree and
+  plain project → exit 0). It is not a substitute for the Rust unit tests or
+  the `real_podman_environment_check_staging` test. See the
   [staging evidence](../evidence/environment-check-staging-2026-11-11/README.md).
 - `podman compose -f compose.yaml config --quiet` — exit 0.
 - `factory-architecture-check --root .` — PASS.

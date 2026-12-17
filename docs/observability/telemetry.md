@@ -54,19 +54,45 @@ request, run and step IDs must match the canonical UUID, `workflow-<uuid>` or
 `step-<uuid>` formats. Free-form step detail is not exposed. A truncated or
 rejected replay is reported as an alert; Core never invents the missing state.
 
+## Campaign stage telemetry read
+
+`Database::campaign_stage_telemetry` projects the existing intake, Lead, plan,
+environment, authorization, Run, Attempt, candidate, receipt, Gate, provider
+turn, progress-hold and delivery rows into a bounded deterministic stage read
+model. It adds no collector, write, migration, model call or authority. The
+consumer contract and the exact `GET /campaigns/{id}/telemetry` integration
+dependency are in [stage-telemetry-core-contract.md](../implementation/stage-telemetry-core-contract.md).
+Stage success is not Campaign acceptance; only an exact `ACCEPTED` Gate marks
+`accepted`. Unknown usage remains `UNKNOWN`/`PARTIAL` with measured subtotals,
+and cleanup is separately `CONFIRMED`, `PENDING` or `UNCONFIRMED`.
+
+On each authorized read, Core also records bounded stage metrics and span facts
+through the OpenTelemetry SDK (`otel_signals`/`otel_sink`). Signal emission is
+best-effort, deduplicated in-process by campaign/ledger sequence, never changes
+Core state or acceptance, and is disabled when `FACTORY_OTLP_ENDPOINT` is absent.
+Metrics/traces have no durable cursor; signal loss and span replay after restart
+are possible. At-least-once delivery is claimed for the durable log cursor only.
+See [otel-sdk-transport.md](../implementation/otel-sdk-transport.md).
+
 ## Native OTLP log export
 
 `FACTORY_OTLP_ENDPOINT` enables export when it is an absolute http(s) URL; a
 bare origin gains `/v1/logs`. Core polls the durable `events` ledger in
-sequence order from the `observability_cursor` row and exports sanitized OTLP
-JSON log records. Detail bodies are not exported; correlation uses the event
+sequence order from the `observability_cursor` row and exports sanitized log
+records through the OpenTelemetry OTLP log SDK (`opentelemetry-otlp` 0.33.1,
+HTTP/JSON). Detail bodies are not exported; correlation uses the event
 sequence, kind, subject ID and a `kind:subject` correlation ID, all redacted and
-bounded. The cursor advances only after the collector accepts a batch, so a
-restart resumes without replaying accepted records. A bounded wake queue and
-batch limit account for backpressure; a full queue drops only wake-up hints.
-Collector failure increments the failure count and records a bounded error in
-`GET /observability`, but never fails or blocks Core writes. Export is disabled
-when the variable is absent.
+bounded. The cursor advances only after the SDK reports a successful batch
+export, so a restart resumes without replaying accepted records. This is
+**at-least-once**, not exactly-once: a collector that accepted data but failed
+to acknowledge it, or a retried batch, can produce duplicates; consumers must
+deduplicate by event sequence/kind/subject. OTLP `partialSuccess` with rejected
+records is treated as a failed export and does not advance the cursor. A bounded
+wake queue and batch limit account for backpressure; a full queue drops only
+wake-up hints. Collector failure increments the failure count and records a bounded
+error in `GET /observability`, but never fails or blocks Core writes. Export is
+disabled when the variable is absent. Design and dependency status:
+[otel-sdk-transport.md](../implementation/otel-sdk-transport.md).
 
 ## Security, retention and reliability
 

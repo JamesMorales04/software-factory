@@ -1,6 +1,6 @@
 # Native Rust migration closure ledger
 
-**Status:** current migration status authority. Updated 2026-11-12.
+**Status:** current migration status authority. Updated 2026-11-25.
 This ledger separates implemented behavior from verified evidence. It does not
 replace candidate-bound test output, independent review or protected approval.
 
@@ -85,6 +85,42 @@ At the author checkpoint:
 Candidate-bound evidence lives under [docs/evidence](../evidence). None of it is
 provider coding, OS isolation certification, independent human acceptance or
 deployment authorization.
+
+## Environment builder Rust cutover (2026-11-25, author-run)
+
+The builder image now executes the Rust
+`/usr/local/bin/factory-environment-builder` binary. The Python `entrypoint.py`
+and `environment_builder/` package were removed from the tracked tree; policy
+JSON assets live under `deploy/environment-builder/policy/`. The image is built
+by `deploy/environment-builder/Containerfile` with a discarded Rust 1.90.0
+build stage.
+
+Author-run evidence at branch `factory/builder-cutover-v2-20261125` (base
+`70d233b3`):
+
+- image `localhost/software-factory-environment-builder:cutover-95e6e173`
+  (final product tag; byte-identical to the integration-built `c0b9e3f5` image
+  because the delta is docs-only), ID
+  `sha256:2d0144c9858d34298e9da7de37ab63843785c4787b6dc97b278b9ae92488b9a9`;
+- Rust and former-Python `descriptor`/`self-test` outputs were byte-identical
+  under the same `FACTORY_ENVIRONMENT_BUILDER_*` environment;
+- `scripts/environment-builder.sh descriptor` passed with the new image;
+- Rust `environment_builder::` tests (78), affected planning suites (47),
+  parity tests (10) and remaining host-script tests (11) passed; the new check
+  tests cover exit/streams, cwd, typed timeout, offline npm/network denial and
+  candidate-vs-build workspace copy;
+- `scripts/environment-check-reproduce.sh` passed against the image (empty
+  volume → npm 254; worktree/plain → 0);
+- the image has the Rust entrypoint at `/usr/local/bin`, no
+  `/opt/factory-environment-builder` package and no importable
+  `environment_builder` module.
+
+Limits: real Nix `resolve`/`build`/`check` in the new image, Compose
+builder-bundle export/import and a full environment run are `NOT_TESTED`; the
+continuous in-process disk sampler is not ported (post-command and phase-boundary
+checks remain); and no independent review, Quality Gate, PR, merge or deployment
+is claimed. See [environment-builder.md](../engineering/environment-builder.md)
+§7.
 
 ## Managed live acceptance (2026-10-26)
 

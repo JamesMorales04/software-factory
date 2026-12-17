@@ -1,0 +1,911 @@
+{
+  "schemaVersion": 1,
+  "base": "12f420936224c3553745020e9d6385007b499d98",
+  "method": "STATIC_ONLY",
+  "generatedAt": "2026-11-24",
+  "notes": "Clustered inventory generated 2026-11-24, before the 2026-11-25 Python builder retirement. Python builder paths listed here are historical and no longer exist; do not treat them as live test locations. Retire candidates are hypotheses, never deletion authorization. Protected entries must keep their assertions and independence.",
+  "retireGate": "See unit-test-restructuring-plan.md §12. Every RETIRE-CANDIDATE needs a named canonical substitute, mutation/fault evidence, repeated runs, Reviewer70 review, and no gate/coverage/assertion reduction.",
+  "counts": {
+    "rustFirstPartyFilesWithTests": 157,
+    "rustInlineAnnotations": 1578,
+    "rustIntegrationAnnotations": 103,
+    "rustIgnored": 5,
+    "officeJsdomFiles": 55,
+    "officeJsdomTests": 429,
+    "officeBrowserFiles": 2,
+    "officeBrowserTests": 3,
+    "pythonTestFiles": 24,
+    "pythonTests": 532,
+    "browserMjsFiles": 16,
+    "browserMjsLines": 10033
+  },
+  "entries": [
+    {
+      "id": "rust-core-inline-monolith",
+      "area": "rust-core",
+      "layer": "unit/integration",
+      "paths": ["native/src/bin/core.rs"],
+      "examples": [
+        {"file": "native/src/bin/core.rs", "line": 24081, "test": "mod tests"},
+        {"file": "native/src/bin/core.rs", "line": 25706, "test": "test_app"},
+        {"file": "native/src/bin/core.rs", "line": 29495, "test": "setup"},
+        {"file": "native/src/bin/core.rs", "line": 30251, "test": "seed_complete_planning"}
+      ],
+      "approxTests": 144,
+      "behavior": "Core HTTP routes, Office access, planning/approval, execution profiles, provider routes",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "Behavior-named test submodules with the same assertions",
+      "rationale": "Largest single test module; navigation and failure locality only."
+    },
+    {
+      "id": "rust-db-tests-monolith",
+      "area": "rust-db",
+      "layer": "integration",
+      "paths": ["native/src/db/tests.rs"],
+      "examples": [
+        {"file": "native/src/db/tests.rs", "line": 11, "test": "temp_path"},
+        {"file": "native/src/db/tests.rs", "line": 35, "test": "temp_db"},
+        {"file": "native/src/db/tests.rs", "line": 93, "test": "seed_run"},
+        {"file": "native/src/db/tests.rs", "line": 1406, "test": "CandidateFixture"}
+      ],
+      "approxTests": 93,
+      "behavior": "Migrations, actions/intake, campaigns/attempts/leases, gate/receipts, workers/model calls",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "Aggregate-specific test submodules",
+      "rationale": "5,805 lines in one flat module; same assertions can move."
+    },
+    {
+      "id": "rust-runtime-broker-monolith",
+      "area": "rust-runtime",
+      "layer": "unit/integration",
+      "paths": ["native/src/bin/runtime_broker.rs"],
+      "examples": [
+        {"file": "native/src/bin/runtime_broker.rs", "line": 8790, "test": "environment_test_app"},
+        {"file": "native/src/bin/runtime_broker.rs", "line": 8926, "test": "environment_check_test_app"},
+        {"file": "native/src/bin/runtime_broker.rs", "line": 7278, "test": "fake_broker_health"}
+      ],
+      "approxTests": 87,
+      "behavior": "Environment build/resolve, checks/cancellation, cache/quarantine, cleanup, identity negatives",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "Operation-specific test submodules",
+      "rationale": "Large inline module with distinct lifecycle concerns."
+    },
+    {
+      "id": "rust-temp-fixture-duplication",
+      "area": "rust-db",
+      "layer": "integration",
+      "paths": [
+        "native/src/db/tests.rs",
+        "native/src/db/authorization.rs",
+        "native/src/db/execution_profiles.rs",
+        "native/src/db/intake.rs",
+        "native/src/db/inference_ledger.rs",
+        "native/src/observability.rs"
+      ],
+      "examples": [
+        {"file": "native/src/db/tests.rs", "line": 11, "test": "temp_path"},
+        {"file": "native/src/db/authorization.rs", "line": 1094, "test": "temp_path"},
+        {"file": "native/src/db/execution_profiles.rs", "line": 907, "test": "temp_path"},
+        {"file": "native/src/observability.rs", "line": 498, "test": "temp_path"}
+      ],
+      "approxTests": 0,
+      "behavior": "Real SQLite temp database setup",
+      "action": "CONSOLIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "One DB test-storage helper with Drop cleanup",
+      "rationale": "Duplicated setup and inconsistent cleanup."
+    },
+    {
+      "id": "rust-process-env-mutation",
+      "area": "rust-core",
+      "layer": "unit/integration",
+      "paths": ["native/src/bin/core.rs"],
+      "examples": [
+        {"file": "native/src/bin/core.rs", "line": 28945, "test": "provider_model_discovery_is_authenticated_typed_and_real"},
+        {"file": "native/src/bin/core.rs", "line": 29515, "test": "setup_with"},
+        {"file": "native/src/bin/core.rs", "line": 30839, "test": "autonomous_autopilot_fixture"},
+        {"file": "native/src/bin/core.rs", "line": 38226, "test": "FACTORY_ALLOW_TEST_UPSTREAM"}
+      ],
+      "approxTests": 0,
+      "behavior": "Process-global test environment selection",
+      "action": "REPLACE",
+      "priority": "P0",
+      "protected": true,
+      "substitute": "Serialized env scope or single fixture setup with Drop",
+      "rationale": "Parallel tests can race process-wide variables; assertions must remain."
+    },
+    {
+      "id": "rust-optional-external-early-return",
+      "area": "rust-integration",
+      "layer": "system",
+      "paths": [
+        "native/tests/real_podman_environment_check_staging.rs",
+        "native/tests/dependency_acquire_live.rs",
+        "native/tests/identity_facts_real.rs",
+        "native/tests/provider_sandbox.rs",
+        "native/tests/provider_egress.rs"
+      ],
+      "examples": [
+        {"file": "native/tests/real_podman_environment_check_staging.rs", "line": 43, "test": "FACTORY_REAL_PODMAN_TESTS"},
+        {"file": "native/tests/dependency_acquire_live.rs", "line": 35, "test": "FACTORY_LIVE_DEPENDENCY_FETCH"},
+        {"file": "native/tests/identity_facts_real.rs", "line": 182, "test": "requires real rootless Podman"},
+        {"file": "native/tests/provider_sandbox.rs", "line": 164, "test": "OPENCODE_BIN"},
+        {"file": "native/tests/provider_egress.rs", "line": 339, "test": "CODEX_BIN"}
+      ],
+      "approxTests": 0,
+      "behavior": "Optional real-resource tests",
+      "action": "MOVE",
+      "priority": "P0",
+      "protected": true,
+      "substitute": "Explicit ignored/opt-in lane with NOT_TESTED reporting",
+      "rationale": "Early return is reported as PASS and hides missing evidence."
+    },
+    {
+      "id": "rust-feature-gated-zero-tests",
+      "area": "rust-integration",
+      "layer": "system",
+      "paths": [
+        "native/tests/e2e_fixture_dispatch.rs",
+        "native/tests/e2e_dispatch_negative.rs",
+        "native/tests/e2e_cap014.rs"
+      ],
+      "examples": [
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 7, "test": "cfg(feature = test-support)"},
+        {"file": "native/tests/e2e_dispatch_negative.rs", "line": 7, "test": "cfg(feature = test-support)"},
+        {"file": "native/tests/e2e_cap014.rs", "line": 224, "test": "cfg(feature = test-support)"}
+      ],
+      "approxTests": 20,
+      "behavior": "Feature-gated process E2E guards",
+      "action": "KEEP-PROTECTED",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "No test change; verify required lane feature and expected count; add a count guard only if a required lane changes",
+      "rationale": "Feature-off zero tests is intentional. The required native-rust Tests lane includes --features test-support and expects 20 tests (13+5+2). It is a defect only if a required lane omits the feature and claims coverage.",
+      "ciCallers": [
+        {"lane": "native-rust Tests", "file": ".github/workflows/native-rust.yml", "line": 48, "feature": true, "scope": "workspace", "expected": 20, "acceptance": true},
+        {"lane": "xtask check/check-container/test", "file": "xtask/src/check.rs", "line": 25, "feature": true, "scope": "workspace", "expected": 20, "acceptance": true},
+        {"lane": "verify-candidate self-test", "file": "scripts/ci/verify-candidate.sh", "line": 66, "feature": false, "scope": "lib only", "expected": 0, "acceptance": false},
+        {"lane": "native-rust-podman", "file": ".github/workflows/native-rust-podman.yml", "line": 25, "feature": false, "scope": "ignored only", "expected": 0, "acceptance": false},
+        {"lane": "quality-wave12 manual evidence", "file": "scripts/quality-wave12-acceptance.sh", "line": 279, "feature": false, "scope": "lib/bins", "expected": 0, "acceptance": false},
+        {"lane": "documented developer command", "file": "native/README.md", "line": 10, "feature": false, "scope": "workspace", "expected": 0, "acceptance": false}
+      ]
+    },
+    {
+      "id": "rust-integration-harness-duplication",
+      "area": "rust-integration",
+      "layer": "system",
+      "paths": [
+        "native/tests/e2e_core_recovery.rs",
+        "native/tests/e2e_cap014.rs",
+        "native/tests/e2e_dispatch_negative.rs",
+        "native/tests/e2e_fixture_dispatch.rs",
+        "native/tests/observability.rs"
+      ],
+      "examples": [
+        {"file": "native/tests/e2e_core_recovery.rs", "line": 24, "test": "CoreProcess"},
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 256, "test": "free_port"},
+        {"file": "native/tests/observability.rs", "line": 82, "test": "wait_healthy"}
+      ],
+      "approxTests": 0,
+      "behavior": "Child-process launch, port allocation, health wait, operator, git",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "native/tests/support module",
+      "rationale": "Five copies already drift in retry and cleanup behavior."
+    },
+    {
+      "id": "rust-e2e-dispatch-scenario-duplication",
+      "area": "rust-integration",
+      "layer": "system",
+      "paths": ["native/tests/e2e_fixture_dispatch.rs"],
+      "examples": [
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 1188, "test": "drive_fixture_campaign_to_candidate"},
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 1337, "test": "run_fixture_verifier"},
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 2552, "test": "inlined verifier setup"},
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 2990, "test": "inlined campaign setup"}
+      ],
+      "approxTests": 13,
+      "behavior": "Campaign drive, verifier, fan-in, restart, provider, Codex, cleanup",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Reuse existing drivers; retain every protected assertion",
+      "rationale": "Repeated setup obscures failure locality; no test removal."
+    },
+    {
+      "id": "rust-provider-chaos-protected",
+      "area": "rust-provider",
+      "layer": "integration",
+      "paths": ["native/tests/provider_chaos.rs"],
+      "examples": [
+        {"file": "native/tests/provider_chaos.rs", "line": 366, "test": "reconnect_exhaustion_after_checks_pass_yields_no_candidate"},
+        {"file": "native/tests/provider_chaos.rs", "line": 396, "test": "missing_terminal_event_returns_no_candidate"},
+        {"file": "native/tests/provider_chaos.rs", "line": 425, "test": "provider_error_terminal_is_not_a_completed_candidate"},
+        {"file": "native/tests/provider_chaos.rs", "line": 789, "test": "settle_then_release_of_the_same_reservation_is_rejected"},
+        {"file": "native/tests/provider_chaos.rs", "line": 850, "test": "failed_cleanup_receipt_never_claims_an_orphan_is_cleaned"}
+      ],
+      "approxTests": 5,
+      "behavior": "Unknown outcome, terminal handling, exactly-once HTTP conflict, cleanup honesty",
+      "action": "KEEP-PROTECTED",
+      "priority": "P0",
+      "protected": true,
+      "substitute": "None; only layer moves with review",
+      "rationale": "These are the protected provider negatives and must not be retired."
+    },
+    {
+      "id": "rust-provider-chaos-overlap",
+      "area": "rust-provider",
+      "layer": "integration/unit",
+      "paths": [
+        "native/tests/provider_chaos.rs",
+        "native/src/provider_reliability.rs",
+        "native/src/provider_session.rs"
+      ],
+      "examples": [
+        {"file": "native/tests/provider_chaos.rs", "line": 447, "test": "malformed_structured_json_is_repaired_then_accepted"},
+        {"file": "native/src/provider_reliability.rs", "line": 339, "test": "structured_repair"},
+        {"file": "native/tests/provider_chaos.rs", "line": 324, "test": "duplicate_event_ids_do_not_repeat_effects"},
+        {"file": "native/src/provider_reliability.rs", "line": 304, "test": "cursor_deduplicates_nonconsecutive_event_ids_within_a_bounded_window"},
+        {"file": "native/tests/provider_chaos.rs", "line": 498, "test": "failed_turn_releases_or_settles_a_reservation_exactly_once"},
+        {"file": "native/tests/provider_chaos.rs", "line": 513, "test": "provider_session_reconnect_and_cleanup_are_exactly_once"}
+      ],
+      "approxTests": 4,
+      "behavior": "Structured repair, cursor dedupe, reservation/session terminal copies",
+      "action": "RETIRE-CANDIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "provider_reliability.rs:304/339/318 and provider_session.rs:415/598, plus the protected HTTP cases above",
+      "removalGate": "Plan §12: named substitute in a canonical lane, mutation/fault evidence, 3 consecutive runs, Reviewer70, no gate/coverage reduction. Never removes rust-provider-chaos-protected.",
+      "rationale": "Specific copies duplicate unit-level transitions; protected negatives remain in the separate KEEP entry."
+    },
+    {
+      "id": "rust-xtask-argv-tests",
+      "area": "xtask",
+      "layer": "unit",
+      "paths": ["xtask/src/e2e.rs"],
+      "examples": [
+        {"file": "xtask/src/e2e.rs", "line": 159, "test": "office_journey_builds_candidate_binaries_before_launching_browser"},
+        {"file": "xtask/src/e2e.rs", "line": 174, "test": "scenario_runner_forwards_stage_arguments"}
+      ],
+      "approxTests": 2,
+      "behavior": "Command argv shape",
+      "action": "RETIRE-CANDIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "An actual dispatcher smoke test or checked argv contract",
+      "removalGate": "Plan §12: substitute in a canonical lane, fault/mutation evidence, 3 consecutive runs, Reviewer70, no gate/coverage reduction.",
+      "rationale": "String assertions can pass for the wrong reason; low value."
+    },
+    {
+      "id": "rust-fixed-ports-shared-temp",
+      "area": "rust-integration",
+      "layer": "system",
+      "paths": [
+        "native/tests/provider_sandbox.rs",
+        "native/tests/e2e_cap014.rs",
+        "native/tests/e2e_core_recovery.rs",
+        "native/tests/e2e_dispatch_negative.rs",
+        "native/tests/e2e_fixture_dispatch.rs",
+        "native/tests/observability.rs"
+      ],
+      "examples": [
+        {"file": "native/tests/provider_sandbox.rs", "line": 603, "test": "127.0.0.1:18080"},
+        {"file": "native/tests/provider_sandbox.rs", "line": 624, "test": "18081"},
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 102, "test": "FACTORY_PROJECTS_ROOT=temp_dir"},
+        {"file": "native/tests/observability.rs", "line": 37, "test": "FACTORY_PROJECTS_ROOT=temp_dir"}
+      ],
+      "approxTests": 0,
+      "behavior": "Port and filesystem isolation",
+      "action": "REPLACE",
+      "priority": "P0",
+      "protected": false,
+      "substitute": "Per-test temp root and ephemeral port",
+      "rationale": "Fixed ports collide; shared temp roots leak orphans."
+    },
+    {
+      "id": "rust-repeated-matrices",
+      "area": "rust-db",
+      "layer": "integration",
+      "paths": [
+        "native/src/db/tests.rs",
+        "native/src/db/lead.rs",
+        "native/src/db/model_calls.rs",
+        "native/src/db/provider_sessions.rs",
+        "native/src/bin/runtime_broker.rs",
+        "native/src/bin/supervisor.rs"
+      ],
+      "examples": [
+        {"file": "native/src/db/tests.rs", "line": 3696, "test": "salvage_without_exact_per_check_receipts_is_rejected"},
+        {"file": "native/src/db/tests.rs", "line": 5138, "test": "open_reviewer_findings_block_the_gate"},
+        {"file": "native/src/bin/runtime_broker.rs", "line": 10083, "test": "environment_check_resource_limit_purges_the_per_spec_cache"},
+        {"file": "native/src/bin/supervisor.rs", "line": 2934, "test": "concurrent_environment_check_registration_keeps_the_first_token"}
+      ],
+      "approxTests": 60,
+      "behavior": "Funding, salvage, reviewer, progress, cache, owner, state matrices",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Table-driven rows with one exact denial per protected behavior",
+      "rationale": "Real duplication of setup; each guard must survive."
+    },
+    {
+      "id": "rust-property-gap",
+      "area": "rust",
+      "layer": "unit",
+      "paths": ["factory-cli/src/text.rs", "native/src/sse.rs", "native/src/replay.rs", "native/src/execution_policy.rs"],
+      "examples": [
+        {"file": "factory-cli/src/text.rs", "line": 15, "test": "proptest!"}
+      ],
+      "approxTests": 3,
+      "behavior": "Algebraic invariants, bounds, round-trips",
+      "action": "REPLACE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "proptest for algebraic laws; keep examples for diagnostics",
+      "rationale": "Only one property block in first-party Rust."
+    },
+    {
+      "id": "rust-protected-negatives",
+      "area": "rust",
+      "layer": "integration/system",
+      "paths": ["native/src/db/tests.rs", "native/tests/e2e_dispatch_negative.rs", "native/tests/e2e_fixture_dispatch.rs", "native/tests/provider_chaos.rs"],
+      "examples": [
+        {"file": "native/src/db/tests.rs", "line": 578, "test": "p3_idempotency_replays_same_payload_and_rejects_changes"},
+        {"file": "native/src/db/tests.rs", "line": 999, "test": "p7_p8_claim_is_fenced_expires_and_survives_restart"},
+        {"file": "native/tests/e2e_dispatch_negative.rs", "line": 472, "test": "campaign_detail_excludes_foreign_candidates_gates_receipts_and_events"},
+        {"file": "native/tests/e2e_fixture_dispatch.rs", "line": 5471, "test": "recovery_worker_cleans_an_orphaned_provider_session_after_restart"},
+        {"file": "native/tests/provider_chaos.rs", "line": 850, "test": "failed_cleanup_receipt_never_claims_an_orphan_is_cleaned"}
+      ],
+      "approxTests": 0,
+      "behavior": "Security, authority, idempotency, restart, cleanup negatives",
+      "action": "KEEP-PROTECTED",
+      "priority": "P0",
+      "protected": true,
+      "substitute": "None; only layer moves with review",
+      "rationale": "Never eligible for retirement by coverage math."
+    },
+    {
+      "id": "python-builder-monolith",
+      "area": "python-builder",
+      "layer": "unit/contract/integration",
+      "paths": ["deploy/environment-builder/tests/test_builder.py"],
+      "examples": [
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 166, "test": "test_secret_shaped_file_is_rejected"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 864, "test": "test_command_check_rejects_shell_builtins_and_accepts_real_binary"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 2687, "test": "test_failed_check_preserves_exit_code_and_streams"}
+      ],
+      "approxTests": 113,
+      "behavior": "Builder policy, closure/licence, evaluation, SBOM, mount attestation, checks",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Concern-specific test modules; keep real Nix-gated classes",
+      "rationale": "3,165-line module; split by change reason, no deletion."
+    },
+    {
+      "id": "python-license-duplication",
+      "area": "python-builder",
+      "layer": "contract",
+      "paths": ["deploy/environment-builder/tests/test_license_policy.py", "deploy/environment-builder/tests/test_builder.py"],
+      "examples": [
+        {"file": "deploy/environment-builder/tests/test_license_policy.py", "line": 69, "test": "test_catalog_is_versioned_hashed_and_unique"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 1173, "test": "test_license_catalog_and_profile_are_shared_and_legacy"},
+        {"file": "deploy/environment-builder/tests/test_license_policy.py", "line": 225, "test": "test_real_33_entry_inventory_is_allowed_in_the_closure"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 1192, "test": "test_real_33_entry_inventory_is_accepted_by_the_shared_closure_catalog"}
+      ],
+      "approxTests": 6,
+      "behavior": "Catalogue identity, closure fixture, compound expressions",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Policy test owns catalogue; builder asserts only its projection",
+      "rationale": "Cross-language duplication is intentional; within Python it is real."
+    },
+    {
+      "id": "python-config-state-duplication",
+      "area": "python-e2e",
+      "layer": "unit",
+      "paths": ["scripts/e2e/tests/test_scenario.py", "scripts/e2e/tests/test_start_path_contracts.py", "scripts/e2e/tests/test_cookie_handoff.py", "scripts/e2e/tests/test_harness_environment_optin.py"],
+      "examples": [
+        {"file": "scripts/e2e/tests/test_scenario.py", "line": 471, "test": "_config_for"},
+        {"file": "scripts/e2e/tests/test_start_path_contracts.py", "line": 30, "test": "config"},
+        {"file": "scripts/e2e/tests/test_cookie_handoff.py", "line": 23, "test": "_config"},
+        {"file": "scripts/e2e/tests/test_harness_environment_optin.py", "line": 25, "test": "config"}
+      ],
+      "approxTests": 0,
+      "behavior": "Config and State test doubles",
+      "action": "CONSOLIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "One tests/support.py factory; real common.State where cheap",
+      "rationale": "Four config builders and three State doubles."
+    },
+    {
+      "id": "python-uncollected-test",
+      "area": "python-e2e",
+      "layer": "unit",
+      "paths": ["scripts/e2e/tests/test_intake_context_order.py", "scripts/e2e/tests/test_start_path_contracts.py"],
+      "examples": [
+        {"file": "scripts/e2e/tests/test_intake_context_order.py", "line": 252, "test": "test_review_status_accepts_only_the_closed_approval_set"},
+        {"file": "scripts/e2e/tests/test_start_path_contracts.py", "line": 102, "test": "test_review_status_accepts_only_the_closed_set"}
+      ],
+      "approxTests": 1,
+      "behavior": "Closed approval-status set",
+      "action": "RETIRE-CANDIDATE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "test_start_path_contracts.py:102 behavioural test",
+      "removalGate": "Plan §12: confirm the substitute executes in the canonical Python lane, record discovery count, then remove in a reviewed change.",
+      "rationale": "Defined after unittest.main and is not a TestCase method; discover never collects it."
+    },
+    {
+      "id": "python-docs-contract-overlap",
+      "area": "python-governance",
+      "layer": "contract",
+      "paths": ["scripts/e2e/tests/test_docs_contract.py", ".github/scripts/test_check_office_parity.py"],
+      "examples": [
+        {"file": "scripts/e2e/tests/test_docs_contract.py", "line": 18, "test": "test_office_parity_is_valid_json_with_expected_shape"},
+        {"file": "scripts/e2e/tests/test_docs_contract.py", "line": 28, "test": "test_capabilities_yaml_parses_when_pyyaml_is_available"},
+        {"file": ".github/scripts/test_check_office_parity.py", "line": 54, "test": "test_repository_matrix_passes"}
+      ],
+      "approxTests": 2,
+      "behavior": "Parity/capability document shape",
+      "action": "RETIRE-CANDIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "Governance parity checker and its tests",
+      "removalGate": "Plan §12: prove the governance lane runs in required CI, then remove only the duplicate shape test; retain any unique key-presence assertion.",
+      "rationale": "Duplicate oracle; YAML test skips without PyYAML."
+    },
+    {
+      "id": "python-implementation-mirrors",
+      "area": "python-builder",
+      "layer": "unit",
+      "paths": ["deploy/environment-builder/tests/test_builder.py", "scripts/e2e/tests/test_start_path_contracts.py", ".github/scripts/test_check_pr_architecture_impact.py"],
+      "examples": [
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 864, "test": "test_command_check_rejects_shell_builtins_and_accepts_real_binary"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 879, "test": "test_package_metadata_uses_the_plan_pin_not_a_workspace_flake"},
+        {"file": "scripts/e2e/tests/test_start_path_contracts.py", "line": 154, "test": "compose.yaml entrypoint text"},
+        {"file": ".github/scripts/test_check_pr_architecture_impact.py", "line": 223, "test": "test_workflow_runs_for_every_pr_and_body_edits"}
+      ],
+      "approxTests": 4,
+      "behavior": "Generated text and workflow source text",
+      "action": "REPLACE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "Public boundary output or actual dispatcher/CI behaviour",
+      "rationale": "Mirrors the test's own script or internal text; brittle and not an oracle."
+    },
+    {
+      "id": "python-mock-hidden-integration",
+      "area": "python-e2e",
+      "layer": "unit/integration",
+      "paths": ["scripts/e2e/tests/test_start_path_contracts.py", "scripts/e2e/tests/test_lifecycle_supervision.py", "scripts/e2e/tests/test_real_recovery.py", "deploy/environment-builder/tests/test_builder.py"],
+      "examples": [
+        {"file": "scripts/e2e/tests/test_start_path_contracts.py", "line": 65, "test": "_bounded_run mock"},
+        {"file": "scripts/e2e/tests/test_lifecycle_supervision.py", "line": 194, "test": "run_supervised replacement"},
+        {"file": "scripts/e2e/tests/test_real_recovery.py", "line": 1729, "test": "_podman_compose monkeypatch"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 252, "test": "cli.nix_eval_json patch"}
+      ],
+      "approxTests": 0,
+      "behavior": "Diagnostics, supervision, restart, Nix evaluation",
+      "action": "REPLACE",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "Temp run dir plus fake PATH/argv where cheap; keep protocol mocks",
+      "rationale": "Real boundary is cheap for some paths; do not remove the protected assertions."
+    },
+    {
+      "id": "python-temp-port-isolation",
+      "area": "python",
+      "layer": "unit/integration",
+      "paths": ["deploy/environment-builder/tests/test_builder.py", "scripts/e2e/tests/test_scenario.py", "scripts/e2e/tests/test_start_path_contracts.py", "scripts/e2e/tests/test_harness_environment_optin.py", ".github/scripts/test_check_compose_policy.py"],
+      "examples": [
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 214, "test": "tempfile.mkdtemp without cleanup"},
+        {"file": "scripts/e2e/tests/test_start_path_contracts.py", "line": 31, "test": "fixed /tmp path"},
+        {"file": "scripts/e2e/tests/test_harness_environment_optin.py", "line": 33, "test": "fixed port 12345"},
+        {"file": ".github/scripts/test_check_compose_policy.py", "line": 17, "test": "COMPOSE_CONFIG_JSON or /tmp/compose.json"}
+      ],
+      "approxTests": 0,
+      "behavior": "Filesystem and port isolation",
+      "action": "REPLACE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "Unique temp roots/ports and explicit cleanup",
+      "rationale": "Leaks and collisions; behavior assertions remain."
+    },
+    {
+      "id": "python-protected-negatives",
+      "area": "python",
+      "layer": "contract/integration",
+      "paths": ["deploy/environment-builder/tests/test_builder.py", "scripts/e2e/tests/test_final_capture.py", "scripts/e2e/tests/test_real_recovery.py", "scripts/e2e/tests/test_autonomous_stage_contracts.py"],
+      "examples": [
+        {"file": "scripts/e2e/tests/test_final_capture.py", "line": 25, "test": "capture_runs_before_cleanup_on_success"},
+        {"file": "scripts/e2e/tests/test_autonomous_stage_contracts.py", "line": 263, "test": "restart_fails_when_the_plan_hash_changes"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 166, "test": "test_secret_shaped_file_is_rejected"},
+        {"file": "deploy/environment-builder/tests/test_builder.py", "line": 2360, "test": "AttestationTests"}
+      ],
+      "approxTests": 0,
+      "behavior": "Security, authority, restart, cleanup negatives",
+      "action": "KEEP-PROTECTED",
+      "priority": "P0",
+      "protected": true,
+      "substitute": "None; only layer moves with review",
+      "rationale": "Never retire by coverage math."
+    },
+    {
+      "id": "office-director-monolith",
+      "area": "office-view",
+      "layer": "component/jsdom",
+      "paths": ["office/src/views/Director.test.tsx"],
+      "examples": [
+        {"file": "office/src/views/Director.test.tsx", "line": 644, "test": "records an owner plan review decision"},
+        {"file": "office/src/views/Director.test.tsx", "line": 752, "test": "blocks plan approval until the participant plan matches the frozen reviewer plan"},
+        {"file": "office/src/views/Director.test.tsx", "line": 1990, "test": "normalizes a missing plan without inventing units"}
+      ],
+      "approxTests": 49,
+      "behavior": "Portfolio, plan review, approval, preparation, stale responses, triage",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Concern-specific files with the same assertions",
+      "rationale": "2,036 lines; fix navigation and failure locality."
+    },
+    {
+      "id": "office-request-workspace-monolith",
+      "area": "office-view",
+      "layer": "component/jsdom",
+      "paths": ["office/src/views/RequestWorkspace.test.tsx"],
+      "examples": [
+        {"file": "office/src/views/RequestWorkspace.test.tsx", "line": 684, "test": "blocks approval when the participant plan does not match the frozen reviewer plan"},
+        {"file": "office/src/views/RequestWorkspace.test.tsx", "line": 928, "test": "runs the assessment Core operation and refreshes the projection"},
+        {"file": "office/src/views/RequestWorkspace.test.tsx", "line": 1198, "test": "starts a bounded repair from the exact rejected candidate after confirmation"}
+      ],
+      "approxTests": 34,
+      "behavior": "Approval, environment, follow-up, refresh, authorization",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Concern-specific files with shared planning fixtures",
+      "rationale": "1,393 lines; keep approval/environment assertions."
+    },
+    {
+      "id": "office-home-monolith",
+      "area": "office-view",
+      "layer": "component/jsdom",
+      "paths": ["office/src/views/Home.test.tsx"],
+      "examples": [
+        {"file": "office/src/views/Home.test.tsx", "line": 323, "test": "ignores a stale thread response after Core selects a newer request"},
+        {"file": "office/src/views/Home.test.tsx", "line": 420, "test": "waits for each thread poll to settle before scheduling another"},
+        {"file": "office/src/views/Home.test.tsx", "line": 1056, "test": "enables the autonomous policy with the one-time subscription confirmation"}
+      ],
+      "approxTests": 25,
+      "behavior": "Composer, thread polling, stale responses, autonomy policy, i18n",
+      "action": "MOVE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Concern-specific files with the same assertions",
+      "rationale": "1,153 lines; keep stale-response and autonomy guards."
+    },
+    {
+      "id": "office-mock-factory-duplication",
+      "area": "office-test-infra",
+      "layer": "component/jsdom",
+      "paths": ["office/src/views", "office/src/components", "office/src/i18n"],
+      "examples": [
+        {"file": "office/src/views/Director.test.tsx", "line": 35, "test": "vi.mock coreApi"},
+        {"file": "office/src/views/CampaignDetail.test.tsx", "line": 10, "test": "13 Core method mocks"},
+        {"file": "office/src/i18n/owned-views.es.test.tsx", "line": 26, "test": "~40 Core method mocks"},
+        {"file": "office/src/views/Settings.test.tsx", "line": 9, "test": "12 Core method mocks"}
+      ],
+      "approxTests": 0,
+      "behavior": "Typed Core test double",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "Typed coreApi mock factory with per-test overrides",
+      "rationale": "27 mock sites, 28 local CoreApiError classes, 32 vi.hoisted blocks."
+    },
+    {
+      "id": "office-render-fixture-duplication",
+      "area": "office-test-infra",
+      "layer": "component/jsdom",
+      "paths": ["office/src/views", "office/src/components"],
+      "examples": [
+        {"file": "office/src/views/Requests.test.tsx", "line": 50, "test": "renderRequests"},
+        {"file": "office/src/views/Director.test.tsx", "line": 394, "test": "renderDirector"},
+        {"file": "office/src/views/Home.test.tsx", "line": 245, "test": "renderHome"},
+        {"file": "office/src/views/RequestWorkspace.test.tsx", "line": 264, "test": "renderRequest"}
+      ],
+      "approxTests": 0,
+      "behavior": "Router + I18nProvider render harness and fixtures",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "renderRoute plus makeProject/makePlanning fixtures",
+      "rationale": "30 render helpers, 66 MemoryRouter and 117 I18nProvider references."
+    },
+    {
+      "id": "office-implementation-mirrors",
+      "area": "office-view",
+      "layer": "component/jsdom",
+      "paths": ["office/src/views/Director.test.tsx", "office/src/components/office/AgentOfficeIsometric.test.tsx", "office/src/components/AppShell.test.tsx", "office/src/components/ui/Button.test.tsx"],
+      "examples": [
+        {"file": "office/src/views/Director.test.tsx", "line": 1989, "test": "withParticipantFallback shape"},
+        {"file": "office/src/components/office/AgentOfficeIsometric.test.tsx", "line": 85, "test": "slotFingerprint"},
+        {"file": "office/src/components/AppShell.test.tsx", "line": 281, "test": "app-shell--mobile-open"},
+        {"file": "office/src/components/ui/Button.test.tsx", "line": 16, "test": "ui-button--primary"}
+      ],
+      "approxTests": 8,
+      "behavior": "Private helpers, data attributes, CSS classes, inline styles",
+      "action": "REPLACE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "Role/name/state/computed-style browser assertions and pure layout tests",
+      "rationale": "Implementation mirror; replace only with equal visible coverage."
+    },
+    {
+      "id": "office-api-contract-gap",
+      "area": "office-api",
+      "layer": "contract",
+      "paths": ["office/src/coreApi.ts", "office/src/coreApi.msw.test.ts", "office/src/views"],
+      "examples": [
+        {"file": "office/src/coreApi.msw.test.ts", "line": 11, "test": "MSW server with only health"},
+        {"file": "office/src/coreApi.msw.test.ts", "line": 45, "test": "plan-review carrier"},
+        {"file": "office/src/views/CampaignDetail.test.tsx", "line": 408, "test": "undefined as unknown as string[]"}
+      ],
+      "approxTests": 6,
+      "behavior": "Core projection decoding and error carriers",
+      "action": "REPLACE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "MSW/captured Core contract tests for high-risk projections",
+      "rationale": "5,439-line client with only six network tests; view mocks are untyped."
+    },
+    {
+      "id": "office-css-text-tests",
+      "area": "office-style",
+      "layer": "unit",
+      "paths": ["office/src/views/Home.styles.test.ts", "office/src/components/office/CandidateDiff.styles.test.ts"],
+      "examples": [
+        {"file": "office/src/views/Home.styles.test.ts", "line": 8, "test": "stacks the composer and conversation rail before they clip"},
+        {"file": "office/src/components/office/CandidateDiff.styles.test.ts", "line": 6, "test": "stacks the diff workspace and PR grid below 900px"}
+      ],
+      "approxTests": 7,
+      "behavior": "Responsive CSS contract",
+      "action": "KEEP",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "Real-browser computed layout per breakpoint, then RETIRE-CANDIDATE",
+      "rationale": "Deterministic but textual; only real browser covers rendering."
+    },
+    {
+      "id": "office-global-state-flakiness",
+      "area": "office-test-infra",
+      "layer": "component/jsdom",
+      "paths": ["office/src/test/setup.ts", "office/src/views/Director.test.tsx", "office/src/components/office/CandidateDiff.test.tsx"],
+      "examples": [
+        {"file": "office/src/views/Director.test.tsx", "line": 1353, "test": "real 50ms sleep"},
+        {"file": "office/src/components/office/CandidateDiff.test.tsx", "line": 150, "test": "navigator.clipboard never restored"},
+        {"file": "office/src/test/setup.ts", "line": 1, "test": "only cleanup()"}
+      ],
+      "approxTests": 0,
+      "behavior": "Timer and global-state isolation",
+      "action": "REPLACE",
+      "priority": "P0",
+      "protected": false,
+      "substitute": "Deferred/fake timers and explicit global teardown",
+      "rationale": "Real sleeps and leaked globals are order-dependent."
+    },
+    {
+      "id": "office-i18n-duplication",
+      "area": "office-i18n",
+      "layer": "component/jsdom",
+      "paths": ["office/src/i18n/owned-views.es.test.tsx", "office/src/views/Settings.test.tsx", "office/src/views/ExecutionProfiles.test.tsx", "office/src/views/Projects.test.tsx"],
+      "examples": [
+        {"file": "office/src/views/Settings.test.tsx", "line": 270, "test": "Spanish settings"},
+        {"file": "office/src/i18n/owned-views.es.test.tsx", "line": 516, "test": "Spanish settings duplicate"},
+        {"file": "office/src/views/Projects.test.tsx", "line": 104, "test": "initialLocale es for all tests"}
+      ],
+      "approxTests": 4,
+      "behavior": "Spanish chrome and locale persistence",
+      "action": "CONSOLIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "One table-driven Spanish matrix; default English elsewhere",
+      "rationale": "Duplicate Settings/ExecutionProfiles cases; English Projects untested."
+    },
+    {
+      "id": "browser-intake-monolith",
+      "area": "browser-e2e",
+      "layer": "system",
+      "paths": ["office/e2e-browser/intake-journey.mjs"],
+      "examples": [
+        {"file": "office/e2e-browser/intake-journey.mjs", "line": 357, "test": "fake model gateway"},
+        {"file": "office/e2e-browser/intake-journey.mjs", "line": 1004, "test": "waitForValue AWAITING_APPROVAL"},
+        {"file": "office/e2e-browser/intake-journey.mjs", "line": 1583, "test": "restart identity equality"}
+      ],
+      "approxTests": 1,
+      "behavior": "Home to approval to Campaign to full Worker/gate/restart",
+      "action": "MOVE",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "Extract launch/fixture helpers; keep one process per journey",
+      "rationale": "1,740 lines mixes model server, process lifecycle and assertions."
+    },
+    {
+      "id": "browser-home-fixture-duplication",
+      "area": "browser-e2e",
+      "layer": "evidence-harness",
+      "paths": ["office/e2e-browser/office-home-fixture.mjs", "office/e2e-browser/office-conversation-home.mjs", "office/e2e-browser/office-home-visual-polish.mjs"],
+      "examples": [
+        {"file": "office/e2e-browser/office-home-fixture.mjs", "line": 28, "test": "fixture graph"},
+        {"file": "office/e2e-browser/office-conversation-home.mjs", "line": 27, "test": "fixture graph copy"},
+        {"file": "office/e2e-browser/office-home-visual-polish.mjs", "line": 27, "test": "fixture graph copy"}
+      ],
+      "approxTests": 3,
+      "behavior": "Mock-Core Home screenshots and overflow reports",
+      "action": "RETIRE-CANDIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "Home.test.tsx + Home.styles.test.ts + rust-journey real Core + axe",
+      "removalGate": "Plan §12 plus atomic parity/registry update; preserve the element-level overflow report until a real-browser substitute exists.",
+      "rationale": "No runner; duplicated graphs; parity/registry must change atomically."
+    },
+    {
+      "id": "browser-chromium-launch-duplication",
+      "area": "browser-e2e",
+      "layer": "system",
+      "paths": ["office/e2e-browser"],
+      "examples": [
+        {"file": "office/e2e-browser/harness.mjs", "line": 113, "test": "launchBrowser"},
+        {"file": "office/e2e-browser/rust-journey.mjs", "line": 236, "test": "ad hoc launch"},
+        {"file": "office/e2e-browser/wave12-acceptance.mjs", "line": 126, "test": "ad hoc launch"},
+        {"file": "office/e2e-browser/one-prompt-autonomy.mjs", "line": 203, "test": "ad hoc launch"}
+      ],
+      "approxTests": 0,
+      "behavior": "Chromium process/profile lifecycle",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": false,
+      "substitute": "harness.launchBrowser with context/storageState support",
+      "rationale": "Nine launch implementations; only harness owns process group and redaction."
+    },
+    {
+      "id": "browser-smoke-only-assertions",
+      "area": "browser-e2e",
+      "layer": "system",
+      "paths": ["office/e2e-browser/rust-journey.mjs", "office/e2e-browser/delivery-policy.mjs", "office/e2e-browser/personal-access.mjs", "office/e2e-browser/autonomous-intake-journey.mjs"],
+      "examples": [
+        {"file": "office/e2e-browser/rust-journey.mjs", "line": 497, "test": "theme toggle only checks heading"},
+        {"file": "office/e2e-browser/delivery-policy.mjs", "line": 87, "test": "toggles.count >= 3"},
+        {"file": "office/e2e-browser/personal-access.mjs", "line": 187, "test": "any alert is replay rejection"},
+        {"file": "office/e2e-browser/autonomous-intake-journey.mjs", "line": 170, "test": "networkidle swallowed"}
+      ],
+      "approxTests": 4,
+      "behavior": "Theme/density, delivery policy, pairing replay, autonomous intake",
+      "action": "REPLACE",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "Computed style/attribute, persistence/gate, exact error identity, typed state",
+      "rationale": "Smoke or copy checks can pass a broken surface."
+    },
+    {
+      "id": "browser-orphan-autonomous-intake",
+      "area": "browser-e2e",
+      "layer": "system",
+      "paths": ["office/e2e-browser/autonomous-intake-journey.mjs", "scripts/e2e/compose_intake.py"],
+      "examples": [
+        {"file": "office/e2e-browser/autonomous-intake-journey.mjs", "line": 144, "test": "observer journey"},
+        {"file": "scripts/e2e/compose_intake.py", "line": 818, "test": "autonomous campaign"},
+        {"file": "scripts/e2e/compose_intake.py", "line": 678, "test": "browser NOT_RUN"}
+      ],
+      "approxTests": 1,
+      "behavior": "Autonomous intake observation",
+      "action": "RETIRE-CANDIDATE",
+      "priority": "P2",
+      "protected": false,
+      "substitute": "Python autonomous-intake scenario + one-prompt autonomy negatives",
+      "removalGate": "Plan §12 plus owner confirmation that the Python scenario is the canonical autonomous-intake oracle; archive, do not silently delete.",
+      "rationale": "No caller; actual scenario is Python; do not delete without owner confirmation."
+    },
+    {
+      "id": "browser-manual-harnesses",
+      "area": "browser-e2e",
+      "layer": "evidence-harness",
+      "paths": ["office/e2e-browser/wave12-acceptance.mjs", "office/e2e-browser/one-prompt-autonomy.mjs", "office/e2e-browser/personal-access.mjs", "office/e2e-browser/delivery-policy.mjs"],
+      "examples": [
+        {"file": "office/e2e-browser/wave12-acceptance.mjs", "line": 26, "test": "writes tracked evidence"},
+        {"file": "office/e2e-browser/one-prompt-autonomy.mjs", "line": 75, "test": "1800s default wait"},
+        {"file": "office/e2e-browser/personal-access.mjs", "line": 6, "test": "default 8893"},
+        {"file": "office/e2e-browser/delivery-policy.mjs", "line": 11, "test": "default 8893"}
+      ],
+      "approxTests": 4,
+      "behavior": "Manual browser acceptance/evidence",
+      "action": "KEEP",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "Explicit manual/evidence lane; never counted as default CI coverage",
+      "rationale": "Useful evidence, but not a required suite; fix ports/evidence roots."
+    },
+    {
+      "id": "tooling-xtask-lane-overlap",
+      "area": "tooling",
+      "layer": "orchestration",
+      "paths": ["xtask/src/e2e.rs", "xtask/src/check.rs"],
+      "examples": [
+        {"file": "xtask/src/e2e.rs", "line": 98, "test": "e2e provider subset of dispatch"},
+        {"file": "xtask/src/e2e.rs", "line": 79, "test": "e2e intake"},
+        {"file": "xtask/src/e2e.rs", "line": 88, "test": "e2e intake-full same script"}
+      ],
+      "approxTests": 0,
+      "behavior": "E2E suite selection",
+      "action": "CONSOLIDATE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "One meaning per lane; preserve all underlying assertions",
+      "rationale": "Provider is re-run inside dispatch; intake-full is an env variant."
+    },
+    {
+      "id": "tooling-candidate-selftest-scope",
+      "area": "tooling",
+      "layer": "orchestration",
+      "paths": ["scripts/ci/verify-candidate.sh"],
+      "examples": [
+        {"file": "scripts/ci/verify-candidate.sh", "line": 63, "test": "factory-cli tests"},
+        {"file": "scripts/ci/verify-candidate.sh", "line": 66, "test": "factory-native --lib only"}
+      ],
+      "approxTests": 0,
+      "behavior": "Candidate self-test",
+      "action": "MEASURE",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "Keep as self-test; do not claim workspace/CI equivalence",
+      "rationale": "Not equivalent to cargo test --workspace; explicitly not acceptance."
+    },
+    {
+      "id": "tooling-compose-policy-3x",
+      "area": "tooling",
+      "layer": "contract",
+      "paths": [".github/scripts/test_check_compose_policy.py", ".github/workflows/native-rust.yml"],
+      "examples": [
+        {"file": ".github/workflows/native-rust.yml", "line": 81, "test": "base profile"},
+        {"file": ".github/workflows/native-rust.yml", "line": 85, "test": "openspec profile"},
+        {"file": ".github/workflows/native-rust.yml", "line": 89, "test": "tailscale profile"}
+      ],
+      "approxTests": 41,
+      "behavior": "Compose security policy by profile",
+      "action": "MEASURE",
+      "priority": "P2",
+      "protected": true,
+      "substitute": "Keep profile assertions; parameterize only after measured cost",
+      "rationale": "Historical 6.3s/7.7s per profile; not current."
+    },
+    {
+      "id": "tooling-manual-only-lanes",
+      "area": "tooling",
+      "layer": "orchestration",
+      "paths": ["deploy/environment-builder/tests", "office/e2e-browser/package.json", "scripts/ci/semgrep.sh", "scripts/ci/mutation-sample.sh"],
+      "examples": [
+        {"file": "office/e2e-browser/package.json", "line": 7, "test": "test:close"},
+        {"file": "office/e2e-browser/package.json", "line": 8, "test": "test:launch"},
+        {"file": "scripts/ci/semgrep.sh", "line": 1, "test": "no workflow"}
+      ],
+      "approxTests": 116,
+      "behavior": "Builder, harness self-tests, Semgrep, mutation",
+      "action": "MEASURE",
+      "priority": "P1",
+      "protected": true,
+      "substitute": "Explicit lane or keep manual; never imply default coverage",
+      "rationale": "These are not in a required workflow."
+    }
+  ]
+}

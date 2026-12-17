@@ -1,11 +1,15 @@
 # Containerized Nix/devenv environment builder
 
-**Status:** WP1-B builder slice — 2026-11-10. Implements the builder side of
+**Status:** Rust entrypoint cutover — 2026-11-25. Implements the builder side of
 [ADR-0041](../architecture/decisions/ADR-0041-agnostic-environment-compiler.md)
-and the [environment plan contract](../contracts/environment-plan.md). This is
-not acceptance evidence and does not claim a completed cold Node/Playwright or
-Rust build; see the [WP1-B evidence record](../evidence/environment-builder-2026-11-10/README.md)
-for what was and was not exercised.
+and the [environment plan contract](../contracts/environment-plan.md). The image
+now executes the Rust `factory-environment-builder` binary; the retired Python
+`entrypoint.py` and `environment_builder/` package are not in the tracked tree.
+Author-run image parity covers `descriptor` and `self-test` against the former
+Python reference and the host wrapper `descriptor`. This is not independent
+acceptance, Quality Gate approval or a completed real Nix `resolve`/`build`
+certification; see the limits in §7 and the
+[cutover record](../evidence/environment-builder-rust-cutover-2026-11-25/README.md).
 
 **Core interface:** `native/src/planning/environment.rs` at WP1-A commit
 `e9be02c` (`EnvironmentBuilder`, `EnvironmentBuildReceipt`,
@@ -23,7 +27,10 @@ It contains:
   coreutils, sbomnix and common system tools;
 - Chromium from the same pinned `playwright-driver.browsers` as the browser
   runner;
-- the fixed Factory `playwright-core` 1.64.1 runner.
+- the fixed Factory `playwright-core` 1.64.1 runner;
+- the Rust `factory-environment-builder` binary, built at image build time with
+  the pinned Rust 1.90.0 toolchain and installed at
+  `/usr/local/bin/factory-environment-builder`.
 
 There is no per-language catalog and no language-image selection. A project
 environment is whatever its frozen `devenv.nix`/`flake.nix` and lock files
@@ -56,7 +63,7 @@ browser check.
 
 ## 2. Interface
 
-The image entrypoint is `/opt/factory-environment-builder/entrypoint.py`:
+The image entrypoint is `/usr/local/bin/factory-environment-builder`:
 
 ```text
 factory-environment-builder descriptor
@@ -144,17 +151,15 @@ verification stays enabled with the pinned `cache.nixos.org` and
 `devenv.cachix.org` keys; the builder does not set global
 `require-sigs=false` and does not import unsigned local closures.
 
-Disk is enforced against the frozen `diskMiB` in two layers. The Python builder
-reads the frozen `diskMiB`, samples `/cache`, `/nix` and the workspace with
-`du -skc` during build/resolve/check subprocesses (default 10 s interval,
-120 s per-scan timeout), and
-kills the child with `ENVIRONMENT_RESOURCE_LIMIT` only after three consecutive
-incomplete or over-budget samples; pre/post checks retry an incomplete scan up
-to three times with a short backoff before failing closed. A `du` error, timeout, excessive stdout, missing
-aggregate `total` or expected path row, malformed output or missing path is an
-incomplete scan and also fails closed: the builder cannot prove the bound and
-never treats a lower bound as success. `du` stderr is drained through a bounded
-buffer while exit status remains authoritative. The host/CI wrapper
+Disk is enforced against the frozen `diskMiB` in two layers. The Rust builder
+reads the frozen `diskMiB`, measures `/cache`, `/nix` and the workspace with
+`du -skc` after each bounded command and at phase boundaries, and retries an
+incomplete scan up to three times with a short backoff before failing closed
+with `ENVIRONMENT_RESOURCE_LIMIT`. A `du` error, timeout, excessive stdout,
+missing aggregate `total` or expected path row, malformed output or missing path
+is an incomplete scan and also fails closed: the builder cannot prove the bound
+and never treats a lower bound as success. `du` stderr is drained through a
+bounded buffer while exit status remains authoritative. The host/CI wrapper
 also checks before and after the run and removes success artifacts. An
 over-budget run fails `ENVIRONMENT_RESOURCE_LIMIT`, writes a typed
 `disk-failure.json` plus `disk-usage.json`, and the broker removes the per-spec
@@ -259,21 +264,37 @@ environment-check remains **NOT_TESTED** and is not claimed.
 
 ## 6. Evidence boundary
 
-`deploy/environment-builder/tests/` covers deterministic policy, receipt, SBOM,
-exact cgroup limits, fetch-policy enforcement, protected path descendants,
-rootful-Podman rejection, wrapper nonzero-exit cleanup, runtime disk-budget
-enforcement, root/system mount-source attestation, bounded noisy-output capture
-and disk-overflow artifact purging, plus exact/prefix version constraint
-matching and SBOM constraint recording. The focused builder suite is
-`python3 -m unittest tests.test_builder` from `deploy/environment-builder`
-(88 tests, including real-Nix synthetic-attrset probes). The full directory
-discovers 113 tests. In the read-only evidence checkout the same six
-pre-existing layout-dependent tests fail on both the candidate and its parent:
-three `test_paths` errors from the `HERE.parents[3]` repository-root guess and
-three `test_disk_budget`/`test_wrapper` failures that depend on the mounted
-absolute depth. They are not caused by the diagnostic work and are not hidden
-by it. The builder suite is not yet part of
-`scripts/ci/quality-harness.sh`; adding it to an existing lane is a separate,
+The retired Python builder suite was removed with the implementation. The
+remaining host-script tests are `test_wrapper.py`, `test_paths.py` and
+`test_disk.py` (11 tests) against `scripts/environment-builder.sh` and its path
+and disk helpers; they do not import the builder package. Rust coverage is
+explicit, not a blanket claim:
+
+- `nix::check_preserves_exit_code_and_streams` covers a non-zero check exit and
+  preserved stdout/stderr.
+- `nix::check_runs_in_the_requested_working_directory` covers the `env -C`
+  working-directory binding.
+- `nix::check_timeout_is_a_typed_builder_error` covers the typed
+  `ENVIRONMENT_BUILD_TIMEOUT`.
+- `nix::offline_check_sets_the_npm_offline_cache` and
+  `nix::offline_check_maps_a_fetch_failure_to_network_denied` cover the offline
+  npm cache/network contract.
+- `nix::prepare_workspace_copies_the_candidate_and_drops_build_state` covers the
+  candidate-workspace copy, `.git`/local-file exclusion and stale build-state
+  removal (the build-cache-vs-candidate separation).
+- The metadata/closure unit tests cover deterministic selection, version
+  constraints and reviewed closure identities using fixtures. Real Nix metadata
+  and closure observation with a live store remains **NOT_TESTED**.
+- `native/tests/environment_builder_parity.rs` covers exact descriptor,
+  self-test, receipt, disk, JSON and SBOM wire shapes against frozen golden
+  files.
+
+The 2026-11-25 cutover run passed 78 `environment_builder::` tests, the three
+affected planning suites (47 tests) and 10 parity tests; the host-script tests
+passed 11/11. Those results are author-run development evidence, not independent
+acceptance. The remaining host-script tests and the manual
+`environment-check-reproduce.sh` harness are not part of
+`scripts/ci/quality-harness.sh`; adding them to an existing lane is a separate,
 concrete CI change and is not claimed here.
 
 Diagnostics keep the failure cause visible: `stderr` is retained as a bounded
@@ -304,7 +325,7 @@ request/run deadline. An unresolved path remains a fail-closed licence blocker.
 Unversioned substrate identities (`stdenv-linux`, the
 `update-autotools-gnu-config-scripts-hook`) are not matched by name or suffix.
 Their factual origin comes from the reviewed data asset
-`environment_builder/source_license_origins.json`, which the builder loads and
+`deploy/environment-builder/policy/source_license_origins.json`, which the builder loads and
 Core compiles in; the builder is transport/capture, Core remains the authority.
 The asset binds the exact derivation, store path, NAR hash, pinned source,
 `COPYING` bytes, per-input source pairs and reconstructed output NAR (which must
@@ -321,10 +342,57 @@ under the unique WP1-B evidence tag
 `localhost/software-factory-environment-builder:wp1b-340fa54-r3`
 (`sha256:8f7693fc…`): descriptor/self-test, typed failures, a real
 Node+Playwright build/check, a real Rust build/check, a warm repeat with the
-same output digest and a real-closure SBOM. The receipt is bound to the exact
-image digest. The shared `:dev` tag is owned by the WP1-C Compose bundle; the
+same output digest and a real-closure SBOM. That run used the former Python
+entrypoint; the 2026-11-25 Rust image was separately validated for
+`descriptor`/`self-test` parity and wrapper `descriptor` only. The receipt is
+bound to the exact image digest. The shared `:dev` tag is owned by the WP1-C Compose bundle; the
 final Compose rebuild of the same Containerfile must be validated under its own
 digest. The separate
 `deploy/factory-browser/Containerfile` Chromium launch, registry publication,
 Compose/runtime-broker invocation and independent acceptance remain
 **NOT_TESTED**. See the evidence record for exact hashes and durations.
+
+## 7. Rust cutover status and limits
+
+The Rust builder is the image entrypoint since 2026-11-25. The migration record
+is [environment builder Rust action](../implementation/environment-builder-rust-action.md).
+The Rust CLI implements `descriptor`, `self-test`, `resolve`, `build`, `fetch`
+and `check`; the image is built from the same `factory-native` crate and the
+retired Python package is not part of the image or the tracked tree.
+
+Author-run cutover evidence:
+
+- image `localhost/software-factory-environment-builder:cutover-95e6e173`
+  (final product tag; byte-identical to the integration-built `c0b9e3f5` image
+  because the delta is docs-only), image ID
+  `sha256:2d0144c9858d34298e9da7de37ab63843785c4787b6dc97b278b9ae92488b9a9`;
+- `descriptor` and `self-test` returned byte-identical JSON from the Rust
+  entrypoint and the former Python reference under the same
+  `FACTORY_ENVIRONMENT_BUILDER_*` environment;
+- `scripts/environment-builder.sh descriptor` with the new image and its image
+  ID as the digest returned the same ready descriptor;
+- the image contains `/usr/local/bin/factory-environment-builder`, no
+  `/opt/factory-environment-builder` package and no importable
+  `environment_builder` module;
+- the Rust `environment_builder::` tests (78), the affected planning suites
+  (47) and the parity suite (10) passed in the container-native dev image; the
+  remaining host-script tests passed 11/11.
+
+Limits, not acceptance claims:
+
+- Real Nix/devenv `resolve`, `build`, `fetch` and `check` with the new image
+  were **NOT_TESTED** in this cutover. The last real Nix build/check evidence
+  belongs to the former Python entrypoint.
+- The Compose builder-bundle export and broker `podman import` path was updated
+  to the new entrypoint and compile-checked, but a full Compose export/import
+  and environment run was **NOT_TESTED** in this cutover.
+- The Python builder sampled disk during a child process and killed it after
+  three consecutive over-budget or incomplete samples. The Rust builder
+  measures after each bounded command and at phase boundaries; it does not yet
+  run the continuous background sampler. A single long command can therefore
+  exceed the bound between samples. The wrapper's pre/post checks still fail
+  the phase closed.
+- The parity reference lived only in `/tmp/opencode` for this run. It is not
+  tracked and is not a second runtime.
+- These results are implementer evidence. Independent verification, the
+  Quality Gate, PR/merge and deployment remain separate and are not claimed.

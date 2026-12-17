@@ -12,13 +12,43 @@ test-support = []
 
 [dependencies]
 axum = { version = "0.8.4", features = ["json"] }
+bollard = { version = "0.21.1", default-features = false, features = ["pipe"] }
 bytes = "1.12.1"
+cap-std = "4.0.3"
 chrono = { version = "0.4.42", features = ["serde"] }
+constant_time_eq = "0.6.1"
 futures-util = "0.3.31"
+gix = { version = "0.90.0", default-features = false, features = ["sha1"] }
+httparse = "1.10.1"
+http = "1.1.0"
+ipnet = "2.12.2"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace", "rt-tokio", "experimental_metrics_periodicreader_with_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry-http = { version = "0.33.1", default-features = false, features = ["reqwest"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace", "http-json", "reqwest-client", "reqwest-rustls"] }
+process-wrap = { version = "10.0.2", default-features = false, features = ["kill-on-drop", "process-group", "tokio1"] }
 reqwest = { version = "0.12.23", features = ["json", "stream", "rustls-tls"], default-features = false }
+# The official MCP SDK's Streamable HTTP transport is implemented for reqwest
+# 0.13. Keep that transport inside the narrow `mcp_client` adapter instead of
+# migrating every other request path in this crate.
+# OTLP 0.33 and the MCP transport both use reqwest 0.13. Cargo rejects two
+# aliases of the same package, so a single `reqwest_rmcp` alias serves both with
+# the same hardened client policy (no proxy, no redirects) and TLS provider.
+reqwest_rmcp = { package = "reqwest", version = "=0.13.5", features = ["json", "query", "stream", "rustls-no-provider"], default-features = false }
+rmcp = { version = "=3.11.0", default-features = false, features = [
+  "client",
+  "reqwest-tls-no-provider",
+  "transport-child-process",
+  "transport-streamable-http-client-reqwest",
+] }
+sse-core = { version = "=0.2.3", default-features = false, features = ["std"] }
+# The MCP transport is built with `rustls-no-provider`; this crate installs the
+# ring provider once. Ring is already the workspace TLS provider, so no second
+# crypto backend or native CMake build enters the image.
+rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 regex = "1.11.1"
 ring = "0.17.14"
-sqlx = { package = "sqlx-core", version = "0.8.6", default-features = false, features = ["_rt-tokio", "migrate"] }
+sqlx = { package = "factory-sqlx", path = "../vendor/sqlx-facade", version = "0.1.0" }
 sqlx-sqlite = { version = "0.8.6", default-features = false, features = ["bundled", "migrate"] }
 sqlx-macros = { version = "0.8.6", default-features = false, features = ["macros", "migrate", "sqlite", "_rt-tokio"] }
 sha2 = "0.10.9"
@@ -31,7 +61,10 @@ serde = { version = "1.0.226", features = ["derive"] }
 serde_json = "1.0.145"
 thiserror = "2.0.16"
 tokio = { version = "1.47.1", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = { version = "=1.2.2", default-features = false, features = ["parse", "serde", "std"] }
 tower-http = { version = "0.6.11", features = ["fs"] }
+ts-rs = { version = "=12.0.1" }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
@@ -116,12 +149,20 @@ name = "factory-architecture-check"
 path = "src/bin/architecture_check.rs"
 
 [[bin]]
+name = "factory-e2e-core"
+path = "src/bin/e2e_coordinator.rs"
+
+[[bin]]
 name = "factory-browser"
 path = "src/bin/browser.rs"
 
 [[bin]]
 name = "factory-browser-fixture"
 path = "src/bin/browser_fixture_server.rs"
+
+[[bin]]
+name = "factory-environment-builder"
+path = "src/bin/environment_builder.rs"
 
 [dev-dependencies]
 tower = { version = "0.5.2", features = ["util"] }

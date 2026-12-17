@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE factory_settings SET semantic_review_enabled=?1, updated_at=?2 WHERE id=1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "537b6b1e0e90daddd44c5589270a58dcc30c18d4679ce454171b75e0a6c71981"
+}

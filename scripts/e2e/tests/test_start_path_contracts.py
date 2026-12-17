@@ -802,5 +802,20 @@ class DiagnosticsSafetyTests(unittest.TestCase):
         self.assertIsInstance(capture_error, RuntimeError)
 
 
+class ProjectIdentifierTests(unittest.TestCase):
+    def test_project_identifier_rejects_path_interpolation(self) -> None:
+        for value in ("../../etc/passwd", "project/1", "", "a" * 129):
+            with self.assertRaises(ScenarioError, msg=value):
+                compose_intake._require_safe_identifier(value, "project id")
+        for value in (
+            "550e8400-e29b-41d4-a716-446655440000",
+            "project_1",
+            "filter-e2e",
+        ):
+            self.assertEqual(
+                compose_intake._require_safe_identifier(value, "project id"), value
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

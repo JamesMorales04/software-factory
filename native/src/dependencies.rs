@@ -10,8 +10,10 @@
 //! validation are mechanical checks. A model may propose a dependency plan, but
 //! it cannot grant approval, skip evidence or execute a command.
 
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::Path;
 
+use cap_std::{ambient_authority, fs::Dir};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -363,36 +365,30 @@ impl RustDependencyPlan {
         root: &Path,
     ) -> Result<DependencyWorkspaceEvidence, DependencyError> {
         self.validate(None)?;
-        let root = root.canonicalize().map_err(|error| {
-            DependencyError::Workspace(format!("workspace root is unavailable: {error}"))
-        })?;
+        let root = AnchoredWorkspace::open(root)?;
         for (name, relative) in [
             ("manifest", &self.manifest_path),
             ("lockfile", &self.lockfile_path),
             ("toolchain", &self.toolchain_path),
             ("cargo config", &self.cargo_config_path),
         ] {
-            let path = safe_join(&root, relative)?;
-            if !path.is_file() {
+            if !root.is_file(relative)? {
                 return Err(DependencyError::Workspace(format!(
-                    "{name} is missing: {}",
-                    path.display()
+                    "{name} is missing: {relative}"
                 )));
             }
         }
-        let vendor = safe_join(&root, &self.vendor_path)?;
-        if !vendor.is_dir() {
+        if !root.is_dir(&self.vendor_path)? {
             return Err(DependencyError::Workspace(format!(
                 "vendor directory is missing: {}",
-                vendor.display()
+                self.vendor_path
             )));
         }
-        let config = std::fs::read_to_string(safe_join(&root, &self.cargo_config_path)?)
-            .map_err(|error| DependencyError::Workspace(format!("cargo config: {error}")))?;
+        let config = root.read_to_string(&self.cargo_config_path, "cargo config")?;
         let replacement = parse_cargo_source_replacement(&config, &self.vendor_path)?;
-        let lockfile = std::fs::read(safe_join(&root, &self.lockfile_path)?)
-            .map_err(|error| DependencyError::Workspace(format!("lockfile: {error}")))?;
+        let lockfile = root.read(&self.lockfile_path, "lockfile")?;
         let lockfile_sha256 = hex_sha256(&lockfile);
+        let vendor = root.open_dir(&self.vendor_path, "vendor directory")?;
         let vendor_sha256 = hash_tree(&vendor)?;
         Ok(DependencyWorkspaceEvidence {
             lockfile_sha256,
@@ -425,9 +421,7 @@ impl RustDependencyPlan {
         if workspace.vendor_sha256 != evidence.vendor_sha256 {
             return Err(DependencyError::EvidenceMismatch("vendor".into()));
         }
-        let root = root.canonicalize().map_err(|error| {
-            DependencyError::Workspace(format!("workspace root is unavailable: {error}"))
-        })?;
+        let root = AnchoredWorkspace::open(root)?;
         for (name, reference, expected) in [
             ("sbom", &evidence.sbom_ref, &evidence.sbom_sha256),
             (
@@ -441,10 +435,7 @@ impl RustDependencyPlan {
                 &evidence.advisory_report_sha256,
             ),
         ] {
-            let path = safe_join(&root, reference)?;
-            let bytes = std::fs::read(&path).map_err(|error| {
-                DependencyError::Workspace(format!("{name} evidence is unavailable: {error}"))
-            })?;
+            let bytes = root.read(reference, &format!("{name} evidence is unavailable"))?;
             if hex_sha256(&bytes) != *expected {
                 return Err(DependencyError::EvidenceMismatch(name.into()));
             }
@@ -461,57 +452,8 @@ fn parse_cargo_source_replacement(
     config: &str,
     expected_vendor: &str,
 ) -> Result<String, DependencyError> {
-    use std::collections::BTreeMap;
-
-    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    let mut current: Option<String> = None;
-    for raw in config.lines() {
-        let line = strip_toml_comment(raw).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            if !line.ends_with(']') || line.starts_with("[[") {
-                return Err(DependencyError::Workspace(
-                    "Cargo config has an unsupported table header".into(),
-                ));
-            }
-            let name = line[1..line.len() - 1].trim();
-            if name.is_empty() || sections.contains_key(name) {
-                return Err(DependencyError::Workspace(
-                    "Cargo config has an empty or duplicate table".into(),
-                ));
-            }
-            sections.insert(name.to_string(), BTreeMap::new());
-            current = Some(name.to_string());
-            continue;
-        }
-        let Some(section) = current.as_ref() else {
-            return Err(DependencyError::Workspace(
-                "Cargo config has a key outside a table".into(),
-            ));
-        };
-        let (key, value) = line.split_once('=').ok_or_else(|| {
-            DependencyError::Workspace("Cargo config has an invalid key/value line".into())
-        })?;
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(DependencyError::Workspace(
-                "Cargo config has an empty key".into(),
-            ));
-        }
-        let value = parse_toml_string(value.trim())?;
-        if sections
-            .get_mut(section)
-            .expect("section exists")
-            .insert(key.to_string(), value)
-            .is_some()
-        {
-            return Err(DependencyError::Workspace(
-                "Cargo config has a duplicate key".into(),
-            ));
-        }
-    }
+    let sections = crate::toml_config::parse_strict_string_tables(config)
+        .map_err(|error| DependencyError::Workspace(error.message().to_string()))?;
     let crates_io = sections.get("source.crates-io").ok_or_else(|| {
         DependencyError::Workspace("Cargo config does not define [source.crates-io]".into())
     })?;
@@ -534,93 +476,64 @@ fn parse_cargo_source_replacement(
     Ok(replacement.clone())
 }
 
-fn strip_toml_comment(line: &str) -> &str {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (index, character) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' && quote == Some('"') {
-            escaped = true;
-            continue;
-        }
-        match quote {
-            Some(active) if character == active => quote = None,
-            Some(_) => {}
-            None if character == '"' || character == '\'' => quote = Some(character),
-            None if character == '#' => return &line[..index],
-            None => {}
-        }
-    }
-    line
+/// Read-only view of a candidate workspace anchored at an already-opened
+/// directory handle.
+///
+/// `cap-std` resolves every relative path from the directory handle, so a
+/// symlink swapped in after validation cannot redirect a read outside the
+/// candidate. This reduces pathname race exposure; it is **not** process,
+/// credential or OS isolation.
+struct AnchoredWorkspace {
+    root: Dir,
 }
 
-fn parse_toml_string(value: &str) -> Result<String, DependencyError> {
-    let mut characters = value.chars();
-    let quote = characters
-        .next()
-        .ok_or_else(|| DependencyError::Workspace("Cargo config has an empty value".into()))?;
-    if quote != '"' && quote != '\'' {
-        return Err(DependencyError::Workspace(
-            "Cargo config values must be quoted strings".into(),
-        ));
+impl AnchoredWorkspace {
+    fn open(root: &Path) -> Result<Self, DependencyError> {
+        let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|error| {
+            DependencyError::Workspace(format!("workspace root is unavailable: {error}"))
+        })?;
+        Ok(Self { root })
     }
-    if !value.ends_with(quote) || value.len() < 2 {
-        return Err(DependencyError::Workspace(
-            "Cargo config has an unterminated string".into(),
-        ));
-    }
-    let inner = &value[1..value.len() - 1];
-    if inner.contains(quote) || inner.chars().any(|character| character.is_control()) {
-        return Err(DependencyError::Workspace(
-            "Cargo config string is not a simple quoted value".into(),
-        ));
-    }
-    if quote == '\'' {
-        return Ok(inner.to_string());
-    }
-    let mut parsed = String::with_capacity(inner.len());
-    let mut escaped = false;
-    for character in inner.chars() {
-        if escaped {
-            match character {
-                '"' => parsed.push('"'),
-                '\\' => parsed.push('\\'),
-                _ => {
-                    return Err(DependencyError::Workspace(
-                        "Cargo config uses an unsupported escape".into(),
-                    ));
-                }
-            }
-            escaped = false;
-        } else if character == '\\' {
-            escaped = true;
-        } else {
-            parsed.push(character);
+
+    fn path(relative: &str) -> Result<&Path, DependencyError> {
+        if !is_safe_relative_path(relative) {
+            return Err(DependencyError::Workspace(format!(
+                "unsafe dependency path: {relative}"
+            )));
         }
+        Ok(Path::new(relative))
     }
-    if escaped {
-        return Err(DependencyError::Workspace(
-            "Cargo config ends with an incomplete escape".into(),
-        ));
+
+    fn is_file(&self, relative: &str) -> Result<bool, DependencyError> {
+        Ok(self.root.is_file(Self::path(relative)?))
     }
-    Ok(parsed)
+
+    fn is_dir(&self, relative: &str) -> Result<bool, DependencyError> {
+        Ok(self.root.is_dir(Self::path(relative)?))
+    }
+
+    fn read(&self, relative: &str, label: &str) -> Result<Vec<u8>, DependencyError> {
+        self.root
+            .read(Self::path(relative)?)
+            .map_err(|error| DependencyError::Workspace(format!("{label}: {error}")))
+    }
+
+    fn read_to_string(&self, relative: &str, label: &str) -> Result<String, DependencyError> {
+        self.root
+            .read_to_string(Self::path(relative)?)
+            .map_err(|error| DependencyError::Workspace(format!("{label}: {error}")))
+    }
+
+    fn open_dir(&self, relative: &str, label: &str) -> Result<Dir, DependencyError> {
+        self.root
+            .open_dir(Self::path(relative)?)
+            .map_err(|error| DependencyError::Workspace(format!("{label}: {error}")))
+    }
 }
 
-fn safe_join(root: &Path, relative: &str) -> Result<PathBuf, DependencyError> {
-    if !is_safe_relative_path(relative) {
-        return Err(DependencyError::Workspace(format!(
-            "unsafe dependency path: {relative}"
-        )));
-    }
-    Ok(root.join(relative))
-}
-
-fn hash_tree(root: &Path) -> Result<String, DependencyError> {
+fn hash_tree(vendor: &Dir) -> Result<String, DependencyError> {
     let mut entries = Vec::new();
-    collect_files(root, root, &mut entries)?;
+    collect_files(vendor, "", &mut entries)?;
     entries.sort();
     let mut hasher = Sha256::new();
     for (relative, bytes) in entries {
@@ -633,34 +546,43 @@ fn hash_tree(root: &Path) -> Result<String, DependencyError> {
 }
 
 fn collect_files(
-    root: &Path,
-    directory: &Path,
+    directory: &Dir,
+    prefix: &str,
     entries: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), DependencyError> {
-    let mut children = std::fs::read_dir(directory)
+    let mut children = directory
+        .entries()
         .map_err(|error| DependencyError::Workspace(format!("vendor directory: {error}")))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| DependencyError::Workspace(format!("vendor entry: {error}")))?;
     children.sort_by_key(|entry| entry.file_name());
     for child in children {
-        let path = child.path();
-        let metadata = std::fs::symlink_metadata(&path)
+        let name = child.file_name();
+        let name = name.to_string_lossy();
+        let relative = if prefix.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let file_type = child
+            .file_type()
             .map_err(|error| DependencyError::Workspace(format!("vendor metadata: {error}")))?;
-        if metadata.file_type().is_symlink() {
+        if file_type.is_symlink() {
             return Err(DependencyError::Workspace(format!(
-                "vendor contains a symbolic link: {}",
-                path.display()
+                "vendor contains a symbolic link: {relative}"
             )));
         }
-        if metadata.is_dir() {
-            collect_files(root, &path, entries)?;
-        } else if metadata.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| DependencyError::Workspace("vendor path escaped root".into()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = std::fs::read(&path)
+        if file_type.is_dir() {
+            let nested = child.open_dir().map_err(|error| {
+                DependencyError::Workspace(format!("vendor directory: {error}"))
+            })?;
+            collect_files(&nested, &relative, entries)?;
+        } else if file_type.is_file() {
+            let mut file = child
+                .open()
+                .map_err(|error| DependencyError::Workspace(format!("vendor file: {error}")))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
                 .map_err(|error| DependencyError::Workspace(format!("vendor file: {error}")))?;
             entries.push((relative, bytes));
         }
@@ -1348,6 +1270,8 @@ mod tests {
             .unwrap();
         assert_eq!(workspace.lockfile_sha256.len(), 64);
         assert_eq!(workspace.vendor_sha256.len(), 64);
+        // Pin the exact vendor hash input: relative name, NUL, bytes, NUL.
+        assert_eq!(workspace.vendor_sha256, hex_sha256(b"dep.txt\0crate\0"));
         let mut evidence = DependencyEvidence {
             lockfile_sha256: workspace.lockfile_sha256.clone(),
             vendor_sha256: workspace.vendor_sha256.clone(),
@@ -1377,6 +1301,62 @@ mod tests {
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn anchored_reads_reject_symlink_escapes_and_vendor_links() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("factory-deps-{}", uuid::Uuid::new_v4()));
+        let outside =
+            std::env::temp_dir().join(format!("factory-deps-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
+        std::fs::create_dir_all(root.join("artifacts")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname=\"x\"\n").unwrap();
+        std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        std::fs::write(root.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("vendor/dep.txt"), "crate").unwrap();
+        std::fs::write(root.join("artifacts/sbom.json"), "sbom").unwrap();
+        std::fs::write(root.join("artifacts/licenses.json"), "licenses").unwrap();
+        std::fs::write(root.join("artifacts/advisories.json"), "advisories").unwrap();
+        std::fs::write(outside.join("secret.json"), "outside").unwrap();
+        symlink(&outside, root.join("artifacts/linked")).unwrap();
+
+        let workspace = RustDependencyPlan::new(Vec::new())
+            .validate_workspace(&root)
+            .unwrap();
+        let plan = RustDependencyPlan::new(Vec::new());
+        let escaped = DependencyEvidence {
+            lockfile_sha256: workspace.lockfile_sha256.clone(),
+            vendor_sha256: workspace.vendor_sha256.clone(),
+            sbom_ref: "artifacts/linked/secret.json".into(),
+            sbom_sha256: hex_sha256(b"outside"),
+            license_report_ref: "artifacts/licenses.json".into(),
+            license_report_sha256: hex_sha256(b"licenses"),
+            advisory_report_ref: "artifacts/advisories.json".into(),
+            advisory_report_sha256: hex_sha256(b"advisories"),
+        };
+        assert!(matches!(
+            plan.validate_workspace_evidence(&root, &escaped, DependencyAcquisition::VendorCache),
+            Err(DependencyError::Workspace(_))
+        ));
+
+        symlink(outside.join("secret.json"), root.join("vendor/escape.txt")).unwrap();
+        assert!(matches!(
+            plan.validate_workspace(&root),
+            Err(DependencyError::Workspace(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
     }
 
     #[test]

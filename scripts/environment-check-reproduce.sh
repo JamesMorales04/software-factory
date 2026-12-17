@@ -15,10 +15,17 @@
 #   npm error path /cache/check-workspace/package.json
 #   exit 254
 #
-# This harness runs the real builder image, the real `prepare_workspace` and
-# `run_check` functions, and real npm. Nix environment realization is bypassed
-# only so the reproduction is offline and deterministic; the live campaign had
-# already realized its environment before npm failed.
+# This harness runs the real builder image and real npm. Nix environment
+# realization is bypassed only so the reproduction is offline and deterministic;
+# the live campaign had already realized its environment before npm failed.
+#
+# The former Python `prepare_workspace`/`run_check` pair is exercised when
+# FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF points at a read-only legacy reference
+# containing `environment_builder/` (for example a retained `/tmp/opencode`
+# copy). The current Rust image has no Python builder package, so it falls back
+# to the same copy-and-run contract in the harness. The Rust implementation is
+# covered by `native/src/environment_builder` unit tests; this script remains the
+# manual reproduction/evidence harness and is not a substitute for those tests.
 #
 # It must NOT be treated as acceptance evidence for a Nix/devenv environment.
 set -euo pipefail
@@ -30,6 +37,7 @@ WORKTREE="$WORK/worktree"
 CACHE_VOLUME="factory-check-repro-cache-$$"
 EMPTY_VOLUME="factory-check-repro-empty-$$"
 RUNNER="$WORK/run_check.py"
+PYTHON_REF="${FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF:-}"
 
 cleanup() {
     podman volume rm --force "$CACHE_VOLUME" >/dev/null 2>&1 || true
@@ -48,6 +56,11 @@ podman image exists "$IMAGE" || {
     exit 2
 }
 
+if [[ -n "$PYTHON_REF" && ! -d "$PYTHON_REF/environment_builder" ]]; then
+    echo "FAIL: FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF must contain environment_builder/" >&2
+    exit 2
+fi
+
 mkdir -p "$REPO"
 git -C "$REPO" init -q
 git -C "$REPO" config user.email "fixture@example.invalid"
@@ -61,63 +74,124 @@ git -C "$REPO" worktree add -q "$WORKTREE" HEAD
 
 cat >"$RUNNER" <<'PY'
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/opt/factory-environment-builder")
-import environment_builder.nix as nix
-from environment_builder.nix import BuildLog, prepare_workspace, run_check
+IGNORE = (
+    ".git",
+    ".devenv",
+    ".devenv.flake.nix",
+    "devenv.local.nix",
+    "devenv.local.yaml",
+    "devenv.local.yml",
+    "flake.local.nix",
+    ".envrc",
+)
 
-# The environment has already been realized here. Real npm, the real
-# prepare_workspace copy and the real bounded check runner still run.
-nix._environment_command = lambda workspace, argv, offline: argv
+
+def fallback(source: Path, check_workspace: Path) -> dict:
+    """Mirror the current Rust workspace-copy contract; real npm still runs."""
+    if check_workspace.exists():
+        shutil.rmtree(check_workspace)
+    shutil.copytree(
+        source,
+        check_workspace,
+        symlinks=True,
+        ignore=shutil.ignore_patterns(*IGNORE),
+    )
+    try:
+        completed = subprocess.run(
+            ["npm", "test"],
+            cwd=check_workspace,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        code = completed.returncode
+        stdout = completed.stdout
+        stderr = completed.stderr
+        timed_out = False
+    except subprocess.TimeoutExpired as error:
+        code = -1
+        stdout = (error.stdout or "") if isinstance(error.stdout, str) else ""
+        stderr = f"check timed out after 60s: {error}"
+        timed_out = True
+    return {
+        "exitCode": code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdoutTruncated": False,
+        "stderrTruncated": False,
+        "timedOut": timed_out,
+        "mode": "rust-era-shell-contract",
+        "packageJson": (check_workspace / "package.json").is_file(),
+        "gitMetadata": (check_workspace / ".git").exists(),
+    }
+
+
+def legacy(source: Path, cache: Path) -> dict:
+    sys.path.insert(0, "/opt/factory-environment-builder")
+    import environment_builder.nix as nix
+    from environment_builder.nix import BuildLog, prepare_workspace, run_check
+
+    nix._environment_command = lambda workspace, argv, offline: argv
+    check_workspace = cache / "check-workspace"
+    prepare_workspace(source, check_workspace, reuse=False)
+    resources = {
+        "cpu": 2,
+        "memoryMiB": 4096,
+        "diskMiB": 10240,
+        "pids": 512,
+        "timeoutSecs": 1800,
+    }
+    log = BuildLog(cache / "check.log")
+    try:
+        code, stdout, stderr, stdout_truncated, stderr_truncated = run_check(
+            check_workspace,
+            cache,
+            check_workspace,
+            ["npm", "test"],
+            timeout=60,
+            resources=resources,
+            log=log,
+            expect_exit=0,
+        )
+    finally:
+        log.close()
+    return {
+        "exitCode": code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdoutTruncated": stdout_truncated,
+        "stderrTruncated": stderr_truncated,
+        "timedOut": False,
+        "mode": "legacy-python-functions",
+        "packageJson": (check_workspace / "package.json").is_file(),
+        "gitMetadata": (check_workspace / ".git").exists(),
+    }
+
 
 source = Path("/inputs/workspace")
 cache = Path("/cache")
 cache.mkdir(parents=True, exist_ok=True)
-check_workspace = cache / "check-workspace"
-prepare_workspace(source, check_workspace, reuse=False)
-resources = {
-    "cpu": 2,
-    "memoryMiB": 4096,
-    "diskMiB": 10240,
-    "pids": 512,
-    "timeoutSecs": 1800,
-}
-log = BuildLog(cache / "check.log")
 try:
-    code, stdout, stderr, stdout_truncated, stderr_truncated = run_check(
-        check_workspace,
-        cache,
-        check_workspace,
-        ["npm", "test"],
-        timeout=60,
-        resources=resources,
-        log=log,
-        expect_exit=0,
-    )
-finally:
-    log.close()
-print(
-    json.dumps(
-        {
-            "exitCode": code,
-            "stdout": stdout,
-            "stderr": stderr,
-            "stdoutTruncated": stdout_truncated,
-            "stderrTruncated": stderr_truncated,
-            "packageJson": (check_workspace / "package.json").is_file(),
-            "gitMetadata": (check_workspace / ".git").exists(),
-        },
-        sort_keys=True,
-    )
-)
+    result = legacy(source, cache)
+except ModuleNotFoundError:
+    result = fallback(source, cache / "check-workspace")
+print(json.dumps(result, sort_keys=True))
 PY
 
 run_case() {
     local label="$1"
     local source="$2"
     local volume="$3"
+    local -a ref_mount=()
+    if [[ -n "$PYTHON_REF" ]]; then
+        ref_mount=(--volume="$PYTHON_REF:/opt/factory-environment-builder:ro")
+    fi
     podman run --rm --network=none --read-only \
         --userns=keep-id:uid=10001,gid=10001 --user=10001:10001 \
         --tmpfs=/tmp:rw,noexec,nosuid,size=256m \
@@ -125,6 +199,7 @@ run_case() {
         --tmpfs=/home/factory/.cache:rw,noexec,nosuid,size=256m \
         --tmpfs=/home/factory/.local:rw,noexec,nosuid,size=128m \
         --security-opt=no-new-privileges \
+        "${ref_mount[@]}" \
         --volume="$RUNNER:/run_check.py:ro" \
         --volume="$source:/inputs/workspace:ro" \
         --volume="$volume:/cache:rw" \

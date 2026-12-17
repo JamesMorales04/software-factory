@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::planning::{ReviewerPlan, ReviewerRole};
 use crate::review_roles::{ReviewerIdentityAssignment, identity_assignments};
+use crate::secure_compare::constant_time_eq;
 
 const MAX_IDENTITIES: usize = 16;
 const MIN_TOKEN_BYTES: usize = 32;
@@ -213,16 +214,6 @@ impl ReviewerIdentitySet {
         self.validate_plan(plan)?;
         identity_assignments(plan, provider, model, &self.role_principals())
     }
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
 }
 
 #[cfg(test)]

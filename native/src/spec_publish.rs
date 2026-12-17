@@ -383,4 +383,223 @@ mod tests {
         let again = build_issue_targets("Fix validation", "spec-1", &spec, &graph());
         assert_eq!(targets, again);
     }
+
+    fn record() -> AgenticSpecRecord {
+        let spec = spec();
+        let graph = graph();
+        AgenticSpecRecord {
+            id: "spec-1".into(),
+            request_id: "request-1".into(),
+            revision: 1,
+            state: "FROZEN".into(),
+            draft_json: "{}".into(),
+            frozen_json: Some(serde_json::to_string(&spec).unwrap()),
+            spec_sha256: Some(spec.spec_sha256.clone()),
+            graph_json: Some(serde_json::to_string(&graph).unwrap()),
+            graph_sha256: Some(graph.graph_sha256.clone()),
+            provider: "test".into(),
+            model: "test".into(),
+            schema_sha256: "0".repeat(64),
+            request_sha256: "1".repeat(64),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            cost_micros: 0,
+            usage_known: true,
+            created_at: "2026-11-25T00:00:00Z".into(),
+            frozen_at: Some("2026-11-25T00:00:00Z".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_recovers_existing_markers_without_creating_duplicate_issues() {
+        use crate::telemetry::SecretValue;
+        use axum::{
+            Router,
+            extract::State,
+            http::{HeaderMap, StatusCode},
+            response::{IntoResponse, Response},
+            routing::{get, patch},
+        };
+        use std::sync::{Arc, Mutex};
+
+        const TOKEN: &str = "ghp_spec_publish_token_123456";
+
+        #[derive(Clone)]
+        struct Fake {
+            creates: Arc<Mutex<u32>>,
+            updates: Arc<Mutex<Vec<u64>>>,
+            headers_seen: Arc<Mutex<Vec<HeaderMap>>>,
+        }
+
+        fn issue_payload(number: u64, body: &str) -> serde_json::Value {
+            serde_json::json!({
+                "id": 10_000 + number,
+                "number": number,
+                "title": "Recovered",
+                "body": body,
+                "state": "open",
+                "labels": [{"name": SPEC_LABEL, "color": "00ff00"}],
+                "user": {"id": 7, "login": "octo"},
+                "author_association": "MEMBER",
+                "html_url": format!("https://github.com/acme/widgets/issues/{number}"),
+                "comments": 0,
+                "created_at": "2026-11-25T00:00:00Z",
+                "updated_at": "2026-11-25T00:00:00Z",
+                "closed_at": null
+            })
+        }
+
+        async fn list(State(fake): State<Fake>, headers: HeaderMap) -> Response {
+            fake.headers_seen.lock().unwrap().push(headers);
+            axum::Json(vec![
+                issue_payload(7, &marker("spec-1", EPIC_UNIT_ID)),
+                issue_payload(8, &marker("spec-1", "api")),
+            ])
+            .into_response()
+        }
+
+        async fn create(State(fake): State<Fake>, headers: HeaderMap) -> Response {
+            fake.headers_seen.lock().unwrap().push(headers);
+            *fake.creates.lock().unwrap() += 1;
+            (StatusCode::CREATED, axum::Json(issue_payload(9, "created"))).into_response()
+        }
+
+        async fn update(
+            State(fake): State<Fake>,
+            axum::extract::Path((_owner, _repo, number)): axum::extract::Path<(
+                String,
+                String,
+                u64,
+            )>,
+            headers: HeaderMap,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> Response {
+            fake.headers_seen.lock().unwrap().push(headers);
+            fake.updates.lock().unwrap().push(number);
+            let mut payload = issue_payload(number, body["body"].as_str().unwrap_or(""));
+            payload["title"] = body["title"].clone();
+            axum::Json(payload).into_response()
+        }
+
+        let fake = Fake {
+            creates: Arc::new(Mutex::new(0)),
+            updates: Arc::new(Mutex::new(Vec::new())),
+            headers_seen: Arc::new(Mutex::new(Vec::new())),
+        };
+        let app = Router::new()
+            .route("/repos/{owner}/{repo}/issues", get(list).post(create))
+            .route("/repos/{owner}/{repo}/issues/{number}", patch(update))
+            .with_state(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let path = std::env::temp_dir().join(format!(
+            "factory-spec-publish-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        let record = record();
+        let base = "b".repeat(40);
+        let now = chrono::Utc::now().to_rfc3339();
+        for sql in [
+            "INSERT INTO projects(id,repository,base_commit,created_at,identity)
+             VALUES ('project','/fixture',?1,?2,'fixture')",
+            "INSERT INTO execution_profiles(id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('profile-1',1,'profile-hash',?1,?1)",
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at)
+             VALUES ('revision-1','profile-1',1,'{}','profile-hash','owner',?1)",
+            "INSERT INTO standing_delegations
+             (id,principal_id,audit_id,project_id,revision,content_hash,content_json,revoked_at,created_at)
+             VALUES ('delegation-1','owner','audit-1','project',1,'delegation-hash','{}',NULL,?1)",
+            "INSERT INTO actions
+             (id,project_id,objective,provider,model,risk,status,objective_sha256,created_at)
+             VALUES ('action-1','project','Deliver','test','model','R0','RUNNING','objective-hash',?1)",
+            "INSERT INTO lead_requests
+             (id,project_id,action_id,delegation_id,objective,request_hash,project_config_hash,
+              state,failure_reason,created_at,updated_at)
+             VALUES ('lead-1','project','action-1','delegation-1','Deliver',
+                     'request-hash','config-hash','RUNNING',NULL,?1,?1)",
+            "INSERT INTO intake_requests
+             (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
+              profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
+              submission_json,submission_hash,idempotency_key,created_at,updated_at)
+             VALUES ('request-1','project','Deliver','REVIEW_PLAN','profile-1','revision-1',1,
+                     'profile-hash','Fixture','action-1','delegation-1','lead-1',NULL,
+                     '{}','submission-hash','spec-publish-key',?1,?1)",
+        ] {
+            let mut query = sqlx::query::query(sql).bind(&now);
+            if sql.starts_with("INSERT INTO projects") {
+                query = sqlx::query::query(sql).bind(&base).bind(&now);
+            }
+            query.execute(db.test_pool()).await.unwrap();
+        }
+        sqlx::query::query(
+            "INSERT INTO agentic_specs
+             (id,request_id,revision,state,draft_json,frozen_json,spec_sha256,graph_json,
+              graph_sha256,provider,model,schema_sha256,request_sha256,input_tokens,
+              output_tokens,total_tokens,cost_micros,usage_known,created_at,frozen_at)
+             VALUES ('spec-1','request-1',1,'FROZEN',?1,?2,?3,?4,?5,'test','model',?6,?7,
+                     0,0,0,0,1,?8,?8)",
+        )
+        .bind(&record.draft_json)
+        .bind(&record.frozen_json)
+        .bind(&record.spec_sha256)
+        .bind(&record.graph_json)
+        .bind(&record.graph_sha256)
+        .bind(&record.schema_sha256)
+        .bind(&record.request_sha256)
+        .bind(&now)
+        .execute(db.test_pool())
+        .await
+        .unwrap();
+        let client = GitHubClient::with_base_url(&url, true).unwrap();
+        let credential = GitHubCredential::new(1, SecretValue::from_string(TOKEN.into())).unwrap();
+        let published = publish_spec(
+            &db,
+            &client,
+            &credential,
+            &record,
+            "Objective",
+            "acme",
+            "widgets",
+        )
+        .await
+        .unwrap();
+        assert_eq!(published.len(), 2);
+        let numbers: Vec<u64> = published
+            .iter()
+            .filter_map(|issue| {
+                issue
+                    .external_number
+                    .and_then(|number| number.try_into().ok())
+            })
+            .collect();
+        assert_eq!(numbers, vec![7, 8]);
+        assert_eq!(
+            *fake.creates.lock().unwrap(),
+            0,
+            "recovering an existing marker must not create a duplicate issue"
+        );
+        assert_eq!(*fake.updates.lock().unwrap(), vec![7, 8]);
+        let stored = db.agentic_spec_issues("spec-1").await.unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|issue| issue.state == "PUBLISHED"));
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert!(!headers_seen.is_empty());
+        for headers in &headers_seen {
+            assert_eq!(
+                headers.get_all("user-agent").iter().count(),
+                1,
+                "exactly one user-agent per request"
+            );
+        }
+
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
 }

@@ -2,8 +2,8 @@
 # Real Nix resolution smoke for the current environment-builder code.
 #
 # This is a development harness, not the product topology and not acceptance
-# evidence. It uses the already-built builder image and its Nix store, mounts
-# the working-tree builder code over the image copy, and performs a real
+# evidence. It uses the already-built builder image, its Rust entrypoint and its
+# Nix store, and performs a real
 # `nix flake lock` + `nix develop` + closure-license audit against the pinned
 # nixpkgs. `--privileged` is required only because this developer host does not
 # grant the nested kernel namespaces that Nix sandboxing uses; the product runs
@@ -128,12 +128,11 @@ PY
 podman run --rm --privileged --security-opt label=disable --entrypoint /bin/sh \
   -v "$TMP/cache:/cache:Z" \
   -v "$TMP/workspace:/inputs/workspace:Z" \
-  -v "$ROOT/deploy/environment-builder:/opt/factory-environment-builder:ro,Z" \
   -e FACTORY_ENVIRONMENT_BUILDER_IMAGE="$IMAGE" \
   -e FACTORY_ENVIRONMENT_BUILDER_DIGEST="$DIGEST" \
   -e FACTORY_ENVIRONMENT_BUILDER_PLATFORM=x86_64-linux \
   -e FACTORY_ENVIRONMENT_BUILDER_SHARED_STORE=1 \
-  "$IMAGE" -c 'mkdir -p /tmp/warm && cp /inputs/workspace/flake.nix /tmp/warm/ && cd /tmp/warm && nix develop --command true && rm -f /inputs/workspace/flake.lock && /home/factory/.nix-profile/bin/python3 /opt/factory-environment-builder/entrypoint.py resolve --request /cache/request.json --workspace /inputs/workspace --output /cache/run'
+  "$IMAGE" -c 'mkdir -p /tmp/warm && cp /inputs/workspace/flake.nix /tmp/warm/ && cd /tmp/warm && nix develop --command true && rm -f /inputs/workspace/flake.lock && /usr/local/bin/factory-environment-builder resolve --request /cache/request.json --workspace /inputs/workspace --output /cache/run'
 
 podman run --rm --entrypoint /bin/sh -v "$TMP/cache:/cache:Z" "$IMAGE" -c 'cat /cache/run/resolution.json' > "$TMP/resolution.json"
 

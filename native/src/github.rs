@@ -13,10 +13,11 @@
 //! Issue bodies are untrusted text. This module stores them as opaque strings;
 //! it never executes or interprets them.
 
+use std::sync::Once;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::HeaderMap;
+use reqwest_rmcp::header::HeaderMap;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
@@ -43,10 +44,20 @@ const MAX_REVIEWERS: usize = 15;
 const MAX_GITHUB_LOGIN_BYTES: usize = 39;
 const USER_AGENT: &str = "software-factory-core";
 
+static RUSTLS_PROVIDER: Once = Once::new();
+
+fn install_rustls_provider() {
+    RUSTLS_PROVIDER.call_once(|| {
+        // Installing the ring provider once is process-global. Failure means
+        // another provider is already installed; reqwest can still use it.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 #[derive(Clone)]
 pub struct GitHubClient {
     base_url: String,
-    client: reqwest::Client,
+    client: reqwest_rmcp::Client,
 }
 
 impl std::fmt::Debug for GitHubClient {
@@ -421,7 +432,7 @@ pub struct MergePullRequest<'a> {
 }
 
 struct BoundedResponse {
-    status: reqwest::StatusCode,
+    status: reqwest_rmcp::StatusCode,
     headers: HeaderMap,
     body: Vec<u8>,
 }
@@ -440,7 +451,7 @@ impl GitHubClient {
                         "FACTORY_GITHUB_API_BASE requires FACTORY_ALLOW_TEST_UPSTREAM=1".into(),
                     ));
                 }
-                let url = reqwest::Url::parse(&base)
+                let url = reqwest_rmcp::Url::parse(&base)
                     .map_err(|_| GitHubError::Invalid("test GitHub base is not absolute".into()))?;
                 if !url.host_str().is_some_and(loopback_host) {
                     return Err(GitHubError::Invalid(
@@ -470,10 +481,11 @@ impl GitHubClient {
 
     fn build(base_url: &str, allow_loopback_http: bool) -> Result<Self, GitHubError> {
         let normalized = validate_base_url(base_url, allow_loopback_http)?;
-        let client = reqwest::Client::builder()
+        install_rustls_provider();
+        let client = reqwest_rmcp::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest_rmcp::redirect::Policy::none())
             .build()
             .map_err(|_| GitHubError::Invalid("HTTP client could not be created".into()))?;
         Ok(Self {
@@ -1231,25 +1243,25 @@ impl GitHubClient {
                 self.base_url, input.number
             ))
             .bearer_auth(token)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header(reqwest_rmcp::header::ACCEPT, "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28")
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest_rmcp::header::USER_AGENT, USER_AGENT)
             .json(&body)
             .send()
             .await
             .map_err(|error| GitHubError::Upstream(safe_transport_error(&error)))?;
         let status = response.status();
         let headers = response.headers().clone();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
+        if status == reqwest_rmcp::StatusCode::UNAUTHORIZED {
             return Err(GitHubError::Unauthorized);
         }
-        if status == reqwest::StatusCode::NOT_FOUND {
+        if status == reqwest_rmcp::StatusCode::NOT_FOUND {
             return Err(GitHubError::NotFound);
         }
-        if status == reqwest::StatusCode::FORBIDDEN
-            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        if status == reqwest_rmcp::StatusCode::FORBIDDEN
+            || status == reqwest_rmcp::StatusCode::TOO_MANY_REQUESTS
         {
-            if rate_limited(&headers) || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if rate_limited(&headers) || status == reqwest_rmcp::StatusCode::TOO_MANY_REQUESTS {
                 return Err(GitHubError::RateLimited {
                     status_code: status.as_u16(),
                     next_allowed_at: next_allowed_at(&headers),
@@ -1367,10 +1379,10 @@ impl GitHubClient {
                 ("direction", "desc".to_string()),
             ]);
         if let Some(value) = etag.filter(|value| !value.is_empty()) {
-            request = request.header(reqwest::header::IF_NONE_MATCH, value);
+            request = request.header(reqwest_rmcp::header::IF_NONE_MATCH, value);
         }
         let response = self.execute(request, token).await?;
-        if response.status == reqwest::StatusCode::NOT_MODIFIED {
+        if response.status == reqwest_rmcp::StatusCode::NOT_MODIFIED {
             return Ok(IssuePage {
                 issues: Vec::new(),
                 etag: etag.map(str::to_owned),
@@ -1380,7 +1392,7 @@ impl GitHubClient {
         }
         let response_etag = response
             .headers
-            .get(reqwest::header::ETAG)
+            .get(reqwest_rmcp::header::ETAG)
             .and_then(|value| value.to_str().ok())
             .map(|value| bounded(value, 512));
         let raw: Vec<RawIssue> = parse_json(&response.body, "issues")?;
@@ -1530,13 +1542,10 @@ impl GitHubClient {
                 "GitHub issue number is outside the supported bound".into(),
             ));
         }
-        let request = self
-            .client
-            .get(format!(
-                "{}/repos/{owner}/{repo}/issues/{number}",
-                self.base_url
-            ))
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        let request = self.client.get(format!(
+            "{}/repos/{owner}/{repo}/issues/{number}",
+            self.base_url
+        ));
         let response = self.execute(request, token).await?;
         let raw: RawIssue = parse_json(&response.body, "issue")?;
         if raw.pull_request.is_some() {
@@ -1548,7 +1557,7 @@ impl GitHubClient {
 
     async fn execute(
         &self,
-        request: reqwest::RequestBuilder,
+        request: reqwest_rmcp::RequestBuilder,
         token: &str,
     ) -> Result<BoundedResponse, GitHubError> {
         self.execute_with_accept(request, token, "application/vnd.github+json")
@@ -1557,22 +1566,22 @@ impl GitHubClient {
 
     async fn execute_with_accept(
         &self,
-        request: reqwest::RequestBuilder,
+        request: reqwest_rmcp::RequestBuilder,
         token: &str,
         accept: &'static str,
     ) -> Result<BoundedResponse, GitHubError> {
         validate_token(token)?;
         let response = request
             .bearer_auth(token)
-            .header(reqwest::header::ACCEPT, accept)
+            .header(reqwest_rmcp::header::ACCEPT, accept)
             .header("x-github-api-version", "2022-11-28")
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest_rmcp::header::USER_AGENT, USER_AGENT)
             .send()
             .await
             .map_err(|error| GitHubError::Upstream(safe_transport_error(&error)))?;
         let status = response.status();
         let headers = response.headers().clone();
-        if status == reqwest::StatusCode::NOT_MODIFIED {
+        if status == reqwest_rmcp::StatusCode::NOT_MODIFIED {
             return Ok(BoundedResponse {
                 status,
                 headers,
@@ -1582,16 +1591,16 @@ impl GitHubClient {
         if status.is_redirection() {
             return Err(GitHubError::Redirected);
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED {
+        if status == reqwest_rmcp::StatusCode::UNAUTHORIZED {
             return Err(GitHubError::Unauthorized);
         }
-        if status == reqwest::StatusCode::NOT_FOUND {
+        if status == reqwest_rmcp::StatusCode::NOT_FOUND {
             return Err(GitHubError::NotFound);
         }
-        if status == reqwest::StatusCode::FORBIDDEN
-            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        if status == reqwest_rmcp::StatusCode::FORBIDDEN
+            || status == reqwest_rmcp::StatusCode::TOO_MANY_REQUESTS
         {
-            if rate_limited(&headers) || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if rate_limited(&headers) || status == reqwest_rmcp::StatusCode::TOO_MANY_REQUESTS {
                 return Err(GitHubError::RateLimited {
                     status_code: status.as_u16(),
                     next_allowed_at: next_allowed_at(&headers),
@@ -1602,7 +1611,7 @@ impl GitHubClient {
                     .into(),
             ));
         }
-        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+        if status == reqwest_rmcp::StatusCode::UNPROCESSABLE_ENTITY {
             let message = read_bounded(response, 8 * 1024)
                 .await
                 .ok()
@@ -1681,7 +1690,7 @@ pub fn repository_coordinates_from_url(url: &str) -> Option<(String, String)> {
     if let Some(path) = value.strip_prefix("ssh://git@github.com/") {
         return repository_from_path(path);
     }
-    let parsed = reqwest::Url::parse(value).ok()?;
+    let parsed = reqwest_rmcp::Url::parse(value).ok()?;
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("github.com")
         || !parsed.username().is_empty()
@@ -1742,8 +1751,11 @@ fn valid_repository_part(full_name: &str) -> bool {
         if repository_part(owner) && repository_part(repo))
 }
 
-fn validate_base_url(base_url: &str, allow_loopback_http: bool) -> Result<String, GitHubError> {
-    let url = reqwest::Url::parse(base_url)
+pub(crate) fn validate_base_url(
+    base_url: &str,
+    allow_loopback_http: bool,
+) -> Result<String, GitHubError> {
+    let url = reqwest_rmcp::Url::parse(base_url)
         .map_err(|_| GitHubError::Invalid("base URL is not absolute".into()))?;
     if url.username() != "" || url.password().is_some() {
         return Err(GitHubError::Invalid(
@@ -1785,7 +1797,10 @@ fn loopback_host(host: &str) -> bool {
         || host == "::1"
 }
 
-async fn read_bounded(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, GitHubError> {
+async fn read_bounded(
+    response: reqwest_rmcp::Response,
+    limit: usize,
+) -> Result<Vec<u8>, GitHubError> {
     let mut stream = response.bytes_stream();
     let mut body = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -1816,7 +1831,7 @@ fn parse_scopes(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn safe_transport_error(error: &reqwest::Error) -> String {
+fn safe_transport_error(error: &reqwest_rmcp::Error) -> String {
     if error.is_timeout() {
         "request timed out".into()
     } else if error.is_connect() {
@@ -1826,7 +1841,7 @@ fn safe_transport_error(error: &reqwest::Error) -> String {
     }
 }
 
-fn rate_limited(headers: &HeaderMap) -> bool {
+pub(crate) fn rate_limited(headers: &HeaderMap) -> bool {
     headers
         .get("x-ratelimit-remaining")
         .and_then(|value| value.to_str().ok())
@@ -1834,7 +1849,7 @@ fn rate_limited(headers: &HeaderMap) -> bool {
         || headers.contains_key("retry-after")
 }
 
-fn next_allowed_at(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn next_allowed_at(headers: &HeaderMap) -> Option<String> {
     let now = chrono::Utc::now();
     let reset = headers
         .get("x-ratelimit-reset")
@@ -1860,7 +1875,7 @@ fn normalize_timestamp(value: &str) -> Option<String> {
 }
 
 fn safe_https_url(value: &str) -> String {
-    match reqwest::Url::parse(value) {
+    match reqwest_rmcp::Url::parse(value) {
         Ok(url) if url.scheme() == "https" && url.host_str().is_some() => bounded(value, 2048),
         _ => String::new(),
     }
@@ -2541,7 +2556,7 @@ fn read_truncated(body: Vec<u8>, limit: usize) -> Result<(Vec<u8>, bool), GitHub
     Ok((body[..cut].to_vec(), true))
 }
 
-fn safe_error_message(body: &[u8]) -> Option<String> {
+pub(crate) fn safe_error_message(body: &[u8]) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct ErrorBody {
         message: Option<String>,
@@ -2689,23 +2704,34 @@ mod tests {
         })
     }
 
+    fn record_request(
+        tokens: &Arc<Mutex<Vec<Option<String>>>>,
+        headers_seen: &Arc<Mutex<Vec<HeaderMap>>>,
+        headers: &HeaderMap,
+    ) {
+        tokens.lock().unwrap().push(
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+        );
+        headers_seen.lock().unwrap().push(headers.clone());
+    }
+
     #[derive(Clone)]
     struct IssueFake {
         honor_etag: bool,
         seen_if_none_match: Arc<Mutex<Vec<Option<String>>>>,
         token_seen: Arc<Mutex<Vec<Option<String>>>>,
+        headers_seen: Arc<Mutex<Vec<HeaderMap>>>,
     }
 
     async fn single_issue_handler(
         State(fake): State<IssueFake>,
         axum::extract::Path((_owner, _repo, number)): axum::extract::Path<(String, String, u64)>,
+        headers: HeaderMap,
     ) -> Response {
-        fake.token_seen.lock().unwrap().push(
-            axum::http::HeaderMap::new()
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
-        );
+        record_request(&fake.token_seen, &fake.headers_seen, &headers);
         if number == 999 {
             return axum::Json(serde_json::json!({
                 "id": 10999,
@@ -2726,12 +2752,7 @@ mod tests {
         Query(query): Query<HashMap<String, String>>,
         headers: HeaderMap,
     ) -> Response {
-        fake.token_seen.lock().unwrap().push(
-            headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
-        );
+        record_request(&fake.token_seen, &fake.headers_seen, &headers);
         let if_none_match = headers
             .get(header::IF_NONE_MATCH)
             .and_then(|value| value.to_str().ok())
@@ -2776,6 +2797,7 @@ mod tests {
             honor_etag,
             seen_if_none_match: Arc::new(Mutex::new(Vec::new())),
             token_seen: Arc::new(Mutex::new(Vec::new())),
+            headers_seen: Arc::new(Mutex::new(Vec::new())),
         };
         let app = Router::new()
             .route("/repos/{owner}/{repo}/issues", get(issue_handler))
@@ -2796,17 +2818,66 @@ mod tests {
     struct WriteFake {
         label_body: Arc<Mutex<Option<serde_json::Value>>>,
         close_body: Arc<Mutex<Option<serde_json::Value>>>,
+        create_body: Arc<Mutex<Option<serde_json::Value>>>,
+        update_body: Arc<Mutex<Option<serde_json::Value>>>,
+        requests: Arc<Mutex<Vec<(axum::http::Method, String)>>>,
+        headers_seen: Arc<Mutex<Vec<HeaderMap>>>,
+    }
+
+    impl WriteFake {
+        fn new() -> Self {
+            Self {
+                label_body: Arc::new(Mutex::new(None)),
+                close_body: Arc::new(Mutex::new(None)),
+                create_body: Arc::new(Mutex::new(None)),
+                update_body: Arc::new(Mutex::new(None)),
+                requests: Arc::new(Mutex::new(Vec::new())),
+                headers_seen: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    fn record_write(
+        fake: &WriteFake,
+        method: &axum::http::Method,
+        path: &str,
+        headers: &HeaderMap,
+    ) {
+        fake.requests
+            .lock()
+            .unwrap()
+            .push((method.clone(), path.to_owned()));
+        fake.headers_seen.lock().unwrap().push(headers.clone());
+    }
+
+    async fn create_issue_handler(
+        State(fake): State<WriteFake>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> Response {
+        record_write(&fake, &method, uri.path(), &headers);
+        *fake.create_body.lock().unwrap() = Some(body);
+        (StatusCode::CREATED, axum::Json(issue(7))).into_response()
     }
 
     async fn write_issue_handler(
         State(fake): State<WriteFake>,
         axum::extract::Path((_owner, _repo, number)): axum::extract::Path<(String, String, u64)>,
         method: axum::http::Method,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
         body: Option<axum::Json<serde_json::Value>>,
     ) -> Response {
+        record_write(&fake, &method, uri.path(), &headers);
         let mut payload = issue(number);
         if method == axum::http::Method::PATCH {
             let body = body.map(|axum::Json(value)| value).unwrap_or_default();
+            if body.get("title").is_some() {
+                *fake.update_body.lock().unwrap() = Some(body);
+                return axum::Json(payload).into_response();
+            }
             *fake.close_body.lock().unwrap() = Some(body);
             payload["state"] = serde_json::json!("closed");
             payload["state_reason"] = serde_json::json!("completed");
@@ -2818,8 +2889,12 @@ mod tests {
     async fn write_labels_handler(
         State(fake): State<WriteFake>,
         axum::extract::Path((_owner, _repo, _number)): axum::extract::Path<(String, String, u64)>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
         axum::Json(body): axum::Json<serde_json::Value>,
     ) -> Response {
+        record_write(&fake, &method, uri.path(), &headers);
         *fake.label_body.lock().unwrap() = Some(body);
         axum::Json(serde_json::json!([
             {"name": "factory:delivered", "color": "00ff00"}
@@ -2829,10 +2904,7 @@ mod tests {
 
     #[tokio::test]
     async fn adds_issue_labels_and_closes_with_typed_payloads() {
-        let fake = WriteFake {
-            label_body: Arc::new(Mutex::new(None)),
-            close_body: Arc::new(Mutex::new(None)),
-        };
+        let fake = WriteFake::new();
         let app = Router::new()
             .route(
                 "/repos/{owner}/{repo}/issues/{number}",
@@ -2877,6 +2949,101 @@ mod tests {
                 .await
                 .is_err()
         );
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_eq!(headers_seen.len(), 2);
+        assert_all_required_headers(&headers_seen);
+    }
+
+    #[tokio::test]
+    async fn creates_and_updates_issues_without_overwriting_labels() {
+        let fake = WriteFake::new();
+        let app = Router::new()
+            .route(
+                "/repos/{owner}/{repo}/issues",
+                axum::routing::post(create_issue_handler),
+            )
+            .route(
+                "/repos/{owner}/{repo}/issues/{number}",
+                get(write_issue_handler).patch(write_issue_handler),
+            )
+            .route(
+                "/repos/{owner}/{repo}/issues/{number}/labels",
+                axum::routing::post(write_labels_handler),
+            )
+            .with_state(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = GitHubClient::with_base_url(&url, true).unwrap();
+        let labels = ["factory:spec".to_owned()];
+        let created = client
+            .create_issue(
+                TOKEN,
+                "acme",
+                "widgets",
+                NewGitHubIssue {
+                    title: "Bounded spec",
+                    body: "Body\n\n<!-- factory-spec:spec-1:api -->",
+                    labels: &labels,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.number, 7);
+        let create_body = fake.create_body.lock().unwrap().clone().unwrap();
+        assert_eq!(create_body["title"], "Bounded spec");
+        assert_eq!(create_body["labels"], serde_json::json!(["factory:spec"]));
+
+        let updated = client
+            .update_issue(
+                TOKEN,
+                "acme",
+                "widgets",
+                7,
+                NewGitHubIssue {
+                    title: "Bounded spec",
+                    body: "Body\n\n<!-- factory-spec:spec-1:api -->",
+                    labels: &labels,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.number, 7);
+        let update_body = fake.update_body.lock().unwrap().clone().unwrap();
+        assert_eq!(update_body["title"], "Bounded spec");
+        assert!(
+            update_body.get("labels").is_none(),
+            "issue updates replace title/body only and never overwrite labels"
+        );
+
+        let added = client
+            .add_issue_labels(TOKEN, "acme", "widgets", 7, &["factory:delivered".into()])
+            .await
+            .unwrap();
+        assert_eq!(added[0].name, "factory:delivered");
+
+        let requests = fake.requests.lock().unwrap().clone();
+        assert_eq!(
+            requests,
+            vec![
+                (
+                    axum::http::Method::POST,
+                    "/repos/acme/widgets/issues".to_owned()
+                ),
+                (
+                    axum::http::Method::PATCH,
+                    "/repos/acme/widgets/issues/7".to_owned()
+                ),
+                (
+                    axum::http::Method::POST,
+                    "/repos/acme/widgets/issues/7/labels".to_owned()
+                ),
+            ]
+        );
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_all_required_headers(&headers_seen);
     }
 
     #[tokio::test]
@@ -2894,8 +3061,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preserves_required_github_headers_for_user_and_repository() {
+        #[derive(Clone)]
+        struct Seen(Arc<Mutex<Option<HeaderMap>>>);
+
+        async fn user(State(seen): State<Seen>, headers: HeaderMap) -> Response {
+            *seen.0.lock().unwrap() = Some(headers);
+            axum::Json(serde_json::json!({"login": "octo"})).into_response()
+        }
+
+        async fn repository(State(seen): State<Seen>, headers: HeaderMap) -> Response {
+            *seen.0.lock().unwrap() = Some(headers);
+            axum::Json(serde_json::json!({
+                "id": 42,
+                "full_name": "acme/widgets",
+                "private": true,
+                "default_branch": "main",
+                "html_url": "https://github.com/acme/widgets",
+                "pushed_at": "2026-10-01T00:00:00Z",
+                "permissions": {
+                    "admin": false,
+                    "maintain": false,
+                    "push": false,
+                    "triage": true,
+                    "pull": true
+                }
+            }))
+            .into_response()
+        }
+
+        let seen = Seen(Arc::new(Mutex::new(None)));
+        let app = Router::new()
+            .route("/user", get(user))
+            .route("/repos/{owner}/{repo}", get(repository))
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = GitHubClient::with_base_url(&url, true).unwrap();
+
+        client.authenticated_user(TOKEN).await.unwrap();
+        assert_required_headers(seen.0.lock().unwrap().clone().unwrap());
+
+        *seen.0.lock().unwrap() = None;
+        client.repository(TOKEN, "acme", "widgets").await.unwrap();
+        assert_required_headers(seen.0.lock().unwrap().clone().unwrap());
+    }
+
+    fn assert_required_headers(headers: HeaderMap) {
+        assert_single_header(&headers, "accept", "application/vnd.github+json");
+        assert_api_version_and_user_agent(&headers);
+    }
+
+    fn assert_api_version_and_user_agent(headers: &HeaderMap) {
+        assert_single_header(headers, "x-github-api-version", "2022-11-28");
+        assert_single_header(headers, "user-agent", "software-factory-core");
+    }
+
+    fn assert_single_header(headers: &HeaderMap, name: &str, expected: &str) {
+        let values: Vec<&header::HeaderValue> = headers.get_all(name).iter().collect();
+        assert_eq!(
+            values.len(),
+            1,
+            "expected exactly one {name} header, saw {values:?}"
+        );
+        assert_eq!(values[0].to_str().ok(), Some(expected), "{name}");
+    }
+
+    fn assert_all_required_headers(headers_seen: &[HeaderMap]) {
+        assert!(!headers_seen.is_empty());
+        for headers in headers_seen {
+            assert_required_headers(headers.clone());
+        }
+    }
+
+    fn assert_single_bearer(headers: &HeaderMap, token: &str) {
+        let values: Vec<&header::HeaderValue> =
+            headers.get_all(header::AUTHORIZATION).iter().collect();
+        assert_eq!(
+            values.len(),
+            1,
+            "expected exactly one authorization header, saw {values:?}"
+        );
+        assert_eq!(
+            values[0].to_str().ok(),
+            Some(format!("Bearer {token}").as_str())
+        );
+    }
+
+    #[tokio::test]
     async fn fetches_one_exact_issue_and_refuses_pull_requests() {
-        let (url, _fake) = issue_server(true).await;
+        let (url, fake) = issue_server(true).await;
         let client = GitHubClient::with_base_url(&url, true).unwrap();
         let issue = client.get_issue(TOKEN, "acme", "widgets", 5).await.unwrap();
         assert_eq!(issue.number, 5);
@@ -2907,6 +3165,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, GitHubError::NotFound));
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_all_required_headers(&headers_seen);
     }
 
     #[tokio::test]
@@ -2983,30 +3243,58 @@ mod tests {
                 .as_deref(),
             Some("\"etag-1\"")
         );
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_eq!(headers_seen.len(), 3);
+        assert_all_required_headers(&headers_seen);
+    }
+
+    #[tokio::test]
+    async fn marker_scan_returns_none_when_no_issue_carries_the_marker() {
+        let (url, fake) = issue_server(true).await;
+        let client = GitHubClient::with_base_url(&url, true).unwrap();
+        let found = client
+            .find_issue_by_marker(
+                TOKEN,
+                "acme",
+                "widgets",
+                "<!-- factory-spec:spec-1:missing -->",
+            )
+            .await
+            .unwrap();
+        assert!(found.is_none());
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_eq!(headers_seen.len(), 2);
+        assert_all_required_headers(&headers_seen);
     }
 
     #[tokio::test]
     async fn lists_private_repositories_and_filters_the_query() {
+        let headers_seen = Arc::new(Mutex::new(Vec::new()));
+        let seen = headers_seen.clone();
         let app = Router::new().route(
             "/user/repos",
-            get(|| async {
-                axum::Json(serde_json::json!([
-                    {
-                        "full_name": "acme/private-widgets",
-                        "private": true,
-                        "default_branch": "develop",
-                        "html_url": "https://github.com/acme/private-widgets",
-                        "pushed_at": "2026-10-01T00:00:00Z",
-                        "permissions": {"admin": false, "maintain": true, "push": true, "triage": true, "pull": true}
-                    },
-                    {
-                        "full_name": "acme/public-tools",
-                        "private": false,
-                        "default_branch": "main",
-                        "html_url": "https://github.com/acme/public-tools",
-                        "pushed_at": null
-                    }
-                ]))
+            get(move |headers: HeaderMap| {
+                let seen = seen.clone();
+                async move {
+                    seen.lock().unwrap().push(headers);
+                    axum::Json(serde_json::json!([
+                        {
+                            "full_name": "acme/private-widgets",
+                            "private": true,
+                            "default_branch": "develop",
+                            "html_url": "https://github.com/acme/private-widgets",
+                            "pushed_at": "2026-10-01T00:00:00Z",
+                            "permissions": {"admin": false, "maintain": true, "push": true, "triage": true, "pull": true}
+                        },
+                        {
+                            "full_name": "acme/public-tools",
+                            "private": false,
+                            "default_branch": "main",
+                            "html_url": "https://github.com/acme/public-tools",
+                            "pushed_at": null
+                        }
+                    ]))
+                }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3031,6 +3319,9 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let headers_seen = headers_seen.lock().unwrap().clone();
+        assert_eq!(headers_seen.len(), 3);
+        assert_all_required_headers(&headers_seen);
     }
 
     #[tokio::test]
@@ -3132,6 +3423,74 @@ mod tests {
         assert!(!format!("{client:?}").contains(TOKEN));
     }
 
+    async fn stalled_error_server() -> String {
+        async fn unauthorized() -> Response {
+            // Headers are sent immediately; the body never yields. A client
+            // that classifies the status first does not wait for it.
+            let body = axum::body::Body::from_stream(futures_util::stream::pending::<
+                Result<bytes::Bytes, std::io::Error>,
+            >());
+            (StatusCode::UNAUTHORIZED, body).into_response()
+        }
+
+        let app = Router::new()
+            .route("/user", get(unauthorized))
+            .route("/repos/{owner}/{repo}/issues", get(unauthorized));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn classifies_error_status_without_waiting_for_the_body() {
+        let url = stalled_error_server().await;
+        let client = GitHubClient::with_base_url(&url, true).unwrap();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.authenticated_user(TOKEN),
+        )
+        .await
+        .expect("classification must not wait for the error body")
+        .unwrap_err();
+        assert!(matches!(error, GitHubError::Unauthorized), "{error:?}");
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.issue_page(TOKEN, "acme", "widgets", 1, None),
+        )
+        .await
+        .expect("classification must not wait for the error body")
+        .unwrap_err();
+        assert!(matches!(error, GitHubError::Unauthorized), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_success_body_over_the_rest_bound() {
+        let body = vec![b'x'; MAX_REST_BODY_BYTES + 1];
+        let app = Router::new().route(
+            "/repos/{owner}/{repo}/issues",
+            get(move || {
+                let body = body.clone();
+                async move { body }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = GitHubClient::with_base_url(&url, true).unwrap();
+        let error = client
+            .issue_page(TOKEN, "acme", "widgets", 1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GitHubError::InvalidResponse(_)));
+        assert!(error.to_string().contains("bound"));
+    }
+
     #[test]
     fn rejects_unsafe_bases_and_tokens() {
         assert!(GitHubClient::with_base_url("http://example.com", true).is_err());
@@ -3181,6 +3540,7 @@ mod tests {
         merge_mode: MergeMode,
         diff: String,
         token_seen: Arc<Mutex<Vec<Option<String>>>>,
+        headers_seen: Arc<Mutex<Vec<HeaderMap>>>,
         merge_body: Arc<Mutex<Option<serde_json::Value>>>,
         create_body: Arc<Mutex<Option<serde_json::Value>>>,
         review_body: Arc<Mutex<Option<serde_json::Value>>>,
@@ -3210,12 +3570,7 @@ mod tests {
     }
 
     fn record_auth(fake: &PullFake, headers: &HeaderMap) {
-        fake.token_seen.lock().unwrap().push(
-            headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
-        );
+        record_request(&fake.token_seen, &fake.headers_seen, headers);
     }
 
     async fn pull_pr_handler(State(fake): State<PullFake>, headers: HeaderMap) -> Response {
@@ -3383,6 +3738,7 @@ mod tests {
             merge_mode: mode,
             diff: diff.into(),
             token_seen: Arc::new(Mutex::new(Vec::new())),
+            headers_seen: Arc::new(Mutex::new(Vec::new())),
             merge_body: Arc::new(Mutex::new(None)),
             create_body: Arc::new(Mutex::new(None)),
             review_body: Arc::new(Mutex::new(None)),
@@ -3451,6 +3807,15 @@ mod tests {
         assert_eq!(pr.mergeable_state, "clean");
         assert_eq!(pr.html_url, "https://github.com/acme/widgets/pull/42");
 
+        let merge_state = client
+            .pull_request_merge_state(TOKEN, "acme", "widgets", 42)
+            .await
+            .unwrap();
+        assert_eq!(merge_state.number, 42);
+        assert_eq!(merge_state.state, "open");
+        assert!(!merge_state.merged);
+        assert_eq!(merge_state.head_sha, PR_HEAD);
+
         let branch = client
             .branch_commit(TOKEN, "acme", "widgets", PR_HEAD_REF)
             .await
@@ -3502,6 +3867,25 @@ mod tests {
             .flatten()
             .unwrap();
         assert_eq!(first_auth, format!("Bearer {TOKEN}"));
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert!(!headers_seen.is_empty());
+        for headers in &headers_seen {
+            let accept: Vec<&header::HeaderValue> =
+                headers.get_all(header::ACCEPT).iter().collect();
+            assert_eq!(
+                accept.len(),
+                1,
+                "expected exactly one accept header, saw {accept:?}"
+            );
+            assert!(
+                matches!(
+                    accept[0].to_str().ok(),
+                    Some("application/vnd.github+json" | "application/vnd.github.diff")
+                ),
+                "unexpected accept for a pull request read: {accept:?}"
+            );
+            assert_api_version_and_user_agent(headers);
+        }
     }
 
     #[tokio::test]
@@ -3529,6 +3913,10 @@ mod tests {
         assert_eq!(body["sha"], PR_HEAD);
         assert_eq!(body["merge_method"], "squash");
         assert_eq!(body["commit_title"], "Candidate 42");
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_all_required_headers(&headers_seen);
+        assert_eq!(headers_seen.len(), 1);
+        assert_single_bearer(&headers_seen[0], TOKEN);
 
         let (url, _) = pull_server(MergeMode::Blocked, "").await;
         let client = GitHubClient::with_base_url(&url, true).unwrap();
@@ -3623,6 +4011,21 @@ mod tests {
             fake.comment_body.lock().unwrap().clone().unwrap()["body"],
             "Bounded finding"
         );
+
+        let issue_comment = client
+            .create_issue_comment(TOKEN, "acme", "widgets", 42, "Bounded issue note")
+            .await
+            .unwrap();
+        assert_eq!(issue_comment.kind, "issue");
+        let issue_comments = client
+            .issue_comments(TOKEN, "acme", "widgets", 42)
+            .await
+            .unwrap();
+        assert_eq!(issue_comments.comments.len(), 1);
+        assert!(!issue_comments.truncated);
+
+        let headers_seen = fake.headers_seen.lock().unwrap().clone();
+        assert_all_required_headers(&headers_seen);
     }
 
     #[tokio::test]

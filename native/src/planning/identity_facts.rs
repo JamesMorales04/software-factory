@@ -1286,7 +1286,7 @@ mod tests {
     #[test]
     fn the_shared_realisation_vector_binds_the_same_resolution_key_bytes() {
         let vector: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../deploy/environment-builder/environment_builder/resolution_observation_vector.json"
+            "../../../deploy/environment-builder/policy/resolution_observation_vector.json"
         ))
         .expect("the shared realisation vector is valid JSON");
         let observation: RealisationObservation =
