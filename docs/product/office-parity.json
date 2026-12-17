@@ -1401,8 +1401,8 @@
       "user_facing": true,
       "job": "Configure every canonical Agent role route, technical limit, fallback and capability probe, plus the global runtime and read-only operation-supervisor policies; inspect and operate the per-role Campaign runtime (preparation, frozen facts, role sessions, leases, handoff ledger, supervision and per-role usage) with the effective value, source, revision, blockers and audit visible in Factory Office.",
       "routes": [
-        "/settings?tab=agents",
-        "/campaigns/:campaignId?tab=agentRuntime"
+        "/settings",
+        "/campaigns/:campaignId"
       ],
       "core_api": [
         "GET /agent-roles",
