@@ -371,6 +371,17 @@ impl Database {
         campaign_requirement_in_tx(&mut connection, campaign_id).await
     }
 
+    /// The exact ENABLED V3 subscription policy for a Campaign, after the same
+    /// digest, authorization, binding, settings, Owner-assumption and quota
+    /// checks used by model dispatch. `None` means no subscription policy row.
+    pub(crate) async fn enabled_subscription_policy_for_campaign(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Option<crate::execution_policy::ExecutionPolicyV3>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        enabled_subscription_policy_in_tx(&mut connection, campaign_id).await
+    }
+
     /// Create one operator-request envelope and its initial authorization.
     /// Replaying the same authorization idempotency key returns the durable
     /// envelope; a different request or agreement conflicts.
@@ -2179,10 +2190,10 @@ fn route_provider(route: crate::execution_policy::SubscriptionRoute) -> &'static
 /// exact authorization identity, Owner assumption expiry, provider settings
 /// revision and quota are all re-read; a stale or edited policy never
 /// authorizes a provider call.
-async fn enabled_subscription_binding_in_tx(
+async fn enabled_subscription_policy_in_tx(
     connection: &mut SqliteConnection,
     campaign_id: &str,
-) -> Result<Option<crate::execution_policy::SubscriptionBinding>, Error> {
+) -> Result<Option<crate::execution_policy::ExecutionPolicyV3>, Error> {
     use crate::execution_policy::{
         ExecutionPolicyV3, FundingPolicy, SubscriptionAdmissionBasis, SubscriptionFundingRefusal,
     };
@@ -2207,14 +2218,15 @@ async fn enabled_subscription_binding_in_tx(
     }
     let policy: ExecutionPolicyV3 = serde_json::from_str(&policy_json)
         .map_err(|_| SubscriptionFundingRefusal::InvalidEvidence)?;
-    let (authorization_id,): (String,) = sqlx::query_as::query_as(
+    let authorization_id: Option<(String,)> = sqlx::query_as::query_as(
         "SELECT authorization_id FROM campaign_authorizations WHERE campaign_id=?1",
     )
     .bind(campaign_id)
     .fetch_optional(&mut *connection)
-    .await?
-    .ok_or(SubscriptionFundingRefusal::InvalidEvidence)?;
-    if policy.authorization_id != authorization_id {
+    .await?;
+    if let Some((authorization_id,)) = authorization_id
+        && policy.authorization_id != authorization_id
+    {
         return Err(SubscriptionFundingRefusal::InvalidEvidence.into());
     }
     let FundingPolicy::Subscription {
@@ -2290,6 +2302,21 @@ async fn enabled_subscription_binding_in_tx(
         }
     }
     let _ = (observed_at_ms, resets_at_ms, reason);
+    Ok(Some(policy))
+}
+
+/// Validate the persisted ENABLED subscription policy and return its binding.
+async fn enabled_subscription_binding_in_tx(
+    connection: &mut SqliteConnection,
+    campaign_id: &str,
+) -> Result<Option<crate::execution_policy::SubscriptionBinding>, Error> {
+    use crate::execution_policy::{FundingPolicy, SubscriptionFundingRefusal};
+    let Some(policy) = enabled_subscription_policy_in_tx(connection, campaign_id).await? else {
+        return Ok(None);
+    };
+    let FundingPolicy::Subscription { binding, .. } = &policy.funding else {
+        return Err(SubscriptionFundingRefusal::InvalidEvidence.into());
+    };
     Ok(Some(*binding.clone()))
 }
 

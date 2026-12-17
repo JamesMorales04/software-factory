@@ -2,7 +2,14 @@
 
 **Status:** Proposed — 2026-11-08
 **Supersedes:** none.
-**Extends:** [ADR-0008](ADR-0008-authority-and-risk-classes.md), [ADR-0016](ADR-0016-dual-mode-autonomous-engineering.md), [ADR-0034](ADR-0034-model-capability-telemetry-and-agent-scope.md) and [ADR-0036](ADR-0036-owner-granted-autonomous-r0-intake.md).
+**Extends:** [ADR-0016](ADR-0016-dual-mode-autonomous-engineering.md), [ADR-0034](ADR-0034-model-capability-telemetry-and-agent-scope.md) and [ADR-0036](ADR-0036-owner-granted-autonomous-r0-intake.md).
+
+**Actor mapping — 2026-11-25:** Under proposed
+[ADR-0049](ADR-0049-per-role-agents-and-operation-supervision.md), the Director
+routing actor is the `lead` role and the per-operation Operation Manager actor is
+the read-only `supervisor` role. The Owner remains the charter and
+reserved-matter authority; neither actor can change the charter, delegation or
+its own authority. This note does not alter the charter semantics below.
 
 ## Context
 

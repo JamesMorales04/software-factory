@@ -22,10 +22,11 @@ import {
 import { formatTimestamp } from "../format";
 import { LanguageSwitcher, useI18n } from "../i18n";
 import { AccessDevices } from "./AccessDevices";
+import { AgentRoles } from "./AgentRoles";
 import { ExecutionProfiles } from "./ExecutionProfiles";
 import { ProviderFundingStatus } from "./ProviderFundingStatus";
 
-const TABS = ["profiles", "providers", "runtime", "access"] as const;
+const TABS = ["profiles", "providers", "runtime", "agents", "access"] as const;
 type SettingsTab = (typeof TABS)[number];
 
 function resolveTab(value: string | null): SettingsTab {
@@ -735,6 +736,7 @@ export function Settings() {
       count: providers.length,
     },
     { id: "runtime", label: t("settings.tabs.runtime") },
+    { id: "agents", label: t("settings.tabs.agents") },
     { id: "access", label: t("settings.tabs.access") },
   ];
 
@@ -747,7 +749,9 @@ export function Settings() {
             ? t("settings.description.access")
             : tab === "profiles"
               ? t("settings.description.profiles")
-              : t("settings.description.providers")
+              : tab === "agents"
+                ? t("settings.description.agents")
+                : t("settings.description.providers")
         }
         meta={
           <>
@@ -879,6 +883,17 @@ export function Settings() {
               <dd>{t("settings.boundaries.fingerprintDetail")}</dd>
             </dl>
           </Panel>
+        </div>
+      )}
+
+      {tab === "agents" && (
+        <div
+          id="panel-agents"
+          role="tabpanel"
+          aria-labelledby="tab-agents"
+          className="campaign-tab-panel"
+        >
+          <AgentRoles />
         </div>
       )}
 

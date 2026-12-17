@@ -813,6 +813,8 @@ pub enum InferenceRole {
     Implementer,
     SemanticReviewer,
     Evaluation,
+    /// Auxiliary model work. Per-role agent calls use this stable ledger role;
+    /// the exact role is retained in the call purpose and `role_usage`.
     Auxiliary,
 }
 

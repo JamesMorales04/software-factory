@@ -47,6 +47,10 @@ jobs:
         run: cargo +1.90.0 clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
         run: cargo +1.90.0 test --workspace --locked --features test-support
+      - name: Agent role DTO drift
+        run: |
+          TS_RS_EXPORT_DIR="$GITHUB_WORKSPACE/office/src/generated" cargo +1.90.0 test --locked -p factory-native --lib export_agent_role_bindings
+          git diff --exit-code -- office/src/generated/agentRoles.ts
       - name: Build
         run: cargo +1.90.0 build --bins --locked
       - name: Documentation

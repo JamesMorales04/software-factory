@@ -1175,9 +1175,9 @@ where
 }
 
 pub fn path_covered(path: &str, allowed: &[String]) -> bool {
-    allowed
-        .iter()
-        .any(|candidate| path == candidate || path.starts_with(&format!("{candidate}/")))
+    allowed.iter().any(|candidate| {
+        candidate == "." || path == candidate || path.starts_with(&format!("{candidate}/"))
+    })
 }
 
 pub fn is_safe_repository_path(path: &str) -> bool {
@@ -1613,6 +1613,13 @@ mod tests {
             1
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn root_path_scope_covers_the_whole_repository() {
+        assert!(path_covered("web/index.html", &[".".to_string()]));
+        assert!(path_covered("native/src/lib.rs", &[".".to_string()]));
+        assert!(path_covered("web", &[".".to_string()]));
     }
 
     #[test]

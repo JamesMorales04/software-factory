@@ -1,5 +1,58 @@
+import type {
+  AgentCapabilityProbeView,
+  AgentConfigAuditEntry,
+  AgentModelCapabilities,
+  AgentRoleConfigView,
+  AgentRoleRouteInput,
+  AgentRuntimePolicy,
+  AgentRuntimePolicyView,
+  AgentSupervisorPolicy,
+  AgentSupervisorPolicyView,
+} from "./generated/agentRoles";
+import type {
+  AgentHandoffDetailDto,
+  AgentHandoffSummaryDto,
+  AgentRuntimeStatusDto,
+  AgentSupervisionDto,
+} from "./generated/agentRuntime";
 import type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
+export type {
+  AgentCapabilityProbeView,
+  AgentCapabilityVerificationState,
+  AgentConcurrencyLimitSource,
+  AgentConfigAuditEntry,
+  AgentFallbackMode,
+  AgentModelCapabilities,
+  AgentRoleConfigView,
+  AgentRoleDefinition,
+  AgentRoleFieldSources,
+  AgentRoleRoute,
+  AgentRoleRouteInput,
+  AgentRuntimePolicy,
+  AgentRuntimePolicyView,
+  AgentSupervisorPolicy,
+  AgentSupervisorPolicyView,
+  AgentThinking,
+  AgentValueSource,
+  SupervisorInterventionMode,
+} from "./generated/agentRoles";
+export type {
+  AgentDecisionDto,
+  AgentFactsDto,
+  AgentFindingDto,
+  AgentHandoffDetailDto,
+  AgentHandoffReceiptDto,
+  AgentHandoffSummaryDto,
+  AgentLeaseDto,
+  AgentProposalDto,
+  AgentRoleUsageDto,
+  AgentRuntimeStateDto,
+  AgentRuntimeStatusDto,
+  AgentSchedulerPolicyDto,
+  AgentSessionDto,
+  AgentSupervisionDto,
+} from "./generated/agentRuntime";
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type CheckKind =
@@ -4513,6 +4566,29 @@ export interface IssueIntakeBatchRequest {
   idempotency_key: string;
 }
 
+/**
+ * Core's probe handler returns `probe`, `capability` and a bounded diagnostic
+ * `authorization` wrapper. The ts-rs surface exports the first two DTOs but not
+ * the wrapper, so the wrapper is declared here to match
+ * `native/src/bin/core.rs` and must be replaced when codegen exports it.
+ * It never contains a credential.
+ */
+interface AgentCapabilityProbeAuthorization {
+  authorizationId: string;
+  maxCalls: number;
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  maxCostMicros: number;
+  issuedAt: string;
+  expiresAt: string;
+}
+
+export interface AgentCapabilityProbeResult {
+  probe: AgentCapabilityProbeView;
+  capability: AgentModelCapabilities;
+  authorization: AgentCapabilityProbeAuthorization;
+}
+
 export const coreApi = {
   getAccessOverview: () => accessRequest<AccessOverview>("/auth/access"),
   createDeviceChallenge: () =>
@@ -4603,6 +4679,77 @@ export const coreApi = {
   providerAudit: (provider: string) =>
     request<{ audit: ProviderAudit[] }>(
       `/settings/providers/${encodeURIComponent(provider)}/audit`,
+    ),
+  listAgentRoles: () =>
+    request<{ roles: AgentRoleConfigView[] }>("/agent-roles"),
+  getAgentRole: (role: string) =>
+    request<AgentRoleConfigView>(`/agent-roles/${encodeURIComponent(role)}`),
+  updateAgentRole: (
+    role: string,
+    expectedRevision: number,
+    route: AgentRoleRouteInput,
+  ) =>
+    request<AgentRoleConfigView>(`/agent-roles/${encodeURIComponent(role)}`, {
+      method: "PUT",
+      body: JSON.stringify({ expectedRevision, route }),
+    }),
+  resetAgentRole: (role: string) =>
+    request<AgentRoleConfigView>(
+      `/agent-roles/${encodeURIComponent(role)}/reset`,
+      { method: "POST" },
+    ),
+  agentRoleAudit: (role: string) =>
+    request<{ audit: AgentConfigAuditEntry[] }>(
+      `/agent-roles/${encodeURIComponent(role)}/audit`,
+    ),
+  listAgentModelCapabilities: () =>
+    request<{ capabilities: AgentModelCapabilities[] }>(
+      "/agent-roles/model-capabilities",
+    ),
+  probeAgentModelCapability: (provider: string, model: string) =>
+    request<AgentCapabilityProbeResult>(
+      "/agent-roles/model-capabilities/probe",
+      {
+        method: "POST",
+        body: JSON.stringify({ provider, model }),
+      },
+    ),
+  getAgentPolicies: () =>
+    request<{
+      runtime: AgentRuntimePolicyView;
+      supervisor: AgentSupervisorPolicyView;
+    }>("/agent-policies"),
+  updateAgentRuntimePolicy: (
+    expectedRevision: number,
+    policy: AgentRuntimePolicy,
+  ) =>
+    request<AgentRuntimePolicyView>("/agent-policies/runtime", {
+      method: "PUT",
+      body: JSON.stringify({ expectedRevision, policy }),
+    }),
+  resetAgentRuntimePolicy: () =>
+    request<AgentRuntimePolicyView>("/agent-policies/runtime/reset", {
+      method: "POST",
+    }),
+  agentRuntimePolicyAudit: () =>
+    request<{ audit: AgentConfigAuditEntry[] }>(
+      "/agent-policies/runtime/audit",
+    ),
+  updateAgentSupervisorPolicy: (
+    expectedRevision: number,
+    policy: AgentSupervisorPolicy,
+  ) =>
+    request<AgentSupervisorPolicyView>("/agent-policies/supervisor", {
+      method: "PUT",
+      body: JSON.stringify({ expectedRevision, policy }),
+    }),
+  resetAgentSupervisorPolicy: () =>
+    request<AgentSupervisorPolicyView>("/agent-policies/supervisor/reset", {
+      method: "POST",
+    }),
+  agentSupervisorPolicyAudit: () =>
+    request<{ audit: AgentConfigAuditEntry[] }>(
+      "/agent-policies/supervisor/audit",
     ),
   listExecutionProfiles: () =>
     request<ExecutionProfileList>("/execution-profiles"),
@@ -5158,6 +5305,56 @@ export const coreApi = {
   getCampaignStageTelemetry: (id: string) =>
     request<CampaignStageTelemetry>(
       `/campaigns/${encodeURIComponent(id)}/telemetry`,
+    ),
+  getCampaignAgentRuntime: (id: string) =>
+    request<AgentRuntimeStatusDto>(
+      `/campaigns/${encodeURIComponent(id)}/agent-runtime`,
+    ),
+  /**
+   * Core returns a serialized `CampaignPreparation` that has no generated
+   * TypeScript DTO at this candidate. Office intentionally does not declare a
+   * hand-written copy: it refreshes the typed runtime projection instead.
+   */
+  prepareCampaignAgentRuntime: (id: string) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-runtime/prepare`,
+      {
+        method: "POST",
+      },
+    ),
+  listCampaignAgentHandoffs: (id: string) =>
+    request<{ handoffs: AgentHandoffSummaryDto[] }>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs`,
+    ),
+  getCampaignAgentHandoff: (id: string, handoffId: string) =>
+    request<AgentHandoffDetailDto>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs/${encodeURIComponent(handoffId)}`,
+    ),
+  /** Replay has no generated receipt DTO; the typed ledger refresh is authoritative. */
+  replayCampaignAgentHandoff: (id: string, handoffId: string) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs/${encodeURIComponent(handoffId)}/replay`,
+      { method: "POST" },
+    ),
+  /** Cancellation has no generated receipt DTO; the typed ledger refresh is authoritative. */
+  cancelCampaignAgentHandoff: (id: string, handoffId: string, reason: string) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-handoffs/${encodeURIComponent(handoffId)}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  getCampaignAgentSupervision: (id: string) =>
+    request<AgentSupervisionDto>(
+      `/campaigns/${encodeURIComponent(id)}/agent-supervision`,
+    ),
+  /** The decision response has no generated DTO; the supervision refresh is authoritative. */
+  decideCampaignAgentSupervision: (
+    id: string,
+    proposalId: string,
+    reason: string,
+  ) =>
+    request<void>(
+      `/campaigns/${encodeURIComponent(id)}/agent-supervision/${encodeURIComponent(proposalId)}/decision`,
+      { method: "POST", body: JSON.stringify({ reason }) },
     ),
   getCandidateDiff: (campaignId: string, candidateId: string) =>
     request<CandidateDiffSummary>(

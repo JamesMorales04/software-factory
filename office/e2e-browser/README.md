@@ -57,6 +57,26 @@ The legacy API journeys and provider-specific views were retired with the former
 implementation. Historical records are archived under
 `docs/evidence/history/`.
 
+## Campaign agent-runtime fixture journey
+
+`campaign-agent-runtime-acceptance.mjs` starts the real Office Vite app and
+drives Chromium through `Campaigns → Campaign detail → Agent runtime`. Every
+`/core-api` response comes from a stateful deterministic fixture in the script:
+preparation, frozen facts, sessions, the handoff ledger, supervision,
+owner-decision, replay, cancellation, offline/stale recovery, EN/ES and
+1440/834/390/320 px layouts. It also runs axe WCAG 2.2 A/AA at every width and
+writes screenshots plus `manifest.json` under
+`docs/evidence/agent-runtime-office-2026-11-26/`.
+
+No real Core, Campaign, preparation, provider, model, credential or paid
+inference is contacted. The result is implementer self-test evidence, not
+independent acceptance or a Quality Gate claim.
+
+```sh
+cd office
+node e2e-browser/campaign-agent-runtime-acceptance.mjs
+```
+
 ## Accessibility scan
 
 `npm run test:a11y` runs `axe-check.mjs` against a running Office URL and writes

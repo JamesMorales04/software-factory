@@ -24,7 +24,7 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const SECRET_KEYS: &str = r"^(authorization|proxy-authorization|cookie|set-cookie|password|secret|credential|api[_-]?key|x[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|client[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|private[_-]?key[a-z0-9_-]*|signing[_-]?key|encryption[_-]?key|webhook[_-]?secret|session[_-]?key|master[_-]?key|x[_-]?(auth|access|api|github|gitlab|token|key|secret)[a-z0-9_-]*)$";
 const SECRET_VALUES: &str = r"(-----BEGIN [A-Z ]*PRIVATE KEY-----|bearer\s+[a-z0-9._~+/=-]{12,}|sk-[a-z0-9]{12,}|gh[pousr]_[a-z0-9]{12,}|github_pat_[a-z0-9_]{20,}|glpat-[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]{10,}|AKIA[0-9A-Z]{16})";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Common {
     url: String,
     bearer: Option<String>,

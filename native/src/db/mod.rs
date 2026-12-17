@@ -61,6 +61,8 @@ pub enum Error {
     },
     #[error("intake conflict {code}: {message}")]
     IntakeConflict { code: &'static str, message: String },
+    #[error("agent role configuration: {0}")]
+    AgentRole(#[from] crate::agent_roles::AgentRoleError),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1122,6 +1124,22 @@ fn is_sha256(value: &str) -> bool {
 
 mod access_revocation;
 mod accounting;
+mod agent_roles;
+mod agent_runtime;
+mod agent_workgraph;
+pub use agent_roles::{CapabilityProbeAuthorization, NewCapabilityProbeAuthorization};
+pub use agent_runtime::{
+    AgentCampaignFactsView, AgentCampaignRuntimeState, AgentCampaignSpec, AgentCandidateContext,
+    AgentHandoffReceiptView, AgentHandoffRecord, AgentLease, AgentPrincipal,
+    AgentReconciliationSummary, AgentRepairEvidence, AgentRepairPacket, AgentRouteRevision,
+    AgentRuntimeEvent, AgentSchedulerPolicy, AgentSession, AgentStoredFinding, AgentStoredProposal,
+    AgentSupervisionRecords, AgentSupervisionReplay, FreezeAgentCampaign, FrozenAgentTopology,
+    NewAgentLease, NewAgentRepairPacket, NewAgentSession, NewRoleUsage, NewRoleUsageOwned,
+    RoleVerdict,
+};
+pub use agent_workgraph::{
+    AgentV3ToolPack, AgentV3ToolPackWrite, AgentWorkGraphMaterialization, AgentWorkUnitRecord,
+};
 mod authorization;
 pub use authorization::{
     CampaignAuthorizationRecord, NO_BILLABLE_ENVELOPE, NewCampaignAuthorization,

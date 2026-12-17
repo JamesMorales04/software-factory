@@ -1,6 +1,10 @@
 #[cfg(all(feature = "test-support", not(debug_assertions)))]
 compile_error!("feature `test-support` is restricted to debug test builds");
 
+pub mod agent_capability_probe;
+pub mod agent_handoff;
+pub mod agent_roles;
+pub mod agent_runtime;
 pub mod agentic;
 pub mod attempt_grant;
 pub mod autonomy;
