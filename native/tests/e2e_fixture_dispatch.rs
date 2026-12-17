@@ -4829,7 +4829,7 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
             return axum::Json(json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": {"protocolVersion": "2025-03-26"}
+                "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
             }));
         }
         if body.get("method").and_then(Value::as_str) == Some("tools/call") {
@@ -5758,7 +5758,7 @@ async fn worker_gateway_call_is_bound_to_the_live_lease_and_audited() {
             return axum::Json(json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": {"protocolVersion": "2025-03-26"}
+                "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}
             }));
         }
         if method != Some("tools/call") {
