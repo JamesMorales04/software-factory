@@ -78,6 +78,10 @@ pub enum AgentRuntimeError {
     Handoff(#[from] HandoffError),
     #[error("agent runtime database error: {0}")]
     Database(#[from] crate::db::Error),
+    #[error("tool replan handoff is already claimed or terminal")]
+    ToolReplanNotClaimed,
+    #[error("tool replan handoff has expired")]
+    ToolReplanExpired,
 }
 
 impl AgentRuntimeError {
@@ -93,6 +97,8 @@ impl AgentRuntimeError {
             Self::Supervisor(_) => "AGENT_SUPERVISION_INVALID",
             Self::Handoff(_) => "AGENT_HANDOFF_INVALID",
             Self::Database(_) => "AGENT_RUNTIME_DATABASE",
+            Self::ToolReplanNotClaimed => "AGENT_TOOL_REPLAN_ALREADY_CLAIMED",
+            Self::ToolReplanExpired => "AGENT_TOOL_REPLAN_EXPIRED",
         }
     }
 }
@@ -659,12 +665,21 @@ impl AgentRuntime {
             || handoff.envelope.to_session_id.as_deref() != Some(context.session_id.as_str())
             || !matches!(
                 handoff.state,
-                HandoffState::Dispatched | HandoffState::Running
+                HandoffState::Dispatched | HandoffState::Accepted | HandoffState::Running
             )
         {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: role.into(),
                 message: "the handoff is not assigned to this role session".into(),
+            });
+        }
+        if chrono::DateTime::parse_from_rfc3339(&handoff.envelope.expires_at)
+            .map(|expires| expires <= Utc::now())
+            .unwrap_or(true)
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: role.into(),
+                message: "the handoff has expired".into(),
             });
         }
         Ok(())
@@ -1076,6 +1091,191 @@ impl LivenessGuard {
             return LivenessOutcome::CancelProgressStalled;
         }
         LivenessOutcome::Alive
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolReplanOutcome {
+    pub handoff_id: String,
+    pub graph_units: usize,
+    pub request_state: Option<crate::agent_tools::AgentToolRequestState>,
+}
+
+/// Claim and execute one Lead→Planner tool-replan handoff with the supplied
+/// provider. Core calls this with the configured provider in production; the
+/// deterministic tests call it with `FakeAgentProvider`. A failure transitions
+/// the handoff to FAILED and the tool request to ESCALATED with
+/// `REPLAN_RUNNER_FAILED`; a success records the Planner verdict, completes the
+/// handoff and resolves the tool request.
+pub async fn run_tool_replan<P: AgentProvider>(
+    database: &Database,
+    provider: &P,
+    handoff_id: &str,
+) -> Result<ToolReplanOutcome, AgentRuntimeError> {
+    let handoff = database.agent_handoff(handoff_id).await?;
+    if handoff.envelope.task != HandoffTask::Plan || handoff.envelope.to_role != "planner" {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the tool-replan handoff is not a Planner plan task".into(),
+        });
+    }
+    if matches!(
+        handoff.state,
+        HandoffState::Completed
+            | HandoffState::Failed
+            | HandoffState::Rejected
+            | HandoffState::Cancelled
+            | HandoffState::Expired
+    ) {
+        return Err(AgentRuntimeError::ToolReplanNotClaimed);
+    }
+    if !matches!(
+        handoff.state,
+        HandoffState::Dispatched | HandoffState::Accepted | HandoffState::Running
+    ) {
+        return Err(AgentRuntimeError::ToolReplanNotClaimed);
+    }
+    if chrono::DateTime::parse_from_rfc3339(&handoff.envelope.expires_at)
+        .map(|expires| expires <= Utc::now())
+        .unwrap_or(true)
+    {
+        let _ = database
+            .transition_agent_handoff(
+                handoff_id,
+                HandoffState::Expired,
+                "core",
+                "tool replan handoff expired before the Planner runner",
+            )
+            .await;
+        let _ = database
+            .fail_agent_tool_replan(handoff_id, "REPLAN_EXPIRED")
+            .await;
+        return Err(AgentRuntimeError::ToolReplanExpired);
+    }
+    let Some(session_id) = handoff.envelope.to_session_id.as_deref() else {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the tool-replan handoff has no Planner session".into(),
+        });
+    };
+    let session = database.agent_session(session_id).await?;
+    let session = if session.state == "IDLE" {
+        database
+            .transition_agent_session(&session.session_id, "ACTIVE")
+            .await?
+    } else {
+        session
+    };
+    if session.role != "planner" || session.state != "ACTIVE" {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the tool-replan Planner session is not active".into(),
+        });
+    }
+    let facts = database
+        .agent_campaign_facts(&handoff.envelope.campaign_id)
+        .await?;
+    let view = database.agent_role_view("planner").await?;
+    let Some(frozen_route_revision) = facts.route_revisions.get("planner") else {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the Campaign has no frozen Planner route revision".into(),
+        });
+    };
+    if *frozen_route_revision != view.revision {
+        return Err(AgentRuntimeError::RouteUnavailable {
+            role: "planner".into(),
+            message: "the Planner route revision changed after Campaign freeze".into(),
+        });
+    }
+    let route = ExecutableAgentRoute::from_view(&view, "planner")?;
+    let context = AgentCallContext::new(&session, Some(handoff_id.to_string()), &facts.project_id);
+    if !database.claim_agent_tool_replan_handoff(handoff_id).await? {
+        return Err(AgentRuntimeError::ToolReplanNotClaimed);
+    }
+    database
+        .transition_agent_handoff(
+            handoff_id,
+            HandoffState::Running,
+            "core",
+            "the Planner runner is generating the replan",
+        )
+        .await?;
+    let run = async {
+        let run = AgentRuntime::new(database.clone())
+            .run_planner(&route, &context, provider)
+            .await?;
+        let output =
+            serde_json::to_string(&run.model).map_err(|_| AgentRuntimeError::OutputInvalid {
+                schema: "factory.work_graph.v1".into(),
+                detail: "planner output encoding".into(),
+            })?;
+        database
+            .record_role_verdict(
+                handoff_id,
+                "planner",
+                &session.session_id,
+                &handoff.envelope.expected_schema,
+                &output,
+                "VALID",
+                "tool replan output passed deterministic WorkGraph validation",
+            )
+            .await?;
+        let (_, request) = database
+            .complete_agent_tool_replan(handoff_id, "core", "tool replan completed")
+            .await?;
+        Ok::<_, AgentRuntimeError>((run, request))
+    }
+    .await;
+    match run {
+        Ok((run, request)) => {
+            database
+                .record_agent_runtime_event(
+                    &handoff.envelope.campaign_id,
+                    &handoff.envelope.operation_id,
+                    "TOOL_REPLAN_COMPLETED",
+                    serde_json::json!({
+                        "handoffId": handoff_id,
+                        "plannerSessionId": session.session_id,
+                        "workUnits": run.graph.units.len(),
+                    }),
+                    "core",
+                )
+                .await?;
+            Ok(ToolReplanOutcome {
+                handoff_id: handoff_id.into(),
+                graph_units: run.graph.units.len(),
+                request_state: request.map(|request| request.state),
+            })
+        }
+        Err(error) => {
+            let detail = error.to_string();
+            let _ = database
+                .transition_agent_handoff(
+                    handoff_id,
+                    HandoffState::Failed,
+                    "core",
+                    &detail.chars().take(1_024).collect::<String>(),
+                )
+                .await;
+            let _ = database
+                .fail_agent_tool_replan(handoff_id, "REPLAN_RUNNER_FAILED")
+                .await;
+            let _ = database
+                .record_agent_runtime_event(
+                    &handoff.envelope.campaign_id,
+                    &handoff.envelope.operation_id,
+                    "TOOL_REPLAN_FAILED",
+                    serde_json::json!({
+                        "handoffId": handoff_id,
+                        "plannerSessionId": session.session_id,
+                        "detail": detail.chars().take(1_024).collect::<String>(),
+                    }),
+                    "core",
+                )
+                .await;
+            Err(error)
+        }
     }
 }
 

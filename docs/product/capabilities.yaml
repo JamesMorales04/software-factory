@@ -3454,11 +3454,16 @@ capabilities:
   refs:
     adr:
     - docs/architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md
+    - docs/architecture/decisions/ADR-0050-tool-acquisition-and-temporary-grants.md
     contract:
     - docs/contracts/agent-roles.md
     source:
     - native/src/agent_roles.rs
+    - native/src/agent_tools.rs
     - native/src/db/agent_roles.rs
+    - native/src/db/agent_tools.rs
+    - migrations/0108_agent_tool_grants.sql
+    - migrations/0109_agent_tool_replan_handoffs.sql
     - native/src/agent_capability_probe.rs
     - native/src/agent_handoff.rs
     - native/src/agent_runtime/api.rs
@@ -3540,7 +3545,17 @@ capabilities:
       for prepare/cancel/owner-decision, shows the open-handoff count and Core's
       handoff-detail truncation flags, exposes every scheduler source and marks
       unmeasured usage without estimation; its fixture-core browser and
-      component tests are implementer self-tests, not acceptance.
+      component tests are implementer self-tests, not acceptance. Tool
+      acquisition is a separate revisioned policy: trusted sources and
+      capability classes are explicit; Core issues short-lived attempt-bound
+      grants; the model and Worker receive only the pack ∩ trusted-catalog ∩
+      ACTIVE-grant ∩ role/scope intersection; a missing tool replans before
+      escalation through a dispatched Planner replan handoff when a consumer is
+      configured (otherwise a typed runner-unavailable escalation); NETWORK,
+      SECRETS and the not-yet-transportable EXECUTE_ARBITRARY remain
+      Owner-granted and cannot be moved to auto-grant; Owner-sensitive writes
+      require device session plus CSRF; and EXTERNAL_SIDE_EFFECT never replaces
+      delivery authorization.
     real: >-
       A real authorized provider campaign runs Lead, Triage, Planner, Spec
       Manager, Implementer or Repairer, Reviewer and Supervisor in distinct

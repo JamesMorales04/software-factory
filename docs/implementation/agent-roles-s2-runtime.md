@@ -532,6 +532,77 @@ The second review additionally required:
 
 These are still implementer self-tests and require re-review.
 
+## S2d — tool acquisition, trusted catalog and temporary grants
+
+Implemented in this slice (branch `factory/agent-tool-grants-20261125`, rebased
+on S2c `951e1191`):
+
+- **Migration 0108** adds revisioned `agent_tool_grant_policy_revisions`/heads
+  and append-only policy audit, trusted `agent_tool_catalog_sources`/entries,
+  immutable `agent_tool_grants` with one-way state transitions and grant audit,
+  plus acquisition and Owner-request ledgers. **0109** adds the
+  `replan_handoff_id` fence. The deployment policy seeds the S2d Owner split:
+  every class except `NETWORK`, `SECRETS` and the not-yet-transportable
+  `EXECUTE_ARBITRARY` is auto-granted, with explicit field-level
+  `source_manifest` and TTL/replan bounds.
+- **Deterministic domain** (`native/src/agent_tools.rs`): capability classes,
+  policy validation (disjoint/exhaustive class sets), trusted-source and role
+  checks, scope/TTL validation, missing-tool resolution states, grant digests
+  and one `compile_session_tools` intersection. A model can propose a tool
+  need; it cannot create a source, policy, grant or scope.
+- **Persistence and APIs** (`native/src/db/agent_tools.rs`, Core routers):
+  policy get/put/reset/audit (deployment or Campaign), catalog list/register/
+  trust, grants list/get/revoke, acquisition-request list/resolve, and pending
+  Owner request approve/deny. DTOs are ts-rs types; auth/CSRF/origin reuse the
+  existing device-session surface. Office UI is intentionally deferred to S6b.
+- **Claim integration.** `load_assignment` derives the exact WorkUnit paths from
+  the frozen bridge, asks Core to resolve only the pack-declared tools, then
+  projects the pack ∩ trusted catalog ∩ ACTIVE grants ∩ role/scope set. The
+  HTTP handler never replaces that set with the full role catalog; S2c's
+  `restrict_gateway_tools` remains the final live-gateway and GitHub-scope gate
+  and prunes a grant whose tool did not survive it.
+- **Worker enforcement.** A V3 assignment carries `toolGrants` and
+  `toolGrantRequired`. The Worker rejects a local call without the exact live
+  grant (attempt, WorkUnit, TTL, path/argv) and sends `grantId` for gateway
+  calls; Core revalidates it against the live lease, attempt, tool, TTL and
+  scope before calling the gateway. Forged, expired, revoked, cross-attempt and
+  class/source-mismatched grants are rejected.
+- **Owner-only classes.** `NETWORK`/`SECRETS`/`EXECUTE_ARBITRARY` create a
+  non-blocking `OWNER_PENDING` request; approval rechecks the policy revision
+  and issues the grant. The default auto policy does not grant them.
+- **External effects.** `EXTERNAL_SIDE_EFFECT` grants are one-shot at the
+  gateway and never replace delivery/PR/merge authorization.
+- **`EXECUTE_ARBITRARY`.** Owner-gated because the Worker has no `exec`
+  transport; the catalog/grant path is lease-bound and no-network/no-secret, but
+  the class is not announced as auto-grantable until the tool is real.
+- **Missing-tool replan dispatch.** A `REPLAN_REQUIRED` request admits and
+  dispatches a real Lead→Planner `plan` handoff to the active Planner session,
+  records `TOOL_REPLAN_DISPATCHED`, and stores the handoff id under a CAS
+  dispatch-token lease. Concurrent resolutions create exactly one handoff; a
+  repeated resolution reuses the open one. The HTTP/Core path evaluates
+  `tool_replan_runner_available` (master key, active Planner session, executable
+  route), then calls `run_tool_replan` with `ConfiguredAgentProvider`; the
+  runner claims the handoff with a state-guarded DISPATCHED → ACCEPTED CAS,
+  runs `run_planner`, records the verdict, completes it and marks the request
+  `RESOLVED` (`REPLAN_COMPLETED`). Without a runner it
+  escalates with `REPLAN_RUNNER_UNAVAILABLE`; a model/runner failure escalates
+  with `REPLAN_RUNNER_FAILED`. The deterministic test uses `FakeAgentProvider`
+  through the same runner; a catalog/grant-resolvable tool must not dispatch a
+  replan or touch a provider session.
+- **Owner authority.** Policy writes, catalog registration/trust, grant revocation and
+  Owner request decisions require a browser device session plus CSRF; bearer-only
+  operator requests are rejected. NETWORK, SECRETS and EXECUTE_ARBITRARY cannot
+  be moved to auto-grant. A NETWORK call must send exactly `{url}`; extra keys
+  fail closed.
+
+Deterministic tests cover the default class split, trusted/untrusted sources,
+new-MCP trust, auto-grant for write/frozen/arbitrary/MCP, Owner-only
+network/secrets, TTL/expiry, exact unit paths with a `.` project boundary and
+`../secret` rejection, forged/cross-attempt grants, missing-tool replan before
+escalation, the V3 claim projection, schema/immutability constraints and the
+API auth/CSRF/typed-error surface. No paid inference, Compose journey or Office
+browser surface is claimed.
+
 ## Negative evidence for the current cutover state
 
 - The old Lead structured-call path is still present, by design; no removal is
