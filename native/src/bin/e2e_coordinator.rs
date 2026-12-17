@@ -759,7 +759,11 @@ fn remove_bootstrap_code(
         .ok_or_else(|| "state file has no parent run directory".to_string())?;
     let current = fs::symlink_metadata(code_file)
         .map_err(|error| format!("cannot re-inspect bootstrap code: {error}"))?;
-    if current.dev() != opened.dev() || current.ino() != opened.ino() {
+    if !current.file_type().is_file()
+        || current.dev() != opened.dev()
+        || current.ino() != opened.ino()
+        || current.nlink() != opened.nlink()
+    {
         return Err("bootstrap code path changed before safe unlink; left in place".into());
     }
     let parent = fs::File::open(run_dir)
