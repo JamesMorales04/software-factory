@@ -327,8 +327,12 @@ requested names; it is not a grant.
   becomes `ESCALATED`. Without a master key, active Planner session or
   executable Planner route, Core escalates immediately with
   `REPLAN_RUNNER_UNAVAILABLE`; a runner/model failure escalates with
-  `REPLAN_RUNNER_FAILED`. A model only proposes the need and reason; Core owns
-  the dispatch, fence, run and escalation.
+  `REPLAN_RUNNER_FAILED`. Completion and request resolution are atomic, a
+  COMPLETED handoff is reused instead of dispatching a second paid Planner call,
+  `ESCALATED` is terminal, and startup reconciliation repairs crash windows
+  (including completing a RUNNING handoff with a paid VALID verdict). A model
+  only proposes the need and reason; Core owns the dispatch, fence, run and
+  escalation.
 - **Owner authority.** Policy writes, catalog source/entry registration and
   trust, grant revocation and Owner request decisions require an authenticated
   browser device session plus CSRF; a bearer-only operator credential is

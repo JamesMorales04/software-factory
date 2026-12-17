@@ -1736,6 +1736,12 @@ impl Database {
                     if grant.as_ref().is_some_and(|grant| grant.is_live_at(now)) {
                         return Ok((resolution(existing, grant, owner_request, false), None));
                     }
+                    if existing.state == AgentToolRequestState::Resolved {
+                        // A resolved replan decision is terminal for this
+                        // request key; a later claim must not dispatch another
+                        // Planner call.
+                        return Ok((resolution(existing, None, owner_request, false), None));
+                    }
                 }
                 AgentToolRequestState::OwnerPending => {
                     let owner_request = match existing.owner_request_id.as_deref() {
@@ -1744,7 +1750,7 @@ impl Database {
                     };
                     return Ok((resolution(existing, None, owner_request, false), None));
                 }
-                AgentToolRequestState::Denied => {
+                AgentToolRequestState::Denied | AgentToolRequestState::Escalated => {
                     return Ok((resolution(existing, None, None, false), None));
                 }
                 _ => {}
@@ -2277,6 +2283,102 @@ impl Database {
             .as_ref()
             .map(|request| request.replan_count)
             .unwrap_or(0);
+        if prior.as_ref().is_some_and(|request| {
+            matches!(
+                request.state,
+                AgentToolRequestState::Escalated
+                    | AgentToolRequestState::Resolved
+                    | AgentToolRequestState::AutoGranted
+            )
+        }) {
+            return Ok((
+                resolution(prior.expect("checked above"), None, None, false),
+                None,
+            ));
+        }
+        let prior_handoff_state: Option<String> = if let Some(handoff_id) = prior
+            .as_ref()
+            .filter(|request| request.state == AgentToolRequestState::ReplanRequired)
+            .and_then(|request| request.replan_handoff_id.as_deref())
+        {
+            sqlx::query_as::query_as("SELECT state FROM agent_handoffs WHERE handoff_id=?1")
+                .bind(handoff_id)
+                .fetch_optional(&mut *connection)
+                .await?
+                .map(|(state,): (String,)| state)
+        } else {
+            None
+        };
+        if prior_handoff_state.as_deref() == Some("COMPLETED") {
+            let request = upsert_request_in(
+                connection,
+                RequestWrite {
+                    campaign_id: &input.campaign_id,
+                    operation_id,
+                    role: &input.role,
+                    session_id,
+                    attempt_id,
+                    work_unit_id: input.work_unit_id.as_deref(),
+                    tool_id: input.tool_id.as_deref(),
+                    capability_class: input.capability_class,
+                    requested_scope,
+                    request_key,
+                    reason: &input.reason,
+                    reason_code: "REPLAN_COMPLETED",
+                    state: AgentToolRequestState::Resolved,
+                    replan_count: prior_count,
+                    policy_revision,
+                    grant_id: None,
+                    owner_request_id: None,
+                    at_ms: now,
+                },
+            )
+            .await?;
+            return Ok((resolution(request, None, None, false), None));
+        }
+        if let Some(state) = prior_handoff_state.as_deref()
+            && matches!(state, "FAILED" | "EXPIRED" | "CANCELLED" | "REJECTED")
+        {
+            let reason_code = if state == "EXPIRED" {
+                "REPLAN_EXPIRED"
+            } else {
+                "REPLAN_RUNNER_FAILED"
+            };
+            let request = upsert_request_in(
+                connection,
+                RequestWrite {
+                    campaign_id: &input.campaign_id,
+                    operation_id,
+                    role: &input.role,
+                    session_id,
+                    attempt_id,
+                    work_unit_id: input.work_unit_id.as_deref(),
+                    tool_id: input.tool_id.as_deref(),
+                    capability_class: input.capability_class,
+                    requested_scope,
+                    request_key,
+                    reason: &input.reason,
+                    reason_code,
+                    state: AgentToolRequestState::Escalated,
+                    replan_count: prior_count,
+                    policy_revision,
+                    grant_id: None,
+                    owner_request_id: None,
+                    at_ms: now,
+                },
+            )
+            .await?;
+            sqlx::query::query(
+                "UPDATE agent_tool_requests SET replan_dispatch_token=NULL WHERE request_id=?1",
+            )
+            .bind(&request.request_id)
+            .execute(&mut *connection)
+            .await?;
+            let request = request_in(connection, &request.request_id)
+                .await?
+                .ok_or(Error::Conflict("agent tool request disappeared"))?;
+            return Ok((resolution(request, None, None, false), None));
+        }
         if policy.on_missing_tool == MissingToolAction::Block {
             let request = upsert_request_in(
                 connection,
@@ -3752,7 +3854,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_tool_dispatches_and_executes_a_replan_handoff() {
+    async fn missing_tool_reuses_open_replan_then_escalates_on_runner_failure() {
         let (path, db) = temp_db("factory-agent-tools-replan-dispatch").await;
         db.seed_agent_v3_bridge_fixture().await.unwrap();
         let assignment = db
@@ -3805,7 +3907,6 @@ mod tests {
         assert_eq!(handoff.envelope.task, HandoffTask::Plan);
         assert_eq!(handoff.envelope.from_role, "lead");
         assert_eq!(handoff.envelope.to_role, "planner");
-        let planner_session = handoff.envelope.to_session_id.clone().unwrap();
         assert_eq!(
             db.agent_campaign_handoffs("campaign-v3-e2e")
                 .await
@@ -3833,51 +3934,22 @@ mod tests {
             1
         );
 
-        // Fake Planner execution: accept, run, record a VALID verdict and
-        // complete the real handoff state machine.
+        // A failed Planner runner is a second failure: escalate, never
+        // dispatch a duplicate paid handoff.
         db.transition_agent_handoff(
             &handoff_id,
-            HandoffState::Accepted,
+            HandoffState::Failed,
             "fake-planner",
-            "replan accepted",
+            "fake runner failure",
         )
         .await
         .unwrap();
-        db.transition_agent_handoff(
-            &handoff_id,
-            HandoffState::Running,
-            "fake-planner",
-            "replan running",
-        )
-        .await
-        .unwrap();
-        db.record_role_verdict(
-            &handoff_id,
-            "planner",
-            &planner_session,
-            &handoff.envelope.expected_schema,
-            "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}",
-            "VALID",
-            "fake planner replan",
-        )
-        .await
-        .unwrap();
-        db.transition_agent_handoff(
-            &handoff_id,
-            HandoffState::Completed,
-            "fake-planner",
-            "replan completed",
-        )
-        .await
-        .unwrap();
-
         let escalated = db
             .resolve_agent_tool_request_with_runner(&input, "owner", true)
             .await
             .unwrap();
         assert_eq!(escalated.request.state, AgentToolRequestState::Escalated);
-        assert_eq!(escalated.request.replan_count, 2);
-        assert_eq!(escalated.request.reason_code, "REPLAN_LIMIT_REACHED");
+        assert_eq!(escalated.request.reason_code, "REPLAN_RUNNER_FAILED");
         assert!(!escalated.fallback_permitted);
         assert_eq!(
             db.agent_campaign_handoffs("campaign-v3-e2e")
@@ -3885,7 +3957,7 @@ mod tests {
                 .unwrap()
                 .len(),
             1,
-            "escalation must not create a second replan after the limit"
+            "escalation must not create a second replan"
         );
         let _ = std::fs::remove_file(path);
     }
@@ -3960,6 +4032,111 @@ mod tests {
         assert_eq!(request.state, AgentToolRequestState::Resolved);
         assert_eq!(request.reason_code, "REPLAN_COMPLETED");
         assert_ne!(request.state, AgentToolRequestState::Escalated);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn completed_replan_with_a_pending_request_is_reused_without_a_second_paid_call() {
+        let (path, db) = temp_db("factory-agent-tools-replan-completed-window").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-replan-completed-window",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let input = AgentToolRequestInput {
+            campaign_id: "campaign-v3-e2e".into(),
+            operation_id: None,
+            role: "implementer".into(),
+            session_id: Some(assignment.agent_session_id.clone()),
+            attempt_id: Some(assignment.lease.attempt_id.clone()),
+            work_unit_id: Some("unit-v3-e2e".into()),
+            tool_id: Some("missing.completed.window".into()),
+            capability_class: None,
+            requested_scope: None,
+            reason: "completion/resolve window".into(),
+        };
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(&input, "owner", true)
+            .await
+            .unwrap();
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        let planner = db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
+            &planner.provider,
+            &planner.model,
+            graph,
+        );
+        crate::agent_runtime::run_tool_replan(&db, &provider, &handoff_id)
+            .await
+            .unwrap();
+        assert_eq!(provider.calls().len(), 1, "one paid planner call");
+        // Simulate a crash or a legacy write that completed the handoff before
+        // the request row was resolved.
+        sqlx::query::query(
+            "UPDATE agent_tool_requests
+             SET state='REPLAN_REQUIRED',reason_code='MISSING_TOOL_REPLAN_REQUIRED'
+             WHERE request_id=?1",
+        )
+        .bind(&resolution.request.request_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let first_db = db.clone();
+        let second_db = db.clone();
+        let first_input = input.clone();
+        let (first, second) = tokio::join!(
+            first_db.resolve_agent_tool_request_with_runner(&first_input, "owner", true),
+            second_db.resolve_agent_tool_request_with_runner(&input, "owner", true),
+        );
+        assert!(first.is_ok(), "{first:?}");
+        assert!(second.is_ok(), "{second:?}");
+        eprintln!(
+            "first={:?} second={:?} handoffs={:?} calls={}",
+            first.as_ref().map(|r| (
+                &r.request.state,
+                r.request.replan_count,
+                &r.request.replan_handoff_id
+            )),
+            second.as_ref().map(|r| (
+                &r.request.state,
+                r.request.replan_count,
+                &r.request.replan_handoff_id
+            )),
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .iter()
+                .map(|h| h.state)
+                .collect::<Vec<_>>(),
+            provider.calls().len()
+        );
+        assert_eq!(provider.calls().len(), 1, "COMPLETED must be reused");
+        assert_eq!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Resolved);
         let _ = std::fs::remove_file(path);
     }
 
@@ -4188,6 +4365,176 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    async fn force_handoff_expiry(db: &Database, handoff_id: &str) {
+        let mut handoff = db.agent_handoff(handoff_id).await.unwrap();
+        handoff.envelope.expires_at = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        let envelope_json = serde_json::to_string(&handoff.envelope).unwrap();
+        sqlx::query::query("DROP TRIGGER agent_handoffs_immutable_identity")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "UPDATE agent_handoffs SET envelope_json=?1, expires_at=?2 WHERE handoff_id=?3",
+        )
+        .bind(&envelope_json)
+        .bind(&handoff.envelope.expires_at)
+        .bind(handoff_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reconciliation_expires_replan_and_updates_the_request() {
+        let (path, db) = temp_db("factory-agent-tools-reconcile-expire").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-reconcile-expire",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.reconcile.expire".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "reconciliation expiry".into(),
+                },
+                "owner",
+                true,
+            )
+            .await
+            .unwrap();
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        force_handoff_expiry(&db, &handoff_id).await;
+        db.reconcile_agent_runtime(Utc::now()).await.unwrap();
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(handoff.state, HandoffState::Expired);
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Escalated);
+        assert_eq!(request.reason_code, "REPLAN_EXPIRED");
+        let (events,): (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM agent_runtime_events
+             WHERE kind='TOOL_REPLAN_EXPIRED' AND detail_json LIKE ?1",
+        )
+        .bind(format!("%{handoff_id}%"))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_recovers_a_paid_running_replan_without_expiring_it() {
+        let (path, db) = temp_db("factory-agent-tools-reconcile-paid").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let assignment = db
+            .claim_assignment(
+                "worker-reconcile-paid",
+                Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the V3 fixture attempt is claimable");
+        let resolution = db
+            .resolve_agent_tool_request_with_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: Some(assignment.agent_session_id.clone()),
+                    attempt_id: Some(assignment.lease.attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("missing.reconcile.paid".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "paid result recovery".into(),
+                },
+                "owner",
+                true,
+            )
+            .await
+            .unwrap();
+        let handoff_id = resolution
+            .request
+            .replan_handoff_id
+            .clone()
+            .expect("dispatched replan handoff");
+        assert!(
+            db.claim_agent_tool_replan_handoff(&handoff_id)
+                .await
+                .unwrap()
+        );
+        db.transition_agent_handoff(
+            &handoff_id,
+            HandoffState::Running,
+            "core",
+            "fake paid running replan",
+        )
+        .await
+        .unwrap();
+        let planner = db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        db.record_role_verdict(
+            &handoff_id,
+            "planner",
+            &planner.session_id,
+            "factory.work_graph.v1",
+            graph,
+            "VALID",
+            "paid planner result before restart",
+        )
+        .await
+        .unwrap();
+        force_handoff_expiry(&db, &handoff_id).await;
+        db.reconcile_agent_runtime(Utc::now()).await.unwrap();
+        let handoff = db.agent_handoff(&handoff_id).await.unwrap();
+        assert_eq!(
+            handoff.state,
+            HandoffState::Completed,
+            "a recorded paid result must be completed, not expired"
+        );
+        let request = db
+            .agent_tool_request(&resolution.request.request_id)
+            .await
+            .unwrap();
+        assert_eq!(request.state, AgentToolRequestState::Resolved);
+        let (events,): (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM agent_runtime_events
+             WHERE kind='TOOL_REPLAN_RECONCILED' AND detail_json LIKE ?1",
+        )
+        .bind(format!("%{handoff_id}%"))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn concurrent_missing_tool_resolutions_create_exactly_one_replan() {
         let (path, db) = temp_db("factory-agent-tools-replan-race").await;
@@ -4244,22 +4591,20 @@ mod tests {
             .await
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
+        let input = AgentToolRequestInput {
+            campaign_id: "campaign-v3-e2e".into(),
+            operation_id: None,
+            role: "implementer".into(),
+            session_id: Some(assignment.agent_session_id.clone()),
+            attempt_id: Some(assignment.lease.attempt_id.clone()),
+            work_unit_id: Some("unit-v3-e2e".into()),
+            tool_id: Some("missing.no.consumer".into()),
+            capability_class: None,
+            requested_scope: None,
+            reason: "no production runner".into(),
+        };
         let resolution = db
-            .resolve_agent_tool_request_without_runner(
-                &AgentToolRequestInput {
-                    campaign_id: "campaign-v3-e2e".into(),
-                    operation_id: None,
-                    role: "implementer".into(),
-                    session_id: Some(assignment.agent_session_id.clone()),
-                    attempt_id: Some(assignment.lease.attempt_id.clone()),
-                    work_unit_id: Some("unit-v3-e2e".into()),
-                    tool_id: Some("missing.no.consumer".into()),
-                    capability_class: None,
-                    requested_scope: None,
-                    reason: "no production runner".into(),
-                },
-                "owner",
-            )
+            .resolve_agent_tool_request_without_runner(&input, "owner")
             .await
             .unwrap();
         assert_eq!(resolution.request.state, AgentToolRequestState::Escalated);
@@ -4272,6 +4617,25 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "without a consumer Core must not leave a DISPATCHED handoff waiting"
+        );
+        let repeated = db
+            .resolve_agent_tool_request_with_runner(&input, "owner", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            repeated.request.state,
+            AgentToolRequestState::Escalated,
+            "ESCALATED is terminal"
+        );
+        assert_eq!(
+            repeated.request.replan_count,
+            resolution.request.replan_count
+        );
+        assert!(
+            db.agent_campaign_handoffs("campaign-v3-e2e")
+                .await
+                .unwrap()
+                .is_empty()
         );
         let _ = std::fs::remove_file(path);
     }

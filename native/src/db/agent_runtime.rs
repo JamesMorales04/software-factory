@@ -3782,6 +3782,104 @@ impl Database {
         Ok(receipt)
     }
 
+    /// Complete one tool-replan handoff and resolve its request in the same
+    /// transaction. The verdict must already have been recorded. This closes
+    /// the window where a COMPLETED handoff and a REPLAN_REQUIRED request could
+    /// make a second resolution dispatch (and pay for) another Planner call.
+    pub async fn complete_agent_tool_replan(
+        &self,
+        handoff_id: &str,
+        actor: &str,
+        detail: &str,
+    ) -> Result<
+        (
+            HandoffReceipt,
+            Option<crate::agent_tools::AgentToolRequestRecord>,
+        ),
+        Error,
+    > {
+        if actor.trim().is_empty() {
+            return Err(Error::Invalid("tool replan completion actor"));
+        }
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let row = sqlx::query::query(
+            "SELECT handoff_id,campaign_id,operation_id,from_role,to_role,task,
+                    expected_schema,idempotency_key,request_digest,state,created_at
+             FROM agent_handoffs WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let current = receipt_from_row(&row)?;
+        let now = Utc::now();
+        let receipt = if current.state == HandoffState::Completed {
+            current.clone()
+        } else {
+            if !matches!(
+                current.state,
+                HandoffState::Accepted | HandoffState::Running
+            ) {
+                return Err(Error::Conflict(
+                    "tool replan completion requires an accepted/running handoff",
+                ));
+            }
+            let verdict: Option<(String, String, String, String)> = sqlx::query_as::query_as(
+                "SELECT v.role,v.session_id,v.schema,v.validation
+                 FROM role_verdicts v
+                 JOIN agent_sessions s ON s.session_id=v.session_id
+                 WHERE v.handoff_id=?1 AND v.validation='VALID'
+                   AND v.role=?2 AND v.schema=?3
+                   AND s.role=?2 AND s.campaign_id=?4 AND s.operation_id=?5
+                 LIMIT 1",
+            )
+            .bind(handoff_id)
+            .bind(&current.to_role)
+            .bind(row.try_get::<String, _>("expected_schema")?)
+            .bind(&current.campaign_id)
+            .bind(&current.operation_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if verdict.is_none() {
+                return Err(Error::Forbidden(
+                    "HANDOFF_VERDICT_REQUIRED: completion requires a matching VALID role verdict"
+                        .into(),
+                ));
+            }
+            let receipt = transition_receipt(&current, HandoffState::Completed, actor, detail, now)
+                .map_err(map_handoff)?;
+            let at = now.to_rfc3339();
+            sqlx::query::query(
+                "UPDATE agent_handoffs SET state='COMPLETED',updated_at=?1 WHERE handoff_id=?2",
+            )
+            .bind(&at)
+            .bind(handoff_id)
+            .execute(&mut *transaction)
+            .await?;
+            let sequence: i64 = sqlx::query_scalar::query_scalar(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM handoff_receipts WHERE handoff_id=?1",
+            )
+            .bind(handoff_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            insert_receipt_tx(&mut transaction, &receipt, sequence, actor).await?;
+            receipt
+        };
+        sqlx::query::query(
+            "UPDATE agent_tool_requests
+             SET state='RESOLVED',reason_code='REPLAN_COMPLETED',updated_at=?1
+             WHERE replan_handoff_id=?2 AND state='REPLAN_REQUIRED'",
+        )
+        .bind(now.to_rfc3339())
+        .bind(handoff_id)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        let request = self.agent_tool_request_for_handoff(handoff_id).await?;
+        Ok((receipt, request))
+    }
+
     /// Record a decoded/domain-validated role output. A handoff has at most one
     /// verdict; the unique index makes a duplicate a conflict, never a rewrite.
     // Each argument is one bound identity of the verdict; a struct would only
@@ -6103,6 +6201,41 @@ impl Database {
         .fetch_all(&self.pool)
         .await?;
         for (handoff_id, campaign_id, operation_id) in expired {
+            // A paid Planner output may already have been validated before the
+            // crash. Never discard it just because the handoff lease elapsed:
+            // complete and resolve it instead of expiring.
+            let paid_verdict: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT verdict_id FROM role_verdicts
+                 WHERE handoff_id=?1 AND validation='VALID' LIMIT 1",
+            )
+            .bind(&handoff_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if paid_verdict.is_some() {
+                match self
+                    .complete_agent_tool_replan(
+                        &handoff_id,
+                        "core-reconciliation",
+                        "recovered a paid and validated replan after restart",
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        self.record_agent_runtime_event(
+                            &campaign_id,
+                            &operation_id,
+                            "TOOL_REPLAN_RECONCILED",
+                            serde_json::json!({"handoffId": handoff_id, "retried": false}),
+                            "core-reconciliation",
+                        )
+                        .await?;
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, handoff_id, "could not complete a paid replan; expiring");
+                    }
+                }
+            }
             self.transition_agent_handoff(
                 &handoff_id,
                 HandoffState::Expired,
@@ -6120,6 +6253,65 @@ impl Database {
             )
             .await?;
             summary.ambiguous_dispatches = summary.ambiguous_dispatches.saturating_add(1);
+            if self
+                .agent_tool_request_for_handoff(&handoff_id)
+                .await?
+                .is_some()
+            {
+                let _ = self
+                    .fail_agent_tool_replan(&handoff_id, "REPLAN_EXPIRED")
+                    .await?;
+                self.record_agent_runtime_event(
+                    &campaign_id,
+                    &operation_id,
+                    "TOOL_REPLAN_EXPIRED",
+                    serde_json::json!({"handoffId": handoff_id, "retried": false}),
+                    "core-reconciliation",
+                )
+                .await?;
+            }
+        }
+        // A crash can leave a terminal handoff with a still-pending request.
+        // Resolve completed replans and escalate failed/expired ones; never
+        // dispatch a second paid Planner call for the same request.
+        let dangling: Vec<(String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT h.handoff_id,h.campaign_id,h.operation_id,h.state
+             FROM agent_handoffs h
+             JOIN agent_tool_requests r ON r.replan_handoff_id=h.handoff_id
+             WHERE r.state='REPLAN_REQUIRED'
+               AND h.state IN ('COMPLETED','FAILED','EXPIRED','CANCELLED','REJECTED')",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (handoff_id, campaign_id, operation_id, state) in dangling {
+            if state == "COMPLETED" {
+                let _ = self
+                    .resolve_agent_tool_replan(&handoff_id, "REPLAN_RECONCILED")
+                    .await?;
+                self.record_agent_runtime_event(
+                    &campaign_id,
+                    &operation_id,
+                    "TOOL_REPLAN_RECONCILED",
+                    serde_json::json!({"handoffId": handoff_id, "state": state}),
+                    "core-reconciliation",
+                )
+                .await?;
+            } else {
+                let reason = if state == "EXPIRED" {
+                    "REPLAN_EXPIRED"
+                } else {
+                    "REPLAN_RUNNER_FAILED"
+                };
+                let _ = self.fail_agent_tool_replan(&handoff_id, reason).await?;
+                self.record_agent_runtime_event(
+                    &campaign_id,
+                    &operation_id,
+                    "TOOL_REPLAN_ESCALATED",
+                    serde_json::json!({"handoffId": handoff_id, "state": state, "reasonCode": reason}),
+                    "core-reconciliation",
+                )
+                .await?;
+            }
         }
         // A terminal handoff must not leave an active writer lease behind.
         let released = sqlx::query::query(

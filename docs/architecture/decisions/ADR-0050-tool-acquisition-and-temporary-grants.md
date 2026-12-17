@@ -163,16 +163,24 @@ reason and requested scope. Core resolves deterministically:
 5. the production Core path claims/runs the handoff through the existing
    `run_planner` runtime with the configured `ConfiguredAgentProvider`, records
    the Planner verdict, completes the handoff and marks the tool request
-   `RESOLVED` (`REPLAN_COMPLETED`). The runner transitions the real handoff
-   state machine (DISPATCHED → ACCEPTED → RUNNING → COMPLETED/FAILED); the
-   state-guarded claim means a concurrent runner observes the claim instead of
-   starting a second model call;
-6. without a master key, active Planner session or executable Planner route,
-   Core fails closed with `REPLAN_RUNNER_UNAVAILABLE` and escalates immediately
-   rather than leaving a `DISPATCHED` handoff waiting. A runner/model failure
-   transitions the handoff to FAILED and escalates the request with
-   `REPLAN_RUNNER_FAILED`. The deterministic test lane uses
-   `FakeAgentProvider` through the same runner;
+   `RESOLVED` (`REPLAN_COMPLETED`). Completion and request resolution are one
+   transaction, so a COMPLETED handoff can never leave a REPLAN_REQUIRED request
+   that would pay for a second Planner call; a later resolution reuses the
+   COMPLETED handoff. The runner transitions the real handoff state machine
+   (DISPATCHED → ACCEPTED → RUNNING → COMPLETED/FAILED); the state-guarded claim
+   means a concurrent runner observes the claim instead of starting a second
+   model call;
+6. without a master key, active Planner session, executable Planner route, a
+   matching frozen route revision or a decryptable/chat-completions provider
+   credential, Core fails closed with `REPLAN_RUNNER_UNAVAILABLE` and escalates
+   immediately rather than leaving a `DISPATCHED` handoff waiting. A runner/
+   model failure transitions the handoff to FAILED and escalates the request
+   with `REPLAN_RUNNER_FAILED`. `ESCALATED` is terminal. Startup reconciliation
+   resolves COMPLETED handoffs whose request was not yet resolved, escalates
+   FAILED/EXPIRED ones with `TOOL_REPLAN_EXPIRED`/`TOOL_REPLAN_ESCALATED`, and
+   completes a RUNNING handoff that has a paid, VALID verdict instead of
+   discarding the result. The deterministic test lane uses `FakeAgentProvider`
+   through the same runner;
 6. `BLOCK` blocks immediately without replanning.
 
 The model only proposes the need. Lead/Planner replanning is a Core-recorded
@@ -232,10 +240,12 @@ display unbacked trust.
 ## Consequences and residual risks
 
 - **The replan runner is wired through the configured provider** and the real
-  handoff state machine. If provider configuration or the model call fails, the
-  request escalates with `REPLAN_RUNNER_FAILED`; it never stays waiting. The
-  replanned WorkGraph is durable as a validated role verdict but applying it to
-  an already-materialized running Campaign remains a runtime follow-up.
+  handoff state machine. Completion+request resolution is atomic, a COMPLETED
+  handoff is reused, and startup reconciliation repairs crash windows. If
+  provider configuration or the model call fails, the request escalates with
+  `REPLAN_RUNNER_FAILED`; it never stays waiting. The replanned WorkGraph is
+  durable as a validated role verdict but applying it to an already-materialized
+  running Campaign remains a runtime follow-up.
 - **`EXECUTE_ARBITRARY` inside TRUSTED_LOCAL** is currently Owner-gated because
   no Worker `exec` transport exists. The grant/scope design remains lease-bound,
   without network or secrets, but it is not advertised as auto-grantable until

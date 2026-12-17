@@ -309,16 +309,15 @@ impl ConfiguredAgentProvider {
             test_upstream_hosts,
         }
     }
-}
 
-impl AgentProvider for ConfiguredAgentProvider {
-    async fn complete(
+    async fn material(
         &self,
-        request: AgentProviderRequest,
-    ) -> Result<AgentProviderResponse, AgentProviderError> {
+        provider: &str,
+        model: &str,
+    ) -> Result<AgentGatewayMaterial, AgentProviderError> {
         let settings = self
             .database
-            .provider_settings(&request.provider)
+            .provider_settings(provider)
             .await
             .map_err(|error| {
                 AgentProviderError::Refused(format!(
@@ -327,21 +326,18 @@ impl AgentProvider for ConfiguredAgentProvider {
             })?;
         if !settings.enabled {
             return Err(AgentProviderError::Refused(format!(
-                "provider {} is disabled",
-                request.provider
+                "provider {provider} is disabled"
             )));
         }
         let adapter = crate::provider_adapter::ProviderAdapter::from_kind(&settings.kind)
             .ok_or_else(|| {
                 AgentProviderError::Refused(format!(
-                    "provider {} has an unsupported adapter",
-                    request.provider
+                    "provider {provider} has an unsupported adapter"
                 ))
             })?;
         if !adapter.supports_chat_completions() {
             return Err(AgentProviderError::Refused(format!(
-                "provider {} does not support chat completions",
-                request.provider
+                "provider {provider} does not support chat completions"
             )));
         }
         let credential = self
@@ -358,10 +354,10 @@ impl AgentProvider for ConfiguredAgentProvider {
                 })
             })?;
         crate::telemetry::register_secret(&credential);
-        let provider = GatewayAgentProvider::new(AgentGatewayMaterial {
+        Ok(AgentGatewayMaterial {
             database: self.database.clone(),
-            provider: request.provider.clone(),
-            model: request.model.clone(),
+            provider: provider.into(),
+            model: model.into(),
             base_url: settings.base_url,
             credential,
             input_micros_per_million: settings.input_micros_per_million,
@@ -371,7 +367,29 @@ impl AgentProvider for ConfiguredAgentProvider {
             timeout: Duration::ZERO,
             allow_loopback_http: self.allow_loopback_http,
             test_upstream_hosts: self.test_upstream_hosts.clone(),
-        })?;
+        })
+    }
+
+    /// Validate that the configured route has an enabled connection, a
+    /// supported chat-completions adapter and a decryptable credential without
+    /// making a model call. Runner availability uses this instead of trusting
+    /// non-empty ciphertext columns.
+    pub async fn validate_route(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), AgentProviderError> {
+        self.material(provider, model).await.map(|_| ())
+    }
+}
+
+impl AgentProvider for ConfiguredAgentProvider {
+    async fn complete(
+        &self,
+        request: AgentProviderRequest,
+    ) -> Result<AgentProviderResponse, AgentProviderError> {
+        let material = self.material(&request.provider, &request.model).await?;
+        let provider = GatewayAgentProvider::new(material)?;
         provider.complete(request).await
     }
 }

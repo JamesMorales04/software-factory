@@ -26242,17 +26242,32 @@ async fn tool_replan_runner_available(app: &Arc<App>, campaign_id: &str) -> bool
     if facts.route_revisions.get("planner") != Some(&view.revision) {
         return false;
     }
-    let Ok(settings) = app
-        .db
-        .provider_settings(&view.effective_route.provider)
-        .await
-    else {
+    let Some(provider) = configured_agent_provider(app) else {
         return false;
     };
-    settings.enabled
-        && settings.model == view.effective_route.model
-        && !settings.credential_ciphertext.is_empty()
-        && !settings.credential_nonce.is_empty()
+    provider
+        .validate_route(&view.effective_route.provider, &view.effective_route.model)
+        .await
+        .is_ok()
+}
+
+fn configured_agent_provider(
+    app: &Arc<App>,
+) -> Option<factory_native::agent_runtime::provider::ConfiguredAgentProvider> {
+    let master_key = app.master_key.clone()?;
+    let policy = policy_from_env("FACTORY_AGENT_MODEL", 128_000, 32_768, 1_000_000).ok()?;
+    let global_policy =
+        policy_from_env("FACTORY_MODEL_GLOBAL", 2_000_000, 100_000, 10_000_000).ok()?;
+    Some(
+        factory_native::agent_runtime::provider::ConfiguredAgentProvider::new(
+            app.db.clone(),
+            master_key,
+            policy,
+            global_policy,
+            env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1"),
+            test_upstream_hosts(),
+        ),
+    )
 }
 
 async fn run_tool_replan_for_app(
@@ -26262,37 +26277,13 @@ async fn run_tool_replan_for_app(
     factory_native::agent_runtime::ToolReplanOutcome,
     factory_native::agent_runtime::AgentRuntimeError,
 > {
-    let Some(master_key) = app.master_key.clone() else {
+    let Some(provider) = configured_agent_provider(app) else {
         return Err(factory_native::agent_runtime::AgentRuntimeError::Provider(
             factory_native::agent_runtime::provider::AgentProviderError::Refused(
-                "the replan runner has no master key for provider credentials".into(),
+                "the replan runner has no usable provider configuration".into(),
             ),
         ));
     };
-    let policy =
-        policy_from_env("FACTORY_AGENT_MODEL", 128_000, 32_768, 1_000_000).map_err(|error| {
-            factory_native::agent_runtime::AgentRuntimeError::Provider(
-                factory_native::agent_runtime::provider::AgentProviderError::Refused(
-                    error.to_string(),
-                ),
-            )
-        })?;
-    let global_policy = policy_from_env("FACTORY_MODEL_GLOBAL", 2_000_000, 100_000, 10_000_000)
-        .map_err(|error| {
-            factory_native::agent_runtime::AgentRuntimeError::Provider(
-                factory_native::agent_runtime::provider::AgentProviderError::Refused(
-                    error.to_string(),
-                ),
-            )
-        })?;
-    let provider = factory_native::agent_runtime::provider::ConfiguredAgentProvider::new(
-        app.db.clone(),
-        master_key,
-        policy,
-        global_policy,
-        env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1"),
-        test_upstream_hosts(),
-    );
     factory_native::agent_runtime::run_tool_replan(&app.db, &provider, handoff_id).await
 }
 
@@ -29269,6 +29260,237 @@ mod tests {
         assert_eq!(body["request"]["reasonCode"], "REPLAN_RUNNER_UNAVAILABLE");
         assert_eq!(body["request"]["replanHandoffId"], Value::Null);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn agent_tool_resolution_runs_the_planner_runner_over_http() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tower::ServiceExt;
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let graph_content = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}".to_string();
+        let handler_calls = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let calls = handler_calls.clone();
+                let graph = graph_content.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({
+                        "choices": [{"message": {"role": "assistant", "content": graph}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    }))
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, server).await.unwrap();
+        });
+        unsafe {
+            std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1");
+            std::env::set_var("FACTORY_PROVIDER_KIND", "fixture");
+        }
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-tools-http-runner-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let key_path = std::env::temp_dir().join(format!(
+            "factory-core-agent-tools-http-key-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&key_path, "b".repeat(64)).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let key =
+            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
+        let encrypted = key.encrypt(b"test-credential-1234567890").unwrap();
+        let app = test_app_with_master_key(&path, Some(key)).await;
+        app.db
+            .seed_agent_v3_bridge_fixture()
+            .await
+            .expect("the V3 fixture Campaign");
+        let planner = app
+            .db
+            .latest_agent_session("campaign-v3-e2e", "planner")
+            .await
+            .unwrap()
+            .expect("the fixture freezes a Planner session");
+        app.db
+            .save_provider_settings(
+                &factory_native::db::ProviderSettingsWrite {
+                    provider: planner.provider.clone(),
+                    kind: "opencode".into(),
+                    model: planner.model.clone(),
+                    base_url: format!("http://{address}/v1"),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: encrypted.ciphertext,
+                    credential_nonce: encrypted.nonce,
+                    credential_fingerprint: encrypted.fingerprint,
+                    enabled: true,
+                    is_default: true,
+                    max_turns: 4,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1000,
+                    output_micros_per_million: 2000,
+                },
+                "test-operator",
+            )
+            .await
+            .unwrap();
+        let assignment = app
+            .db
+            .claim_assignment(
+                "http-planner-runner",
+                chrono::Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the fixture attempt is claimable");
+        // The fixture provider settings revision no longer matches the frozen
+        // subscription binding after the test server rewrite. Exercise the
+        // model gateway's documented test-scope admission instead of a paid
+        // subscription policy.
+        app.db
+            .clear_test_subscription_funding_policy("campaign-v3-e2e")
+            .await
+            .unwrap();
+        app.db
+            .admit_test_subscription_dispatch("campaign-v3-e2e")
+            .await
+            .unwrap();
+        let response = build_router(app.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/requests/resolve")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "campaignId": "campaign-v3-e2e",
+                            "role": "implementer",
+                            "sessionId": assignment.agent_session_id,
+                            "attemptId": assignment.lease.attempt_id,
+                            "workUnitId": "unit-v3-e2e",
+                            "toolId": "missing.http.runner",
+                            "reason": "the HTTP runner should execute the Planner",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        eprintln!(
+            "http runner body: {body} provider_calls={}",
+            calls.load(Ordering::SeqCst)
+        );
+        if let Some(handoff_id) = body["request"]["replanHandoffId"].as_str() {
+            eprintln!(
+                "handoff={:?}",
+                app.db.agent_handoff(handoff_id).await.unwrap().state
+            );
+            eprintln!(
+                "receipts={:?}",
+                app.db
+                    .agent_handoff_receipts(handoff_id)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| (r.state, r.detail.clone()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(body["request"]["state"], "RESOLVED");
+        assert_eq!(body["request"]["reasonCode"], "REPLAN_COMPLETED");
+        assert!(body["request"]["replanHandoffId"].is_string());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let handoff_id = body["request"]["replanHandoffId"].as_str().unwrap();
+        assert_eq!(
+            app.db.agent_handoff(handoff_id).await.unwrap().state,
+            factory_native::agent_handoff::HandoffState::Completed
+        );
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(key_path);
+    }
+
+    #[tokio::test]
+    async fn agent_tool_resolution_with_corrupt_provider_credential_escalates_http() {
+        use std::os::unix::fs::PermissionsExt;
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-agent-tools-corrupt-credential-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let key_path = std::env::temp_dir().join(format!(
+            "factory-core-agent-tools-key-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&key_path, "a".repeat(64)).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let key =
+            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
+        let app = test_app_with_master_key(&path, Some(key)).await;
+        app.db
+            .seed_agent_v3_bridge_fixture()
+            .await
+            .expect("the V3 fixture Campaign with an intentionally corrupt credential");
+        let assignment = app
+            .db
+            .claim_assignment(
+                "http-corrupt-credential",
+                chrono::Utc::now().timestamp_millis(),
+                30_000,
+            )
+            .await
+            .unwrap()
+            .expect("the fixture attempt is claimable");
+        let response = build_router(app)
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/agent-tools/requests/resolve")
+                    .header("authorization", "Bearer operator-token")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "campaignId": "campaign-v3-e2e",
+                            "role": "implementer",
+                            "sessionId": assignment.agent_session_id,
+                            "attemptId": assignment.lease.attempt_id,
+                            "workUnitId": "unit-v3-e2e",
+                            "toolId": "missing.corrupt.credential",
+                            "reason": "the provider credential cannot be decrypted",
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["request"]["state"], "ESCALATED");
+        assert_eq!(body["request"]["reasonCode"], "REPLAN_RUNNER_UNAVAILABLE");
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(key_path);
     }
 
     #[tokio::test]

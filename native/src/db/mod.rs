@@ -1386,6 +1386,22 @@ impl Database {
         .await?;
         Ok(())
     }
+
+    /// Test-support only: remove a persisted subscription policy so the
+    /// explicit test-scope admission applies. Never reachable in production.
+    pub async fn clear_test_subscription_funding_policy(
+        &self,
+        campaign_id: &str,
+    ) -> Result<(), Error> {
+        sqlx::query::query("DROP TRIGGER IF EXISTS subscription_funding_policy_immutable_delete")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query::query("DELETE FROM subscription_funding_policies WHERE campaign_id=?1")
+            .bind(campaign_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

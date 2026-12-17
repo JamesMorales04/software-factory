@@ -1221,22 +1221,14 @@ pub async fn run_tool_replan<P: AgentProvider>(
                 "tool replan output passed deterministic WorkGraph validation",
             )
             .await?;
-        database
-            .transition_agent_handoff(
-                handoff_id,
-                HandoffState::Completed,
-                "core",
-                "tool replan completed",
-            )
+        let (_, request) = database
+            .complete_agent_tool_replan(handoff_id, "core", "tool replan completed")
             .await?;
-        Ok::<_, AgentRuntimeError>(run)
+        Ok::<_, AgentRuntimeError>((run, request))
     }
     .await;
     match run {
-        Ok(run) => {
-            let request = database
-                .resolve_agent_tool_replan(handoff_id, "REPLAN_COMPLETED")
-                .await?;
+        Ok((run, request)) => {
             database
                 .record_agent_runtime_event(
                     &handoff.envelope.campaign_id,
