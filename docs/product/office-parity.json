@@ -1401,9 +1401,9 @@
       "user_facing": true,
       "job": "Configure every canonical Agent role route, technical limit, fallback and capability probe, plus the global runtime, read-only operation-supervisor and tool-acquisition policies; inspect and operate the per-role Campaign runtime (preparation, frozen facts, role sessions, leases, handoff ledger, supervision, temporary tool grants, acquisition requests, Owner-gated acquisition requests and per-role usage) with the effective value, source, revision, trust, scope, blockers and audit visible in Factory Office.",
       "routes": [
-        "/settings?tab=agents",
+        "/settings",
         "/tool-grants",
-        "/campaigns/:campaignId?tab=agentRuntime",
+        "/campaigns/:campaignId",
         "/projects",
         "/projects/:projectId"
       ],
@@ -1436,13 +1436,13 @@
         "GET /agent-tools/policy/audit",
         "GET /agent-tools/catalog/sources",
         "POST /agent-tools/catalog/sources",
-        "POST /agent-tools/catalog/sources/{source_id}/trust",
+        "POST /agent-tools/catalog/sources/{source}/trust",
         "GET /agent-tools/catalog",
         "GET /agent-tools/grants",
-        "POST /agent-tools/grants/{grant_id}/revoke",
+        "POST /agent-tools/grants/{grant}/revoke",
         "GET /agent-tools/requests",
         "GET /agent-tools/owner-requests",
-        "POST /agent-tools/owner-requests/{owner_request_id}/decision"
+        "POST /agent-tools/owner-requests/{request}/decision"
       ],
       "user_actions": [
         "discover the Agents tab in Settings and inspect the complete matrix of 16 canonical roles with enabled/default state, provider, model, thinking, token bounds, timeout, retries, effective concurrency and its ceiling source, fallback, read-only tool pack, capability verification state and blockers",
