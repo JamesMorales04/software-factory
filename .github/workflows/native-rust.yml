@@ -125,6 +125,12 @@ jobs:
         run: |
           podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
             cargo xtask stage-telemetry codegen
+      - name: Agent DTO generated drift
+        env:
+          PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
+        run: |
+          podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
+            sh -c 'bash scripts/ci/check-agent-roles-generated.sh && bash scripts/ci/check-agent-runtime-generated.sh'
       - name: Containerized Office gates
         env:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose

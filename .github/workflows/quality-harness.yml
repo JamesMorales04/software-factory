@@ -38,6 +38,9 @@ jobs:
       - name: Run the quality harness lane
         env:
           QUALITY_HARNESS_BROWSER_REPEAT: "20"
+          QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED: "1"
+          QUALITY_HARNESS_SKIP_AGENT_RUNTIME_GENERATED: "1"
+          QUALITY_HARNESS_SKIP_AGENT_TOOLS_GENERATED: "1"
         run: bash scripts/ci/quality-harness.sh
 
   dependency-policy:
