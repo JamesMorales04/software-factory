@@ -5,7 +5,7 @@ skipped or weakened to produce this plan.** No product source, contracts, gates,
 assertions or coverage thresholds were changed.
 
 **Base:** `12f420936224c3553745020e9d6385007b499d98` (`Merge PR #103`).
-**Worktree:** `/home/james/.paseo/worktrees/3morifl5/factory-unit-test-plan-12f42093`.
+**Worktree:** analysis worktree `factory/unit-test-plan-12f42093` (archived).
 **Machine-readable inventory:** [unit-test-inventory.json](unit-test-inventory.json).
 The inventory and the Python builder test counts below are a 2026-11-24
 snapshot; the Python builder was retired on 2026-11-25 and those paths are
