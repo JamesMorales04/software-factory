@@ -130,7 +130,7 @@ jobs:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
         run: |
           podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
-            sh -c 'bash scripts/ci/check-agent-roles-generated.sh && bash scripts/ci/check-agent-runtime-generated.sh'
+            sh -c 'bash scripts/ci/check-agent-roles-generated.sh && bash scripts/ci/check-agent-runtime-generated.sh && bash scripts/ci/check-agent-tools-generated.sh'
       - name: Containerized Office gates
         env:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
