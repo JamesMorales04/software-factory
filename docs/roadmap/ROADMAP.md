@@ -498,7 +498,7 @@ Decision: `proposed`
 - Bounded repair from the exact candidate
 - Owner charter and delegated R1-R3 autonomy
 - Per-role agents, read-only supervisor and complete visible configuration
-- Campaign role-runtime and supervision ledger in Factory Office
+- Campaign role-runtime, supervision and tool-grant/acquisition ledger in Factory Office
 
 ### Exclusions
 

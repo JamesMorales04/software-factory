@@ -1,0 +1,42 @@
+
+  VITE v7.3.7  ready in 94 ms
+
+  ➜  Local:   http://127.0.0.1:5201/
+
+{
+  "result": "PASS",
+  "checks": 21,
+  "axe": [
+    {
+      "width": 1440,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 834,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 390,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 320,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 320,
+      "locale": "es",
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    }
+  ]
+}

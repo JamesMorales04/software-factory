@@ -40,11 +40,17 @@ const mocks = vi.hoisted(() => ({
   listCampaignAgentHandoffs: vi.fn(),
   getCampaignAgentSupervision: vi.fn(),
   listAgentRoles: vi.fn(),
+  getAgenticPlan: vi.fn(),
   prepareCampaignAgentRuntime: vi.fn(),
   getCampaignAgentHandoff: vi.fn(),
   replayCampaignAgentHandoff: vi.fn(),
   cancelCampaignAgentHandoff: vi.fn(),
   decideCampaignAgentSupervision: vi.fn(),
+  listToolGrants: vi.fn(),
+  listToolRequests: vi.fn(),
+  listToolOwnerRequests: vi.fn(),
+  revokeToolGrant: vi.fn(),
+  decideToolOwnerRequest: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -242,11 +248,17 @@ describe("CampaignDetail", () => {
       .mockReset()
       .mockResolvedValue(runtimeSupervisionFixture);
     mocks.listAgentRoles.mockReset().mockResolvedValue({ roles: rolesFixture });
+    mocks.getAgenticPlan.mockReset().mockResolvedValue({ graph: null });
     mocks.prepareCampaignAgentRuntime.mockReset();
     mocks.getCampaignAgentHandoff.mockReset();
     mocks.replayCampaignAgentHandoff.mockReset();
     mocks.cancelCampaignAgentHandoff.mockReset();
     mocks.decideCampaignAgentSupervision.mockReset();
+    mocks.listToolGrants.mockReset().mockResolvedValue({ grants: [] });
+    mocks.listToolRequests.mockReset().mockResolvedValue({ requests: [] });
+    mocks.listToolOwnerRequests.mockReset().mockResolvedValue({ requests: [] });
+    mocks.revokeToolGrant.mockReset();
+    mocks.decideToolOwnerRequest.mockReset();
   });
 
   it("opens the Overview tab by default and separates lifecycle facts", async () => {

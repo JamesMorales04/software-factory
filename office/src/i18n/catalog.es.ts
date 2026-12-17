@@ -2288,8 +2288,12 @@ export const es: Catalog = {
   "projects.config.base": "base",
   "projects.config.hash": "hash",
   "projects.config.allowedPaths":
-    "Rutas permitidas del repositorio (separadas por comas)",
-  "projects.config.allowedPathsPlaceholder": "src, tests",
+    "Boundary del repositorio (límite exterior, separado por comas)",
+  "projects.config.allowedPathsPlaceholder": ".",
+  "projects.config.allowedPathsHelp":
+    "`.` significa la raíz del repositorio desechable. Es sólo el límite exterior: el Planner decide las rutas exactas de cada unidad del WorkGraph y Office las muestra en modo lectura en la Campaña. No enumeres archivos aquí.",
+  "projects.config.allowedPathsDefaultNote":
+    "Un campo vacío usa `.` (el boundary de la raíz del repositorio) al guardar.",
   "projects.config.capabilities": "Capacidades",
   "projects.config.qualityProfile": "Perfil de calidad",
   "projects.config.active": "Activo",
@@ -2418,7 +2422,7 @@ export const es: Catalog = {
     "No se concede ninguna capacidad. Configúralas explícitamente antes de ejecutar.",
   "projects.detail.qualityProfile": "Perfil de calidad",
   "projects.detail.configRevision": "Revisión de configuración",
-  "projects.detail.allowedPaths": "Rutas permitidas del repositorio",
+  "projects.detail.allowedPaths": "Boundary del repositorio (límite exterior)",
   "projects.detail.toolingTitle": "Descubrimiento de toolchain",
   "projects.detail.toolingDescription":
     "Un escaneo acotado lee manifiestos conocidos del commit base congelado. El resultado es evidencia orientativa, no prueba de que un comando funcione ni una concesión de capacidad.",
@@ -2439,7 +2443,11 @@ export const es: Catalog = {
   "projects.detail.noSuggestedChecks":
     "No se dedujo ningún comando de comprobación a partir de la evidencia disponible.",
   "projects.detail.allowedPathsRequired":
-    "Rutas permitidas del repositorio (obligatorias antes de aplicar capacidades)",
+    "Boundary del repositorio (límite exterior) para las capacidades sugeridas",
+  "projects.detail.allowedPathsHelp":
+    "`.` es la raíz del repositorio desechable y sólo el límite exterior. El Planner decide las rutas exactas de las unidades del WorkGraph; Office las muestra en modo lectura en la Campaña. Deja el campo vacío para enviar `.`.",
+  "projects.detail.allowedPathsEmptyNote":
+    "No hay un boundary de proyecto más estrecho guardado; `.` representa la raíz del repositorio desechable.",
   "projects.detail.applyCapabilities": "Aplicar capacidades sugeridas",
   "projects.detail.applying": "Aplicando…",
   "projects.detail.applied":
@@ -5160,6 +5168,25 @@ export const es: Catalog = {
   "agentRuntime.facts.routeRevisions": "Revisiones de rutas",
   "agentRuntime.facts.definitionRevisions": "Revisiones de definición",
 
+  "agentRuntime.planPaths.title": "Rutas planificadas de las unidades",
+  "agentRuntime.planPaths.description":
+    "Rutas de solo lectura del work graph congelado del Planner. El boundary del repositorio del Proyecto es sólo el límite exterior; estas rutas de unidad son el alcance exacto planificado y no pueden editarse aquí.",
+  "agentRuntime.planPaths.loading": "Cargando las rutas del plan congelado…",
+  "agentRuntime.planPaths.emptyNoRequest":
+    "Aún no hay una solicitud de work graph del Planner vinculada a esta Campaña.",
+  "agentRuntime.planPaths.emptyNoGraph":
+    "Core aún no tiene un work graph congelado del Planner para esta solicitud.",
+  "agentRuntime.planPaths.error":
+    "No se pudieron cargar las rutas del plan congelado: {error}",
+  "agentRuntime.planPaths.invalid":
+    "Core devolvió una proyección del plan que Office no pudo interpretar; no se muestran rutas del plan.",
+  "agentRuntime.planPaths.unit": "Unidad",
+  "agentRuntime.planPaths.titleColumn": "Título",
+  "agentRuntime.planPaths.paths": "Rutas planificadas",
+  "agentRuntime.planPaths.readOnly": "Solo lectura",
+  "agentRuntime.planPaths.noPaths": "No hay rutas registradas para esta unidad",
+  "agentRuntime.planPaths.graphDigest": "Digest del plan {digest}",
+
   "agentRuntime.sessions.title": "Sesiones por rol",
   "agentRuntime.sessions.hint":
     "{count} sesión(es) registradas por Core. La autoridad y los tool packs de rol son propiedad del código.",
@@ -5391,4 +5418,438 @@ export const es: Catalog = {
   "agentRuntime.usage.handoff": "handoff {id}",
   "agentRuntime.usage.notCap":
     "Esta vista no limita ni clasifica la productividad. El breaker determinista de no-progreso sigue siendo la única parada automática.",
+  "nav.toolGrants": "Permisos de herramientas",
+  "toolGrants.title": "Permisos y adquisición de herramientas",
+  "toolGrants.description":
+    "Inspecciona y gobierna qué fuentes de herramientas confía la Factory, qué clases de capacidad puede conceder automáticamente Core y los permisos temporales exactos emitidos para un intento de Campaña. Core sigue siendo el único emisor.",
+  "toolGrants.refresh": "Actualizar",
+  "toolGrants.refreshConfirm":
+    "Tienes cambios sin guardar en la política. Actualizar los descarta y recarga la proyección de Core.",
+  "toolGrants.refreshConfirmAction": "Descartar y actualizar",
+  "toolGrants.offline":
+    "Estás sin conexión. La última política, el catálogo y los permisos cargados siguen visibles; una mutación puede fallar y mostrará su error tipado de Core.",
+  "toolGrants.meta.fetched": "Cargado {date}",
+  "toolGrants.meta.sources": "{count} fuentes",
+  "toolGrants.meta.grants": "{count} permisos",
+  "toolGrants.value.none": "ninguno",
+  "toolGrants.value.yes": "Sí",
+  "toolGrants.value.no": "No",
+  "toolGrants.error.unauthorized":
+    "Core rechazó la solicitud (401). Vuelve a iniciar sesión con una sesión de dispositivo autenticada.",
+  "toolGrants.error.forbidden":
+    "Core rechazó la solicitud (403). Falló la comprobación CSRF u origen del navegador, o esta sesión de dispositivo no está autorizada para modificar permisos de herramientas.",
+  "toolGrants.error.forbiddenCode":
+    "Core rechazó la solicitud (403) con el código {code}. Puede ser un fallo de CSRF/origen o una denegación de la política de Core; actualiza y revisa la política efectiva antes de reintentar.",
+  "toolGrants.error.notFound":
+    "Core no encontró esta política, fuente, permiso, solicitud o Campaña (404).",
+  "toolGrants.error.conflict":
+    "Core rechazó el cambio porque entra en conflicto con el estado durable actual: {message}",
+  "toolGrants.error.policyRevisionChanged":
+    "La revisión de la política de adquisición cambió después de crear esta solicitud. Core falla la decisión de forma cerrada; actualiza y revisa la política actual antes de decidir de nuevo.",
+  "toolGrants.error.ownerRequestDecided":
+    "Esta solicitud del Owner ya fue decidida o expiró. Actualiza para ver la decisión durable.",
+  "toolGrants.error.grantRevoked":
+    "Este permiso ya no está ACTIVE. Core solo revoca permisos ACTIVE; actualiza para ver su estado terminal.",
+  "toolGrants.error.policyDisabled":
+    "La adquisición de herramientas está deshabilitada en la política efectiva. Core falla el despacho V3 de forma cerrada hasta que el Owner la habilite.",
+  "toolGrants.error.ownerSessionRequired":
+    "Core requiere una sesión de dispositivo del Owner autenticada para esta acción. El bearer compartido del operador no es una identidad del Owner.",
+  "toolGrants.error.typed":
+    "La solicitud a Core falló ({status}, {code}): {message}",
+  "toolGrants.error.unknown": "La solicitud falló sin un error tipado de Core.",
+  "toolGrants.source.owner": "Cambiado por el Owner",
+  "toolGrants.source.seededDefault": "Valor sembrado por defecto",
+  "toolGrants.scope.deployment": "Despliegue",
+  "toolGrants.scope.none": "ninguno registrado",
+  "toolGrants.scope.paths": "rutas",
+  "toolGrants.scope.argv": "argv",
+  "toolGrants.scope.urls": "URL",
+  "toolGrants.scope.lease": "lease",
+  "toolGrants.scope.network": "red permitida",
+  "toolGrants.class.READ_REPOSITORY": "Lectura de repositorio",
+  "toolGrants.class.WRITE_SCOPED": "Escritura acotada",
+  "toolGrants.class.EXECUTE_FROZEN": "Ejecución congelada",
+  "toolGrants.class.EXECUTE_ARBITRARY": "Ejecución arbitraria",
+  "toolGrants.class.MCP_READONLY": "MCP de solo lectura",
+  "toolGrants.class.NETWORK": "Red",
+  "toolGrants.class.SECRETS": "Secretos",
+  "toolGrants.class.NEW_MCP_SERVER": "Nuevo servidor MCP",
+  "toolGrants.class.EXTERNAL_SIDE_EFFECT": "Efecto secundario externo",
+  "toolGrants.classHelp.READ_REPOSITORY":
+    "Leer archivos y metadatos del repositorio dentro del alcance congelado.",
+  "toolGrants.classHelp.WRITE_SCOPED":
+    "Escribir solo las rutas exactas de la unidad del WorkGraph congelado dentro del límite del proyecto.",
+  "toolGrants.classHelp.EXECUTE_FROZEN":
+    "Ejecutar el argv exacto de la comprobación congelada.",
+  "toolGrants.classHelp.EXECUTE_ARBITRARY":
+    "Ejecutar argv arbitrario solo dentro del lease/WorkUnit activo, sin red ni secretos.",
+  "toolGrants.classHelp.MCP_READONLY":
+    "Leer mediante la pasarela MCP mediada por Core y el alcance del repositorio.",
+  "toolGrants.classHelp.NETWORK":
+    "Alcanzar un destino de red externo. Requiere decisión del Owner por defecto.",
+  "toolGrants.classHelp.SECRETS":
+    "Leer una credencial o secreto. Requiere decisión del Owner por defecto.",
+  "toolGrants.classHelp.NEW_MCP_SERVER":
+    "Usar una herramienta cuyo servidor MCP ya debe estar registrado y ser confiable; la confianza es distinta del permiso.",
+  "toolGrants.classHelp.EXTERNAL_SIDE_EFFECT":
+    "Llamar a una herramienta con capacidad de escritura. El permiso autoriza solo la llamada; entrega, PR y merge conservan su propia autorización.",
+  "toolGrants.missing.AUTO_GRANT_THEN_REPLAN":
+    "Conceder automáticamente y luego replanificar",
+  "toolGrants.missing.REPLAN_THEN_ESCALATE": "Replanificar y luego escalar",
+  "toolGrants.missing.BLOCK": "Bloquear de inmediato",
+  "toolGrants.policy.title": "Política de adquisición de herramientas",
+  "toolGrants.policy.description":
+    "La política de despliegue efectiva que Core usa antes de emitir un permiso ligado a un intento. Cada campo muestra su fuente y la revisión exacta.",
+  "toolGrants.policy.seededDefault": "Valores sembrados",
+  "toolGrants.policy.ownerOverride": "Anulación del Owner",
+  "toolGrants.policy.revision": "revisión {revision}",
+  "toolGrants.policy.meta":
+    "Alcance {scope} · revisión {revision} · guardada {date}",
+  "toolGrants.policy.createdBy": "Guardada por {actor}: {reason}",
+  "toolGrants.policy.defaultMeta":
+    "Revisión sembrada por defecto {revision} guardada {date}",
+  "toolGrants.policy.stale":
+    "Esta política cambió en Core después de cargarla. Actualiza antes de guardar para no sobrescribir una revisión más nueva.",
+  "toolGrants.policy.reload": "Recargar política",
+  "toolGrants.policy.loading": "Cargando la política de adquisición…",
+  "toolGrants.policy.loadErrorTitle":
+    "Core no devolvió la política de adquisición",
+  "toolGrants.policy.staleLoad":
+    "La última actualización de la política falló; la revisión anterior sigue visible. {error}",
+  "toolGrants.policy.disabledNote":
+    "La adquisición está deshabilitada. Core falla el despacho V3 de forma cerrada con AGENT_TOOL_POLICY_DISABLED hasta que un Owner la vuelva a habilitar.",
+  "toolGrants.policy.enabled": "Adquisición habilitada",
+  "toolGrants.policy.enabledHelp":
+    "Cuando está deshabilitada, no se emite ningún permiso de herramienta para un intento V3.",
+  "toolGrants.policy.classesTitle": "Disposición de clases de capacidad",
+  "toolGrants.policy.classesHelp":
+    "Cada clase de capacidad debe ser automática o aprobada por el Owner. Los conjuntos son disjuntos y exhaustivos; no hay disposición implícita.",
+  "toolGrants.policy.classSource": "Fuente del conjunto de clases",
+  "toolGrants.policy.ownerOnlyDefault": "Solo Owner por defecto",
+  "toolGrants.policy.ownerOnlyRequired": "Solo Owner (obligatorio)",
+  "toolGrants.policy.ownerOnlyLocked":
+    "{class} debe seguir siendo concedida por el Owner. Automático eliminaría la aprobación del Owner; Core rechaza esa política.",
+  "toolGrants.policy.ownerOnlyInvalid":
+    "Core devolvió una disposición automática inválida para {class}. Restaura la disposición Owner antes de guardar.",
+  "toolGrants.policy.restoreOwner": "Restaurar disposición Owner",
+  "toolGrants.policy.dispositionFor": "Disposición para {class}",
+  "toolGrants.policy.dispositionAuto": "Automática (Core emite)",
+  "toolGrants.policy.dispositionOwner": "Requiere aprobación del Owner",
+  "toolGrants.policy.sourcesTitle": "Fuentes confiables",
+  "toolGrants.policy.sourcesHelp":
+    "La segunda puerta de confianza. Una fuente debe ser confiable en el catálogo y estar nombrada aquí; quitarla de esta lista detiene nuevas concesiones automáticas sin retirar la confianza del catálogo.",
+  "toolGrants.policy.sourcesSource": "Fuente de fuentes confiables",
+  "toolGrants.policy.sourcesUnavailable":
+    "No se pudo cargar el catálogo confiable, así que no hay nuevas fuentes disponibles. Las fuentes actuales de la política siguen visibles. {error}",
+  "toolGrants.policy.trustFirst":
+    "Confía primero en esta fuente desde el catálogo.",
+  "toolGrants.policy.sourceNotInCatalog": "No está en el catálogo",
+  "toolGrants.policy.sourceNotInCatalogHelp":
+    "Este id de fuente está en la política pero no en el catálogo cargado. Core rechaza guardar una fuente no confiable; quítala salvo que el catálogo se actualice.",
+  "toolGrants.policy.noSourcesWarning":
+    "La política no confía en ninguna fuente. Ninguna herramienta puede concederse automáticamente, incluso si su fuente es confiable.",
+  "toolGrants.policy.sourceGateNote":
+    "La confianza del catálogo es unidireccional. Quitar una fuente aquí revoca su uso efectivo; no desconfía de la entrada del catálogo.",
+  "toolGrants.policy.maxGrantsPerAttempt": "Máximo de permisos por intento",
+  "toolGrants.policy.maxGrantsPerAttemptHelp":
+    "Tope duro entre 1 y {max} para un intento.",
+  "toolGrants.policy.grantTtlSecs": "TTL predeterminado del permiso (segundos)",
+  "toolGrants.policy.grantTtlSecsHelp":
+    "Vida útil de un permiso nuevo. Comienza cuando Core emite el permiso.",
+  "toolGrants.policy.maxTtlSecs": "TTL máximo del permiso (segundos)",
+  "toolGrants.policy.maxTtlSecsHelp":
+    "Techo duro de hasta {max}; debe ser al menos el TTL predeterminado.",
+  "toolGrants.policy.maxReplansBeforeEscalation":
+    "Replanificaciones antes de escalar",
+  "toolGrants.policy.maxReplansBeforeEscalationHelp":
+    "Replanificaciones acotadas entre 0 y {max} antes de que Core registre ESCALATED.",
+  "toolGrants.policy.onMissingTool": "Herramienta faltante",
+  "toolGrants.policy.onMissingToolHelp":
+    "Comportamiento determinista de Core cuando el plan congelado necesita una herramienta que no está en el paquete ni en el catálogo.",
+  "toolGrants.policy.changeReason": "Motivo del cambio",
+  "toolGrants.policy.changeReasonHelp":
+    "Obligatorio. Se guarda literalmente en la auditoría append-only de la política.",
+  "toolGrants.policy.reasonRequired":
+    "Introduce un motivo antes de guardar o restablecer.",
+  "toolGrants.policy.saving": "Guardando…",
+  "toolGrants.policy.save": "Guardar revisión",
+  "toolGrants.policy.saved":
+    "Core guardó la revisión {revision} de la política.",
+  "toolGrants.policy.reset": "Restablecer al valor sembrado",
+  "toolGrants.policy.resetHelp":
+    "Crea una revisión nueva desde el valor sembrado {revision}; no borra el historial.",
+  "toolGrants.policy.resetDone":
+    "Core restableció la política en la revisión {revision}.",
+  "toolGrants.policy.confirmDisable":
+    "¿Deshabilitar la adquisición de herramientas? Core fallará el despacho V3 de forma cerrada hasta que un Owner la habilite de nuevo. El cambio queda auditado.",
+  "toolGrants.policy.confirmDisableAction": "Deshabilitar adquisición",
+  "toolGrants.policy.confirmReset":
+    "¿Restablecer la política a la revisión sembrada {revision}?",
+  "toolGrants.policy.confirmResetReason":
+    "El motivo del cambio anterior se escribe en la auditoría. Esto crea una revisión nueva y nunca borra la actual.",
+  "toolGrants.policy.confirmResetAction": "Restablecer política",
+  "toolGrants.policy.defaultValues": "Valores sembrados por defecto",
+  "toolGrants.policy.defaultClasses": "Automáticas: {auto}. Owner: {owner}.",
+  "toolGrants.policy.defaultNote":
+    "La revisión por defecto se conserva aunque haya una anulación del Owner activa. Restablecer escribe una revisión nueva con estos valores.",
+  "toolGrants.policy.validation.tooManySources":
+    "Se permiten como máximo 32 fuentes confiables.",
+  "toolGrants.policy.validation.sourceIdentity":
+    "Cada fuente confiable necesita un id de fuente no vacío.",
+  "toolGrants.policy.validation.classesExhaustive":
+    "Cada clase de capacidad necesita una disposición explícita.",
+  "toolGrants.policy.validation.ownerOnlyRequired":
+    "NETWORK, SECRETS y EXECUTE_ARBITRARY deben seguir siendo concedidas por el Owner.",
+  "toolGrants.policy.validation.range":
+    "{field} debe ser un entero entre {min} y {max}.",
+  "toolGrants.policy.validation.ttlOrder":
+    "El TTL máximo debe ser al menos el TTL predeterminado ({grantTtl} segundos).",
+  "toolGrants.policy.auditTitle": "Auditoría de la política",
+  "toolGrants.policy.auditTitleCount": "Auditoría de la política ({count})",
+  "toolGrants.policy.auditLoading": "Cargando la auditoría de la política…",
+  "toolGrants.policy.auditError":
+    "No se pudo cargar la auditoría de la política: {error}",
+  "toolGrants.policy.auditEmpty":
+    "No hay entradas de auditoría de la política.",
+  "toolGrants.policy.auditAction": "Acción",
+  "toolGrants.policy.auditRevision": "Revisión",
+  "toolGrants.policy.auditActor": "Actor",
+  "toolGrants.policy.auditReason": "Motivo",
+  "toolGrants.policy.auditTime": "Registrado",
+  "toolGrants.catalog.title": "Catálogo confiable",
+  "toolGrants.catalog.description":
+    "Fuentes Core, adaptador y MCP registradas. El registro siempre crea una fuente no confiable; la confianza es una decisión explícita y auditada del Owner.",
+  "toolGrants.catalog.trustOneWay":
+    "La confianza de Core es unidireccional: una fuente confiable existente no puede dejar de serlo en el mismo registro. Para dejar de usarla, quítala de las fuentes confiables de la política; la entrada del catálogo permanece como procedencia durable.",
+  "toolGrants.catalog.refresh": "Actualizar catálogo",
+  "toolGrants.catalog.loading": "Cargando fuentes del catálogo…",
+  "toolGrants.catalog.empty": "No hay fuentes registradas en el catálogo.",
+  "toolGrants.catalog.source": "Fuente",
+  "toolGrants.catalog.kind": "Tipo",
+  "toolGrants.catalog.uri": "URI",
+  "toolGrants.catalog.catalogTrust": "Confianza del catálogo",
+  "toolGrants.catalog.policyTrust": "Confianza de la política",
+  "toolGrants.catalog.registered": "Registrada",
+  "toolGrants.catalog.actions": "Acciones",
+  "toolGrants.catalog.trusted": "Confiable",
+  "toolGrants.catalog.untrusted": "No confiable",
+  "toolGrants.catalog.inPolicy": "En la política",
+  "toolGrants.catalog.notInPolicy": "Fuera de la política",
+  "toolGrants.catalog.trustAction": "Confiar en la fuente",
+  "toolGrants.catalog.addToPolicyAction": "Añadir a la política",
+  "toolGrants.catalog.removeFromPolicyAction": "Quitar de la política",
+  "toolGrants.catalog.trustedNotice": "Core confió en {source}.",
+  "toolGrants.catalog.registeredNotice":
+    "Core registró {source} como no confiable.",
+  "toolGrants.catalog.addedToPolicyNotice":
+    "Core añadió {source} a las fuentes confiables de la política.",
+  "toolGrants.catalog.removedFromPolicyNotice":
+    "Core quitó {source} de las fuentes confiables de la política. La confianza del catálogo no cambió.",
+  "toolGrants.catalog.savePolicyFirst":
+    "Guarda o descarta los cambios de la política antes de cambiar aquí la confianza de sus fuentes.",
+  "toolGrants.catalog.invalidPolicy":
+    "La proyección de la política efectiva es inválida, así que Office no escribirá una revisión de confianza de fuentes. Repara la política primero.",
+  "toolGrants.catalog.policyStale":
+    "La política cambió en Core. Recarga la política antes de cambiar sus fuentes confiables.",
+  "toolGrants.catalog.confirmTrustTitle": "¿Confiar en {source}?",
+  "toolGrants.catalog.confirmTrustEffect":
+    "Es una decisión auditada y única. No puede retirarse en el mismo registro; para reemplazarla haría falta una identidad de fuente nueva.",
+  "toolGrants.catalog.confirmAddTitle":
+    "¿Añadir {source} a las fuentes confiables de la política?",
+  "toolGrants.catalog.confirmAddEffect":
+    "La fuente ya es confiable en el catálogo. Añadirla aquí permite nuevas concesiones automáticas según las disposiciones de clase.",
+  "toolGrants.catalog.confirmRemoveTitle":
+    "¿Quitar {source} de las fuentes confiables de la política?",
+  "toolGrants.catalog.confirmRemoveEffect":
+    "Los nuevos permisos de esta fuente dejan de concederse automáticamente. La confianza del catálogo no se retira y la fuente sigue visible como procedencia.",
+  "toolGrants.catalog.reason": "Motivo de la decisión",
+  "toolGrants.catalog.reasonHelp":
+    "Obligatorio. Se guarda en la auditoría de la política o del catálogo.",
+  "toolGrants.catalog.reasonRequired":
+    "Introduce un motivo antes de confirmar.",
+  "toolGrants.catalog.entriesTitle": "Entradas del catálogo ({count})",
+  "toolGrants.catalog.entriesDescription":
+    "Entradas inmutables de herramientas registradas por Core o un adaptador. Office no las edita en este candidato; una entrada de una fuente no confiable no puede concederse automáticamente.",
+  "toolGrants.catalog.entriesEmpty":
+    "No hay entradas registradas en el catálogo.",
+  "toolGrants.catalog.tool": "Herramienta",
+  "toolGrants.catalog.class": "Clase",
+  "toolGrants.catalog.flags": "Indicadores",
+  "toolGrants.catalog.roles": "Roles",
+  "toolGrants.catalog.enabled": "Habilitada",
+  "toolGrants.catalog.schema": "Alcance / esquema por defecto",
+  "toolGrants.catalog.readOnly": "solo lectura",
+  "toolGrants.catalog.mutating": "mutante",
+  "toolGrants.catalog.sideEffects": "efectos secundarios",
+  "toolGrants.catalog.registerTitle": "Registrar una fuente",
+  "toolGrants.catalog.registerHelp":
+    "El registro siempre crea una fuente no confiable. Confía en ella explícitamente después; Office nunca registra una fuente ya confiable.",
+  "toolGrants.catalog.registerAction": "Registrar fuente no confiable",
+  "toolGrants.catalog.registerConsequence":
+    "Esto no confía en la fuente ni concede ninguna herramienta.",
+  "toolGrants.catalog.sourceId": "Id de fuente",
+  "toolGrants.catalog.sourceIdHelp":
+    "Letras minúsculas, dígitos, punto, guion o guion bajo; debe empezar por letra o dígito; máximo 64 caracteres.",
+  "toolGrants.catalog.displayName": "Nombre visible",
+  "toolGrants.catalog.sourceUri": "URI HTTPS (opcional)",
+  "toolGrants.catalog.sourceUriHelp":
+    "Si existe, debe ser una URL HTTPS. Es procedencia, no un endpoint de ejecución.",
+  "toolGrants.catalog.validation.sourceId":
+    "Usa un id de fuente en minúsculas que empiece por letra o dígito y contenga solo letras, dígitos, punto, guion o guion bajo (máx. 64).",
+  "toolGrants.catalog.validation.displayName": "Introduce un nombre visible.",
+  "toolGrants.catalog.validation.displayNameLength":
+    "El nombre visible debe tener como máximo 128 caracteres.",
+  "toolGrants.catalog.validation.https":
+    "La URI debe ser una URL HTTPS absoluta con host.",
+  "toolGrants.catalog.validation.reason": "Introduce un motivo de registro.",
+  "toolGrants.grants.title": "Permisos temporales",
+  "toolGrants.grants.description":
+    "Autoridad exacta emitida por Core y ligada a Campaña, rol, sesión, intento, unidad de trabajo, herramienta, fuente, clase, alcance y revisión de política. El TTL y el estado vienen de Core; Office no infiere la expiración.",
+  "toolGrants.grants.loading": "Cargando permisos…",
+  "toolGrants.grants.empty": "Ningún permiso coincide con estos filtros.",
+  "toolGrants.grants.tableCaption": "Permisos temporales de herramientas",
+  "toolGrants.grants.grant": "Permiso",
+  "toolGrants.grants.campaign": "Campaña / intento",
+  "toolGrants.grants.roleSession": "Rol / sesión",
+  "toolGrants.grants.toolSource": "Herramienta / fuente",
+  "toolGrants.grants.class": "Clase",
+  "toolGrants.grants.scope": "Alcance",
+  "toolGrants.grants.ttl": "TTL",
+  "toolGrants.grants.state": "Estado",
+  "toolGrants.grants.actions": "Acciones",
+  "toolGrants.grants.policyRevision": "revisión de política {revision}",
+  "toolGrants.grants.attempt": "intento {attempt}",
+  "toolGrants.grants.workUnit": "unidad {unit}",
+  "toolGrants.grants.issued": "emitido {date}",
+  "toolGrants.grants.revoke": "Revocar",
+  "toolGrants.grants.terminal": "Terminal",
+  "toolGrants.grants.revoked":
+    "Core revocó el permiso. Un intento nuevo necesita un permiso nuevo.",
+  "toolGrants.grants.reason": "Motivo de revocación",
+  "toolGrants.grants.reasonHelp":
+    "Obligatorio. Se guarda en la auditoría append-only del permiso.",
+  "toolGrants.grants.reasonRequired": "Introduce un motivo de revocación.",
+  "toolGrants.grants.confirmRevokeTitle": "¿Revocar el permiso de {tool}?",
+  "toolGrants.grants.confirmRevokeEffect":
+    "Core mueve el permiso exacto a REVOKED. No puede restaurarse ni transferirse, y el intento afectado debe solicitar un permiso nuevo.",
+  "toolGrants.grants.confirmRevokeIdentity":
+    "Permiso {grant} · intento {attempt}",
+  "toolGrants.grants.confirmRevokeAction": "Revocar permiso",
+  "toolGrants.grantState.ACTIVE": "Activo",
+  "toolGrants.grantState.CONSUMED": "Consumido",
+  "toolGrants.grantState.EXPIRED": "Expirado",
+  "toolGrants.grantState.REVOKED": "Revocado",
+  "toolGrants.filters.campaignId": "Id de Campaña",
+  "toolGrants.filters.attemptId": "Id de intento",
+  "toolGrants.filters.toolId": "Id de herramienta",
+  "toolGrants.filters.state": "Estado del permiso",
+  "toolGrants.filters.allStates": "Todos los estados",
+  "toolGrants.filters.apply": "Aplicar filtros",
+  "toolGrants.filters.clear": "Limpiar filtros",
+  "toolGrants.owner.title": "Solicitudes del Owner",
+  "toolGrants.owner.description":
+    "Adquisiciones NETWORK y SECRETS pendientes. La aprobación emite un permiso temporal para el intento exacto; la denegación deja la herramienta no disponible.",
+  "toolGrants.owner.authorityNote":
+    "NETWORK y SECRETS requieren al Owner por defecto. Un permiso de herramienta nunca concede autorización de entrega, PR o merge.",
+  "toolGrants.owner.stateFilter": "Estado de la decisión",
+  "toolGrants.owner.tableCaption": "Solicitudes del Owner de herramientas",
+  "toolGrants.owner.request": "Solicitud",
+  "toolGrants.owner.campaign": "Campaña",
+  "toolGrants.owner.toolClass": "Herramienta / clase",
+  "toolGrants.owner.scope": "Alcance solicitado",
+  "toolGrants.owner.policy": "Política",
+  "toolGrants.owner.expiry": "Expira",
+  "toolGrants.owner.state": "Estado",
+  "toolGrants.owner.actions": "Acciones",
+  "toolGrants.owner.created": "creada {date}",
+  "toolGrants.owner.anyTool": "Cualquier herramienta compatible",
+  "toolGrants.owner.policyRevision": "revisión de política {revision}",
+  "toolGrants.owner.decided": "por {actor} el {date}",
+  "toolGrants.owner.approve": "Aprobar",
+  "toolGrants.owner.deny": "Denegar",
+  "toolGrants.owner.terminal": "Decidida",
+  "toolGrants.owner.loading": "Cargando solicitudes del Owner…",
+  "toolGrants.owner.empty":
+    "Ninguna solicitud del Owner coincide con este estado.",
+  "toolGrants.owner.reason": "Motivo de la decisión",
+  "toolGrants.owner.reasonHelp":
+    "Obligatorio. Se guarda en el registro append-only de la solicitud del Owner.",
+  "toolGrants.owner.reasonRequired": "Introduce un motivo de decisión.",
+  "toolGrants.owner.confirmApproveTitle":
+    "¿Aprobar acceso del Owner para {tool}?",
+  "toolGrants.owner.confirmApproveEffect":
+    "Core revalida el intento exacto y la revisión de política actual, y luego emite un permiso temporal con el TTL de la política. No puede superar el techo.",
+  "toolGrants.owner.confirmDenyTitle": "¿Denegar acceso del Owner para {tool}?",
+  "toolGrants.owner.confirmDenyEffect":
+    "Core registra DENIED. El rol solicitante conserva solo sus otras herramientas utilizables y esta herramienta sigue no disponible.",
+  "toolGrants.owner.deliveryNote":
+    "Esta decisión no concede autorización de entrega, PR o merge. Esos efectos conservan su propia autorización.",
+  "toolGrants.owner.policyRaceNote":
+    "Si la revisión de política cambió después de crear la solicitud, Core falla la aprobación de forma cerrada con AGENT_TOOL_POLICY_REVISION_CHANGED.",
+  "toolGrants.owner.confirmApproveAction": "Aprobar solicitud",
+  "toolGrants.owner.confirmDenyAction": "Denegar solicitud",
+  "toolGrants.owner.approvedGrantNotice":
+    "Core aprobó la solicitud y devolvió un permiso temporal.",
+  "toolGrants.owner.approvedNoGrantNotice":
+    "Core registró la aprobación del Owner, pero esta respuesta no devolvió ningún permiso. Office no afirma que se haya emitido un permiso.",
+  "toolGrants.owner.unknownDecisionNotice":
+    "Core devolvió un estado de decisión que Office no reconoce. Actualiza antes de actuar.",
+  "toolGrants.owner.deniedNotice":
+    "Core denegó la solicitud. La herramienta sigue no disponible.",
+  "toolGrants.ownerState.PENDING": "Pendiente",
+  "toolGrants.ownerState.APPROVED": "Aprobada",
+  "toolGrants.ownerState.DENIED": "Denegada",
+  "toolGrants.ownerState.EXPIRED": "Expirada",
+  "toolGrants.requests.loading": "Cargando solicitudes de adquisición…",
+  "toolGrants.requests.empty":
+    "No hay solicitudes de adquisición registradas para esta Campaña.",
+  "toolGrants.requests.tableCaption":
+    "Solicitudes de adquisición de herramientas",
+  "toolGrants.requests.request": "Solicitud",
+  "toolGrants.requests.roleAttempt": "Rol / intento",
+  "toolGrants.requests.toolClass": "Herramienta / clase",
+  "toolGrants.requests.scope": "Alcance solicitado",
+  "toolGrants.requests.state": "Estado",
+  "toolGrants.requests.policy": "Política / permiso",
+  "toolGrants.requests.updated": "Actualizada",
+  "toolGrants.requests.attempt": "intento {attempt}",
+  "toolGrants.requests.anyTool": "Cualquier herramienta compatible",
+  "toolGrants.requests.replans": "{count} replanificaciones registradas",
+  "toolGrants.requests.policyRevision": "revisión de política {revision}",
+  "toolGrants.requests.grant": "permiso {grant}",
+  "toolGrants.requests.ownerRequest": "Solicitud del Owner {request}",
+  "toolGrants.requests.replanNote":
+    "Core registró REPLAN_REQUIRED. La replanificación de Lead/Planner es propiedad de Core; esta proyección no expone un id de handoff de replanificación.",
+  "toolGrants.requests.replanNoteHandoff":
+    "Core registró REPLAN_REQUIRED y despachó el handoff de replanificación {handoff}. La ejecución de Lead/Planner sigue siendo propiedad de Core.",
+  "toolGrants.requests.escalatedNote":
+    "Core registró ESCALATED tras las replanificaciones acotadas. Esta proyección no inventa un handoff ni una aprobación.",
+  "toolGrants.requestState.REPLAN_REQUIRED": "Replanificación requerida",
+  "toolGrants.requestState.AUTO_GRANTED": "Concedida automáticamente",
+  "toolGrants.requestState.OWNER_PENDING": "Pendiente del Owner",
+  "toolGrants.requestState.ESCALATED": "Escalada",
+  "toolGrants.requestState.BLOCKED": "Bloqueada",
+  "toolGrants.requestState.RESOLVED": "Resuelta",
+  "toolGrants.requestState.DENIED": "Denegada",
+  "toolGrants.runtime.grantsTitle": "Permisos de herramientas de esta Campaña",
+  "toolGrants.runtime.grantsDescription":
+    "Permisos temporales que Core emitió para los intentos exactos de esta Campaña. La lista se lee de Core; Office no infiere TTL ni estado.",
+  "toolGrants.runtime.grantAuthorityNote":
+    "Un permiso autoriza una llamada de herramienta para un intento exacto. Nunca concede autorización de entrega, PR o merge.",
+  "toolGrants.runtime.grantsEmpty":
+    "No hay permisos temporales registrados para esta Campaña.",
+  "toolGrants.runtime.stateFilter": "Estado del permiso",
+  "toolGrants.runtime.requestsTitle":
+    "Solicitudes de adquisición de herramientas",
+  "toolGrants.runtime.requestsDescription":
+    "Solicitudes registradas cuando el plan congelado necesitó una herramienta fuera del conjunto compilado de la sesión. Core registra el estado; el modelo nunca selecciona una herramienta.",
+  "toolGrants.runtime.requestsEmpty":
+    "No hay solicitudes de adquisición registradas para esta Campaña.",
+  "toolGrants.runtime.ownerTitle": "Aprobaciones del Owner para esta Campaña",
+  "toolGrants.runtime.ownerDescription":
+    "Solicitudes NETWORK y SECRETS registradas para esta Campaña. La aprobación emite un permiso temporal para el intento exacto.",
+  "toolGrants.runtime.ownerAuthorityNote":
+    "La aprobación del Owner no concede autorización de entrega, PR o merge y no amplía el techo de TTL de la política.",
+  "toolGrants.runtime.ownerEmpty":
+    "No hay solicitudes del Owner registradas para esta Campaña.",
 };

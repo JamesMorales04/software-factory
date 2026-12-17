@@ -156,6 +156,57 @@ describe("Projects onboarding and list states", () => {
     expect(screen.getByRole("button", { name: "Configurar" })).toBeTruthy();
   });
 
+  it("defaults a new project repository boundary to '.' and sends it", async () => {
+    mocks.getProjectConfig.mockResolvedValue({
+      projectId: project.id,
+      revision: 1,
+      configHash: "d".repeat(64),
+      repository: project.repository,
+      baseCommit: project.base_commit,
+      allowedPaths: [],
+      capabilities: [],
+      qualityProfile: "generic",
+      active: true,
+      updatedAt: "2026-11-26T10:00:00Z",
+    });
+    mocks.updateProjectConfig.mockResolvedValue({
+      projectId: project.id,
+      revision: 2,
+      configHash: "e".repeat(64),
+      repository: project.repository,
+      baseCommit: project.base_commit,
+      allowedPaths: ["."],
+      capabilities: [],
+      qualityProfile: "generic",
+      active: true,
+      updatedAt: "2026-11-26T10:01:00Z",
+    });
+    const user = userEvent.setup();
+    renderProjects();
+
+    await user.click(await screen.findByRole("button", { name: "Configurar" }));
+    const boundary = (await screen.findByLabelText(
+      /Boundary del repositorio/,
+    )) as HTMLInputElement;
+    expect(boundary.value).toBe(".");
+    expect(screen.getByText(/Es sólo el límite exterior/)).toBeDefined();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Guardar configuración del proyecto",
+      }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateProjectConfig).toHaveBeenCalledWith(project.id, {
+        expectedRevision: 1,
+        allowedPaths: ["."],
+        capabilities: [],
+        qualityProfile: "generic",
+        active: true,
+      }),
+    );
+  });
+
   it("renders the translated empty state with a real onboarding action", async () => {
     mocks.listProjects.mockResolvedValue([]);
     renderProjects();

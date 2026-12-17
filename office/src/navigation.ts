@@ -7,6 +7,7 @@ import {
   FileText,
   FolderGit2,
   Inbox,
+  KeyRound,
   ListChecks,
   Megaphone,
   Network,
@@ -103,6 +104,13 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: ShieldCheck,
         keywords:
           "licenses licence delegation identity evidence GFDL GPL commercial no fee audit revoke unknown stale denied",
+      },
+      {
+        to: "/tool-grants",
+        labelKey: "nav.toolGrants",
+        icon: KeyRound,
+        keywords:
+          "tool grants acquisition policy trusted catalog sources owner approval network secrets temporary grants revoke",
       },
       {
         to: "/charter",

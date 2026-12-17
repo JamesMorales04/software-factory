@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeStatusDto } from "../../coreApi";
@@ -18,11 +18,17 @@ const mocks = vi.hoisted(() => ({
   listCampaignAgentHandoffs: vi.fn(),
   getCampaignAgentSupervision: vi.fn(),
   listAgentRoles: vi.fn(),
+  getAgenticPlan: vi.fn(),
   prepareCampaignAgentRuntime: vi.fn(),
   getCampaignAgentHandoff: vi.fn(),
   replayCampaignAgentHandoff: vi.fn(),
   cancelCampaignAgentHandoff: vi.fn(),
   decideCampaignAgentSupervision: vi.fn(),
+  listToolGrants: vi.fn(),
+  listToolRequests: vi.fn(),
+  listToolOwnerRequests: vi.fn(),
+  revokeToolGrant: vi.fn(),
+  decideToolOwnerRequest: vi.fn(),
 }));
 
 vi.mock("../../coreApi", () => {
@@ -58,12 +64,14 @@ function statusWith(
 function renderRuntime(
   campaignStatus = "AUTHORIZED",
   locale: "en" | "es" = "en",
+  planRequestId: string | null = null,
 ) {
   return render(
     <I18nProvider initialLocale={locale}>
       <CampaignAgentRuntime
         campaignId="campaign-1"
         campaignStatus={campaignStatus}
+        planRequestId={planRequestId}
       />
     </I18nProvider>,
   );
@@ -78,11 +86,17 @@ function mockHappyPath() {
     runtimeSupervisionFixture,
   );
   mocks.listAgentRoles.mockResolvedValue({ roles: rolesFixture });
+  mocks.getAgenticPlan.mockResolvedValue({ graph: null });
   mocks.getCampaignAgentHandoff.mockResolvedValue(runtimeHandoffDetailFixture);
   mocks.prepareCampaignAgentRuntime.mockResolvedValue(undefined);
   mocks.replayCampaignAgentHandoff.mockResolvedValue(undefined);
   mocks.cancelCampaignAgentHandoff.mockResolvedValue(undefined);
   mocks.decideCampaignAgentSupervision.mockResolvedValue(undefined);
+  mocks.listToolGrants.mockResolvedValue({ grants: [] });
+  mocks.listToolRequests.mockResolvedValue({ requests: [] });
+  mocks.listToolOwnerRequests.mockResolvedValue({ requests: [] });
+  mocks.revokeToolGrant.mockResolvedValue(undefined);
+  mocks.decideToolOwnerRequest.mockResolvedValue(undefined);
 }
 
 function mockPreparableCampaign() {
@@ -116,6 +130,55 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.getByText("Per-role usage")).toBeDefined();
     expect(screen.getAllByText("SEEDED_DEFAULT").length).toBeGreaterThan(0);
     expect(screen.getAllByText("DEPLOYMENT_CEILING").length).toBeGreaterThan(0);
+  });
+
+  it("shows the frozen plan unit paths read-only", async () => {
+    mocks.getAgenticPlan.mockResolvedValue({
+      graph: {
+        requestId: "request-1",
+        graphJson: JSON.stringify({
+          units: [
+            {
+              id: "unit-1",
+              title: "Office tool grant surface",
+              objective: "Add the surface",
+              dependsOn: [],
+              paths: [
+                "office/src/views/ToolGrants.tsx",
+                "office/src/components/agent-tools/ToolGrantPolicyEditor.tsx",
+              ],
+              acceptance: [],
+            },
+          ],
+          assumptions: [],
+          risks: [],
+          topologicalOrder: ["unit-1"],
+          graphSha256: "a".repeat(64),
+        }),
+        graphSha256: "a".repeat(64),
+        topologicalOrderJson: '["unit-1"]',
+        plannerProvider: "opencode-go",
+        plannerModel: "deepseek-v4.1-flash",
+        schemaSha256: "b".repeat(64),
+        requestSha256: "c".repeat(64),
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+        costMicros: 0,
+        usageKnown: false,
+        createdAt: "2026-11-26T10:00:00Z",
+      },
+    });
+    renderRuntime("AUTHORIZED", "en", "request-1");
+    const panel = await screen.findByTestId("agent-runtime-plan-paths");
+    expect(
+      await within(panel).findByText(/office\/src\/views\/ToolGrants\.tsx/),
+    ).toBeDefined();
+    expect(within(panel).getByText("Read-only")).toBeDefined();
+    expect(within(panel).queryByRole("textbox")).toBeNull();
+    expect(
+      within(panel).queryByRole("button", { name: /edit|save|remove/i }),
+    ).toBeNull();
   });
 
   it("requires confirmation and explains the cost before preparing", async () => {

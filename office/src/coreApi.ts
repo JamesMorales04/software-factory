@@ -15,6 +15,19 @@ import type {
   AgentRuntimeStatusDto,
   AgentSupervisionDto,
 } from "./generated/agentRuntime";
+import type {
+  AgentToolAcquisitionPolicy,
+  AgentToolCatalogEntry,
+  AgentToolCatalogSource,
+  AgentToolGrant,
+  AgentToolGrantPolicyView,
+  AgentToolOwnerRequestRecord,
+  AgentToolPolicyAuditEntry,
+  AgentToolRequestInput,
+  AgentToolRequestRecord,
+  AgentToolRequestResolution,
+  AgentToolSourceRegisterRequest,
+} from "./generated/agentTools";
 import type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type {
@@ -53,6 +66,23 @@ export type {
   AgentSessionDto,
   AgentSupervisionDto,
 } from "./generated/agentRuntime";
+export type {
+  AgentToolAcquisitionPolicy,
+  AgentToolCatalogEntry,
+  AgentToolCatalogSource,
+  AgentToolCatalogSourceKind,
+  AgentToolGrant,
+  AgentToolGrantPolicyView,
+  AgentToolGrantState,
+  AgentToolOwnerRequestRecord,
+  AgentToolPolicyAuditEntry,
+  AgentToolRequestRecord,
+  AgentToolRequestState,
+  AgentToolSourceRegisterRequest,
+  MissingToolAction,
+  ToolCapabilityClass,
+  ToolGrantScope,
+} from "./generated/agentTools";
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type CheckKind =
@@ -4146,6 +4176,17 @@ function messageFromBody(status: number, text: string): string {
   return `Core request failed (${status}).`;
 }
 
+function toolQuery(params: Record<string, string | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value === "string" && value.trim() !== "") {
+      search.set(key, value.trim());
+    }
+  }
+  const encoded = search.toString();
+  return encoded === "" ? "" : `?${encoded}`;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has("content-type")) {
@@ -4750,6 +4791,89 @@ export const coreApi = {
   agentSupervisorPolicyAudit: () =>
     request<{ audit: AgentConfigAuditEntry[] }>(
       "/agent-policies/supervisor/audit",
+    ),
+  getToolGrantPolicy: () =>
+    request<AgentToolGrantPolicyView>("/agent-tools/policy"),
+  updateToolGrantPolicy: (
+    expectedRevision: number,
+    policy: AgentToolAcquisitionPolicy,
+    reason: string,
+  ) =>
+    request<AgentToolGrantPolicyView>("/agent-tools/policy", {
+      method: "PUT",
+      body: JSON.stringify({ expectedRevision, policy, reason }),
+    }),
+  resetToolGrantPolicy: (reason: string) =>
+    request<AgentToolGrantPolicyView>("/agent-tools/policy/reset", {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  toolGrantPolicyAudit: () =>
+    request<{ audit: AgentToolPolicyAuditEntry[] }>(
+      "/agent-tools/policy/audit",
+    ),
+  listToolCatalogSources: () =>
+    request<{ sources: AgentToolCatalogSource[] }>(
+      "/agent-tools/catalog/sources",
+    ),
+  registerToolCatalogSource: (input: AgentToolSourceRegisterRequest) =>
+    request<AgentToolCatalogSource>("/agent-tools/catalog/sources", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  trustToolCatalogSource: (sourceId: string, reason: string) =>
+    request<AgentToolCatalogSource>(
+      `/agent-tools/catalog/sources/${encodeURIComponent(sourceId)}/trust`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  listToolCatalog: () =>
+    request<{ entries: AgentToolCatalogEntry[] }>("/agent-tools/catalog"),
+  listToolGrants: (
+    query: {
+      campaignId?: string;
+      attemptId?: string;
+      state?: string;
+      toolId?: string;
+    } = {},
+  ) =>
+    request<{ grants: AgentToolGrant[] }>(
+      `/agent-tools/grants${toolQuery({
+        campaignId: query.campaignId,
+        attemptId: query.attemptId,
+        state: query.state,
+        toolId: query.toolId,
+      })}`,
+    ),
+  getToolGrant: (grantId: string) =>
+    request<AgentToolGrant>(
+      `/agent-tools/grants/${encodeURIComponent(grantId)}`,
+    ),
+  revokeToolGrant: (grantId: string, reason: string) =>
+    request<AgentToolGrant>(
+      `/agent-tools/grants/${encodeURIComponent(grantId)}/revoke`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  listToolRequests: (campaignId: string) =>
+    request<{ requests: AgentToolRequestRecord[] }>(
+      `/agent-tools/requests${toolQuery({ campaignId })}`,
+    ),
+  resolveToolRequest: (input: AgentToolRequestInput) =>
+    request<AgentToolRequestResolution>("/agent-tools/requests/resolve", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  listToolOwnerRequests: (state?: string) =>
+    request<{ requests: AgentToolOwnerRequestRecord[] }>(
+      `/agent-tools/owner-requests${toolQuery({ state })}`,
+    ),
+  decideToolOwnerRequest: (
+    ownerRequestId: string,
+    approve: boolean,
+    reason: string,
+  ) =>
+    request<AgentToolRequestResolution>(
+      `/agent-tools/owner-requests/${encodeURIComponent(ownerRequestId)}/decision`,
+      { method: "POST", body: JSON.stringify({ approve, reason }) },
     ),
   listExecutionProfiles: () =>
     request<ExecutionProfileList>("/execution-profiles"),

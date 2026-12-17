@@ -338,6 +338,63 @@ describe("ProjectDetail", () => {
     ).toBeTruthy();
   });
 
+  it("defaults an empty project boundary to '.' before applying capabilities", async () => {
+    mocks.getProjectSummary.mockResolvedValue({
+      ...summary,
+      config: { ...summary.config, allowed_paths: [] },
+      tooling: {
+        base_commit: discoveryRecord.baseCommit,
+        scanned_at: discoveryRecord.scannedAt,
+        stale: false,
+        toolchains: discoveryRecord.discovery.toolchains,
+        suggested_capabilities: discoveryRecord.discovery.suggestedCapabilities,
+        suggested_checks: discoveryRecord.discovery.suggestedChecks,
+        truncated: false,
+        provenance: discoveryRecord.discovery.provenance,
+      },
+    });
+    mocks.getProjectDiscovery.mockResolvedValue({
+      discovery: discoveryRecord,
+      current_base_commit: summary.project.base_commit,
+      stale: false,
+    });
+    mocks.updateProjectConfig.mockResolvedValue({
+      projectId: "project-1",
+      revision: 2,
+      configHash: "c".repeat(64),
+      repository: "/projects/project-abc",
+      baseCommit: summary.project.base_commit,
+      allowedPaths: ["."],
+      capabilities: ["repository-edit", "generic-toolchain"],
+      qualityProfile: "generic",
+      active: true,
+      updatedAt: "2026-10-28T12:00:00Z",
+    });
+    const user = userEvent.setup();
+    renderDetail();
+
+    await screen.findByText("Suggested capabilities");
+    const boundary = screen.getByLabelText(
+      /Repository boundary \(outer limit\) for suggested capabilities/,
+    ) as HTMLInputElement;
+    expect(boundary.value).toBe(".");
+    expect(
+      screen.getAllByText(/only the outer boundary/).length,
+    ).toBeGreaterThan(0);
+    await user.click(
+      screen.getByRole("button", { name: "Apply suggested capabilities" }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateProjectConfig).toHaveBeenCalledWith("project-1", {
+        expectedRevision: 1,
+        allowedPaths: ["."],
+        capabilities: ["repository-edit", "generic-toolchain"],
+        qualityProfile: "generic",
+        active: true,
+      }),
+    );
+  });
+
   it("renders a recovery action when the summary cannot be loaded", async () => {
     mocks.getProjectSummary.mockRejectedValue(new Error("Core offline"));
     renderDetail();
