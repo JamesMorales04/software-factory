@@ -2498,6 +2498,9 @@ capabilities:
     - docs/product/factory-office.md
     source:
     - native/src/bin/core.rs
+    - native/src/progress.rs
+    - native/src/db/lead.rs
+    - office/src/components/office/CampaignProgressHolds.tsx
     - native/src/stage_telemetry.rs
     - native/src/db/stage_telemetry.rs
     - native/src/candidate_diff.rs
@@ -2517,6 +2520,8 @@ capabilities:
     - office/src/components/office/workGraphLayout.ts
     test:
     - office/src/views/CampaignDetail.test.tsx
+    - office/src/components/office/CampaignProgressHolds.test.tsx
+    - office/src/components/office/CampaignProgressHolds.browser.test.tsx
     - office/src/views/RequestWorkspace.test.tsx
     - office/e2e-browser/office-home-fixture.mjs
     - office/src/components/office/CandidateDiff.test.tsx
@@ -2529,7 +2534,7 @@ capabilities:
     - office/src/stageTelemetryValidation.test.ts
     - office/e2e-browser/rust-journey.mjs
   acceptance:
-    deterministic: The tabbed Campaign workspace typechecks, lints, passes component tests and builds; the WorkGraph derives only recorded dependency facts, surfaces malformed data and preserves the authoritative table; candidate diff and GitHub PR routes require operator authentication; the diff projection returns only bounded, safe-path file patches with exact base/candidate/Gate identity; the PR projection uses the encrypted Core connection and fake-upstream tests cover checks, comments, review requests, typed permission blocks and pinned-head merge without auto-merge; V2 camelCase authorization fixtures and V1 legacy fixtures cover the Usage & authorization and Request Campaign panels, including missing/empty arrays. Campaign stage telemetry is parsed at the browser boundary against the frozen v1 DTO (enums, nullable timestamps, non-negative counters, 12 unique canonical stages) and renders typed causes, cleanup/wait targets, measured usage subtotals, explicit UNKNOWN/PARTIAL/inconsistent states and an honest unavailable state when the route is absent.
+    deterministic: The tabbed Campaign workspace typechecks, lints, passes component tests and builds; the WorkGraph derives only recorded dependency facts, surfaces malformed data and preserves the authoritative table; candidate diff and GitHub PR routes require operator authentication; the diff projection returns only bounded, safe-path file patches with exact base/candidate/Gate identity; the PR projection uses the encrypted Core connection and fake-upstream tests cover checks, comments, review requests, typed permission blocks and pinned-head merge without auto-merge; V2 camelCase authorization fixtures and V1 legacy fixtures cover the Usage & authorization and Request Campaign panels, including missing/empty arrays. Campaign stage telemetry is parsed at the browser boundary against the frozen v1 DTO (enums, nullable timestamps, non-negative counters, 12 unique canonical stages) and renders typed causes, cleanup/wait targets, measured usage subtotals, explicit UNKNOWN/PARTIAL/inconsistent states and an honest unavailable state when the route is absent. Progress holds are read from GET /campaigns/{id}/progress and resolved through POST /campaigns/{id}/progress/{work_item_id}/resolve with an explicit resolution and required reason; Office shows held work items, reasons and snapshot counters, keeps load errors non-blocking and is covered by jsdom and Chromium component tests.
     real: An authenticated Chromium journey opens a Campaign from the list, selects a WorkUnit in the visual graph and exact inspector, persists the WorkUnit selection across reload, inspects Usage, Candidates, Evidence, Gate and Events, and observes the accepted Gate only after independent evidence.
   evidence:
     deterministic:
@@ -2552,6 +2557,7 @@ capabilities:
   - Stage telemetry is shown in Execution and Budget from GET /campaigns/{id}/telemetry; the route is committed on the isolated Core branch and must land in the integrated baseline before browser acceptance.
   - Telemetry coverage COMPLETE is a read-completeness label, not lifecycle completion or Campaign acceptance; only the exact ACCEPTED Gate claims acceptance.
   - Real Chromium/axe acceptance of the Stage telemetry panel remains NOT_TESTED.
+  - Progress hold resolution is an explicit operator action only; automatic resolution, waiting-time telemetry derived from holds and full Campaign-page browser/axe acceptance remain NOT_TESTED.
   blockers:
   - Real browser acceptance, real GitHub acceptance and Product Owner review remain pending.
 

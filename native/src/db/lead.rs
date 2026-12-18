@@ -4891,6 +4891,50 @@ impl Database {
         ))
     }
 
+    /// Open deterministic progress holds for a Campaign, ordered oldest first.
+    pub async fn open_progress_holds(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Vec<ProgressHoldRecord>, Error> {
+        type OpenProgressHoldRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+        );
+        let rows: Vec<OpenProgressHoldRow> = sqlx::query_as::query_as(
+            "SELECT hold_id,work_item_id,state,reason,checkpoint_id,created_at,resolved_at
+             FROM progress_holds
+             WHERE campaign_id=?1 AND resolved_at IS NULL
+             ORDER BY created_at, hold_id",
+        )
+        .bind(campaign_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(hold_id, work_item_id, state, reason, checkpoint_id, created_at, resolved_at)| {
+                    ProgressHoldRecord {
+                        hold_id,
+                        campaign_id: campaign_id.into(),
+                        work_item_id,
+                        state,
+                        reason,
+                        checkpoint_id,
+                        created_at,
+                        resolved_at,
+                        resolution: None,
+                        resolved_by: None,
+                    }
+                },
+            )
+            .collect())
+    }
+
     /// Resolve a progress hold. `OPERATOR` and `VERIFIED_CHANGE` requeue the
     /// latest blocked attempt for the work item; `CANCELLED` leaves it blocked.
     pub async fn resolve_progress_hold(
@@ -9050,6 +9094,11 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        let open_holds = db.open_progress_holds(&campaign_id).await.unwrap();
+        assert_eq!(open_holds.len(), 1);
+        assert_eq!(open_holds[0].work_item_id, campaign_id);
+        assert_eq!(open_holds[0].state, "DIAGNOSE");
+        assert_eq!(open_holds[0].resolution, None);
         assert!(
             db.claim_assignment("progress-worker", now_ms, 30_000)
                 .await
@@ -9106,6 +9155,13 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+        assert!(
+            reopened
+                .open_progress_holds(&campaign_id)
+                .await
+                .unwrap()
+                .is_empty()
         );
         let claim = reopened
             .claim_assignment("progress-worker", now_ms, 30_000)

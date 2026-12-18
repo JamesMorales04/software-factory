@@ -28,11 +28,16 @@
 //!   checkpoint, evidence, gate }`; call
 //!   `Database::record_worker_progress_checkpoint` and return
 //!   [`ProgressCheckpointResponse`].
-//! - `POST /api/campaigns/{campaign_id}/progress/{work_item_id}/resolve`
-//!   (operator auth): call `Database::resolve_progress_hold`.
-//! - `GET /api/campaigns/{campaign_id}/progress` (operator projection): return
-//!   the durable snapshot and open hold from
-//!   `Database::campaign_progress_state` / `Database::progress_hold`.
+//! - `POST /campaigns/{campaign_id}/progress/{work_item_id}/resolve`
+//!   (operator auth, also mounted under `/core-api`): body
+//!   `{ resolution, reason }`; call `Database::resolve_progress_hold` with the
+//!   authenticated operator or device actor.
+//! - `GET /campaigns/{campaign_id}/progress` (operator projection, also mounted
+//!   under `/core-api`): return `{ campaignId, state, openHolds }` from
+//!   `Database::campaign_progress_state` / `Database::open_progress_holds`.
+//!   `state` is the durable `ProgressSupervisorState` snapshot or `null` when
+//!   no checkpoint has been recorded; `openHolds` contains only unresolved
+//!   holds ordered oldest first. The projection never writes or infers state.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

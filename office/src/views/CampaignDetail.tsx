@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CancelCampaign } from "../CancelCampaign";
 import { CampaignAgentRuntime } from "../components/agent-runtime/CampaignAgentRuntime";
 import { CampaignDelivery } from "../components/office/CampaignDelivery";
+import { CampaignProgressHolds } from "../components/office/CampaignProgressHolds";
 import { CampaignPulse } from "../components/office/CampaignPulse";
 import { CandidateDiff } from "../components/office/CandidateDiff";
 import {
@@ -37,6 +38,7 @@ import {
   type Action,
   type Campaign,
   type CampaignDetail as CampaignDetailData,
+  type CampaignProgress,
   CoreApiError,
   coreApi,
   type Gate,
@@ -59,6 +61,8 @@ interface LoadedCampaign {
   action: Action | null;
   project: Project | null;
   lead: LeadRequestProjection | null;
+  progress: CampaignProgress | null;
+  progressError: boolean;
 }
 
 const TAB_IDS = [
@@ -231,22 +235,33 @@ export function CampaignDetail() {
 
   const load = useCallback(async () => {
     const detail = await coreApi.getCampaignDetail(campaignId);
-    const [actions, projects, leadRequests, allSessions, candidateData] =
-      await Promise.all([
-        coreApi.listActions(),
-        coreApi.listProjects(),
-        coreApi.listLeadRequests(),
-        coreApi.listProviderSessions(),
-        Promise.all(
-          detail.candidates.map(async (candidate) => {
-            const [gate, receipts] = await Promise.all([
-              coreApi.getGate(candidate.id),
-              coreApi.getCandidateReceipts(candidate.id),
-            ]);
-            return { candidateId: candidate.id, gate, receipts };
-          }),
-        ),
-      ]);
+    const progressRequest = coreApi
+      .getCampaignProgress(campaignId)
+      .then((progress) => ({ progress, progressError: false }))
+      .catch(() => ({ progress: null, progressError: true }));
+    const [
+      actions,
+      projects,
+      leadRequests,
+      allSessions,
+      candidateData,
+      progressResult,
+    ] = await Promise.all([
+      coreApi.listActions(),
+      coreApi.listProjects(),
+      coreApi.listLeadRequests(),
+      coreApi.listProviderSessions(),
+      Promise.all(
+        detail.candidates.map(async (candidate) => {
+          const [gate, receipts] = await Promise.all([
+            coreApi.getGate(candidate.id),
+            coreApi.getCandidateReceipts(candidate.id),
+          ]);
+          return { candidateId: candidate.id, gate, receipts };
+        }),
+      ),
+      progressRequest,
+    ]);
     const action =
       actions.find((item) => item.id === detail.campaign.action_id) ?? null;
     const project = action
@@ -276,6 +291,8 @@ export function CampaignDetail() {
         action,
         project,
         lead,
+        progress: progressResult.progress,
+        progressError: progressResult.progressError,
       });
       setLastLoadedAt(new Date().toISOString());
       setError(null);
@@ -347,7 +364,17 @@ export function CampaignDetail() {
     return <LoadingState label={t("campaignDetail.loading")} />;
   }
 
-  const { detail, gates, receipts, sessions, action, project, lead } = loaded;
+  const {
+    detail,
+    gates,
+    receipts,
+    sessions,
+    action,
+    project,
+    lead,
+    progress,
+    progressError,
+  } = loaded;
   const campaign = detail.campaign;
   const authorization = detail.authorization;
   const candidateIds = detail.candidates.map((candidate) => candidate.id);
@@ -413,6 +440,16 @@ export function CampaignDetail() {
   }
   if (unconfirmedTermination.length > 0) {
     attention.push(t("campaignDetail.attention.termination"));
+  }
+  const openProgressHolds = progress?.openHolds.length ?? 0;
+  if (openProgressHolds > 0) {
+    attention.push(
+      openProgressHolds === 1
+        ? t("campaignDetail.attention.progressHoldOne")
+        : t("campaignDetail.attention.progressHold", {
+            count: openProgressHolds,
+          }),
+    );
   }
 
   const workflow = [
@@ -805,6 +842,13 @@ export function CampaignDetail() {
                   </div>
                 )}
               </Panel>
+              <CampaignProgressHolds
+                key={campaignId}
+                campaignId={campaign.id}
+                progress={progress}
+                error={progressError ? t("campaignProgress.error.load") : null}
+                onResolved={load}
+              />
               <EnvironmentPanel
                 environment={detail.environment ?? null}
                 requestId={detail.environment?.plan?.requestId}
