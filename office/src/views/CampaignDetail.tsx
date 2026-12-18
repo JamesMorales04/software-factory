@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CancelCampaign } from "../CancelCampaign";
+import { CampaignAgentRuntime } from "../components/agent-runtime/CampaignAgentRuntime";
 import { CampaignDelivery } from "../components/office/CampaignDelivery";
 import { CampaignPulse } from "../components/office/CampaignPulse";
 import { CandidateDiff } from "../components/office/CandidateDiff";
@@ -67,6 +68,7 @@ const TAB_IDS = [
   "candidates",
   "evidence",
   "gate",
+  "agentRuntime",
   "budget",
   "events",
 ] as const;
@@ -281,6 +283,14 @@ export function CampaignDetail() {
   }, [campaignId]);
 
   useEffect(() => {
+    if (campaignId === "") return;
+    setLoaded(null);
+    setError(null);
+    setNotice(null);
+    setLastLoadedAt(null);
+  }, [campaignId]);
+
+  useEffect(() => {
     alive.current = true;
     async function refresh() {
       try {
@@ -333,7 +343,9 @@ export function CampaignDetail() {
       />
     );
   }
-  if (!loaded) return <LoadingState label={t("campaignDetail.loading")} />;
+  if (!loaded || loaded.detail.campaign.id !== campaignId) {
+    return <LoadingState label={t("campaignDetail.loading")} />;
+  }
 
   const { detail, gates, receipts, sessions, action, project, lead } = loaded;
   const campaign = detail.campaign;
@@ -544,6 +556,10 @@ export function CampaignDetail() {
       id: "gate",
       label: t("campaignDetail.tabs.gate"),
       count: candidateIds.filter((id) => gates[id]).length,
+    },
+    {
+      id: "agentRuntime",
+      label: t("campaignDetail.tabs.agentRuntime"),
     },
     { id: "budget", label: t("campaignDetail.tabs.budget") },
     {
@@ -1119,6 +1135,17 @@ export function CampaignDetail() {
                   </Panel>
                 ))
               )}
+            </TabPanel>
+          )}
+
+          {tab === "agentRuntime" && (
+            <TabPanel id="agentRuntime">
+              <CampaignAgentRuntime
+                key={campaignId}
+                campaignId={campaignId}
+                campaignStatus={campaign.status}
+                planRequestId={lead?.request.id ?? null}
+              />
             </TabPanel>
           )}
 

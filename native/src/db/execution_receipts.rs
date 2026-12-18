@@ -145,7 +145,7 @@ pub(super) async fn resolve_execution_check(
     };
     let row = sqlx::query::query(
         "SELECT ps.attempt_id,ps.generation,r.campaign_id,
-                COALESCE(lt.unit_id,li.integration_id,r.campaign_id) AS work_item_id,
+                COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id) AS work_item_id,
                 p.repository,COALESCE(aps.base_commit,p.base_commit) AS base_commit
          FROM provider_sessions ps
          JOIN attempts a ON a.id=ps.attempt_id
@@ -155,6 +155,7 @@ pub(super) async fn resolve_execution_check(
          JOIN projects p ON p.id=ac.project_id
          JOIN action_specs s ON s.action_id=ac.id
          LEFT JOIN attempt_specs aps ON aps.attempt_id=a.id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          WHERE ps.session_record_id=?1",
@@ -430,9 +431,10 @@ pub(super) async fn verify_tests_improved_evidence_in_tx(
         ));
     }
     let belongs: Option<(String,)> = sqlx::query_as::query_as(
-        "SELECT COALESCE(lt.unit_id,li.integration_id,r.campaign_id)
+        "SELECT COALESCE(lt.unit_id,aw.unit_id,li.integration_id,r.campaign_id)
          FROM attempts a
          JOIN runs r ON r.id=a.run_id
+         LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
          LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
          LEFT JOIN lead_integrations li ON li.attempt_id=a.id
          WHERE a.id=?1 AND r.campaign_id=?2",

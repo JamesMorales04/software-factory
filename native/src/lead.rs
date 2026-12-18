@@ -1948,7 +1948,28 @@ fn require_check_kinds<'a>(
 }
 
 pub fn validate_repository_paths(name: &str, paths: &[String]) -> Result<(), LeadError> {
-    validate_paths(name, paths)
+    if paths.is_empty() {
+        return Err(LeadError::Path(format!("{name} must not be empty")));
+    }
+    if paths.len() > 32 {
+        return Err(LeadError::Path(format!("{name} holds too many paths")));
+    }
+    for path in paths {
+        if !is_safe_scope_path(path) {
+            return Err(LeadError::Path(format!(
+                "{name} contains unsafe path {path:?}"
+            )));
+        }
+    }
+    let mut unique = HashSet::new();
+    for path in paths {
+        if !unique.insert(path) {
+            return Err(LeadError::Path(format!(
+                "{name} contains duplicate path {path:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_paths(name: &str, paths: &[String]) -> Result<(), LeadError> {
@@ -1976,6 +1997,13 @@ fn validate_paths(name: &str, paths: &[String]) -> Result<(), LeadError> {
     Ok(())
 }
 
+/// A path scope may name a concrete repository-relative file/directory or the
+/// explicit project root `.`. The root is a boundary for planner-proposed unit
+/// paths; it is never accepted as a unit path itself.
+pub fn is_safe_scope_path(path: &str) -> bool {
+    path == "." || is_safe_relative_path(path)
+}
+
 pub fn is_safe_relative_path(path: &str) -> bool {
     if path.is_empty()
         || path.len() > 1_000
@@ -1993,13 +2021,14 @@ pub fn is_safe_relative_path(path: &str) -> bool {
 }
 
 pub(crate) fn path_within(path: &str, granted: &str) -> bool {
+    if granted == "." {
+        return path == "." || is_safe_relative_path(path);
+    }
     path == granted || path.starts_with(&format!("{granted}/"))
 }
 
 fn covered_by(path: &str, granted: &[String]) -> bool {
-    granted
-        .iter()
-        .any(|candidate| path == candidate || path.starts_with(&format!("{candidate}/")))
+    granted.iter().any(|candidate| path_within(path, candidate))
 }
 
 fn paths_overlap(left: &str, right: &str) -> bool {
@@ -3004,6 +3033,12 @@ mod tests {
         for path in ["src", "src/api", "docs/readme.md"] {
             assert!(is_safe_relative_path(path), "{path}");
         }
+        assert!(is_safe_scope_path("."));
+        assert!(!is_safe_scope_path(".."));
+        assert!(!is_safe_scope_path("../secret"));
+        assert!(path_within("web/index.html", "."));
+        assert!(!path_within("../secret", "."));
+        assert!(covered_by("web/index.html", &[".".into()]));
         assert!(is_git_object_id(&"a".repeat(40)));
         assert!(!is_git_object_id(&"g".repeat(40)));
     }

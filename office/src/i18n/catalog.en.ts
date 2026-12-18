@@ -14,8 +14,20 @@ export const en = {
   "status.pass": "Passed",
   "status.cleaned": "Cleaned",
   "status.completed": "Completed",
+  "status.created": "Created",
+  "status.deferred": "Deferred",
   "status.disabled": "Disabled",
+  "status.dispatched": "Dispatched",
   "status.enabled": "Enabled",
+  "status.expired": "Expired",
+  "status.fenced": "Fenced",
+  "status.idle": "Idle",
+  "status.ownerRequired": "Owner required",
+  "status.released": "Released",
+  "status.starting": "Starting",
+  "status.validated": "Validated",
+  "status.applied": "Applied",
+  "status.rejected": "Rejected",
   "status.failed": "Failed",
   "status.healthy": "Healthy",
   "status.humanRequired": "Human required",
@@ -2204,8 +2216,13 @@ export const en = {
   "projects.config.revision": "Revision {revision}",
   "projects.config.base": "base",
   "projects.config.hash": "hash",
-  "projects.config.allowedPaths": "Allowed repository paths (comma separated)",
-  "projects.config.allowedPathsPlaceholder": "src, tests",
+  "projects.config.allowedPaths":
+    "Repository boundary (outer limit, comma separated)",
+  "projects.config.allowedPathsPlaceholder": ".",
+  "projects.config.allowedPathsHelp":
+    "`.` means the disposable repository root. This is only the outer boundary: the Planner decides each WorkGraph unit's exact paths and Office shows them read-only in the Campaign. Do not enumerate files here.",
+  "projects.config.allowedPathsDefaultNote":
+    "An empty field defaults to `.` (the repository root boundary) on save.",
   "projects.config.capabilities": "Capabilities",
   "projects.config.qualityProfile": "Quality profile",
   "projects.config.active": "Active",
@@ -2330,7 +2347,7 @@ export const en = {
     "No capabilities are granted. Configure them explicitly before execution.",
   "projects.detail.qualityProfile": "Quality profile",
   "projects.detail.configRevision": "Configuration revision",
-  "projects.detail.allowedPaths": "Allowed repository paths",
+  "projects.detail.allowedPaths": "Repository boundary (outer limit)",
   "projects.detail.toolingTitle": "Toolchain discovery",
   "projects.detail.toolingDescription":
     "A bounded scan reads known manifests from the frozen base commit. The result is advisory evidence, not proof that a command succeeds and not a capability grant.",
@@ -2351,7 +2368,11 @@ export const en = {
   "projects.detail.noSuggestedChecks":
     "No check command was inferred from the available evidence.",
   "projects.detail.allowedPathsRequired":
-    "Allowed repository paths (required before applying capabilities)",
+    "Repository boundary (outer limit) for suggested capabilities",
+  "projects.detail.allowedPathsHelp":
+    "`.` is the disposable repository root and only the outer boundary. The Planner decides the exact WorkGraph unit paths; Office shows them read-only in the Campaign. Leave the field empty to send `.`.",
+  "projects.detail.allowedPathsEmptyNote":
+    "No narrower project boundary is stored; `.` represents the disposable repository root.",
   "projects.detail.applyCapabilities": "Apply suggested capabilities",
   "projects.detail.applying": "Applying…",
   "projects.detail.applied":
@@ -2758,6 +2779,7 @@ export const en = {
   "campaignDetail.tabs.candidates": "Candidates",
   "campaignDetail.tabs.evidence": "Evidence",
   "campaignDetail.tabs.gate": "Quality Gate",
+  "campaignDetail.tabs.agentRuntime": "Agent runtime",
   "campaignDetail.tabs.budget": "Usage & authorization",
   "campaignDetail.tabs.events": "Events",
   "campaignDetail.attention.authorization":
@@ -4513,6 +4535,1130 @@ export const en = {
     "R0 stagnation salvage is eligible for the ordinary Gate and R0 policy.",
   "delivery.salvageReviewRequired":
     "R1/R2/R3 stagnation salvage requires authenticated human review of the final-source and salvage evidence. It is never auto-merged.",
+  "common.yes": "Yes",
+  "common.no": "No",
+  "common.cancel": "Cancel",
+  "settings.tabs.agents": "Agents",
+  "settings.description.agents":
+    "Configure every agent role route, limits, fallback and capability probe, plus the runtime and operation-supervisor policies. Core owns role definitions and authority.",
+  "agentRoles.title": "Agent roles and policies",
+  "agentRoles.description":
+    "Inspect and configure every canonical role and the runtime and supervisor policies. Each effective value shows its source; role authority and tool packs remain code-owned.",
+  "agentRoles.loading": "Reading agent roles…",
+  "agentRoles.unavailableTitle": "Agent configuration unavailable",
+  "agentRoles.refresh": "Refresh",
+  "agentRoles.meta.roles": "{count} roles",
+  "agentRoles.meta.fetched": "Loaded {date}",
+  "agentRoles.error.stale": "Agent configuration may be stale. {error}",
+  "agentRoles.error.typed": "Core returned HTTP {status} ({code}): {message}",
+  "agentRoles.error.unknown": "The agent configuration request failed.",
+  "agentRoles.emptyTitle": "No agent roles returned",
+  "agentRoles.emptyDescription":
+    "Core returned an empty role registry. Office does not infer a role or policy.",
+  "agentRoles.state.enabled": "Enabled",
+  "agentRoles.state.disabled": "Disabled",
+  "agentRoles.state.usingDefault": "Using default",
+  "agentRoles.state.override": "Explicit override",
+  "agentRoles.state.executable": "Executable",
+  "agentRoles.state.blocked": "Blocked",
+  "agentRoles.state.notConfigured": "Not configured",
+  "agentRoles.source.EXPLICIT": "Explicit",
+  "agentRoles.source.DEFAULT": "Default",
+  "agentRoles.source.SEEDED_DEFAULT": "Seeded default",
+  "agentRoles.source.POLICY_CEILING": "Policy ceiling",
+  "agentRoles.source.MODEL_CAPABILITY": "Model capability",
+  "agentRoles.source.ROLE_DEFINITION": "Role definition",
+  "agentRoles.capability.UNVERIFIED": "Unverified",
+  "agentRoles.capability.VERIFIED": "Verified",
+  "agentRoles.capability.PARTIAL": "Partial",
+  "agentRoles.capability.FAILED": "Failed",
+  "agentRoles.concurrency.ROLE": "Role limit",
+  "agentRoles.concurrency.IMPLEMENTER_POLICY": "Implementer policy",
+  "agentRoles.concurrency.REVIEWER_POLICY": "Reviewer policy",
+  "agentRoles.thinking.default": "Default",
+  "agentRoles.thinking.low": "Low",
+  "agentRoles.thinking.medium": "Medium",
+  "agentRoles.thinking.high": "High",
+  "agentRoles.matrix.caption": "Agent role configuration matrix",
+  "agentRoles.matrix.role": "Role",
+  "agentRoles.matrix.state": "State",
+  "agentRoles.matrix.route": "Provider / model",
+  "agentRoles.matrix.limits": "Limits",
+  "agentRoles.matrix.runtime": "Runtime",
+  "agentRoles.matrix.fallback": "Fallback",
+  "agentRoles.matrix.toolPack": "Tool pack",
+  "agentRoles.matrix.capability": "Capability",
+  "agentRoles.matrix.actions": "Actions",
+  "agentRoles.matrix.editing": "Editing",
+  "agentRoles.matrix.blockerCount": "{count} blocker(s)",
+  "agentRoles.matrix.noBlockers": "No blockers",
+  "agentRoles.matrix.thinking": "Thinking: {thinking}",
+  "agentRoles.matrix.tokenLimits": "{input} input / {output} output",
+  "agentRoles.matrix.limitUnits": "Timeout {timeout}s · {retries} retries",
+  "agentRoles.matrix.concurrency": "Effective {effective} of {configured}",
+  "agentRoles.matrix.lastProbe": "Last probe {date}",
+  "agentRoles.matrix.neverProbed": "Never probed",
+  "agentRoles.matrix.edit": "Edit",
+  "agentRoles.matrix.readOnly": "Read-only",
+  "agentRoles.matrix.sourceNote":
+    "Enabled, default, provider, model, thinking, token, timeout, retry, concurrency, fallback and tool-pack sources come from Core's role projection. Tool packs and authority are code-owned.",
+  "agentRoles.editor.revision": "Revision {revision}",
+  "agentRoles.editor.currentUpdated": "Current revision updated",
+  "agentRoles.editor.defaultRevision": "Default revision",
+  "agentRoles.editor.defaultValues": "Default route values",
+  "agentRoles.editor.defaultHint":
+    "Reset returns exactly this revision. Default-route editing is not exposed in this slice.",
+  "agentRoles.editor.effectiveMaxConcurrency": "Effective max concurrency",
+  "agentRoles.editor.effectiveValue": "Effective: {value}",
+  "agentRoles.editor.stale":
+    "Another operator changed this revision. Reload the exact current revision before saving.",
+  "agentRoles.editor.reload": "Reload current revision",
+  "agentRoles.editor.definition.aria": "Code-owned role definition",
+  "agentRoles.definition.aria": "Code-owned role definition",
+  "agentRoles.definition.title": "Code-owned definition",
+  "agentRoles.definition.readOnly": "Read-only",
+  "agentRoles.definition.description":
+    "Role class, authority, required capabilities and tool packs are compiled by Core. The configuration API cannot widen them.",
+  "agentRoles.definition.class": "Role class",
+  "agentRoles.definition.readOnlyRole": "Read-only role",
+  "agentRoles.definition.writesArtifacts": "Writes artifacts",
+  "agentRoles.definition.structuredOutput": "Requires structured output",
+  "agentRoles.definition.toolCalls": "Requires tool calls",
+  "agentRoles.definition.allowedToolPacks": "Allowed tool packs",
+  "agentRoles.definition.defaultToolPack": "Default tool pack",
+  "agentRoles.editor.routeLegend": "Route",
+  "agentRoles.route.enabled": "Enabled",
+  "agentRoles.route.enabledHelp":
+    "A disabled role never dispatches. Enabling requires a declared, verified capability.",
+  "agentRoles.route.provider": "Provider",
+  "agentRoles.route.model": "Model",
+  "agentRoles.route.thinking": "Thinking",
+  "agentRoles.route.baseUrl": "Base URL",
+  "agentRoles.route.selectProvider": "Select a provider",
+  "agentRoles.route.selectModel": "Select a model",
+  "agentRoles.editor.limitsLegend":
+    "Token, timeout, retry and concurrency limits",
+  "agentRoles.editor.limitsHelp":
+    "Visible liveness and request bounds; they are not productivity caps. The effective value is the strictest of the configured value, the runtime policy and the verified model capability.",
+  "agentRoles.route.maxInputTokens": "Max input tokens",
+  "agentRoles.route.maxOutputTokens": "Max output tokens",
+  "agentRoles.route.timeoutSeconds": "Timeout (seconds)",
+  "agentRoles.route.maxRetries": "Max retries",
+  "agentRoles.route.maxConcurrency": "Max concurrency",
+  "agentRoles.editor.fallbackLegend": "Fallback",
+  "agentRoles.fallback.policy": "Fallback policy",
+  "agentRoles.fallback.failClosed": "Fail closed",
+  "agentRoles.fallback.declared": "Declared route",
+  "agentRoles.fallback.perRoleDeclared": "Per-role declared",
+  "agentRoles.fallback.provider": "Fallback provider",
+  "agentRoles.fallback.model": "Fallback model",
+  "agentRoles.fallback.thinking": "Fallback thinking",
+  "agentRoles.editor.toolPack": "Tool pack",
+  "agentRoles.editor.toolPackReason":
+    "Code-owned by the role definition. Configuration cannot select or widen a tool pack.",
+  "agentRoles.editor.allowedPacks": "Allowed packs: {packs}",
+  "agentRoles.editor.probeHint":
+    "Capability state: {state}. A required but unverified capability blocks dispatch with ROLE_CAPABILITY_UNVERIFIED.",
+  "agentRoles.editor.confirmDisable":
+    "Disabling this role stops every future dispatch on this route. The current revision remains in audit. Confirm the disable.",
+  "agentRoles.editor.confirmDisableAction": "Disable role and save",
+  "agentRoles.editor.save": "Save revision",
+  "agentRoles.editor.saving": "Saving…",
+  "agentRoles.editor.saved": "Role revision {revision} saved.",
+  "agentRoles.editor.reset": "Reset to default",
+  "agentRoles.editor.resetUnavailable": "Already using the default revision.",
+  "agentRoles.editor.resetHelp":
+    "Reset discards the explicit override and uses the current default revision.",
+  "agentRoles.editor.resetDone": "Role reset to the default revision.",
+  "agentRoles.editor.reloaded": "Loaded current revision {revision}.",
+  "agentRoles.editor.confirmReset":
+    "Reset {role} to default revision {revision}? The explicit override remains in audit but stops being effective.",
+  "agentRoles.editor.confirmResetAction": "Reset role",
+  "agentRoles.validation.providerRequired": "Select a provider.",
+  "agentRoles.validation.modelRequired": "Select a model.",
+  "agentRoles.validation.modelWhitespace": "Model must not contain whitespace.",
+  "agentRoles.validation.modelTooLong": "Model must be at most 128 characters.",
+  "agentRoles.validation.baseUrl":
+    "Base URL must be HTTPS, or HTTP on loopback, without credentials, query or fragment.",
+  "agentRoles.validation.range": "{field} must be between {min} and {max}.",
+  "agentRoles.validation.capabilityUnknown":
+    "No declared capability exists for {provider}/{model}. Core will reject this route.",
+  "agentRoles.validation.inputExceedsContext":
+    "Input tokens exceed the declared context of {max}.",
+  "agentRoles.validation.outputExceedsModel":
+    "Output tokens exceed the declared model maximum of {max}.",
+  "agentRoles.validation.contextOverflow":
+    "Input plus output tokens exceed the declared context of {max}.",
+  "agentRoles.validation.fallbackRequired":
+    "DECLARED_ROUTE requires a fallback provider and model.",
+  "agentRoles.validation.fallbackSame":
+    "The fallback must differ from the primary provider, model and thinking.",
+  "agentRoles.validation.fallbackCapabilityUnknown":
+    "No declared capability exists for fallback {provider}/{model}.",
+  "agentRoles.validation.supervisorTriggerRequired":
+    "An enabled Supervisor requires at least one trigger.",
+  "agentRoles.validation.supervisorInterventionsRequired":
+    "An enabled Supervisor requires a positive intervention bound.",
+  "agentRoles.validation.supervisorCooldownRequired":
+    "A bounded pause requires a positive cooldown.",
+  "agentRoles.validation.supervisorRouteBlocked":
+    "The supervisor role route is not executable. Configure and probe it before enabling supervision.",
+  "agentRoles.audit.title": "{title} ({count})",
+  "agentRoles.audit.roleTitle": "Role audit — {role}",
+  "agentRoles.audit.runtimeTitle": "Runtime policy audit",
+  "agentRoles.audit.supervisorTitle": "Supervisor policy audit",
+  "agentRoles.audit.loading": "Reading audit…",
+  "agentRoles.audit.error": "Audit could not be read: {error}",
+  "agentRoles.audit.empty": "No audit entries recorded.",
+  "agentRoles.audit.requestFailed": "Audit request failed.",
+  "agentRoles.audit.action": "Action",
+  "agentRoles.audit.actor": "Actor",
+  "agentRoles.audit.detail": "Detail",
+  "agentRoles.audit.subject": "Subject",
+  "agentRoles.audit.time": "Time",
+  "agentRoles.probe.title": "Capability and probe",
+  "agentRoles.probe.description":
+    "Declared and verified model facts come from Core. A probe performs at most two bounded calls through the configured provider credential; the credential never reaches the browser.",
+  "agentRoles.probe.run": "Run capability probe",
+  "agentRoles.probe.running": "Probing…",
+  "agentRoles.probe.noCapability":
+    "No declared capability exists for this provider and model. Configure the exact route capability before probing.",
+  "agentRoles.probe.target": "{provider}/{model}",
+  "agentRoles.probe.lastProbe": "Last probe {date}",
+  "agentRoles.probe.capabilityTable": "Capability facts for {role}",
+  "agentRoles.probe.capability": "Capability",
+  "agentRoles.probe.declared": "Declared",
+  "agentRoles.probe.verified": "Verified",
+  "agentRoles.probe.structuredOutput": "Structured output",
+  "agentRoles.probe.toolCalls": "Tool calls",
+  "agentRoles.probe.contextTokens": "Context tokens",
+  "agentRoles.probe.maxOutputTokens": "Max output tokens",
+  "agentRoles.probe.declarationSource": "Declaration source",
+  "agentRoles.probe.verificationSource": "Verification source",
+  "agentRoles.probe.evidenceRef": "Evidence reference",
+  "agentRoles.probe.notVerified": "Not verified",
+  "agentRoles.probe.noEvidence": "No applied probe evidence",
+  "agentRoles.probe.verifiedValueOnly": "Not separately projected",
+  "agentRoles.probe.status": "Probe {status}",
+  "agentRoles.probe.applied": "Applied to verification",
+  "agentRoles.probe.notApplied": "Not applied",
+  "agentRoles.probe.completed": "Completed {date}",
+  "agentRoles.probe.authorization": "Diagnostic authorization",
+  "agentRoles.probe.usage": "Measured usage",
+  "agentRoles.probe.maxCalls": "Max calls",
+  "agentRoles.probe.maxInputTokens": "Max input tokens",
+  "agentRoles.probe.maxCost": "Max cost",
+  "agentRoles.probe.issued": "Issued",
+  "agentRoles.probe.expires": "Expires",
+  "agentRoles.probe.calls": "Calls",
+  "agentRoles.probe.inputTokens": "Input tokens",
+  "agentRoles.probe.outputTokens": "Output tokens",
+  "agentRoles.probe.cost": "Cost",
+  "agentRoles.probe.usageKnown": "Usage known",
+  "agentRoles.probe.actor": "Actor",
+  "agentRoles.probe.error": "Probe failed: HTTP {status} ({code}) {message}",
+  "agentRoles.probe.redaction":
+    "The response is sanitized evidence. No provider credential is rendered or stored by Office.",
+  "agentRoles.probe.resultAria": "Capability probe result",
+  "agentRoles.runtime.title": "Runtime policy",
+  "agentRoles.runtime.description":
+    "Global concurrency, timeout, retry, handoff TTL, no-progress and fallback defaults for every role.",
+  "agentRoles.policy.sourceNote":
+    "Every field below belongs to revision {revision} ({source}), updated {date}.",
+  "agentRoles.policy.stale":
+    "Another operator changed this policy revision. Reload the exact current revision before saving.",
+  "agentRoles.runtime.defaultNote":
+    "Default revision {revision}, updated {date}.",
+  "agentRoles.runtime.maxImplementerConcurrency": "Max implementer concurrency",
+  "agentRoles.runtime.maxImplementerConcurrencyHelp":
+    "1–{max}. Applies to implementer and repairer roles.",
+  "agentRoles.runtime.maxReviewerConcurrency": "Max reviewer concurrency",
+  "agentRoles.runtime.maxReviewerConcurrencyHelp":
+    "1–{max}. Applies to every reviewer role.",
+  "agentRoles.runtime.defaultTimeoutSeconds": "Default timeout (seconds)",
+  "agentRoles.runtime.defaultTimeoutSecondsHelp":
+    "1–{max} seconds. Transport/liveness bound, not a productivity cap.",
+  "agentRoles.runtime.defaultMaxRetries": "Default max retries",
+  "agentRoles.runtime.defaultMaxRetriesHelp":
+    "0–{max} retries after the first transport attempt.",
+  "agentRoles.runtime.handoffTtlSeconds": "Handoff TTL (seconds)",
+  "agentRoles.runtime.handoffTtlSecondsHelp":
+    "1–{max} seconds before a prepared handoff expires.",
+  "agentRoles.runtime.noProgressThresholdPercent":
+    "No-progress observation threshold (%)",
+  "agentRoles.runtime.noProgressThresholdPercentHelp":
+    "1–100% observation threshold for Supervisor triggering. It cannot disable or weaken the deterministic no-progress breaker.",
+  "agentRoles.runtime.fallbackMode": "Fallback mode",
+  "agentRoles.runtime.fallbackModeHelp":
+    "FAIL_CLOSED forbids a declared fallback; PER_ROLE_DECLARED permits an exact declared fallback route.",
+  "agentRoles.runtime.livenessNote":
+    "Timeouts, retries and TTL are visible liveness/transport configuration. They are not productivity caps and never stop a call that is progressing.",
+  "agentRoles.runtime.defaultValues": "Default policy values",
+  "agentRoles.runtime.effectiveValues":
+    "Effective: implementer concurrency {maxImplementerConcurrency}, reviewer concurrency {maxReviewerConcurrency}, timeout {defaultTimeoutSeconds}s, retries {defaultMaxRetries}, handoff TTL {handoffTtlSeconds}s, no-progress {noProgressThresholdPercent}%, fallback {fallbackMode}.",
+  "agentRoles.runtime.confirmReset":
+    "Reset the runtime policy to default revision {revision}? The explicit revision remains in audit but stops being effective.",
+  "agentRoles.runtime.saved": "Runtime policy revision {revision} saved.",
+  "agentRoles.runtime.resetDone":
+    "Runtime policy reset to the default revision.",
+  "agentRoles.supervisor.title": "Supervisor policy",
+  "agentRoles.supervisor.description":
+    "The read-only operation supervisor observes and proposes. Core decides; this policy only selects triggers, bounds and intervention mode.",
+  "agentRoles.supervisor.defaultNote":
+    "Default revision {revision}, updated {date}.",
+  "agentRoles.supervisor.routeAria": "Supervisor role route",
+  "agentRoles.supervisor.route": "Supervisor route",
+  "agentRoles.supervisor.routeDetail":
+    "{provider}/{model} · thinking {thinking}",
+  "agentRoles.supervisor.enabled": "Enable the operation supervisor",
+  "agentRoles.supervisor.enabledHelp":
+    "Disabled means no supervisor calls. Enabling requires an executable supervisor route and at least one trigger.",
+  "agentRoles.supervisor.triggers": "Triggers",
+  "agentRoles.supervisor.triggersHelp":
+    "Event-driven triggers. Thresholds are bounded 1–{max}.",
+  "agentRoles.supervisor.stageTransition": "Stage transition",
+  "agentRoles.supervisor.reviewerBlocked": "Reviewer blocked",
+  "agentRoles.supervisor.riskChange": "Risk change",
+  "agentRoles.supervisor.specAmbiguity": "Specification ambiguity",
+  "agentRoles.supervisor.ownerMessage": "Owner message",
+  "agentRoles.supervisor.failedAttempts": "Failed attempts",
+  "agentRoles.supervisor.failedAttemptsThreshold": "Failed attempts threshold",
+  "agentRoles.supervisor.repairThreshold": "Repair threshold",
+  "agentRoles.supervisor.repairThresholdValue": "Repair threshold value",
+  "agentRoles.supervisor.noProgressPercent": "No progress",
+  "agentRoles.supervisor.noProgressPercentValue": "No-progress percent",
+  "agentRoles.supervisor.noProgressDiagnoseAfter":
+    "Diagnose after stagnant checkpoints",
+  "agentRoles.supervisor.noProgressDiagnoseAfterHelp":
+    "Required runtime floor, integer 1–{max}. The deterministic no-progress breaker is not a productivity cap.",
+  "agentRoles.supervisor.budgetWarningPercent": "Budget warning percent",
+  "agentRoles.supervisor.budgetWarningPercentHelp":
+    "0 disables the telemetry warning; 1–100 warns at that percentage. It is an observation trigger, not a cap.",
+  "agentRoles.supervisor.providerFailureThreshold": "Repeated provider failure",
+  "agentRoles.supervisor.providerFailureThresholdValue":
+    "Provider failure threshold",
+  "agentRoles.supervisor.thresholdHelp": "Integer 1–{max}.",
+  "agentRoles.supervisor.intervention": "Intervention bounds",
+  "agentRoles.supervisor.maxInterventions": "Max interventions per campaign",
+  "agentRoles.supervisor.maxInterventionsHelp":
+    "0 disables interventions but not findings; an enabled Supervisor requires a positive bound (max {max}).",
+  "agentRoles.supervisor.interventionMode": "Intervention mode",
+  "agentRoles.supervisor.interventionModeHelp":
+    "PROPOSAL_ONLY leaves every decision to the Owner. Bounded pause lets Core apply only a bounded pause; every other decision still needs the Owner.",
+  "agentRoles.supervisor.proposalOnly": "Proposal only (Owner decides)",
+  "agentRoles.supervisor.boundedPause": "Proposal with bounded Core pause",
+  "agentRoles.supervisor.cooldown": "Cooldown (seconds)",
+  "agentRoles.supervisor.cooldownHelp":
+    "0–{max} seconds between supervisor calls. A bounded pause requires a positive cooldown.",
+  "agentRoles.supervisor.escalate": "Escalate to the Owner",
+  "agentRoles.supervisor.authorityNote":
+    "The Supervisor is read-only. It cannot change authority, budgets, routes, leases, candidate acceptance or delivery. ESCALATE and ABORT always require the Owner.",
+  "agentRoles.supervisor.confirmEnable":
+    "Enabling the Supervisor authorizes bounded diagnostic model calls under this policy. Confirm the enable.",
+  "agentRoles.supervisor.confirmEnableAction": "Enable supervisor and save",
+  "agentRoles.supervisor.confirmReset":
+    "Reset the Supervisor policy to default revision {revision}? The explicit revision remains in audit but stops being effective.",
+  "agentRoles.supervisor.defaultValues": "Default policy values",
+  "agentRoles.supervisor.defaultTriggers":
+    "Stage {stageTransition} · failed attempts {failedAttempts} · repairs {repair} · no progress {noProgress}% · reviewer blocked {reviewerBlocked}",
+  "agentRoles.supervisor.defaultTriggersExtended":
+    "Additional S2b trigger defaults",
+  "agentRoles.supervisor.defaultTriggersExtra":
+    "Risk change {riskChange} · spec ambiguity {specAmbiguity} · owner message {ownerMessage} · budget warning {budgetWarning}% · provider failure {providerFailure} · diagnose after {diagnoseAfter} stagnant checkpoints",
+  "agentRoles.supervisor.saved": "Supervisor policy revision {revision} saved.",
+  "agentRoles.supervisor.resetDone":
+    "Supervisor policy reset to the default revision.",
+  "agentRoles.blockers.title": "Blockers from Core",
+  "agentRoles.refreshing": "Refreshing agent configuration…",
+  "agentRoles.editor.unsaved": "Unsaved changes in an editor below.",
+  "agentRoles.editor.confirmRefresh":
+    "Refresh replaces unsaved edits in the selected role editor. Continue?",
+  "agentRoles.editor.confirmRefreshAction": "Refresh and discard edits",
+  "agentRoles.supervisor.editRoute": "Edit supervisor route",
+  "agentRoles.probe.savedRouteNote":
+    "Probing the saved route {provider}/{model}; unsaved draft changes are not probed.",
+  "agentRoles.probe.configureRoute":
+    "Configure and save a provider and model before probing.",
+  "agentRoles.editor.confirmRoleSwitch":
+    "Switching to {role} discards unsaved edits in the current role editor. Continue?",
+  "agentRoles.editor.confirmRoleSwitchAction": "Switch role and discard edits",
+  "agentRoles.editor.confirmReload":
+    "Reloading the current revision discards unsaved edits in this editor. Continue?",
+  "agentRoles.editor.confirmReloadAction": "Reload and discard edits",
+  "agentRoles.probe.configureRouteShort": "Configure the route before probing.",
+  "agentRoles.probe.noCapabilityShort": "No declared capability to probe.",
+
+  "agentRuntime.common.cancel": "Cancel",
+  "agentRuntime.value.none": "none",
+  "agentRuntime.value.notRecorded": "not recorded",
+  "agentRuntime.value.yes": "yes",
+  "agentRuntime.value.no": "no",
+  "agentRuntime.stage.INTAKE": "Intake",
+  "agentRuntime.stage.TRIAGE": "Triage",
+  "agentRuntime.stage.PLANNING": "Planning",
+  "agentRuntime.stage.SPECIFICATION": "Specification",
+  "agentRuntime.stage.IMPLEMENTATION": "Implementation",
+  "agentRuntime.stage.REVIEW": "Review",
+  "agentRuntime.stage.SUPERVISION": "Supervision",
+  "agentRuntime.stage.DELIVERY": "Delivery",
+  "agentRuntime.stage.TERMINAL": "Terminal",
+  "agentRuntime.roleClass.COORDINATION": "Coordination",
+  "agentRuntime.roleClass.ASSESSMENT": "Assessment",
+  "agentRuntime.roleClass.PLANNING": "Planning",
+  "agentRuntime.roleClass.SPECIFICATION": "Specification",
+  "agentRuntime.roleClass.DISCOVERY": "Discovery",
+  "agentRuntime.roleClass.IMPLEMENTATION": "Implementation",
+  "agentRuntime.roleClass.REPAIR": "Repair",
+  "agentRuntime.roleClass.REVIEW": "Review",
+  "agentRuntime.roleClass.SUPERVISION": "Supervision",
+  "agentRuntime.title": "Agent runtime",
+  "agentRuntime.description":
+    "Campaign role sessions, frozen facts, handoffs, supervision findings and per-role telemetry, exactly as Core projects them.",
+  "agentRuntime.loading": "Loading the agent runtime projection…",
+  "agentRuntime.fetched": "Fetched {date}",
+  "agentRuntime.refreshing": "Refreshing…",
+  "agentRuntime.refresh": "Refresh",
+  "agentRuntime.offline":
+    "Office is offline. The last Core projection remains visible; no state is inferred.",
+  "agentRuntime.stale":
+    "The last refresh failed. The displayed projection may be stale; reload to recover.",
+  "agentRuntime.error.title": "Agent runtime unavailable",
+  "agentRuntime.error.retry": "Retry",
+  "agentRuntime.error.unknown": "Unexpected Core API failure.",
+  "agentRuntime.error.typed": "{status} {code}: {message}",
+
+  "agentRuntime.prepare.title": "Preparation",
+  "agentRuntime.prepare.openHandoffCount": "{count} open handoff(s)",
+  "agentRuntime.prepare.campaignStatus": "Campaign status",
+  "agentRuntime.prepare.stage": "Core stage",
+  "agentRuntime.prepare.facts": "Frozen facts",
+  "agentRuntime.prepare.factsFrozenAt": "Frozen {date}",
+  "agentRuntime.prepare.factsNotFrozen": "Not frozen",
+  "agentRuntime.prepare.factsWillFreeze":
+    "Core freezes the facts and activates the role sessions on a successful prepare.",
+  "agentRuntime.prepare.runtime": "Runtime state",
+  "agentRuntime.prepare.paused": "Paused",
+  "agentRuntime.prepare.running": "Running",
+  "agentRuntime.prepare.hardStop": "Hard stop",
+  "agentRuntime.prepare.updatedAt": "updated {date}",
+  "agentRuntime.prepare.stateMissing": "No runtime state recorded",
+  "agentRuntime.prepare.pauseReason": "Pause reason: {reason}",
+  "agentRuntime.prepare.button": "Prepare role runtime",
+  "agentRuntime.prepare.busy": "Preparing…",
+  "agentRuntime.prepare.success":
+    "Core accepted the preparation request. The typed projection was refreshed.",
+  "agentRuntime.prepare.confirmTitle":
+    "Prepare this Campaign through its role runtime?",
+  "agentRuntime.prepare.confirmCampaign": "Campaign: {campaignId}",
+  "agentRuntime.prepare.staleTarget":
+    "The Campaign changed while this confirmation was open. Nothing was prepared; review the new Campaign and try again.",
+  "agentRuntime.prepare.confirmBody":
+    "Core routes Lead → Triage, then Lead → Planner, then Lead → Spec Manager (a formal-spec route adds the Spec Manager; an enabled Supervisor is activated too and may run its bounded stage-transition diagnosis). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
+  "agentRuntime.prepare.confirmCost":
+    "No fixed token or cost cap is shown: Core applies provider-derived bounds and the existing authorization, and records per-role usage as telemetry.",
+  "agentRuntime.prepare.confirmGates":
+    "Core requires an AUTHORIZED Campaign and a live inference envelope or subscription admission; a missing admission fails closed before any model call.",
+  "agentRuntime.prepare.confirmNoAuthority":
+    "This action grants no new authority, changes no role route and approves no candidate.",
+  "agentRuntime.prepare.confirmAction": "Confirm and prepare",
+  "agentRuntime.prepare.disabled.status":
+    "Preparation requires an AUTHORIZED Campaign. Current status: {status}.",
+  "agentRuntime.prepare.disabled.stopped":
+    "Preparation is disabled while the runtime is paused or stopped ({reason}).",
+  "agentRuntime.prepare.disabled.stage":
+    "Preparation has already reached stage {stage}. Inspect the handoff ledger instead of re-dispatching model calls.",
+  "agentRuntime.prepare.disabled.handoffs":
+    "Handoffs already exist for this Campaign. Inspect the ledger instead of preparing again.",
+
+  "agentRuntime.facts.title": "Frozen facts",
+  "agentRuntime.facts.readOnly": "Core-frozen facts; Office cannot edit them.",
+  "agentRuntime.facts.emptyTitle": "No frozen facts",
+  "agentRuntime.facts.emptyDescription":
+    "Core has not frozen role facts for this Campaign. No route, path or revision is inferred.",
+  "agentRuntime.facts.campaign": "Campaign",
+  "agentRuntime.facts.project": "Project",
+  "agentRuntime.facts.operation": "Operation",
+  "agentRuntime.facts.risk": "Risk",
+  "agentRuntime.facts.assurance": "Assurance",
+  "agentRuntime.facts.maxOutputBytes": "Max output bytes",
+  "agentRuntime.facts.runtimePolicyRevision": "Runtime policy revision",
+  "agentRuntime.facts.supervisorPolicyRevision": "Supervisor policy revision",
+  "agentRuntime.facts.createdBy": "Frozen by",
+  "agentRuntime.facts.createdAt": "Frozen at",
+  "agentRuntime.facts.preparedAt": "Prepared at",
+  "agentRuntime.facts.allowedPaths": "Allowed paths",
+  "agentRuntime.facts.forbiddenPaths": "Forbidden paths",
+  "agentRuntime.facts.toolPackRevisions": "Tool-pack revisions",
+  "agentRuntime.facts.routeRevisions": "Route revisions",
+  "agentRuntime.facts.definitionRevisions": "Definition revisions",
+
+  "agentRuntime.planPaths.title": "Planned unit paths",
+  "agentRuntime.planPaths.description":
+    "Read-only paths from the frozen Planner work graph. The Project repository boundary is only the outer limit; these unit paths are the exact planned scope and cannot be edited here.",
+  "agentRuntime.planPaths.loading": "Loading the frozen plan paths…",
+  "agentRuntime.planPaths.emptyNoRequest":
+    "No Planner work-graph request is linked to this Campaign yet.",
+  "agentRuntime.planPaths.emptyNoGraph":
+    "Core has no frozen Planner work graph for this request yet.",
+  "agentRuntime.planPaths.error":
+    "The frozen plan paths could not be loaded: {error}",
+  "agentRuntime.planPaths.invalid":
+    "Core returned a plan projection Office could not parse; no plan paths are displayed.",
+  "agentRuntime.planPaths.unit": "Unit",
+  "agentRuntime.planPaths.titleColumn": "Title",
+  "agentRuntime.planPaths.paths": "Planned paths",
+  "agentRuntime.planPaths.readOnly": "Read-only",
+  "agentRuntime.planPaths.noPaths": "No paths recorded for this unit",
+  "agentRuntime.planPaths.graphDigest": "Plan digest {digest}",
+
+  "agentRuntime.sessions.title": "Role sessions",
+  "agentRuntime.sessions.hint":
+    "{count} session(s) recorded by Core. Role authority and tool packs are code-owned.",
+  "agentRuntime.sessions.emptyTitle": "No role sessions",
+  "agentRuntime.sessions.emptyDescription":
+    "Core has not activated a role session for this Campaign.",
+  "agentRuntime.sessions.caption": "Campaign role sessions",
+  "agentRuntime.sessions.role": "Role",
+  "agentRuntime.sessions.session": "Session",
+  "agentRuntime.sessions.state": "State",
+  "agentRuntime.sessions.identity": "Identity and principal",
+  "agentRuntime.sessions.identityValue": "identity {identity}",
+  "agentRuntime.sessions.principalValue": "principal {principal}",
+  "agentRuntime.sessions.route": "Route",
+  "agentRuntime.sessions.routeRevision": "route revision {revision}",
+  "agentRuntime.sessions.revisions": "Revisions",
+  "agentRuntime.sessions.definitionRevision": "definition revision {revision}",
+  "agentRuntime.sessions.toolPack": "Tool pack",
+  "agentRuntime.sessions.toolPackReadOnly": "Code-owned; read-only in Office.",
+  "agentRuntime.sessions.definition": "Read-only definition",
+  "agentRuntime.sessions.definitionFacts":
+    "read-only {readOnly} · writes artifacts {writes} · structured output {structured} · tool calls {tools}",
+  "agentRuntime.sessions.authorityReadOnly":
+    "Authority and tool pack come from the code-owned role definition; Office has no edit control.",
+  "agentRuntime.sessions.definitionMissing":
+    "Role definition not returned; the frozen session values are shown without inference.",
+  "agentRuntime.sessions.definitionError":
+    "Role definitions could not be refreshed: {error}. Session values remain visible.",
+
+  "agentRuntime.leases.title": "Write leases",
+  "agentRuntime.leases.hint":
+    "Lease identity, generation, paths and expiry are Core-owned fencing facts.",
+  "agentRuntime.leases.emptyTitle": "No write leases",
+  "agentRuntime.leases.emptyDescription":
+    "No writer lease has been issued for this Campaign in the current runtime slice.",
+  "agentRuntime.leases.caption": "Campaign write leases",
+  "agentRuntime.leases.workUnit": "Work unit",
+  "agentRuntime.leases.role": "Role",
+  "agentRuntime.leases.session": "Session",
+  "agentRuntime.leases.paths": "Paths",
+  "agentRuntime.leases.generation": "Generation",
+  "agentRuntime.leases.state": "State",
+  "agentRuntime.leases.expires": "Expires",
+
+  "agentRuntime.policy.title": "Scheduler and handoff limits",
+  "agentRuntime.policy.hint":
+    "Effective revision values with their exact source. These are resource, liveness and backpressure bounds, not productivity caps.",
+  "agentRuntime.policy.revision": "Revision {revision} · {source}",
+  "agentRuntime.policy.maxOpenHandoffs": "Max open handoffs",
+  "agentRuntime.policy.maxHandoffDepth": "Max handoff depth",
+  "agentRuntime.policy.maxHandoffBytes": "Max handoff bytes",
+  "agentRuntime.policy.handoffTtlSeconds": "Handoff TTL (seconds)",
+  "agentRuntime.policy.leaseTtlSeconds": "Lease TTL (seconds)",
+  "agentRuntime.policy.leaseRenewalGraceSeconds":
+    "Lease renewal grace (seconds)",
+  "agentRuntime.policy.sessionIdleTimeoutSeconds":
+    "Session idle timeout (seconds)",
+  "agentRuntime.policy.streamingModelGuardSeconds":
+    "Streaming model guard (seconds)",
+  "agentRuntime.policy.streamingGuardHelp":
+    "Applies only to verified streaming routes and resets on provider progress; it is not a model-call deadline.",
+  "agentRuntime.policy.nonStreamingModelGuard": "Non-streaming guard",
+  "agentRuntime.policy.nonStreamingGuardHelp":
+    "Transport liveness is never converted into an elapsed-time failure.",
+  "agentRuntime.policy.cancelGraceSeconds": "Cancellation grace (seconds)",
+  "agentRuntime.policy.actor": "Policy actor",
+  "agentRuntime.policy.reason": "Policy reason",
+  "agentRuntime.policy.createdAt": "Policy created",
+  "agentRuntime.policy.sourceManifest": "Per-field source manifest",
+  "agentRuntime.policy.notCap":
+    "No value on this panel is a productivity quota. The deterministic no-progress breaker remains the only automatic stop.",
+
+  "agentRuntime.handoffs.title": "Handoff ledger",
+  "agentRuntime.handoffs.hint":
+    "{count} validated factory.handoff.v1 envelope(s). Core alone transitions them.",
+  "agentRuntime.handoffs.replayNote":
+    "Replay returns the prior durable receipt. It does not admit a new handoff, change state or call a model.",
+  "agentRuntime.handoffs.truncated":
+    "This browser projection is truncated. The durable Core envelope remains complete.",
+  "agentRuntime.handoffs.emptyTitle": "No handoffs",
+  "agentRuntime.handoffs.emptyDescription":
+    "No cross-role handoff is recorded for this Campaign.",
+  "agentRuntime.handoffs.caption": "Campaign handoff ledger",
+  "agentRuntime.handoffs.route": "Route",
+  "agentRuntime.handoffs.task": "Task and schema",
+  "agentRuntime.handoffs.state": "State",
+  "agentRuntime.handoffs.constraints": "Constraints",
+  "agentRuntime.handoffs.lease": "Lease",
+  "agentRuntime.handoffs.timing": "Timing",
+  "agentRuntime.handoffs.actions": "Actions",
+  "agentRuntime.handoffs.terminal": "Terminal",
+  "agentRuntime.handoffs.open": "Open",
+  "agentRuntime.handoffs.revisions": "spec {spec} · graph {graph}",
+  "agentRuntime.handoffs.reviewerRole": "reviewer {role}",
+  "agentRuntime.handoffs.leaseGeneration": "generation {generation}",
+  "agentRuntime.handoffs.created": "created {date}",
+  "agentRuntime.handoffs.updated": "updated {date}",
+  "agentRuntime.handoffs.expires": "expires {date}",
+  "agentRuntime.handoffs.inspect": "Inspect",
+  "agentRuntime.handoffs.hide": "Hide",
+  "agentRuntime.handoffs.replay": "Replay",
+  "agentRuntime.handoffs.replaying": "Replaying…",
+  "agentRuntime.handoffs.cancel": "Cancel handoff",
+  "agentRuntime.handoffs.cancelling": "Cancelling…",
+  "agentRuntime.handoffs.noCancel": "No cancel from {state}",
+  "agentRuntime.handoffs.detailLoading": "Loading the handoff detail…",
+  "agentRuntime.handoffs.detailTitle": "Handoff {id}",
+  "agentRuntime.handoffs.id": "Handoff id",
+  "agentRuntime.handoffs.correlation": "Correlation id",
+  "agentRuntime.handoffs.idempotency": "Idempotency key",
+  "agentRuntime.handoffs.parent": "Parent handoff",
+  "agentRuntime.handoffs.fromSession": "From session",
+  "agentRuntime.handoffs.toSession": "To session",
+  "agentRuntime.handoffs.expectedSchema": "Expected schema",
+  "agentRuntime.handoffs.inputs": "Inputs JSON",
+  "agentRuntime.handoffs.evidenceRefs": "Evidence references JSON",
+  "agentRuntime.handoffs.contextManifest": "Context manifest JSON",
+  "agentRuntime.handoffs.receipts": "Receipts",
+  "agentRuntime.handoffs.noReceipts": "No receipt is recorded.",
+  "agentRuntime.handoffs.receiptsCaption": "Handoff receipts",
+  "agentRuntime.handoffs.receiptSequence": "Sequence",
+  "agentRuntime.handoffs.receiptState": "State",
+  "agentRuntime.handoffs.receiptReplayed": "Replayed",
+  "agentRuntime.handoffs.receiptActor": "Core actor",
+  "agentRuntime.handoffs.receiptDetail": "Detail",
+  "agentRuntime.handoffs.receiptCreated": "Created",
+  "agentRuntime.handoffs.replayed":
+    "Core returned the prior receipt; no state changed and no model was called.",
+  "agentRuntime.handoffs.cancelled":
+    "Core recorded the handoff cancellation receipt.",
+  "agentRuntime.handoffs.confirmCancelTitle": "Cancel this handoff?",
+  "agentRuntime.handoffs.confirmCancelBody":
+    "Core will transition handoff {id} to CANCELLED and append a receipt. A terminal handoff rejects this action.",
+  "agentRuntime.handoffs.cancelReason": "Cancellation reason",
+  "agentRuntime.handoffs.cancelReasonHelp":
+    "Required by this surface and recorded by Core. It does not terminate a provider session.",
+  "agentRuntime.handoffs.confirmCancel": "Confirm cancellation",
+
+  "agentRuntime.supervision.title": "Operation supervision",
+  "agentRuntime.supervision.hint":
+    "The Supervisor is read-only: it diagnoses and proposes; Core decides and applies.",
+  "agentRuntime.supervision.emptyTitle": "No supervision records",
+  "agentRuntime.supervision.emptyDescription":
+    "No finding, proposal or decision is recorded for this Campaign.",
+  "agentRuntime.supervision.findings": "Findings ({count})",
+  "agentRuntime.supervision.noFindings": "No finding is recorded.",
+  "agentRuntime.supervision.findingsCaption": "Supervision findings",
+  "agentRuntime.supervision.finding": "Finding",
+  "agentRuntime.supervision.trigger": "Trigger and category",
+  "agentRuntime.supervision.severity": "Severity",
+  "agentRuntime.supervision.summary": "Summary",
+  "agentRuntime.supervision.confidence": "Confidence",
+  "agentRuntime.supervision.policyRevision": "Policy revision",
+  "agentRuntime.supervision.createdAt": "Created",
+  "agentRuntime.supervision.supervisorSession": "session {session}",
+  "agentRuntime.supervision.proposals": "Proposals ({count})",
+  "agentRuntime.supervision.noProposals": "No proposal is recorded.",
+  "agentRuntime.supervision.proposalsCaption": "Intervention proposals",
+  "agentRuntime.supervision.proposal": "Proposal",
+  "agentRuntime.supervision.decision": "Decision",
+  "agentRuntime.supervision.targetRole": "Target role",
+  "agentRuntime.supervision.reason": "Reason",
+  "agentRuntime.supervision.risk": "Risk",
+  "agentRuntime.supervision.owner": "Owner requirement",
+  "agentRuntime.supervision.state": "State",
+  "agentRuntime.supervision.expiresAt": "Expires",
+  "agentRuntime.supervision.actions": "Actions",
+  "agentRuntime.supervision.ownerRequired": "Owner required",
+  "agentRuntime.supervision.corePermitted": "Policy permits Core",
+  "agentRuntime.supervision.noAction": "No decision control in {state}",
+  "agentRuntime.supervision.decisions": "Decisions ({count})",
+  "agentRuntime.supervision.noDecisions": "No decision is recorded.",
+  "agentRuntime.supervision.decisionsCaption": "Supervision decisions",
+  "agentRuntime.supervision.disposition": "Disposition",
+  "agentRuntime.supervision.appliedTransition": "Applied transition",
+  "agentRuntime.supervision.actor": "Actor",
+  "agentRuntime.supervision.findingRef": "finding {id}",
+  "agentRuntime.supervision.decide": "Record owner decision",
+  "agentRuntime.supervision.confirmTitle": "Record this owner decision?",
+  "agentRuntime.supervision.confirmBody":
+    "Proposal {proposal} asks for {decision} and is currently {state}. Core applies the proposal's exact disposition under the current supervisor policy and records an auditable decision.",
+  "agentRuntime.supervision.ownerOnly":
+    "Only the authenticated Owner can record this decision. Role and Lead principals are rejected by Core.",
+  "agentRuntime.supervision.confirmEffect":
+    "A stale, expired or already-decided proposal is rejected or expired by Core; no state is inferred here.",
+  "agentRuntime.supervision.decisionReason": "Decision reason",
+  "agentRuntime.supervision.reasonHelp":
+    "Required by this surface and stored with the Core decision.",
+  "agentRuntime.supervision.reasonRequired":
+    "Enter a reason before recording the decision.",
+  "agentRuntime.supervision.deciding": "Recording…",
+  "agentRuntime.supervision.confirmAction": "Confirm owner decision",
+  "agentRuntime.supervision.success":
+    "Core recorded the owner decision. The supervision projection was refreshed.",
+
+  "agentRuntime.usage.title": "Per-role usage",
+  "agentRuntime.usage.hint":
+    "Tokens, cost and latency are telemetry, never a productivity cap or authority.",
+  "agentRuntime.usage.knownOnly":
+    "Measured totals exclude unmeasured calls; no value is estimated.",
+  "agentRuntime.usage.emptyTitle": "No role usage",
+  "agentRuntime.usage.emptyDescription":
+    "Core has not recorded a per-role model call for this Campaign.",
+  "agentRuntime.usage.roleSummary": "Usage for role {role}",
+  "agentRuntime.usage.measured": "Measured",
+  "agentRuntime.usage.unmeasured": "UNMEASURED",
+  "agentRuntime.usage.partial": "{measured}/{total} measured",
+  "agentRuntime.usage.calls": "Calls",
+  "agentRuntime.usage.inputTokens": "Input tokens",
+  "agentRuntime.usage.outputTokens": "Output tokens",
+  "agentRuntime.usage.cost": "Cost (µ)",
+  "agentRuntime.usage.latency": "Latency",
+  "agentRuntime.usage.latencyValue": "{value} ms",
+  "agentRuntime.usage.outcomes": "Outcomes",
+  "agentRuntime.usage.caption": "Per-role usage records",
+  "agentRuntime.usage.role": "Role",
+  "agentRuntime.usage.route": "Route",
+  "agentRuntime.usage.purpose": "Purpose",
+  "agentRuntime.usage.tokens": "Tokens",
+  "agentRuntime.usage.tokenValue": "{input} in / {output} out",
+  "agentRuntime.usage.outcome": "Outcome",
+  "agentRuntime.usage.session": "Session / handoff",
+  "agentRuntime.usage.createdAt": "Created",
+  "agentRuntime.usage.routeRevision": "route revision {revision}",
+  "agentRuntime.usage.handoff": "handoff {id}",
+  "agentRuntime.usage.notCap":
+    "This view neither caps nor ranks productivity. The deterministic no-progress breaker remains the only automatic stop.",
+  "nav.toolGrants": "Tool grants",
+  "toolGrants.title": "Tool grants and acquisition",
+  "toolGrants.description":
+    "Inspect and govern which tool sources the Factory trusts, which capability classes Core may auto-grant, and the exact temporary grants issued for a Campaign attempt. Core remains the only issuer.",
+  "toolGrants.refresh": "Refresh",
+  "toolGrants.refreshConfirm":
+    "You have unsaved policy edits. Refreshing discards them and reloads the Core projection.",
+  "toolGrants.refreshConfirmAction": "Discard and refresh",
+  "toolGrants.offline":
+    "You are offline. The last loaded policy, catalog and grants remain visible; a mutation may fail and will show its typed Core error.",
+  "toolGrants.meta.fetched": "Loaded {date}",
+  "toolGrants.meta.sources": "{count} sources",
+  "toolGrants.meta.grants": "{count} grants",
+  "toolGrants.value.none": "none",
+  "toolGrants.value.yes": "Yes",
+  "toolGrants.value.no": "No",
+  "toolGrants.error.unauthorized":
+    "Core rejected the request (401). Sign in again with an authenticated device session.",
+  "toolGrants.error.forbidden":
+    "Core rejected the request (403). A browser CSRF token or origin check failed, or this device session is not authorized to mutate tool grants.",
+  "toolGrants.error.forbiddenCode":
+    "Core rejected the request (403) with code {code}. This can be a CSRF/origin failure or a Core policy denial; refresh and review the effective policy before retrying.",
+  "toolGrants.error.notFound":
+    "Core did not find this policy, source, grant, request or Campaign (404).",
+  "toolGrants.error.conflict":
+    "Core refused the change because it conflicts with the current durable state: {message}",
+  "toolGrants.error.policyRevisionChanged":
+    "The acquisition policy revision changed after this request was created. Core fails the decision closed; refresh and review the current policy before deciding again.",
+  "toolGrants.error.ownerRequestDecided":
+    "This Owner request was already decided or expired. Refresh to see the durable decision.",
+  "toolGrants.error.grantRevoked":
+    "This grant is no longer ACTIVE. Core only revokes ACTIVE grants; refresh to see its terminal state.",
+  "toolGrants.error.policyDisabled":
+    "Tool acquisition is disabled in the effective policy. Core fails V3 dispatch closed until the Owner enables it.",
+  "toolGrants.error.ownerSessionRequired":
+    "Core requires an authenticated Owner device session for this action. The shared operator bearer is not an Owner identity.",
+  "toolGrants.error.typed": "Core request failed ({status}, {code}): {message}",
+  "toolGrants.error.unknown": "The request failed without a typed Core error.",
+  "toolGrants.source.owner": "Changed by Owner",
+  "toolGrants.source.seededDefault": "Seeded default",
+  "toolGrants.scope.deployment": "Deployment",
+  "toolGrants.scope.none": "none recorded",
+  "toolGrants.scope.paths": "paths",
+  "toolGrants.scope.argv": "argv",
+  "toolGrants.scope.urls": "urls",
+  "toolGrants.scope.lease": "lease",
+  "toolGrants.scope.network": "network allowed",
+  "toolGrants.class.READ_REPOSITORY": "Read repository",
+  "toolGrants.class.WRITE_SCOPED": "Write scoped",
+  "toolGrants.class.EXECUTE_FROZEN": "Execute frozen",
+  "toolGrants.class.EXECUTE_ARBITRARY": "Execute arbitrary",
+  "toolGrants.class.MCP_READONLY": "MCP read-only",
+  "toolGrants.class.NETWORK": "Network",
+  "toolGrants.class.SECRETS": "Secrets",
+  "toolGrants.class.NEW_MCP_SERVER": "New MCP server",
+  "toolGrants.class.EXTERNAL_SIDE_EFFECT": "External side effect",
+  "toolGrants.classHelp.READ_REPOSITORY":
+    "Read repository files and metadata inside the frozen scope.",
+  "toolGrants.classHelp.WRITE_SCOPED":
+    "Write only the exact frozen WorkGraph unit paths inside the project boundary.",
+  "toolGrants.classHelp.EXECUTE_FROZEN": "Run the exact frozen check argv.",
+  "toolGrants.classHelp.EXECUTE_ARBITRARY":
+    "Run arbitrary argv only inside the live lease/WorkUnit, without network or secrets.",
+  "toolGrants.classHelp.MCP_READONLY":
+    "Read through the Core-mediated MCP gateway and repository scope.",
+  "toolGrants.classHelp.NETWORK":
+    "Reach an external network destination. Owner-granted by default.",
+  "toolGrants.classHelp.SECRETS":
+    "Read a credential or secret. Owner-granted by default.",
+  "toolGrants.classHelp.NEW_MCP_SERVER":
+    "Use a tool whose MCP server must already be registered and trusted; trust is separate from the grant.",
+  "toolGrants.classHelp.EXTERNAL_SIDE_EFFECT":
+    "Call a write-capable tool. The grant authorizes the tool call only; delivery/PR/merge keeps its own authorization.",
+  "toolGrants.missing.AUTO_GRANT_THEN_REPLAN": "Auto-grant, then replan",
+  "toolGrants.missing.REPLAN_THEN_ESCALATE": "Replan, then escalate",
+  "toolGrants.missing.BLOCK": "Block immediately",
+  "toolGrants.policy.title": "Tool acquisition policy",
+  "toolGrants.policy.description":
+    "The effective deployment policy Core uses before issuing an attempt-bound grant. Every field shows its source and the exact revision.",
+  "toolGrants.policy.seededDefault": "Seeded defaults",
+  "toolGrants.policy.ownerOverride": "Owner override",
+  "toolGrants.policy.revision": "revision {revision}",
+  "toolGrants.policy.meta":
+    "Scope {scope} · revision {revision} · saved {date}",
+  "toolGrants.policy.createdBy": "Saved by {actor}: {reason}",
+  "toolGrants.policy.defaultMeta":
+    "Seeded default revision {revision} saved {date}",
+  "toolGrants.policy.stale":
+    "This policy changed in Core after you loaded it. Reload before saving so you do not overwrite a newer revision.",
+  "toolGrants.policy.reload": "Reload policy",
+  "toolGrants.policy.loading": "Loading tool acquisition policy…",
+  "toolGrants.policy.loadErrorTitle":
+    "Core did not return the acquisition policy",
+  "toolGrants.policy.staleLoad":
+    "The last policy refresh failed; the previous revision remains visible. {error}",
+  "toolGrants.policy.disabledNote":
+    "Acquisition is disabled. Core fails V3 dispatch closed with AGENT_TOOL_POLICY_DISABLED until an Owner re-enables it.",
+  "toolGrants.policy.enabled": "Acquisition enabled",
+  "toolGrants.policy.enabledHelp":
+    "When disabled, no tool grant is issued for a V3 attempt.",
+  "toolGrants.policy.classesTitle": "Capability class disposition",
+  "toolGrants.policy.classesHelp":
+    "Every capability class must be either automatic or Owner-approved. The sets are disjoint and exhaustive; there is no implicit disposition.",
+  "toolGrants.policy.classSource": "Class-set source",
+  "toolGrants.policy.ownerOnlyDefault": "Owner-only by default",
+  "toolGrants.policy.ownerOnlyRequired": "Owner-only (required)",
+  "toolGrants.policy.ownerOnlyLocked":
+    "{class} must remain Owner-granted. Automatic would remove the Owner approval gate; Core rejects that policy.",
+  "toolGrants.policy.ownerOnlyInvalid":
+    "Core returned an invalid automatic disposition for {class}. Restore Owner disposition before saving.",
+  "toolGrants.policy.restoreOwner": "Restore Owner disposition",
+  "toolGrants.policy.dispositionFor": "Disposition for {class}",
+  "toolGrants.policy.dispositionAuto": "Automatic (Core issues)",
+  "toolGrants.policy.dispositionOwner": "Owner approval required",
+  "toolGrants.policy.sourcesTitle": "Trusted sources",
+  "toolGrants.policy.sourcesHelp":
+    "The second trust gate. A source must be trusted in the catalog and named here; removing it from this list stops new auto-grants without withdrawing catalog trust.",
+  "toolGrants.policy.sourcesSource": "Trusted-sources source",
+  "toolGrants.policy.sourcesUnavailable":
+    "The trusted catalog could not be loaded, so new source choices are unavailable. Current policy sources stay visible. {error}",
+  "toolGrants.policy.trustFirst": "Trust this source in the catalog first.",
+  "toolGrants.policy.sourceNotInCatalog": "Not in catalog",
+  "toolGrants.policy.sourceNotInCatalogHelp":
+    "This source id is in the policy but not in the loaded catalog. Core rejects a save that adds an untrusted source; remove it unless the catalog catches up.",
+  "toolGrants.policy.noSourcesWarning":
+    "No source is trusted by the policy. No tool can auto-grant, including tools from otherwise trusted sources.",
+  "toolGrants.policy.sourceGateNote":
+    "Catalog trust is one-way. Removing a source here revokes its effective use; it does not untrust the catalog entry.",
+  "toolGrants.policy.maxGrantsPerAttempt": "Max grants per attempt",
+  "toolGrants.policy.maxGrantsPerAttemptHelp":
+    "Hard cap between 1 and {max} for one attempt.",
+  "toolGrants.policy.grantTtlSecs": "Default grant TTL (seconds)",
+  "toolGrants.policy.grantTtlSecsHelp":
+    "Lifetime of a new grant. It starts when Core issues the grant.",
+  "toolGrants.policy.maxTtlSecs": "Maximum grant TTL (seconds)",
+  "toolGrants.policy.maxTtlSecsHelp":
+    "Hard ceiling up to {max}; it must be at least the default TTL.",
+  "toolGrants.policy.maxReplansBeforeEscalation": "Replans before escalation",
+  "toolGrants.policy.maxReplansBeforeEscalationHelp":
+    "Bounded replans between 0 and {max} before Core records ESCALATED.",
+  "toolGrants.policy.onMissingTool": "On missing tool",
+  "toolGrants.policy.onMissingToolHelp":
+    "Deterministic Core behavior when the frozen plan needs a tool that is not in the pack or catalog.",
+  "toolGrants.policy.changeReason": "Change reason",
+  "toolGrants.policy.changeReasonHelp":
+    "Required. Stored verbatim in the append-only policy audit.",
+  "toolGrants.policy.reasonRequired":
+    "Enter a reason before saving or resetting.",
+  "toolGrants.policy.saving": "Saving…",
+  "toolGrants.policy.save": "Save revision",
+  "toolGrants.policy.saved": "Core saved policy revision {revision}.",
+  "toolGrants.policy.reset": "Reset to seeded default",
+  "toolGrants.policy.resetHelp":
+    "Creates a new revision from the seeded default {revision}; it does not delete history.",
+  "toolGrants.policy.resetDone":
+    "Core reset the policy at revision {revision}.",
+  "toolGrants.policy.confirmDisable":
+    "Disable tool acquisition? Core will fail V3 dispatch closed until an Owner enables it again. The change is audited.",
+  "toolGrants.policy.confirmDisableAction": "Disable acquisition",
+  "toolGrants.policy.confirmReset":
+    "Reset the policy to the seeded default revision {revision}?",
+  "toolGrants.policy.confirmResetReason":
+    "The change reason above is written to the audit. This creates a new revision and never deletes the current one.",
+  "toolGrants.policy.confirmResetAction": "Reset policy",
+  "toolGrants.policy.defaultValues": "Seeded default values",
+  "toolGrants.policy.defaultClasses": "Automatic: {auto}. Owner: {owner}.",
+  "toolGrants.policy.defaultNote":
+    "The default revision is retained even when an Owner override is active. Reset writes a new revision with these values.",
+  "toolGrants.policy.validation.tooManySources":
+    "At most 32 trusted sources are allowed.",
+  "toolGrants.policy.validation.sourceIdentity":
+    "Every trusted source needs a non-empty source id.",
+  "toolGrants.policy.validation.classesExhaustive":
+    "Every capability class needs an explicit disposition.",
+  "toolGrants.policy.validation.ownerOnlyRequired":
+    "NETWORK, SECRETS and EXECUTE_ARBITRARY must remain Owner-granted.",
+  "toolGrants.policy.validation.range":
+    "{field} must be an integer between {min} and {max}.",
+  "toolGrants.policy.validation.ttlOrder":
+    "Maximum TTL must be at least the default grant TTL ({grantTtl} seconds).",
+  "toolGrants.policy.auditTitle": "Policy audit",
+  "toolGrants.policy.auditTitleCount": "Policy audit ({count})",
+  "toolGrants.policy.auditLoading": "Loading policy audit…",
+  "toolGrants.policy.auditError":
+    "The policy audit could not be loaded: {error}",
+  "toolGrants.policy.auditEmpty": "No policy audit entries are recorded.",
+  "toolGrants.policy.auditAction": "Action",
+  "toolGrants.policy.auditRevision": "Revision",
+  "toolGrants.policy.auditActor": "Actor",
+  "toolGrants.policy.auditReason": "Reason",
+  "toolGrants.policy.auditTime": "Recorded",
+  "toolGrants.catalog.title": "Trusted catalog",
+  "toolGrants.catalog.description":
+    "Registered Core, adapter and MCP sources. Registration always creates an untrusted source; trust is an explicit, audited Owner decision.",
+  "toolGrants.catalog.trustOneWay":
+    "Core trust is one-way: an existing trusted source cannot be untrusted in place. To stop using a source, remove it from the policy's trusted sources; the catalog entry remains as durable provenance.",
+  "toolGrants.catalog.refresh": "Refresh catalog",
+  "toolGrants.catalog.loading": "Loading catalog sources…",
+  "toolGrants.catalog.empty": "No catalog sources are registered.",
+  "toolGrants.catalog.source": "Source",
+  "toolGrants.catalog.kind": "Kind",
+  "toolGrants.catalog.uri": "URI",
+  "toolGrants.catalog.catalogTrust": "Catalog trust",
+  "toolGrants.catalog.policyTrust": "Policy trust",
+  "toolGrants.catalog.registered": "Registered",
+  "toolGrants.catalog.actions": "Actions",
+  "toolGrants.catalog.trusted": "Trusted",
+  "toolGrants.catalog.untrusted": "Untrusted",
+  "toolGrants.catalog.inPolicy": "In policy",
+  "toolGrants.catalog.notInPolicy": "Not in policy",
+  "toolGrants.catalog.trustAction": "Trust source",
+  "toolGrants.catalog.addToPolicyAction": "Add to policy",
+  "toolGrants.catalog.removeFromPolicyAction": "Remove from policy",
+  "toolGrants.catalog.trustedNotice": "Core trusted {source}.",
+  "toolGrants.catalog.registeredNotice":
+    "Core registered {source} as untrusted.",
+  "toolGrants.catalog.addedToPolicyNotice":
+    "Core added {source} to the policy trusted sources.",
+  "toolGrants.catalog.removedFromPolicyNotice":
+    "Core removed {source} from the policy trusted sources. Catalog trust is unchanged.",
+  "toolGrants.catalog.savePolicyFirst":
+    "Save or discard the policy edits before changing policy source trust here.",
+  "toolGrants.catalog.invalidPolicy":
+    "The effective policy projection is invalid, so Office will not write a source-trust policy revision. Repair the policy first.",
+  "toolGrants.catalog.policyStale":
+    "The policy changed in Core. Reload the policy before changing its trusted sources.",
+  "toolGrants.catalog.confirmTrustTitle": "Trust {source}?",
+  "toolGrants.catalog.confirmTrustEffect":
+    "This is a one-time, audited decision. It cannot be withdrawn in place; a new source identity would be required to replace it.",
+  "toolGrants.catalog.confirmAddTitle":
+    "Add {source} to the policy trusted sources?",
+  "toolGrants.catalog.confirmAddEffect":
+    "The source is already trusted in the catalog. Adding it here permits new auto-grants under the class dispositions.",
+  "toolGrants.catalog.confirmRemoveTitle":
+    "Remove {source} from the policy trusted sources?",
+  "toolGrants.catalog.confirmRemoveEffect":
+    "New grants from this source stop auto-granting. Catalog trust is not withdrawn and the source remains visible as provenance.",
+  "toolGrants.catalog.reason": "Decision reason",
+  "toolGrants.catalog.reasonHelp":
+    "Required. Stored in the policy or catalog audit.",
+  "toolGrants.catalog.reasonRequired": "Enter a reason before confirming.",
+  "toolGrants.catalog.entriesTitle": "Catalog entries ({count})",
+  "toolGrants.catalog.entriesDescription":
+    "Immutable tool entries registered by Core or an adapter. Office does not edit them at this candidate; an entry from an untrusted source cannot auto-grant.",
+  "toolGrants.catalog.entriesEmpty": "No catalog entries are registered.",
+  "toolGrants.catalog.tool": "Tool",
+  "toolGrants.catalog.class": "Class",
+  "toolGrants.catalog.flags": "Flags",
+  "toolGrants.catalog.roles": "Roles",
+  "toolGrants.catalog.enabled": "Enabled",
+  "toolGrants.catalog.schema": "Default scope / schema",
+  "toolGrants.catalog.readOnly": "read-only",
+  "toolGrants.catalog.mutating": "mutating",
+  "toolGrants.catalog.sideEffects": "side effects",
+  "toolGrants.catalog.registerTitle": "Register a source",
+  "toolGrants.catalog.registerHelp":
+    "Registration always creates an untrusted source. Trust it explicitly after registration; Office never registers a trusted source.",
+  "toolGrants.catalog.registerAction": "Register untrusted source",
+  "toolGrants.catalog.registerConsequence":
+    "This does not trust the source or grant any tool.",
+  "toolGrants.catalog.sourceId": "Source id",
+  "toolGrants.catalog.sourceIdHelp":
+    "Lowercase letters, digits, dot, dash or underscore; must start with a letter or digit; at most 64 characters.",
+  "toolGrants.catalog.displayName": "Display name",
+  "toolGrants.catalog.sourceUri": "HTTPS URI (optional)",
+  "toolGrants.catalog.sourceUriHelp":
+    "If present, it must be an HTTPS URL. It is provenance, not an execution endpoint.",
+  "toolGrants.catalog.validation.sourceId":
+    "Use a lowercase source id that starts with a letter or digit and contains only letters, digits, dot, dash or underscore (max 64).",
+  "toolGrants.catalog.validation.displayName": "Enter a display name.",
+  "toolGrants.catalog.validation.displayNameLength":
+    "The display name must be at most 128 characters.",
+  "toolGrants.catalog.validation.https":
+    "The URI must be an absolute HTTPS URL with a host.",
+  "toolGrants.catalog.validation.reason": "Enter a registration reason.",
+  "toolGrants.grants.title": "Temporary grants",
+  "toolGrants.grants.description":
+    "Exact Core-issued authority bound to a Campaign, role, session, attempt, Work Unit, tool, source, class, scope and policy revision. TTL and state come from Core; Office does not infer expiry.",
+  "toolGrants.grants.loading": "Loading grants…",
+  "toolGrants.grants.empty": "No grants match these filters.",
+  "toolGrants.grants.tableCaption": "Temporary tool grants",
+  "toolGrants.grants.grant": "Grant",
+  "toolGrants.grants.campaign": "Campaign / attempt",
+  "toolGrants.grants.roleSession": "Role / session",
+  "toolGrants.grants.toolSource": "Tool / source",
+  "toolGrants.grants.class": "Class",
+  "toolGrants.grants.scope": "Scope",
+  "toolGrants.grants.ttl": "TTL",
+  "toolGrants.grants.state": "State",
+  "toolGrants.grants.actions": "Actions",
+  "toolGrants.grants.policyRevision": "policy revision {revision}",
+  "toolGrants.grants.attempt": "attempt {attempt}",
+  "toolGrants.grants.workUnit": "unit {unit}",
+  "toolGrants.grants.issued": "issued {date}",
+  "toolGrants.grants.revoke": "Revoke",
+  "toolGrants.grants.terminal": "Terminal",
+  "toolGrants.grants.revoked":
+    "Core revoked the grant. A new attempt needs a new grant.",
+  "toolGrants.grants.reason": "Revocation reason",
+  "toolGrants.grants.reasonHelp":
+    "Required. Stored in the append-only grant audit.",
+  "toolGrants.grants.reasonRequired": "Enter a revocation reason.",
+  "toolGrants.grants.confirmRevokeTitle": "Revoke the grant for {tool}?",
+  "toolGrants.grants.confirmRevokeEffect":
+    "Core moves the exact grant to REVOKED. It cannot be restored or transferred, and the affected attempt must request a new grant.",
+  "toolGrants.grants.confirmRevokeIdentity":
+    "Grant {grant} · attempt {attempt}",
+  "toolGrants.grants.confirmRevokeAction": "Revoke grant",
+  "toolGrants.grantState.ACTIVE": "Active",
+  "toolGrants.grantState.CONSUMED": "Consumed",
+  "toolGrants.grantState.EXPIRED": "Expired",
+  "toolGrants.grantState.REVOKED": "Revoked",
+  "toolGrants.filters.campaignId": "Campaign id",
+  "toolGrants.filters.attemptId": "Attempt id",
+  "toolGrants.filters.toolId": "Tool id",
+  "toolGrants.filters.state": "Grant state",
+  "toolGrants.filters.allStates": "All states",
+  "toolGrants.filters.apply": "Apply filters",
+  "toolGrants.filters.clear": "Clear filters",
+  "toolGrants.owner.title": "Owner requests",
+  "toolGrants.owner.description":
+    "Pending NETWORK and SECRETS acquisitions. Approval issues one temporary grant for the exact attempt; denial leaves the tool unavailable.",
+  "toolGrants.owner.authorityNote":
+    "NETWORK and SECRETS are Owner-granted by default. A tool grant never grants delivery, PR or merge authorization.",
+  "toolGrants.owner.stateFilter": "Decision state",
+  "toolGrants.owner.tableCaption": "Tool Owner requests",
+  "toolGrants.owner.request": "Request",
+  "toolGrants.owner.campaign": "Campaign",
+  "toolGrants.owner.toolClass": "Tool / class",
+  "toolGrants.owner.scope": "Requested scope",
+  "toolGrants.owner.policy": "Policy",
+  "toolGrants.owner.expiry": "Expires",
+  "toolGrants.owner.state": "State",
+  "toolGrants.owner.actions": "Actions",
+  "toolGrants.owner.created": "created {date}",
+  "toolGrants.owner.anyTool": "Any matching tool",
+  "toolGrants.owner.policyRevision": "policy revision {revision}",
+  "toolGrants.owner.decided": "by {actor} at {date}",
+  "toolGrants.owner.approve": "Approve",
+  "toolGrants.owner.deny": "Deny",
+  "toolGrants.owner.terminal": "Decided",
+  "toolGrants.owner.loading": "Loading Owner requests…",
+  "toolGrants.owner.empty": "No Owner requests match this state.",
+  "toolGrants.owner.reason": "Decision reason",
+  "toolGrants.owner.reasonHelp":
+    "Required. Stored in the append-only Owner-request record.",
+  "toolGrants.owner.reasonRequired": "Enter a decision reason.",
+  "toolGrants.owner.confirmApproveTitle": "Approve Owner access for {tool}?",
+  "toolGrants.owner.confirmApproveEffect":
+    "Core revalidates the exact attempt and current policy revision, then issues one temporary grant with the policy TTL. It cannot extend beyond the ceiling.",
+  "toolGrants.owner.confirmDenyTitle": "Deny Owner access for {tool}?",
+  "toolGrants.owner.confirmDenyEffect":
+    "Core records DENIED. The requesting role keeps only its other usable tools and this tool stays unavailable.",
+  "toolGrants.owner.deliveryNote":
+    "This decision does not grant delivery, PR or merge authorization. Those effects keep their own authorization.",
+  "toolGrants.owner.policyRaceNote":
+    "If the policy revision changed after the request was created, Core fails approval closed with AGENT_TOOL_POLICY_REVISION_CHANGED.",
+  "toolGrants.owner.confirmApproveAction": "Approve request",
+  "toolGrants.owner.confirmDenyAction": "Deny request",
+  "toolGrants.owner.approvedGrantNotice":
+    "Core approved the request and returned a temporary grant.",
+  "toolGrants.owner.approvedNoGrantNotice":
+    "Core recorded the Owner approval, but this response returned no grant. Office does not claim a grant was issued.",
+  "toolGrants.owner.unknownDecisionNotice":
+    "Core returned a decision state Office does not recognize. Refresh before acting.",
+  "toolGrants.owner.deniedNotice":
+    "Core denied the request. The tool remains unavailable.",
+  "toolGrants.ownerState.PENDING": "Pending",
+  "toolGrants.ownerState.APPROVED": "Approved",
+  "toolGrants.ownerState.DENIED": "Denied",
+  "toolGrants.ownerState.EXPIRED": "Expired",
+  "toolGrants.requests.loading": "Loading acquisition requests…",
+  "toolGrants.requests.empty":
+    "No acquisition requests are recorded for this Campaign.",
+  "toolGrants.requests.tableCaption": "Tool acquisition requests",
+  "toolGrants.requests.request": "Request",
+  "toolGrants.requests.roleAttempt": "Role / attempt",
+  "toolGrants.requests.toolClass": "Tool / class",
+  "toolGrants.requests.scope": "Requested scope",
+  "toolGrants.requests.state": "State",
+  "toolGrants.requests.policy": "Policy / grant",
+  "toolGrants.requests.updated": "Updated",
+  "toolGrants.requests.attempt": "attempt {attempt}",
+  "toolGrants.requests.anyTool": "Any matching tool",
+  "toolGrants.requests.replans": "{count} replans recorded",
+  "toolGrants.requests.policyRevision": "policy revision {revision}",
+  "toolGrants.requests.grant": "grant {grant}",
+  "toolGrants.requests.ownerRequest": "Owner request {request}",
+  "toolGrants.requests.replanNote":
+    "Core recorded REPLAN_REQUIRED. The Lead/Planner replan is Core-owned; this projection does not expose a replan handoff id.",
+  "toolGrants.requests.replanNoteHandoff":
+    "Core recorded REPLAN_REQUIRED and dispatched replan handoff {handoff}. The Lead/Planner execution remains Core-owned.",
+  "toolGrants.requests.escalatedNote":
+    "Core recorded ESCALATED after the bounded replans. This projection does not invent a handoff or an approval.",
+  "toolGrants.requestState.REPLAN_REQUIRED": "Replan required",
+  "toolGrants.requestState.AUTO_GRANTED": "Auto-granted",
+  "toolGrants.requestState.OWNER_PENDING": "Owner pending",
+  "toolGrants.requestState.ESCALATED": "Escalated",
+  "toolGrants.requestState.BLOCKED": "Blocked",
+  "toolGrants.requestState.RESOLVED": "Resolved",
+  "toolGrants.requestState.DENIED": "Denied",
+  "toolGrants.runtime.grantsTitle": "Tool grants for this Campaign",
+  "toolGrants.runtime.grantsDescription":
+    "Temporary grants Core issued for this Campaign's exact attempts. The list is read from Core; Office does not infer TTL or state.",
+  "toolGrants.runtime.grantAuthorityNote":
+    "A grant authorizes one tool call for an exact attempt. It never grants delivery, PR or merge authorization.",
+  "toolGrants.runtime.grantsEmpty":
+    "No temporary grants are recorded for this Campaign.",
+  "toolGrants.runtime.stateFilter": "Grant state",
+  "toolGrants.runtime.requestsTitle": "Tool acquisition requests",
+  "toolGrants.runtime.requestsDescription":
+    "Requests recorded when the frozen plan needed a tool outside the compiled session set. Core records the state; the model never selects a tool.",
+  "toolGrants.runtime.requestsEmpty":
+    "No tool acquisition requests are recorded for this Campaign.",
+  "toolGrants.runtime.ownerTitle": "Owner approvals for this Campaign",
+  "toolGrants.runtime.ownerDescription":
+    "NETWORK and SECRETS requests recorded for this Campaign. Approval issues one temporary grant for the exact attempt.",
+  "toolGrants.runtime.ownerAuthorityNote":
+    "Owner approval does not grant delivery, PR or merge authorization and does not extend the policy TTL ceiling.",
+  "toolGrants.runtime.ownerEmpty":
+    "No Owner requests are recorded for this Campaign.",
 } as const;
 
 export type MessageKey = keyof typeof en;

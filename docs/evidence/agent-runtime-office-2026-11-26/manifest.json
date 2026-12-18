@@ -1,0 +1,157 @@
+{
+  "schema": "factory-agent-runtime-office-acceptance-v1",
+  "result": "PASS",
+  "candidate_sha": "2c677d2967f15d97b1c16f9cbec713cb0fdc9ed5",
+  "candidate_tree": "3059fa9786145644dc31acf47e318f4a4be17d89",
+  "started_at": "2026-11-26T17:05:06.469Z",
+  "finished_at": "2026-11-26T17:05:18.577Z",
+  "route": "/campaigns/c1?tab=agentRuntime",
+  "core_base": "daf45385",
+  "viewports": [
+    1440,
+    834,
+    390,
+    320
+  ],
+  "screenshots": [
+    "agent-runtime-1440.png",
+    "agent-runtime-834.png",
+    "agent-runtime-390.png",
+    "agent-runtime-320.png",
+    "agent-runtime-es-1440.png"
+  ],
+  "console_errors": [],
+  "page_errors": [],
+  "http_failures": [],
+  "fixture": {
+    "stateful": true,
+    "core": "deterministic /core-api fixture in campaign-agent-runtime-acceptance.mjs",
+    "real_core": false,
+    "real_campaign": false,
+    "real_prepare": false,
+    "provider_calls": false,
+    "paid_inference": false,
+    "credential": "not present",
+    "csrf": "x-factory-csrf required on every fixture mutation",
+    "owner_session": "supervision decision requires the fixture Owner device cookie"
+  },
+  "evidence": {
+    "level": "IMPLEMENTER_SELF_TEST",
+    "independent_acceptance": "NOT_TESTED",
+    "quality_gate": "NOT_CLAIMED",
+    "live_provider": "NOT_TESTED",
+    "real_core_campaign": "NOT_TESTED"
+  },
+  "axe": [
+    {
+      "width": 1440,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 834,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 390,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    },
+    {
+      "width": 320,
+      "violations": 0,
+      "blocking": 0,
+      "ids": []
+    }
+  ],
+  "checks": [
+    {
+      "id": "role-sessions",
+      "control": "role, session, identity, route, revisions and read-only tool packs are visible",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "frozen-facts",
+      "control": "risk, assurance, paths, policy revisions and revision maps are visible",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "policy-sources",
+      "control": "every scheduler limit shows its value and per-field source",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "usage-unmeasured",
+      "control": "measured usage and UNMEASURED calls are separated without estimation",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "prepare-confirmation",
+      "control": "Prepare requires confirmation, explains cost/effect and moves focus to the confirm control",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "prepare-success",
+      "control": "prepare invokes the authenticated Core endpoint with CSRF and refreshes the typed stage/handoff projection",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "handoff-detail",
+      "control": "a handoff opens with envelope inputs, constraints, evidence, context and receipts",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "handoff-replay",
+      "control": "replay returns the prior durable receipt without a state transition",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "handoff-cancel",
+      "control": "cancel requires a reason, invokes Core and refreshes the terminal ledger state",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "owner-decision",
+      "control": "owner-only decision requires a reason, invokes Core and renders APPLIED without another control",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "offline-recovery",
+      "control": "a failed refresh keeps the last projection and exposes a stale/retry state",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "responsive-axe",
+      "control": "no horizontal overflow and no serious/critical axe findings at 1440, 834, 390 and 320 px",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "i18n-es",
+      "control": "the complete runtime surface renders in Spanish",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "console-network",
+      "control": "no unexpected console, page or HTTP failure",
+      "result": "PASS",
+      "detail": ""
+    }
+  ]
+}

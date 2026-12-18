@@ -1672,6 +1672,23 @@ mod tests {
     }
 
     #[test]
+    fn root_scope_accepts_planner_paths_and_rejects_parent_escape() {
+        let model = WorkGraphModel {
+            units: vec![unit("web", &[], &["web/index.html", "web/app.js"])],
+            assumptions: vec![],
+            risks: vec![],
+        };
+        let graph = validate_work_graph(&model, &[".".into()]).unwrap();
+        assert_eq!(graph.units[0].paths, vec!["web/index.html", "web/app.js"]);
+        let escaped = WorkGraphModel {
+            units: vec![unit("escape", &[], &["../secret"])],
+            assumptions: vec![],
+            risks: vec![],
+        };
+        assert!(validate_work_graph(&escaped, &[".".into()]).is_err());
+    }
+
+    #[test]
     fn work_graph_rejects_cycles_unknown_dependencies_and_scope_escape() {
         let cyclic = WorkGraphModel {
             units: vec![

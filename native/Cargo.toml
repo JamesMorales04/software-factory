@@ -21,6 +21,10 @@ futures-util = "0.3.31"
 gix = { version = "0.90.0", default-features = false, features = ["sha1"] }
 httparse = "1.10.1"
 http = "1.1.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
+hyperlocal = "0.9.1"
 ipnet = "2.12.2"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace", "rt-tokio", "experimental_metrics_periodicreader_with_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime"] }
@@ -68,6 +72,7 @@ ts-rs = { version = "=12.0.1" }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
+url = "2.5.9"
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 

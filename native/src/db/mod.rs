@@ -61,6 +61,10 @@ pub enum Error {
     },
     #[error("intake conflict {code}: {message}")]
     IntakeConflict { code: &'static str, message: String },
+    #[error("agent role configuration: {0}")]
+    AgentRole(#[from] crate::agent_roles::AgentRoleError),
+    #[error("agent tool acquisition: {0}")]
+    AgentTool(#[from] crate::agent_tools::AgentToolError),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -309,6 +313,17 @@ pub struct WorkerAssignment {
     /// Worker never invents a gateway tool or connects to an MCP server.
     #[serde(default)]
     pub gateway_tools: Vec<crate::tool_gateway::GatewayToolSummary>,
+    /// Exact Core-issued temporary grants bound to this attempt. The Worker
+    /// validates one before every local or gateway tool execution.
+    #[serde(default)]
+    pub tool_grants: Vec<crate::agent_tools::AgentToolGrantProjection>,
+    /// A V3 assignment fails closed when a tool has no exact ACTIVE grant.
+    #[serde(default)]
+    pub tool_grant_required: bool,
+    /// Core-derived role session identity for this V3 assignment. Empty for
+    /// legacy V2 assignments.
+    #[serde(default)]
+    pub agent_session_id: String,
     /// Populated by Core immediately before returning a claim. The database
     /// layer never invents or stores this capability.
     #[serde(default)]
@@ -1122,6 +1137,26 @@ fn is_sha256(value: &str) -> bool {
 
 mod access_revocation;
 mod accounting;
+mod agent_roles;
+mod agent_runtime;
+mod agent_tools;
+mod agent_workgraph;
+pub use agent_roles::{CapabilityProbeAuthorization, NewCapabilityProbeAuthorization};
+pub use agent_runtime::{
+    AgentCampaignFactsView, AgentCampaignRuntimeState, AgentCampaignSpec, AgentCandidateContext,
+    AgentHandoffReceiptView, AgentHandoffRecord, AgentLease, AgentPrincipal,
+    AgentReconciliationSummary, AgentRepairEvidence, AgentRepairPacket, AgentRouteRevision,
+    AgentRuntimeEvent, AgentSchedulerPolicy, AgentSession, AgentStoredFinding, AgentStoredProposal,
+    AgentSupervisionRecords, AgentSupervisionReplay, FreezeAgentCampaign, FrozenAgentTopology,
+    NewAgentLease, NewAgentRepairPacket, NewAgentSession, NewRoleUsage, NewRoleUsageOwned,
+    RoleVerdict,
+};
+pub use agent_tools::{
+    AgentToolAttemptContext, AgentToolGatewayAuthorization, PreparedAttemptTools,
+};
+pub use agent_workgraph::{
+    AgentV3ToolPack, AgentV3ToolPackWrite, AgentWorkGraphMaterialization, AgentWorkUnitRecord,
+};
 mod authorization;
 pub use authorization::{
     CampaignAuthorizationRecord, NO_BILLABLE_ENVELOPE, NewCampaignAuthorization,
@@ -1362,6 +1397,22 @@ impl Database {
     /// Compiled out of release builds and never reachable in production.
     pub fn set_test_subscription_upgrade_failure(after_egress: bool) {
         upgrade_subscription_turn_cost::set_test_failure_after_egress(after_egress);
+    }
+
+    /// Test-support only: remove a persisted subscription policy so the
+    /// explicit test-scope admission applies. Never reachable in production.
+    pub async fn clear_test_subscription_funding_policy(
+        &self,
+        campaign_id: &str,
+    ) -> Result<(), Error> {
+        sqlx::query::query("DROP TRIGGER IF EXISTS subscription_funding_policy_immutable_delete")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query::query("DELETE FROM subscription_funding_policies WHERE campaign_id=?1")
+            .bind(campaign_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }
 

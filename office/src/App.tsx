@@ -30,6 +30,7 @@ import { Runtime } from "./views/Runtime";
 import { Settings } from "./views/Settings";
 import { Skills } from "./views/Skills";
 import { Specs } from "./views/Specs";
+import { ToolGrants } from "./views/ToolGrants";
 
 function BootstrapGate({
   onComplete,
@@ -246,6 +247,7 @@ export function App() {
         <Route path="/skills" element={<Skills />} />
         <Route path="/charter" element={<Charter />} />
         <Route path="/licenses" element={<LicenseDecisions />} />
+        <Route path="/tool-grants" element={<ToolGrants />} />
         <Route path="/campaigns/:campaignId" element={<CampaignDetail />} />
         <Route path="/agents" element={<AgentOffice />} />
         <Route path="/agents/:participantId" element={<AgentOffice />} />

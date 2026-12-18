@@ -4,6 +4,14 @@
 agentic-flow records and the deterministic boundaries they must preserve. It
 does not claim that every role or provider is implemented.
 
+**Current implementation note — 2026-11-25:** The "Lead structured output
+bounds" section below describes the current bounded Lead calls. The
+[agent roles contract](agent-roles.md) and
+[ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
+propose replacing those calls with independent Triage, Planner and Spec Manager
+agents. Until that cutover lands, this section remains the current normative
+behavior; the new contract is the target.
+
 ## Authority
 
 Core owns identity, authority, budgets, risk, leases, candidate acceptance and
@@ -73,6 +81,14 @@ revision. A local board is the fallback when GitHub is unavailable.
 
 ## Lead structured output bounds
 
+**Current-path note:** the numeric bounds in this section are the current
+implementation of the bounded Lead path, not target product caps. ADR-0049
+replaces Triage, Planner and Spec Manager with independent per-role agents and
+forbids fixed model-request deadlines, schema/truncation retry counts and
+output-token product caps; the target uses verified provider capability,
+liveness guards that reset on progress and the deterministic no-progress stop.
+This section remains the current behavior until the cutover.
+
 Planner, Semantic Triage and Spec Manager are bounded Lead structured calls. A
 reasoning model spends `reasoning_content` inside the same `max_tokens`
 envelope, so a 4,096-token request can be exhausted before the assistant emits
@@ -105,6 +121,81 @@ request digest and usage. After the third failed attempt Core returns the last
 bounded `400 AGENTIC_PLAN_INVALID` or `502 AGENTIC_PLAN_OUTPUT_INVALID` response
 and creates no Campaign. The truncation retry above remains independent and
 bounded.
+
+## Role registry and effective route
+
+Core owns a durable role registry (`agent_role_definitions`) and immutable
+per-role route revisions (`agent_role_route_revisions`). A role definition
+declares its class, structured-output and tool-call requirements, whether it
+writes artifacts, whether it is a reviewer or Supervisor, and its allowed tool
+packs. Adding a role is a data migration; runtime code must not match on role
+names for behaviour.
+
+Every role route records provider, model, base URL, thinking, input/output
+bounds, timeout, retries, tool pack, concurrency, fallback policy and an
+optional declared fallback. `agent_role_route_heads` selects the effective
+revision and the explicit default revision. A reset repoints the head; it never
+deletes history. Every read returns `configuredRoute`, `effectiveRoute`,
+`defaultRoute`, `source` (`SEEDED_DEFAULT`/`DEFAULT`/`EXPLICIT`), `isDefault`,
+`currentUpdatedAt`, `defaultUpdatedAt`, per-field `fieldSources`, resolved model
+capabilities with `verificationState`, `executable` and typed blockers. Field
+sources distinguish `SEEDED_DEFAULT`, `DEFAULT`, `POLICY_CEILING`,
+`MODEL_CAPABILITY` and `ROLE_DEFINITION`. The tool pack and
+role authority are code-owned; the Owner route API has no field that can change
+them. Effective limits are the strictest of the configured value, the global
+policy ceiling and the declared model limit, and the stricter source is named
+explicitly. `declaredMaxContextTokens` is the total input+output context budget;
+the sum must fit it.
+
+Role definitions are immutable at the database layer. A route is executable
+only when its provider connection exists, is enabled, has a stored credential,
+advertises the model, and the model's **probe-verified** capability satisfies
+the role's structured-output/tool-call requirements. The probe is a bounded
+diagnostic action with its own authorization (two calls, token/cost ceilings,
+expiry, actor), per-`(provider, model)` single-flight lease, append-only
+evidence, recorded usage/cost and monotonic `completed_at` application. An
+out-of-order, expired, over-limit or usage-unknown probe remains evidence but
+cannot be applied. The applied watermark is the maximum `completed_at` over all
+applied probes, including FAILED, so a failed applied probe wins over stale
+success flags and an older backlog probe cannot reactivate verification. A
+successful evidence reference is substantiated only when the probe's
+`completed_at` equals `verification_applied_at`.
+Authorization bounds/usage are immutable after consumption, terminal states
+cannot regress, and the authenticated actor must match the lease and
+authorization; lease release is actor-bound. Declaration, static seeds
+or historical evidence are insufficient: `ROLE_CAPABILITY_UNVERIFIED` fails
+closed until the bounded Core-owned probe records evidence. Legacy `verified_*`
+rows without an applied v2 probe and matching evidence are cleared by migration
+and read as `UNVERIFIED`. A failed applied probe clears prior verification. Core never substitutes another route on read or
+dispatch. A fallback is used only when the global runtime policy is
+`PER_ROLE_DECLARED`, the role declares a distinct available fallback, and the
+fallback provider is enabled, credentialed, advertises the model, has a
+verified capability and enough token capacity.
+
+Global `agent_runtime_policy` bounds implementer/reviewer concurrency, default
+timeout/retries, the handoff TTL, the no-progress observation threshold and the
+fallback mode. These are liveness/transport values, not productivity stops; the
+deterministic no-progress breaker remains the hard stop. No model/tool stall
+guard is implemented in S1; later runtime work must use streaming/heartbeat
+liveness, process/transport liveness and explicit cancellation, never a total
+deadline on a progressing non-streaming call. `supervisor_policy` configures
+enabled triggers, intervention bound, mode, cooldown and owner escalation;
+enabling it requires an executable `supervisor` role route. The Supervisor only
+diagnoses and proposes. Under `PROPOSAL_ONLY`, only the Owner decides; the Lead
+never applies a proposal. A bounded-pause mode lets Core apply a pause only.
+
+Handoff replay is validated as: schema first, then
+`(campaign_id, idempotency_key)` and canonical digest, then expiry/lease/state.
+A matching receipt whose campaign, idempotency key and digest match returns
+`replayed=true`; a different digest or a crossed receipt is a conflict. `risk`
+and `assurance` are Core echoes. A REPLAN is Core-started as a Planner handoff;
+Core never authors a WorkGraph and no plan is accepted without a Planner
+receipt.
+
+The S1 Core surface is specified in
+[agent-per-role Core foundation](../implementation/agent-roles-s1.md). Agent
+sessions, handoffs, the Lead state machine and the Supervisor runtime are not
+implemented by that slice.
 
 ## Repair
 

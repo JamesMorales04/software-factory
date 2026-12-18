@@ -1467,11 +1467,7 @@ impl App {
             .info()
             .await
             .map_err(|error| format!("podman API info failed: {error}"))?;
-        if info
-            .pointer("/host/security/rootless")
-            .and_then(serde_json::Value::as_bool)
-            != Some(false)
-        {
+        if !engine_is_rootful_inside_rootless_outer(&info) {
             return Err(
                 "nested runtime engine must be a rootful engine inside the rootless outer container"
                     .into(),
@@ -2580,6 +2576,16 @@ fn parse_import_images(raw: String) -> Result<Vec<(String, PathBuf)>, String> {
         images.push((tag.to_owned(), path));
     }
     Ok(images)
+}
+
+/// The native libpod info document reports engine rootless state at
+/// `host.security.rootless`. The Docker-compatible `/info` response uses a
+/// top-level `Rootless` field that bollard's typed `SystemInfo` does not model,
+/// so preflight must never accept that shape as proof of a rootful engine.
+fn engine_is_rootful_inside_rootless_outer(info: &Value) -> bool {
+    info.pointer("/host/security/rootless")
+        .and_then(Value::as_bool)
+        == Some(false)
 }
 
 fn has_host_root_mapping(map: &str) -> bool {
@@ -6437,6 +6443,21 @@ mod tests {
     }
 
     #[test]
+    fn libpod_info_rootless_shape_is_enforced() {
+        assert!(engine_is_rootful_inside_rootless_outer(&json!({
+            "host": { "security": { "rootless": false } }
+        })));
+        assert!(!engine_is_rootful_inside_rootless_outer(&json!({
+            "host": { "security": { "rootless": true } }
+        })));
+        // The Docker-compatible top-level field is not accepted as proof.
+        assert!(!engine_is_rootful_inside_rootless_outer(&json!({
+            "Rootless": false
+        })));
+        assert!(!engine_is_rootful_inside_rootless_outer(&json!({})));
+    }
+
+    #[test]
     fn environment_cache_inventory_bounds_entries_and_keeps_the_active_spec() {
         let entries = (0..10)
             .map(|index| {
@@ -6867,6 +6888,7 @@ mod tests {
         }
 
         fn info(&self) -> EngineFuture<'_, Value> {
+            // Real `/libpod/info` shape used by the production client.
             Box::pin(async { Ok(json!({ "host": { "security": { "rootless": false } } })) })
         }
 

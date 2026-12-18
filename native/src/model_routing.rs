@@ -298,6 +298,7 @@ impl<'a> RoleGatewayFactory<'a> {
             lead_policy: policy,
             reviewer_policy: policy,
             evaluation_policy: policy,
+            agent_policy: policy,
             global_policy,
             allow_loopback_http: self.allow_loopback_http,
             test_upstream_hosts: self.test_upstream_hosts.clone(),

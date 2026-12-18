@@ -7,6 +7,7 @@ import {
   FileText,
   FolderGit2,
   Inbox,
+  KeyRound,
   ListChecks,
   Megaphone,
   Network,
@@ -105,6 +106,13 @@ export const NAV_GROUPS: NavGroup[] = [
           "licenses licence delegation identity evidence GFDL GPL commercial no fee audit revoke unknown stale denied",
       },
       {
+        to: "/tool-grants",
+        labelKey: "nav.toolGrants",
+        icon: KeyRound,
+        keywords:
+          "tool grants acquisition policy trusted catalog sources owner approval network secrets temporary grants revoke",
+      },
+      {
         to: "/charter",
         labelKey: "nav.charter",
         icon: ShieldCheck,
@@ -130,7 +138,7 @@ export const NAV_GROUPS: NavGroup[] = [
         labelKey: "nav.settings",
         icon: Settings,
         keywords:
-          "providers models credentials runtime policy profiles access devices sessions tailscale pairing",
+          "providers models credentials runtime policy profiles access devices sessions tailscale pairing agents roles supervisor fallback capability probe",
       },
     ],
   },

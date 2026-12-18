@@ -13,6 +13,7 @@ pub struct AssignedProviderGrant {
     pub source_kind: String,
     pub source_url: String,
     pub remote_origin: String,
+    pub campaign_id: String,
 }
 
 fn validate_assignment_provider_route(
@@ -21,8 +22,10 @@ fn validate_assignment_provider_route(
     model: &str,
     provider_mode: &str,
     delegation_id: &str,
+    subscription: bool,
 ) -> Result<(), Error> {
     if execution_mode == "TRUSTED_LOCAL_PROVIDER"
+        && !subscription
         && (provider_mode.is_empty() || delegation_id.is_empty())
     {
         return Err(Error::Forbidden(
@@ -32,6 +35,77 @@ fn validate_assignment_provider_route(
     if execution_mode == "TRUSTED_LOCAL_PROVIDER" && (provider.is_empty() || model.is_empty()) {
         return Err(Error::Forbidden(
             "provider assignment has no authorized route".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_v3_assignment_tools(
+    spec: &ActionSpec,
+    pack: &crate::db::AgentV3ToolPack,
+) -> Result<(), Error> {
+    if pack.allowed_tools.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a writer assignment requires at least one tool".into(),
+        ));
+    }
+    if !pack.allowed_tools.iter().any(|tool| tool == "write_file") {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a V3 tool pack requires write_file".into(),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if pack.allowed_tools.iter().any(|tool| {
+        !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
+            || !seen.insert(tool.as_str())
+    }) {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: unsupported or duplicate Worker tool".into(),
+        ));
+    }
+    if pack.allowed_tools.iter().any(|tool| tool == "write_file") && spec.allowed_paths.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: write_file is outside the frozen ActionSpec".into(),
+        ));
+    }
+    if pack.allowed_tools.iter().any(|tool| tool == "run_command") && spec.checks.is_empty() {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: run_command has no frozen check".into(),
+        ));
+    }
+    if pack.allowed_tools.iter().any(|tool| tool == "gateway_call") && pack.gateway_tools.is_empty()
+    {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: gateway_call has no centralized MCP tool".into(),
+        ));
+    }
+    if !pack.gateway_tools.is_empty()
+        && !pack.allowed_tools.iter().any(|tool| tool == "gateway_call")
+    {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: gateway tools require gateway_call".into(),
+        ));
+    }
+    if pack
+        .gateway_tools
+        .iter()
+        .any(|tool| tool.id.trim().is_empty() || tool.server.trim().is_empty() || !tool.read_only)
+    {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a gateway tool must be read-only and identified".into(),
+        ));
+    }
+    if pack.skills.iter().any(|skill| {
+        skill.id.trim().is_empty()
+            || skill.instructions.trim().is_empty()
+            || skill
+                .tools
+                .iter()
+                .any(|tool| !pack.allowed_tools.iter().any(|allowed| allowed == tool))
+    }) {
+        return Err(Error::Forbidden(
+            "AGENT_V3_TOOL_PACK_INVALID: a skill is invalid or requires an unauthorized tool"
+                .into(),
         ));
     }
     Ok(())
@@ -150,7 +224,7 @@ impl Database {
         generation: i64,
         now_ms: i64,
     ) -> Result<(String, String), Error> {
-        let (provider, model, _, _, _, _) = self
+        let (provider, model, _, _, _, _, _) = self
             .assigned_provider_binding(worker_id, attempt_id, generation, now_ms)
             .await?;
         Ok((provider, model))
@@ -167,7 +241,7 @@ impl Database {
         generation: i64,
         now_ms: i64,
     ) -> Result<AssignedProviderGrant, Error> {
-        let (_, _, allowed_tools, source_kind, source_url, remote_origin) = self
+        let (_, _, allowed_tools, source_kind, source_url, remote_origin, campaign_id) = self
             .assigned_provider_binding(worker_id, attempt_id, generation, now_ms)
             .await?;
         Ok(AssignedProviderGrant {
@@ -176,6 +250,7 @@ impl Database {
             source_kind,
             source_url,
             remote_origin,
+            campaign_id,
         })
     }
 
@@ -185,46 +260,87 @@ impl Database {
         attempt_id: &str,
         generation: i64,
         now_ms: i64,
-    ) -> Result<(String, String, String, String, String, String), Error> {
+    ) -> Result<(String, String, String, String, String, String, String), Error> {
         if worker_id.trim().is_empty() || attempt_id.trim().is_empty() || generation <= 0 {
             return Err(Error::Invalid("provider assignment identity"));
         }
-        let row: Option<(String, String, String, String, String, String)> =
-            sqlx::query_as::query_as(
-                "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
+        type ProviderBindingRow = (String, String, String, String, String, String, String);
+        let row: Option<ProviderBindingRow> = sqlx::query_as::query_as(
+            "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
                     COALESCE(ca.allowed_tools_json,'[]'),
                     COALESCE(p.source_kind,''),COALESCE(p.source_url,''),
-                    COALESCE(p.remote_origin,'')
+                    COALESCE(p.remote_origin,''),COALESCE(ca.campaign_id,c.id)
              FROM attempts a
              JOIN runs r ON r.id=a.run_id
              JOIN campaigns c ON c.id=r.campaign_id
              JOIN actions ac ON ac.id=c.action_id
              JOIN projects p ON p.id=ac.project_id
-             JOIN campaign_authorizations ca ON ca.campaign_id=c.id
-             JOIN execution_policies p ON p.policy_id=ca.policy_id
-             JOIN standing_delegations d ON d.id=ca.delegation_id
+             LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
+             LEFT JOIN execution_policies ep ON ep.policy_id=ca.policy_id
+             LEFT JOIN standing_delegations d ON d.id=ca.delegation_id
              JOIN worker_leases wl ON wl.attempt_id=a.id
              WHERE a.id=?1 AND wl.worker_id=?2 AND wl.generation=?3
                AND wl.expires_at_ms>?4 AND a.status='LEASED' AND c.status='AUTHORIZED'
-               AND ca.schema_version=2 AND d.schema_version=2 AND d.revoked_at IS NULL
-               AND ca.execution_mode='TRUSTED_LOCAL_PROVIDER'",
-            )
-            .bind(attempt_id)
-            .bind(worker_id)
-            .bind(generation)
-            .bind(now_ms)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some((provider, model, allowed_tools, source_kind, source_url, remote_origin)) = row
+               AND (
+                 (ca.schema_version=2 AND ep.policy_id IS NOT NULL
+                  AND d.schema_version=2 AND d.revoked_at IS NULL
+                  AND ca.execution_mode='TRUSTED_LOCAL_PROVIDER')
+                 OR (
+                   ca.campaign_id IS NULL AND EXISTS (
+                     SELECT 1 FROM subscription_funding_policies sfp
+                     WHERE sfp.campaign_id=c.id AND sfp.state='ENABLED'
+                   )
+                 )
+               )",
+        )
+        .bind(attempt_id)
+        .bind(worker_id)
+        .bind(generation)
+        .bind(now_ms)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((
+            mut provider,
+            mut model,
+            mut allowed_tools,
+            source_kind,
+            source_url,
+            remote_origin,
+            campaign_id,
+        )) = row
         else {
             return Err(Error::Forbidden(
-                "no live V2 authorized provider assignment for this Worker attempt".into(),
+                "no live V2/V3 authorized provider assignment for this Worker attempt".into(),
             ));
         };
         if provider.is_empty() || model.is_empty() {
-            return Err(Error::Forbidden(
-                "provider assignment has no authorized route".into(),
-            ));
+            // V3 subscription Campaigns have no V2 provider columns; derive the
+            // exact provider/model from the enabled V3 binding.
+            let campaign_id = campaign_id.clone();
+            let policy = self
+                .enabled_subscription_policy_for_campaign(&campaign_id)
+                .await?
+                .ok_or_else(|| {
+                    Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: no enabled V3 provider binding"
+                            .into(),
+                    )
+                })?;
+            let crate::execution_policy::FundingPolicy::Subscription { binding, .. } =
+                &policy.funding
+            else {
+                return Err(Error::Forbidden(
+                    "AGENT_SUBSCRIPTION_INVALID: V3 policy is not subscription funded".into(),
+                ));
+            };
+            provider = match binding.route {
+                crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go".into(),
+                crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex".into(),
+            };
+            model = binding.model_id.clone();
+            let pack = self.agent_v3_tool_pack(&campaign_id, "implementer").await?;
+            allowed_tools = serde_json::to_string(&pack.allowed_tools)
+                .map_err(|_| Error::Invalid("agent V3 allowed tools encoding"))?;
         }
         Ok((
             provider,
@@ -233,6 +349,7 @@ impl Database {
             source_kind,
             source_url,
             remote_origin,
+            campaign_id,
         ))
     }
 
@@ -291,6 +408,25 @@ impl Database {
     ) -> Result<Option<WorkerAssignment>, Error> {
         let Some((lease, attempt_id)) = self.claim_candidate(worker_id, now_ms, lease_ms).await?
         else {
+            // A paused/disabled V3 policy must not leave the Worker silently
+            // idle with queued subscription work.
+            let blocked: Option<(String, String)> = sqlx::query_as::query_as(
+                "SELECT c.id,sfp.state
+                 FROM subscription_funding_policies sfp
+                 JOIN campaigns c ON c.id=sfp.campaign_id
+                 JOIN runs r ON r.campaign_id=c.id
+                 JOIN attempts a ON a.run_id=r.id
+                 WHERE sfp.state<>'ENABLED' AND c.status='AUTHORIZED'
+                   AND a.status IN ('QUEUED','LEASED')
+                 LIMIT 1",
+            )
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some((campaign_id, state)) = blocked {
+                return Err(Error::Forbidden(format!(
+                    "AGENT_SUBSCRIPTION_ADMISSION_INACTIVE: Campaign {campaign_id} policy is {state}"
+                )));
+            }
             return Ok(None);
         };
         match self.load_assignment(&lease, &attempt_id).await {
@@ -309,16 +445,18 @@ impl Database {
     ) -> Result<WorkerAssignment, Error> {
         let mut connection = self.pool.acquire().await?;
         super::lead::validate_lead_attempt_lineage(&mut connection, attempt_id).await?;
+        drop(connection);
         let row = sqlx::query::query(
             "SELECT COALESCE(aps.action_id,c.action_id) AS action_id,
-                    r.campaign_id,COALESCE(lt.unit_id,li.integration_id,c.id) AS work_item_id,
+                    r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id) AS work_item_id,
                     p.repository,
                     COALESCE(aps.spec_json,s.spec_json) AS spec_json,
                     COALESCE(aps.spec_sha256,s.spec_sha256) AS spec_sha256,
                     COALESCE(aps.base_commit,p.base_commit) AS base_commit,
                     COALESCE(aps.kind,'UNIT') AS kind,
                     COALESCE(aps.integration_candidates_json,'[]') AS integration_candidates,
-                    ca.execution_mode,COALESCE(ca.provider,'') AS provider,
+                    ca.execution_mode,ca.authorization_id AS authorization_id,
+                    COALESCE(ca.provider,'') AS provider,
                     COALESCE(ca.model,'') AS model,COALESCE(ca.provider_mode,'') AS provider_mode,
                     COALESCE(ca.delegation_id,'') AS delegation_id,
                     ca.schema_version AS authorization_version,
@@ -333,6 +471,7 @@ impl Database {
              JOIN projects p ON p.id=ac.project_id
              JOIN action_specs s ON s.action_id=ac.id
              LEFT JOIN attempt_specs aps ON aps.attempt_id=a.id
+             LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
              LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
@@ -374,8 +513,35 @@ impl Database {
         let integration_candidates: String = row.try_get("integration_candidates")?;
         let integration_candidates: Vec<String> = serde_json::from_str(&integration_candidates)
             .map_err(|_| Error::Invalid("stored integration candidates"))?;
-        let execution_mode: Option<String> = row.try_get("execution_mode")?;
-        let execution_mode = execution_mode.unwrap_or_else(|| "ISOLATED".into());
+        let inference = self
+            .require_campaign_inference_envelope(&campaign_id)
+            .await?;
+        let subscription_mode = matches!(
+            inference,
+            crate::inference_ledger::CampaignInferenceRequirement::Subscription
+        );
+        let subscription_record = match self.subscription_funding_policy(&campaign_id).await {
+            Ok(record) => Some(record),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        if subscription_mode && subscription_record.is_none() {
+            return Err(Error::Forbidden(
+                "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: subscription Campaign has no V3 funding policy"
+                    .into(),
+            ));
+        }
+        if !subscription_mode && subscription_record.is_some() {
+            return Err(Error::Forbidden(
+                "AGENT_SUBSCRIPTION_MODE_MISMATCH: V3 funding exists for a non-subscription Campaign"
+                    .into(),
+            ));
+        }
+        let execution_mode: String = match row.try_get::<Option<String>, _>("execution_mode")? {
+            Some(mode) => mode,
+            None if subscription_mode => "TRUSTED_LOCAL_PROVIDER".into(),
+            None => "ISOLATED".into(),
+        };
         if !matches!(
             execution_mode.as_str(),
             "FIXTURE" | "TRUSTED_LOCAL_PROVIDER"
@@ -396,39 +562,120 @@ impl Database {
                 "unresolved provider session blocks replacement dispatch".into(),
             ));
         }
-        let provider: String = row.try_get("provider")?;
-        let model: String = row.try_get("model")?;
-        let provider_mode: String = row.try_get("provider_mode")?;
-        let delegation_id: String = row.try_get("delegation_id")?;
+        let row_provider: String = row.try_get("provider")?;
+        let row_model: String = row.try_get("model")?;
+        let row_provider_mode: String = row.try_get("provider_mode")?;
+        let row_delegation_id: String = row.try_get("delegation_id")?;
         let allowed_tools: String = row.try_get("allowed_tools")?;
         let revocation: Option<String> = row.try_get("delegation_revoked_at")?;
         let authorization_version: Option<i64> = row.try_get("authorization_version")?;
-        if authorization_version != Some(2) {
+        let authorization_id: Option<String> = row.try_get("authorization_id")?;
+        let subscription_policy = if let Some(record) = &subscription_record {
+            if !record.enabled {
+                return Err(Error::Forbidden(
+                    "AGENT_SUBSCRIPTION_ADMISSION_INACTIVE: the subscription funding policy is not ENABLED"
+                        .into(),
+                ));
+            }
+            let policy = match self
+                .enabled_subscription_policy_for_campaign(&campaign_id)
+                .await
+            {
+                Ok(Some(policy)) => policy,
+                Ok(None) => {
+                    return Err(Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: no active subscription admission validates this Campaign"
+                            .into(),
+                    ));
+                }
+                Err(Error::SubscriptionFunding(refusal)) => {
+                    return Err(Error::Forbidden(format!(
+                        "AGENT_SUBSCRIPTION_INVALID: {refusal}"
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+            if authorization_id
+                .as_deref()
+                .is_some_and(|authorized| authorized != policy.authorization_id)
+            {
+                return Err(Error::Forbidden(
+                    "AGENT_SUBSCRIPTION_AUTHORIZATION_MISMATCH: the V3 policy and Campaign authorization differ"
+                        .into(),
+                ));
+            }
+            Some(policy)
+        } else {
+            None
+        };
+        let subscription_route = subscription_policy.as_ref().and_then(|policy| {
+            let crate::execution_policy::FundingPolicy::Subscription { binding, .. } =
+                &policy.funding
+            else {
+                return None;
+            };
+            let provider = match binding.route {
+                crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go",
+                crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex",
+            };
+            Some((provider.to_string(), binding.model_id.clone()))
+        });
+        if subscription_policy.is_some() && subscription_route.is_none() {
             return Err(Error::Forbidden(
-                "legacy V1 authorization is historical evidence and cannot be resumed; create a linked V2 request"
-                    .into(),
+                "AGENT_SUBSCRIPTION_INVALID: the V3 policy is not subscription funded".into(),
             ));
         }
-        let policy_json: Option<String> = row.try_get("policy_json")?;
-        let policy_json = policy_json
-            .ok_or_else(|| Error::Forbidden("V2 assignment has no frozen policy".into()))?;
-        let execution_policy = super::authorization::decode_execution_policy(&policy_json)?;
+        let has_subscription_policy = subscription_policy.is_some();
+        let (provider, model, provider_mode, delegation_id) =
+            if let Some((provider, model)) = subscription_route {
+                (provider, model, "SUBSCRIPTION".to_string(), String::new())
+            } else {
+                (
+                    row_provider,
+                    row_model,
+                    row_provider_mode,
+                    row_delegation_id,
+                )
+            };
+        let execution_policy = match subscription_policy {
+            Some(policy) => crate::execution_policy::FrozenExecutionPolicy::V3(Box::new(policy)),
+            None => {
+                if authorization_version == Some(3) {
+                    return Err(Error::Forbidden(
+                        "AGENT_SUBSCRIPTION_ADMISSION_REQUIRED: V3 assignment has no active subscription policy"
+                            .into(),
+                    ));
+                }
+                if authorization_version != Some(2) {
+                    return Err(Error::Forbidden(
+                        "legacy V1 authorization is historical evidence and cannot be resumed; create a linked V2 request"
+                            .into(),
+                    ));
+                }
+                let policy_json: Option<String> = row.try_get("policy_json")?;
+                let policy_json = policy_json
+                    .ok_or_else(|| Error::Forbidden("V2 assignment has no frozen policy".into()))?;
+                let policy = super::authorization::decode_execution_policy(&policy_json)?;
+                if let Option::<String>::Some(policy_id) = row.try_get("policy_id")?
+                    && policy_id != policy.policy_id
+                {
+                    return Err(Error::Invalid("assignment policy identity mismatch"));
+                }
+                crate::execution_policy::FrozenExecutionPolicy::V2(policy)
+            }
+        };
         validate_assignment_provider_route(
             &execution_mode,
             &provider,
             &model,
             &provider_mode,
             &delegation_id,
+            subscription_mode,
         )?;
         if revocation.is_some() {
             return Err(Error::Forbidden(
                 "delegation was revoked; assignment is no longer authorized".into(),
             ));
-        }
-        if let Option::<String>::Some(policy_id) = row.try_get("policy_id")?
-            && policy_id != execution_policy.policy_id
-        {
-            return Err(Error::Invalid("assignment policy identity mismatch"));
         }
         let spec: ActionSpec = serde_json::from_str(&spec_json)
             .map_err(|_| Error::Invalid("stored ActionSpec encoding"))?;
@@ -454,6 +701,99 @@ impl Database {
             });
         }
         let skills = self.adopted_skills_for_campaign(&campaign_id).await?;
+        let v3_tool_pack = if has_subscription_policy {
+            Some(self.agent_v3_tool_pack(&campaign_id, "implementer").await?)
+        } else {
+            None
+        };
+        let prepared_tools = if let Some(pack) = &v3_tool_pack {
+            validate_v3_assignment_tools(&spec, pack)?;
+            let unit_row: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT paths_json FROM agent_campaign_work_units WHERE attempt_id=?1",
+            )
+            .bind(attempt_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some((unit_paths_json,)) = unit_row else {
+                return Err(Error::Forbidden(
+                    "AGENT_TOOL_UNIT_SCOPE_REQUIRED: a V3 assignment has no frozen WorkUnit path scope"
+                        .into(),
+                ));
+            };
+            let unit_paths: Vec<String> = serde_json::from_str(&unit_paths_json)
+                .map_err(|_| Error::Invalid("stored WorkUnit path scope"))?;
+            let session_row: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT session_id FROM agent_sessions
+                 WHERE campaign_id=?1 AND role=?2
+                 ORDER BY created_at DESC,session_id DESC LIMIT 1",
+            )
+            .bind(&campaign_id)
+            .bind(&pack.role)
+            .fetch_optional(&self.pool)
+            .await?;
+            let session_id = session_row
+                .map(|(session_id,)| session_id)
+                .unwrap_or_else(|| format!("attempt:{attempt_id}"));
+            let operation_row: Option<(String,)> = sqlx::query_as::query_as(
+                "SELECT operation_id FROM agent_campaign_facts WHERE campaign_id=?1",
+            )
+            .bind(&campaign_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let operation_id = operation_row
+                .map(|(operation_id,)| operation_id)
+                .unwrap_or_else(|| campaign_id.clone());
+            let mut requested_tools = pack
+                .allowed_tools
+                .iter()
+                .filter(|tool| tool.as_str() != "gateway_call")
+                .cloned()
+                .collect::<Vec<_>>();
+            requested_tools.extend(pack.gateway_tools.iter().map(|tool| tool.id.clone()));
+            let check_argv = spec
+                .checks
+                .iter()
+                .map(|check| check.command.clone())
+                .collect::<Vec<_>>();
+            Some(
+                self.prepare_agent_attempt_tools(&crate::db::AgentToolAttemptContext {
+                    campaign_id: &campaign_id,
+                    operation_id: &operation_id,
+                    role: &pack.role,
+                    session_id: &session_id,
+                    attempt_id,
+                    work_unit_id: Some(work_item_id.as_str()),
+                    unit_paths: &unit_paths,
+                    project_boundary: &spec.allowed_paths,
+                    check_argv: &check_argv,
+                    requested_tools: &requested_tools,
+                    requested_gateway_tools: &pack.gateway_tools,
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
+        let agent_session_id = prepared_tools
+            .as_ref()
+            .map(|prepared| prepared.session_id.clone())
+            .unwrap_or_default();
+        let (allowed_tools, gateway_tools, tool_grants, tool_grant_required) = match prepared_tools
+        {
+            Some(prepared) => (
+                prepared.compiled.allowed_tools,
+                prepared.compiled.gateway_tools,
+                prepared.compiled.grants,
+                true,
+            ),
+            None => (
+                serde_json::from_str(&allowed_tools)
+                    .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
+                Vec::new(),
+                Vec::new(),
+                false,
+            ),
+        };
         Ok(WorkerAssignment {
             lease: lease.clone(),
             campaign_id,
@@ -470,14 +810,17 @@ impl Database {
             model,
             provider_mode,
             delegation_id,
-            execution_policy: Some(crate::execution_policy::FrozenExecutionPolicy::V2(
-                execution_policy,
-            )),
-            allowed_tools: serde_json::from_str(&allowed_tools)
-                .map_err(|_| Error::Invalid("stored allowed tools encoding"))?,
-            gateway_tools: Vec::new(),
+            execution_policy: Some(execution_policy),
+            allowed_tools,
+            gateway_tools,
+            tool_grants,
+            tool_grant_required,
+            agent_session_id,
             attempt_grant: String::new(),
-            skills,
+            skills: v3_tool_pack
+                .as_ref()
+                .map(|pack| pack.skills.clone())
+                .unwrap_or(skills),
             environment,
             environment_execution,
         })
@@ -526,16 +869,26 @@ impl Database {
              JOIN campaigns c ON c.id=r.campaign_id
              LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
              LEFT JOIN worker_leases l ON l.attempt_id=a.id
+             LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
              LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
              LEFT JOIN lead_integrations li ON li.attempt_id=a.id
              WHERE a.status IN ('QUEUED','LEASED') AND c.status='AUTHORIZED'
              AND r.status IN ('QUEUED','RUNNING','REPAIR_REQUIRED')
-             AND ca.execution_mode IN ('FIXTURE','TRUSTED_LOCAL_PROVIDER')
+             AND (
+               ca.execution_mode IN ('FIXTURE','TRUSTED_LOCAL_PROVIDER')
+               OR (
+                 ca.campaign_id IS NULL
+                 AND EXISTS (
+                   SELECT 1 FROM subscription_funding_policies sfp
+                   WHERE sfp.campaign_id=c.id AND sfp.state='ENABLED'
+                 )
+               )
+             )
              AND (l.attempt_id IS NULL OR l.expires_at_ms<=?1)
              AND NOT EXISTS (
                SELECT 1 FROM progress_holds ph
                WHERE ph.campaign_id=c.id
-                 AND ph.work_item_id=COALESCE(lt.unit_id,li.integration_id,c.id)
+                 AND ph.work_item_id=COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id)
                  AND ph.resolved_at IS NULL
              )
              ORDER BY a.created_at,a.id LIMIT 1",
@@ -848,9 +1201,10 @@ impl Database {
             // campaign. Preserve Lead work and record a hold so no attempt can
             // be redispatched until an operator decision or verified change.
             let work_item: Option<(String, String)> = sqlx::query_as::query_as(
-                "SELECT r.campaign_id,COALESCE(lt.unit_id,r.campaign_id)
+                "SELECT r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,r.campaign_id)
                  FROM attempts a
                  JOIN runs r ON r.id=a.run_id
+                 LEFT JOIN agent_campaign_work_units aw ON aw.attempt_id=a.id
                  LEFT JOIN lead_tasks lt ON lt.attempt_id=a.id
                  WHERE a.id=?1",
             )
@@ -911,7 +1265,7 @@ mod tests {
 
     #[test]
     fn fixture_assignments_do_not_require_provider_route_identity() {
-        assert!(validate_assignment_provider_route("FIXTURE", "", "", "", "").is_ok());
+        assert!(validate_assignment_provider_route("FIXTURE", "", "", "", "", false).is_ok());
     }
 
     #[test]
@@ -922,7 +1276,8 @@ mod tests {
                 "opencode",
                 "model",
                 "build",
-                ""
+                "",
+                false
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no route identity"
         ));
@@ -932,7 +1287,8 @@ mod tests {
                 "opencode",
                 "model",
                 "",
-                "delegation"
+                "delegation",
+                false
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no route identity"
         ));
@@ -942,7 +1298,8 @@ mod tests {
                 "",
                 "model",
                 "build",
-                "delegation"
+                "delegation",
+                false
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no authorized route"
         ));

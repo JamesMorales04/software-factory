@@ -41,6 +41,9 @@ fn model_call_ledger_role(role: ModelCallRole) -> InferenceRole {
         ModelCallRole::Lead => InferenceRole::Lead,
         ModelCallRole::SemanticReviewer => InferenceRole::SemanticReviewer,
         ModelCallRole::Evaluation => InferenceRole::Evaluation,
+        // Per-role agent calls are auxiliary consumers of the same campaign
+        // envelope. The role identity is retained in `purpose` and `role_usage`.
+        ModelCallRole::Agent => InferenceRole::Auxiliary,
     }
 }
 
@@ -153,6 +156,13 @@ async fn model_call_funding(
             }
             Err(SubscriptionFundingRefusal::BindingRequired.into())
         }
+        ModelCallRole::Agent => {
+            // Per-role agent calls identify their Campaign in `objective_id`.
+            // Funding is the exact frozen campaign requirement; a missing
+            // envelope/subscription fails closed and never becomes a legacy
+            // implicit allowance.
+            campaign_requirement_to_funding(connection, objective_id, provider, model).await
+        }
     }
 }
 
@@ -188,6 +198,9 @@ pub enum ModelCallRole {
     Lead,
     SemanticReviewer,
     Evaluation,
+    /// A per-role agent call (triage, planner, spec manager, supervisor). The
+    /// exact role is recorded in `purpose` and `role_usage`.
+    Agent,
 }
 
 impl ModelCallRole {
@@ -196,6 +209,7 @@ impl ModelCallRole {
             Self::Lead => "LEAD",
             Self::SemanticReviewer => "SEMANTIC_REVIEWER",
             Self::Evaluation => "EVALUATION",
+            Self::Agent => "AGENT",
         }
     }
 
@@ -204,6 +218,7 @@ impl ModelCallRole {
             "LEAD" => Some(Self::Lead),
             "SEMANTIC_REVIEWER" => Some(Self::SemanticReviewer),
             "EVALUATION" => Some(Self::Evaluation),
+            "AGENT" => Some(Self::Agent),
             _ => None,
         }
     }
@@ -1822,6 +1837,33 @@ impl Database {
                     ));
                 }
             }
+            ModelCallRole::Agent => {
+                // The route was resolved from the exact `agent_role_route`
+                // revision before this call. Core still verifies that the
+                // campaign belongs to the claimed project and that the call is
+                // scoped to the campaign/handoff identity.
+                if input.scope_id.trim().is_empty() {
+                    return Err(Error::Forbidden(
+                        "agent model call requires a handoff or operation scope".into(),
+                    ));
+                }
+                let row: Option<(String,)> = sqlx::query_as::query_as(
+                    "SELECT ac.project_id
+                     FROM campaigns c JOIN actions ac ON ac.id=c.action_id
+                     WHERE c.id=?1",
+                )
+                .bind(&input.objective_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                let Some((project_id,)) = row else {
+                    return Err(Error::NotFound);
+                };
+                if project_id != input.project_id {
+                    return Err(Error::Forbidden(
+                        "agent model call campaign differs from the project".into(),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -2683,5 +2725,15 @@ mod tests {
         drop(connection);
         db.close().await;
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn agent_calls_use_the_existing_auxiliary_ledger_role_and_keep_their_purpose() {
+        assert_eq!(
+            model_call_ledger_role(ModelCallRole::Agent),
+            crate::execution_policy::InferenceRole::Auxiliary
+        );
+        assert_eq!(ModelCallRole::Agent.as_str(), "AGENT");
+        assert_eq!(ModelCallRole::parse("AGENT"), Some(ModelCallRole::Agent));
     }
 }
