@@ -303,6 +303,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let heartbeat = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(15));
             ticker.tick().await;
+            let mut consecutive_failures = 0_u32;
             loop {
                 ticker.tick().await;
                 let response = heartbeat_client
@@ -315,11 +316,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }))
                     .send()
                     .await;
-                if response
-                    .map(|value| !value.status().is_success())
-                    .unwrap_or(true)
-                {
-                    return;
+                match response {
+                    Ok(value) if value.status().is_success() => {
+                        if consecutive_failures > 0 {
+                            eprintln!(
+                                "worker heartbeat recovered after {consecutive_failures} failed renewal(s)"
+                            );
+                        }
+                        consecutive_failures = 0;
+                    }
+                    Ok(value) => {
+                        let status = value.status();
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        if heartbeat_failure_action(status.as_u16()) == HeartbeatFailureAction::Stop
+                        {
+                            eprintln!(
+                                "worker heartbeat rejected status={status}; lease renewal stopped"
+                            );
+                            return;
+                        }
+                        if consecutive_failures == 1 || consecutive_failures % 4 == 0 {
+                            eprintln!(
+                                "worker heartbeat non-success status={status} consecutive_failures={consecutive_failures}; retrying"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        if consecutive_failures == 1 || consecutive_failures % 4 == 0 {
+                            eprintln!(
+                                "worker heartbeat request failed: {error} consecutive_failures={consecutive_failures}; retrying"
+                            );
+                        }
+                    }
                 }
             }
         });
@@ -1974,6 +2003,20 @@ async fn wait_for_opencode_health(
             return Err("OpenCode provider did not become healthy inside the sandbox".into());
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeartbeatFailureAction {
+    Retry,
+    Stop,
+}
+
+fn heartbeat_failure_action(status: u16) -> HeartbeatFailureAction {
+    if matches!(status, 401 | 403) {
+        HeartbeatFailureAction::Stop
+    } else {
+        HeartbeatFailureAction::Retry
     }
 }
 
@@ -4590,11 +4633,18 @@ fn effective_check_timeout(
     context: &ProviderContext<'_>,
     check: &factory_native::lead::SpecCheck,
 ) -> u64 {
-    u64::from(check.timeout_secs)
-        .min(300)
-        .min(u64::from(
-            operation_limits(context).tool_call_timeout_secs.get(),
-        ))
+    // The model-supplied `timeout_secs` argument is advisory and remains
+    // schema-bound; the frozen check owns the real execution budget up to the
+    // assignment policy's tool-call timeout (600s default, 600s max check).
+    bounded_check_timeout(
+        check.timeout_secs,
+        operation_limits(context).tool_call_timeout_secs.get(),
+    )
+}
+
+fn bounded_check_timeout(check_timeout_secs: u32, policy_timeout_secs: u32) -> u64 {
+    u64::from(check_timeout_secs)
+        .min(u64::from(policy_timeout_secs))
         .max(1)
 }
 
@@ -9257,5 +9307,41 @@ mod tests {
                 .contains("requires dependency acquisition"),
             "error: {error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod autonomy_reliability_tests {
+    use super::*;
+
+    #[test]
+    fn frozen_six_hundred_second_check_keeps_its_frozen_budget() {
+        assert_eq!(bounded_check_timeout(600, 600), 600);
+        assert_eq!(bounded_check_timeout(450, 600), 450);
+    }
+
+    #[test]
+    fn assignment_policy_lower_than_frozen_check_bounds_execution() {
+        assert_eq!(bounded_check_timeout(600, 300), 300);
+        assert_eq!(bounded_check_timeout(120, 300), 120);
+    }
+
+    #[test]
+    fn zero_timeout_is_floored_to_one() {
+        assert_eq!(bounded_check_timeout(0, 600), 1);
+        assert_eq!(bounded_check_timeout(600, 0), 1);
+    }
+
+    #[test]
+    fn heartbeat_retries_transient_and_lease_errors_but_stops_on_auth_rejection() {
+        for status in [400, 404, 409, 429, 500, 502, 503] {
+            assert_eq!(
+                heartbeat_failure_action(status),
+                HeartbeatFailureAction::Retry,
+                "status {status}"
+            );
+        }
+        assert_eq!(heartbeat_failure_action(401), HeartbeatFailureAction::Stop);
+        assert_eq!(heartbeat_failure_action(403), HeartbeatFailureAction::Stop);
     }
 }
