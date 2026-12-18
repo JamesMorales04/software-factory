@@ -607,9 +607,10 @@ impl Database {
             transaction.commit().await?;
             return Ok(IssueDeliveryClaimOutcome::Exhausted);
         }
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let lease_expires_at = (Utc::now() + chrono::Duration::seconds(lease_secs))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let now_at = Utc::now();
+        let now = now_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let lease_expires_at = (now_at + chrono::Duration::seconds(lease_secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let claim_token = Uuid::new_v4().to_string();
         let updated = sqlx::query::query(
             "UPDATE issue_delivery_events

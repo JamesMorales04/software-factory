@@ -23312,9 +23312,11 @@ impl AgenticScheduler {
     async fn next(&self) -> QueuedOperation {
         loop {
             let mut queue = self.queue.lock().await;
+            // Lower priority numbers run first (0 is highest, 1000 lowest);
+            // equal priorities preserve FIFO enqueue order.
             queue.sort_by_key(|item| (item.priority, item.sequence));
-            if let Some(item) = queue.pop() {
-                return item;
+            if !queue.is_empty() {
+                return queue.remove(0);
             }
             drop(queue);
             self.notify.notified().await;
@@ -47048,5 +47050,44 @@ mod pinned_source_proof_tests {
         let mut value = proof();
         value.ca = "fixed:sha256:0000000000000000000000000000000000000000000000000000".into();
         assert!(!verify(&value));
+    }
+}
+
+#[cfg(test)]
+mod scheduler_priority_tests {
+    use super::*;
+
+    fn scheduler() -> AgenticScheduler {
+        AgenticScheduler {
+            queue: tokio::sync::Mutex::new(Vec::new()),
+            notify: tokio::sync::Notify::new(),
+            permits: Arc::new(tokio::sync::Semaphore::new(1)),
+            active: AtomicUsize::new(0),
+            capacity: 1,
+            sequence: AtomicUsize::new(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduler_serves_lowest_priority_number_first_and_fifo_on_ties() {
+        let scheduler = scheduler();
+        scheduler.enqueue("low", 100).await;
+        scheduler.enqueue("high-old", 0).await;
+        scheduler.enqueue("high-new", 0).await;
+
+        assert_eq!(scheduler.next().await.request_id, "high-old");
+        assert_eq!(scheduler.next().await.request_id, "high-new");
+        assert_eq!(scheduler.next().await.request_id, "low");
+    }
+
+    #[tokio::test]
+    async fn scheduler_reprioritize_changes_next_order() {
+        let scheduler = scheduler();
+        scheduler.enqueue("first", 50).await;
+        scheduler.enqueue("second", 10).await;
+        scheduler.reprioritize("second", 0).await;
+
+        assert_eq!(scheduler.next().await.request_id, "second");
+        assert_eq!(scheduler.next().await.request_id, "first");
     }
 }
