@@ -335,7 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                             return;
                         }
-                        if consecutive_failures == 1 || consecutive_failures % 4 == 0 {
+                        if consecutive_failures == 1 || consecutive_failures.is_multiple_of(4) {
                             eprintln!(
                                 "worker heartbeat non-success status={status} consecutive_failures={consecutive_failures}; retrying"
                             );
@@ -343,7 +343,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Err(error) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);
-                        if consecutive_failures == 1 || consecutive_failures % 4 == 0 {
+                        if consecutive_failures == 1 || consecutive_failures.is_multiple_of(4) {
                             eprintln!(
                                 "worker heartbeat request failed: {error} consecutive_failures={consecutive_failures}; retrying"
                             );
