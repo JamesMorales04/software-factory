@@ -554,8 +554,12 @@ try {
     .getByRole("link", { name: "Settings", exact: true })
     .click();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  await page.getByText("OpenCode Go").waitFor();
-  await page.getByText("Codex App Server").waitFor();
+  await page
+    .getByRole("heading", { name: "OpenCode Go", exact: true })
+    .waitFor();
+  await page
+    .getByRole("heading", { name: "Codex App Server", exact: true })
+    .waitFor();
   await page.getByText("Coding inference").first().waitFor();
   await page.getByText("BLOCKED").first().waitFor();
   for (const width of [834, 390]) {
