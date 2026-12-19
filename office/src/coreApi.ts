@@ -1293,6 +1293,41 @@ export interface CampaignDetail {
   linked_issues?: IssueLinkProjection[] | null;
 }
 
+export type ProgressHoldResolution =
+  | "OPERATOR"
+  | "VERIFIED_CHANGE"
+  | "CANCELLED";
+
+export interface ProgressHoldRecord {
+  holdId: string;
+  campaignId: string;
+  workItemId: string;
+  state: string;
+  reason: string;
+  checkpointId: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolution: ProgressHoldResolution | null;
+  resolvedBy: string | null;
+}
+
+export interface ProgressWorkItemState {
+  workItemId: string;
+  stagnantCheckpoints: number;
+  unsuccessfulReplans: number;
+  verifiedAdvances: number;
+  lastSequence: number;
+}
+
+export interface CampaignProgress {
+  campaignId: string;
+  state: {
+    schemaVersion: number;
+    workItems: Record<string, ProgressWorkItemState>;
+  } | null;
+  openHolds: ProgressHoldRecord[];
+}
+
 export interface ExecutionPolicyV2 {
   policyId: string;
   authorizationId: string;
@@ -5622,6 +5657,19 @@ export const coreApi = {
   ) =>
     request<RepairCampaignResult>(
       `/campaigns/${encodeURIComponent(campaignId)}/repair`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  getCampaignProgress: (campaignId: string) =>
+    request<CampaignProgress>(
+      `/campaigns/${encodeURIComponent(campaignId)}/progress`,
+    ),
+  resolveCampaignProgressHold: (
+    campaignId: string,
+    workItemId: string,
+    input: { resolution: ProgressHoldResolution; reason: string },
+  ) =>
+    request<ProgressHoldRecord>(
+      `/campaigns/${encodeURIComponent(campaignId)}/progress/${encodeURIComponent(workItemId)}/resolve`,
       { method: "POST", body: JSON.stringify(input) },
     ),
   cancelCampaign: (campaignId: string, reason: string) =>

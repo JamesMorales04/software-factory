@@ -54,6 +54,12 @@ vi.mock("../coreApi", () => {
         usage: { requests: 2, sessions: 1, attempts: 1 },
       }),
       getCampaignDetail: vi.fn().mockResolvedValue(null),
+      getCampaignProgress: vi.fn().mockResolvedValue({
+        campaignId: "",
+        state: null,
+        openHolds: [],
+      }),
+      resolveCampaignProgressHold: vi.fn(),
       getCandidateReceipts: vi.fn().mockResolvedValue([]),
       listProviderSessions: vi.fn().mockResolvedValue([]),
       getLeadRequest: vi.fn().mockResolvedValue(null),

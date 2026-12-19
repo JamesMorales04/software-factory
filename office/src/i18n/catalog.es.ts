@@ -5852,4 +5852,42 @@ export const es: Catalog = {
     "La aprobación del Owner no concede autorización de entrega, PR o merge y no amplía el techo de TTL de la política.",
   "toolGrants.runtime.ownerEmpty":
     "No hay solicitudes del Owner registradas para esta Campaña.",
+  "campaignDetail.attention.progressHold":
+    "{count} retenciones de progreso abiertas",
+  "campaignDetail.attention.progressHoldOne": "1 retención de progreso abierta",
+  "campaignProgress.title": "Retenciones de progreso",
+  "campaignProgress.description":
+    "La supervisión determinista del progreso retuvo las unidades de trabajo de esta Campaña. Resolver una retención registra la decisión del operador: OPERATOR y VERIFIED_CHANGE reencolan el último intento bloqueado; CANCELLED lo deja bloqueado.",
+  "campaignProgress.summary":
+    "{open} retención(es) abierta(s) en {tracked} unidad(es) de trabajo supervisada(s)",
+  "campaignProgress.empty":
+    "No hay retenciones de progreso abiertas registradas para esta Campaña.",
+  "campaignProgress.error.load":
+    "El estado de progreso no está disponible. La vista de la Campaña sigue cargada sin datos de retención.",
+  "campaignProgress.error.resolve":
+    "No se pudo resolver la retención de progreso.",
+  "campaignProgress.hold.workItem": "Unidad de trabajo {id}",
+  "campaignProgress.hold.created": "Creada {date}",
+  "campaignProgress.hold.checkpoint": "Punto de control {id}",
+  "campaignProgress.form.label":
+    "Resolver retención para la unidad de trabajo {id}",
+  "campaignProgress.form.resolution": "Resolución",
+  "campaignProgress.form.operator":
+    "OPERATOR — reencolar el último intento bloqueado",
+  "campaignProgress.form.verified":
+    "VERIFIED_CHANGE — reencolar tras un avance externo verificado",
+  "campaignProgress.form.cancelled": "CANCELLED — mantener la unidad bloqueada",
+  "campaignProgress.form.reason": "Motivo de la resolución",
+  "campaignProgress.form.reasonPlaceholder":
+    "¿Por qué se resuelve esta retención?",
+  "campaignProgress.form.reasonRequired":
+    "Se requiere un motivo de resolución de hasta 2000 caracteres.",
+  "campaignProgress.form.submit": "Resolver retención",
+  "campaignProgress.form.resolving": "Resolviendo…",
+  "campaignProgress.notice.resolved":
+    "Retención de progreso resuelta: {resolution}.",
+  "campaignProgress.tracked.title":
+    "Unidades de trabajo con progreso supervisado",
+  "campaignProgress.tracked.item":
+    "{id}: {stagnant} estancada(s), {replans} replanificación(es) fallida(s), {advances} avance(s) verificado(s)",
 };

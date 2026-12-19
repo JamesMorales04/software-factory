@@ -658,6 +658,13 @@ struct RepairCampaignRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ResolveProgressHoldRequest {
+    resolution: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CancelIntakeRequest {
     reason: String,
 }
@@ -1496,6 +1503,11 @@ fn office_api_router(app: Arc<App>) -> Router {
             post(decide_campaign_agent_supervision),
         )
         .route("/campaigns/{id}/repair", post(repair_campaign))
+        .route("/campaigns/{id}/progress", get(campaign_progress))
+        .route(
+            "/campaigns/{id}/progress/{work_item_id}/resolve",
+            post(resolve_campaign_progress_hold),
+        )
         .route("/campaigns/{id}/authorization", get(campaign_authorization))
         .route("/campaigns/{id}/authorize", post(authorize_campaign))
         .route("/campaigns/{id}/runs", post(create_campaign_run))
@@ -1978,6 +1990,11 @@ fn api_router(app: Arc<App>) -> Router {
             post(decide_campaign_agent_supervision),
         )
         .route("/campaigns/{id}/repair", post(repair_campaign))
+        .route("/campaigns/{id}/progress", get(campaign_progress))
+        .route(
+            "/campaigns/{id}/progress/{work_item_id}/resolve",
+            post(resolve_campaign_progress_hold),
+        )
         .route("/runs", get(runs))
         .route("/attempts", get(attempts))
         .route("/events", get(events))
@@ -9088,6 +9105,71 @@ fn candidate_diff_error(
         })),
     )
         .into_response()
+}
+
+/// Read the durable progress snapshot and open deterministic holds for one
+/// Campaign. This projection is bounded by the persisted snapshot and never
+/// writes, infers progress or grants authority.
+async fn campaign_progress(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(error) = app.db.campaign(&id).await {
+        return api_error(error);
+    }
+    let state = match app.db.campaign_progress_state(&id).await {
+        Ok(state) => state,
+        Err(error) => return api_error(error),
+    };
+    let open_holds = match app.db.open_progress_holds(&id).await {
+        Ok(holds) => holds,
+        Err(error) => return api_error(error),
+    };
+    Json(json!({
+        "campaignId": id,
+        "state": state,
+        "openHolds": open_holds,
+    }))
+    .into_response()
+}
+
+/// Resolve one open deterministic progress hold after explicit operator
+/// confirmation in the payload. `OPERATOR` and `VERIFIED_CHANGE` requeue the
+/// latest blocked attempt; `CANCELLED` leaves the work item blocked. Core
+/// records the authenticated actor and reason; no model output participates.
+async fn resolve_campaign_progress_hold(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath((id, work_item_id)): AxumPath<(String, String)>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    body: Bytes,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let input = match serde_json::from_slice::<ResolveProgressHoldRequest>(&body) {
+        Ok(input) => input,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid progress hold resolution payload"})),
+            )
+                .into_response();
+        }
+    };
+    let (actor, _) = authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match app
+        .db
+        .resolve_progress_hold(&id, &work_item_id, &actor, &input.resolution, &input.reason)
+        .await
+    {
+        Ok(record) => Json(record).into_response(),
+        Err(error) => api_error(error),
+    }
 }
 
 async fn repair_campaign(
@@ -33804,6 +33886,265 @@ mod tests {
                     Request::builder()
                         .method("GET")
                         .uri(format!("/core-api/campaigns/{}/telemetry", campaign.id))
+                        .header("authorization", "Bearer operator-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(nested.status(), StatusCode::OK);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn campaign_progress_routes_list_and_resolve_holds_with_operator_auth() {
+            use axum::body::Body;
+            use axum::http::{Request, StatusCode};
+            use tower::ServiceExt;
+
+            let fixture = setup_with_projects_root(
+                None,
+                "https://provider.example/v1",
+                "https://provider.example/v1",
+                profile_content(),
+                None,
+            )
+            .await;
+            let action = fixture
+                .app
+                .db
+                .create_action(
+                    &fixture.project_id,
+                    "Expose progress hold recovery.",
+                    "opencode",
+                    "deepseek-v4.1-flash",
+                    "progress-route-action",
+                )
+                .await
+                .unwrap();
+            let campaign = fixture
+                .app
+                .db
+                .create_campaign(&action.id, "progress-route-campaign")
+                .await
+                .unwrap();
+            let seed = sqlx::SqlitePool::connect(&format!("sqlite://{}", fixture.path.display()))
+                .await
+                .unwrap();
+            for (hold_id, work_item_id, state) in [
+                ("hold-api", "unit-api", "DIAGNOSE"),
+                ("hold-office", "unit-office", "ESCALATE"),
+            ] {
+                sqlx::query::query(
+                    "INSERT INTO progress_holds
+                     (hold_id,campaign_id,work_item_id,state,reason,created_at)
+                     VALUES (?1,?2,?3,?4,?5,?6)",
+                )
+                .bind(hold_id)
+                .bind(&campaign.id)
+                .bind(work_item_id)
+                .bind(state)
+                .bind(format!("hold reason {work_item_id}"))
+                .bind("2026-12-18T10:00:00Z")
+                .execute(&seed)
+                .await
+                .unwrap();
+            }
+            seed.close().await;
+
+            let progress_uri = format!("/campaigns/{}/progress", campaign.id);
+            for (label, router, work_item_id) in [
+                ("api", api_router(fixture.app.clone()), "unit-api"),
+                (
+                    "office",
+                    build_office_access_router(fixture.app.clone(), None),
+                    "unit-office",
+                ),
+            ] {
+                let unauthorized = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(progress_uri.as_str())
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    unauthorized.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{label}: progress projection requires the operator bearer"
+                );
+
+                let read = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(progress_uri.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    read.status(),
+                    StatusCode::OK,
+                    "{label}: progress projection"
+                );
+                let body: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(read.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(body["campaignId"].as_str(), Some(campaign.id.as_str()));
+                assert_eq!(body["state"], Value::Null);
+                let holds = body["openHolds"].as_array().unwrap();
+                let expected_before = if label == "api" { 2 } else { 1 };
+                assert_eq!(
+                    holds.len(),
+                    expected_before,
+                    "{label}: unresolved holds are visible"
+                );
+                if label == "api" {
+                    assert_eq!(holds[0]["holdId"].as_str(), Some("hold-api"));
+                    assert_eq!(holds[0]["workItemId"].as_str(), Some("unit-api"));
+                    assert_eq!(holds[0]["state"].as_str(), Some("DIAGNOSE"));
+                } else {
+                    assert_eq!(holds[0]["workItemId"].as_str(), Some("unit-office"));
+                    assert_eq!(holds[0]["state"].as_str(), Some("ESCALATE"));
+                }
+
+                let unknown = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri("/campaigns/does-not-exist/progress")
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+
+                let resolve_uri = format!(
+                    "/campaigns/{}/progress/{}/resolve",
+                    campaign.id, work_item_id
+                );
+                let invalid = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(resolve_uri.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                json!({"resolution": "OPERATOR", "reason": "   "}).to_string(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+                let resolved = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(resolve_uri.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                json!({
+                                    "resolution": "OPERATOR",
+                                    "reason": "operator requested one bounded retry"
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resolved.status(), StatusCode::OK, "{label}: resolve hold");
+                let resolved_body: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resolved.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(resolved_body["workItemId"].as_str(), Some(work_item_id));
+                assert_eq!(resolved_body["resolution"].as_str(), Some("OPERATOR"));
+                assert_eq!(resolved_body["resolvedBy"].as_str(), Some("operator-token"));
+                assert!(resolved_body["resolvedAt"].as_str().is_some());
+
+                let replay = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(resolve_uri.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                json!({
+                                    "resolution": "CANCELLED",
+                                    "reason": "already resolved"
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(replay.status(), StatusCode::NOT_FOUND);
+
+                let after = router
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(progress_uri.as_str())
+                            .header("authorization", "Bearer operator-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let after_body: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(after.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let remaining = after_body["openHolds"].as_array().unwrap();
+                if label == "api" {
+                    assert_eq!(
+                        remaining.len(),
+                        1,
+                        "{label}: resolved hold leaves the open list"
+                    );
+                    assert_eq!(remaining[0]["workItemId"].as_str(), Some("unit-office"));
+                } else {
+                    assert!(remaining.is_empty(), "{label}: all holds are resolved");
+                }
+            }
+
+            let nested = build_office_access_router(fixture.app.clone(), None)
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/core-api/campaigns/{}/progress", campaign.id))
                         .header("authorization", "Bearer operator-token")
                         .body(Body::empty())
                         .unwrap(),

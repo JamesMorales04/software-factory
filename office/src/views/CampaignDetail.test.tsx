@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => ({
   getCandidateReceipts: vi.fn(),
   getLeadRequest: vi.fn(),
   cancelCampaign: vi.fn(),
+  getCampaignProgress: vi.fn(),
+  resolveCampaignProgressHold: vi.fn(),
   getCandidateDiff: vi.fn(),
   getProjectGitHub: vi.fn(),
   getCandidateDelivery: vi.fn(),
@@ -202,6 +204,14 @@ describe("CampaignDetail", () => {
     mocks.getCandidateReceipts.mockReset();
     mocks.getLeadRequest.mockReset();
     mocks.cancelCampaign.mockReset();
+    mocks.getCampaignProgress
+      .mockReset()
+      .mockImplementation(async (id: string) => ({
+        campaignId: id,
+        state: null,
+        openHolds: [],
+      }));
+    mocks.resolveCampaignProgressHold.mockReset();
     mocks.getCandidateDiff.mockReset();
     mocks.getCandidateDelivery.mockReset().mockResolvedValue({
       campaignId: "c1",
@@ -537,5 +547,90 @@ describe("CampaignDetail", () => {
       ),
     ).toBeDefined();
     expect(screen.getAllByText("none").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("renders deterministic progress holds and resolves only with an explicit reason", async () => {
+    const hold = {
+      holdId: "hold-1",
+      campaignId: "c1",
+      workItemId: "unit-1",
+      state: "DIAGNOSE",
+      reason:
+        "deterministic progress supervision: stagnant=2 unsuccessfulReplans=1",
+      checkpointId: "checkpoint-2",
+      createdAt: "2026-12-18T10:00:00Z",
+      resolvedAt: null,
+      resolution: null,
+      resolvedBy: null,
+    };
+    mocks.getCampaignProgress.mockResolvedValue({
+      campaignId: "c1",
+      state: {
+        schemaVersion: 1,
+        workItems: {
+          "unit-1": {
+            workItemId: "unit-1",
+            stagnantCheckpoints: 2,
+            unsuccessfulReplans: 1,
+            verifiedAdvances: 0,
+            lastSequence: 4,
+          },
+        },
+      },
+      openHolds: [hold],
+    });
+    mocks.resolveCampaignProgressHold.mockResolvedValue({
+      ...hold,
+      resolvedAt: "2026-12-18T10:05:00Z",
+      resolution: "CANCELLED",
+      resolvedBy: "device:operator",
+    });
+    renderCampaign();
+    await screen.findByRole("heading", { name: "Progress holds" });
+    expect(
+      screen.getByText(
+        /deterministic progress supervision: stagnant=2 unsuccessfulReplans=1/,
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "unit-1: 2 stagnant, 1 unsuccessful replans, 0 verified advances",
+      ),
+    ).toBeDefined();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Resolve hold" }));
+    expect(
+      screen.getByText(
+        "A resolution reason of up to 2000 characters is required.",
+      ),
+    ).toBeDefined();
+    expect(mocks.resolveCampaignProgressHold).not.toHaveBeenCalled();
+    await user.selectOptions(screen.getByLabelText("Resolution"), "CANCELLED");
+    await user.type(
+      screen.getByLabelText("Resolution reason"),
+      "keep blocked until scope is clarified",
+    );
+    await user.click(screen.getByRole("button", { name: "Resolve hold" }));
+    await waitFor(() =>
+      expect(mocks.resolveCampaignProgressHold).toHaveBeenCalledWith(
+        "c1",
+        "unit-1",
+        {
+          resolution: "CANCELLED",
+          reason: "keep blocked until scope is clarified",
+        },
+      ),
+    );
+  });
+
+  it("keeps the Campaign loaded when the progress projection is unavailable", async () => {
+    mocks.getCampaignProgress.mockRejectedValue(new Error("progress offline"));
+    renderCampaign();
+    await screen.findByRole("heading", { name: "Operating picture" });
+    expect(
+      screen.getByText(
+        "Progress state is unavailable. The Campaign view remains loaded without hold data.",
+      ),
+    ).toBeDefined();
   });
 });

@@ -741,3 +741,57 @@
   padding-top: 0;
   border-top: 0;
 }
+
+.campaign-progress-holds {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.campaign-progress-holds * {
+  min-width: 0;
+}
+
+.progress-hold {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted, var(--surface-raised));
+}
+
+.progress-hold-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.progress-hold-head h3,
+.progress-hold-workitems h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.progress-hold p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.progress-hold form {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+  max-width: 48rem;
+}
+
+.progress-hold form .ui-field {
+  width: 100%;
+}
+
+.progress-hold-workitems ul {
+  margin: var(--space-2) 0 0;
+  padding-left: 1.25rem;
+}

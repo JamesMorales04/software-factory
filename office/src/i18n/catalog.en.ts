@@ -5659,6 +5659,38 @@ export const en = {
     "Owner approval does not grant delivery, PR or merge authorization and does not extend the policy TTL ceiling.",
   "toolGrants.runtime.ownerEmpty":
     "No Owner requests are recorded for this Campaign.",
+  "campaignDetail.attention.progressHold": "{count} open progress holds",
+  "campaignDetail.attention.progressHoldOne": "1 open progress hold",
+  "campaignProgress.title": "Progress holds",
+  "campaignProgress.description":
+    "Deterministic progress supervision held this Campaign's work items. Resolving a hold records the operator decision: OPERATOR and VERIFIED_CHANGE requeue the latest blocked attempt; CANCELLED leaves it blocked.",
+  "campaignProgress.summary":
+    "{open} open hold(s) across {tracked} tracked work item(s)",
+  "campaignProgress.empty":
+    "No open progress holds are recorded for this Campaign.",
+  "campaignProgress.error.load":
+    "Progress state is unavailable. The Campaign view remains loaded without hold data.",
+  "campaignProgress.error.resolve": "Failed to resolve the progress hold.",
+  "campaignProgress.hold.workItem": "Work item {id}",
+  "campaignProgress.hold.created": "Created {date}",
+  "campaignProgress.hold.checkpoint": "Checkpoint {id}",
+  "campaignProgress.form.label": "Resolve hold for work item {id}",
+  "campaignProgress.form.resolution": "Resolution",
+  "campaignProgress.form.operator":
+    "OPERATOR — requeue the latest blocked attempt",
+  "campaignProgress.form.verified":
+    "VERIFIED_CHANGE — requeue after verified external advancement",
+  "campaignProgress.form.cancelled": "CANCELLED — keep the work item blocked",
+  "campaignProgress.form.reason": "Resolution reason",
+  "campaignProgress.form.reasonPlaceholder": "Why is this hold being resolved?",
+  "campaignProgress.form.reasonRequired":
+    "A resolution reason of up to 2000 characters is required.",
+  "campaignProgress.form.submit": "Resolve hold",
+  "campaignProgress.form.resolving": "Resolving…",
+  "campaignProgress.notice.resolved": "Progress hold resolved: {resolution}.",
+  "campaignProgress.tracked.title": "Tracked progress work items",
+  "campaignProgress.tracked.item":
+    "{id}: {stagnant} stagnant, {replans} unsuccessful replans, {advances} verified advances",
 } as const;
 
 export type MessageKey = keyof typeof en;
