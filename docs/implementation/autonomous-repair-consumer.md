@@ -51,9 +51,15 @@ provide the immutable decision and the per-candidate idempotency link.
   automatic preparation creates exactly one linked autonomous intake request
   with the candidate commit, finding and cycle context; and the pending query is
   empty afterwards.
+- A process-level E2E test restarts the real Core binary with an `AUTHORIZED`
+  decision and a refused decision, and asserts the startup consumer creates one
+  linked request, records the registered audit events, and does not duplicate
+  after another poll; see
+  [Phase 3 slice verification](phase3-slice-verification.md). That test also
+  caught and closed the missing `EVENT_KINDS` registration for
+  `autonomy.repair_enqueued` and `autonomy.repair_not_enqueued`.
 - **NOT_TESTED:** live provider repair execution to an accepted candidate,
-  background consumer timing under restart, independent review and Quality Gate
-  acceptance. The consumer does not reuse the original Campaign/work item; it
-  creates a linked autonomous request from the rejected candidate, matching the
-  existing manual repair semantics. It does not bypass the charter, profile,
-  risk, points or cycle policy.
+  independent review and Quality Gate acceptance. The consumer does not reuse
+  the original Campaign/work item; it creates a linked autonomous request from
+  the rejected candidate, matching the existing manual repair semantics. It does
+  not bypass the charter, profile, risk, points or cycle policy.

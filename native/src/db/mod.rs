@@ -393,6 +393,8 @@ pub const EVENTS_PAGE_MAX: usize = 500;
 
 pub const EVENT_KINDS: &[&str] = &[
     "action.classified",
+    "autonomy.repair_enqueued",
+    "autonomy.repair_not_enqueued",
     "action.created",
     "action.spec_frozen",
     "attempt.created",
