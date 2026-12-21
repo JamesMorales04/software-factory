@@ -20,8 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{
     CandidateRecord, Database, DeliveryAttemptUpdate, Error as DbError, NewDeliveryAttempt,
-    NewDeliveryAttemptEvent, NewDeliveryDecision, NewDeliveryIncident, Project,
-    ProjectGitHubBinding,
+    NewDeliveryDecision, NewDeliveryIncident, Project, ProjectGitHubBinding,
 };
 use crate::github::{
     GitHubBranchProtection, GitHubClient, GitHubError, GitHubMergeMethod, GitHubPullRequest,
@@ -1072,6 +1071,8 @@ pub struct DeliveryAttemptRecord {
     pub created_at: String,
     pub updated_at: String,
     pub merged_at: Option<String>,
+    #[serde(default)]
+    pub state_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2492,8 +2493,9 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
                     {
                         let attempt = self
                             .db
-                            .update_delivery_attempt(
+                            .transition_delivery_attempt(
                                 &attempt_id,
+                                claimed_attempt.state_version,
                                 DeliveryAttemptUpdate {
                                     state: Some(DeliveryAttemptState::Merged),
                                     merge_commit_sha: Some(merge_sha.clone()),
@@ -2503,6 +2505,7 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
                                     clear_blocker: true,
                                     ..Default::default()
                                 },
+                                &[("MERGED", merge_sha.as_str())],
                             )
                             .await?;
                         self.revalidate_merged_replay(&attempt, &context, &merge_sha)
@@ -2533,8 +2536,9 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
         }
         let attempt = self
             .db
-            .update_delivery_attempt(
+            .transition_delivery_attempt(
                 &attempt_id,
+                claimed_attempt.state_version,
                 DeliveryAttemptUpdate {
                     state: Some(DeliveryAttemptState::Merging),
                     authorization: Some(authorization),
@@ -2544,21 +2548,11 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
                     clear_blocker: true,
                     ..Default::default()
                 },
+                &[
+                    ("AUTHORIZED", authorization.as_str()),
+                    ("MERGING", "merge requested with the exact expected head"),
+                ],
             )
-            .await?;
-        self.db
-            .record_delivery_attempt_event(NewDeliveryAttemptEvent {
-                attempt_id: &attempt_id,
-                kind: "AUTHORIZED",
-                detail: authorization.as_str(),
-            })
-            .await?;
-        self.db
-            .record_delivery_attempt_event(NewDeliveryAttemptEvent {
-                attempt_id: &attempt_id,
-                kind: "MERGING",
-                detail: "merge requested with the exact expected head",
-            })
             .await?;
         let merge = match self
             .github
@@ -2661,8 +2655,9 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
         let merged_at = now_utc().to_rfc3339();
         let attempt = self
             .db
-            .update_delivery_attempt(
+            .transition_delivery_attempt(
                 &attempt_id,
+                attempt.state_version,
                 DeliveryAttemptUpdate {
                     state: Some(DeliveryAttemptState::Merged),
                     merge_commit_sha: Some(merge_sha.clone()),
@@ -2672,14 +2667,8 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
                     clear_blocker: true,
                     ..Default::default()
                 },
+                &[("MERGED", merge_sha.as_str())],
             )
-            .await?;
-        self.db
-            .record_delivery_attempt_event(NewDeliveryAttemptEvent {
-                attempt_id: &attempt_id,
-                kind: "MERGED",
-                detail: &merge_sha,
-            })
             .await?;
         let branch = match self
             .github
@@ -3506,23 +3495,17 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
     ) {
         let _ = self
             .db
-            .update_delivery_attempt(
+            .transition_delivery_attempt(
                 &attempt.attempt_id,
+                attempt.state_version,
                 DeliveryAttemptUpdate {
                     state: Some(DeliveryAttemptState::Blocked),
                     blocker_code: Some(error.kind().into()),
                     blocker_detail: Some(error.detail().into()),
                     ..Default::default()
                 },
+                &[("BLOCKED", error.kind())],
             )
-            .await;
-        let _ = self
-            .db
-            .record_delivery_attempt_event(NewDeliveryAttemptEvent {
-                attempt_id: &attempt.attempt_id,
-                kind: "BLOCKED",
-                detail: error.kind(),
-            })
             .await;
         let issue_error = IssueDeliveryError::Upstream {
             kind: error.kind(),
@@ -3564,8 +3547,9 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
             .await?;
         let _ = self
             .db
-            .update_delivery_attempt(
+            .transition_delivery_attempt(
                 &attempt.attempt_id,
+                attempt.state_version,
                 DeliveryAttemptUpdate {
                     state: Some(DeliveryAttemptState::NeedsAttention),
                     incident_id: Some(incident.incident_id.clone()),
@@ -3573,15 +3557,8 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
                     blocker_detail: Some(detail.into()),
                     ..Default::default()
                 },
+                &[("INCIDENT_OPENED", kind)],
             )
-            .await;
-        let _ = self
-            .db
-            .record_delivery_attempt_event(NewDeliveryAttemptEvent {
-                attempt_id: &attempt.attempt_id,
-                kind: "INCIDENT_OPENED",
-                detail: kind,
-            })
             .await;
         Ok(incident)
     }

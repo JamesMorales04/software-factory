@@ -1535,6 +1535,7 @@ capabilities:
   - The deterministic fake-GitHub and local bare-remote journey does not certify real GitHub branch protection, permissions or merge behavior.
   - R0 auto-merge defaults to disabled because a Project must append a RISK_TIERED policy and configure required checks.
   - A post-merge failure freezes auto-merge and requires a manual, reviewed revert; Factory does not auto-revert.
+  - Delivery attempt transitions now use optimistic CAS (`state_version`) with atomic audit events and a terminal-state downgrade guard; automatic Gate-triggered delivery and durable out-of-request post-merge polling remain pending.
   - No authenticated human-review record exists yet for R1/R2/R3 salvage, so delivery blocks it with SALVAGE_HUMAN_REVIEW_REQUIRED rather than inventing approval.
   - Real authorized GitHub delivery remains NOT_TESTED.
   blockers:

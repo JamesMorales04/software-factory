@@ -2263,3 +2263,123 @@ fn assert_issue_vocabulary() {
     assert_eq!(IssueLinkState::InReview.as_str(), "IN_REVIEW");
     assert_eq!(IssueDeliveryState::Closed.as_str(), "CLOSED");
 }
+
+#[tokio::test]
+async fn delivery_attempt_transitions_are_cas_fenced_and_terminal_state_cannot_downgrade() {
+    let fixture = setup_fixture("R0").await;
+    let reservation = fixture
+        .db
+        .create_delivery_attempt(NewDeliveryAttempt {
+            idempotency_key: "cas-attempt".into(),
+            operation: "MERGE",
+            project_id: "project".into(),
+            campaign_id: fixture.campaign_id.clone(),
+            candidate_id: fixture.candidate_id.clone(),
+            candidate_sha: fixture.candidate_sha.clone(),
+            candidate_tree_sha: fixture.repo.tree.clone(),
+            content_digest: "c".repeat(64),
+            gate_revision: "gate-rev-1".into(),
+            gate_outcome: "ACCEPTED".into(),
+            policy_revision: 1,
+            policy_sha256: "d".repeat(64),
+            risk_class: "R0".into(),
+            base_branch: "main".into(),
+            expected_head_sha: fixture.candidate_sha.clone(),
+            merge_method: "squash".into(),
+        })
+        .await
+        .unwrap();
+    let attempt = reservation.attempt;
+    assert_eq!(attempt.state_version, 0);
+
+    let (claimed, claimed_attempt) = fixture
+        .db
+        .claim_delivery_attempt(&attempt.attempt_id)
+        .await
+        .unwrap();
+    assert!(claimed);
+    assert_eq!(claimed_attempt.state_version, 1);
+
+    let stale = fixture
+        .db
+        .transition_delivery_attempt(
+            &attempt.attempt_id,
+            0,
+            DeliveryAttemptUpdate {
+                state: Some(DeliveryAttemptState::Blocked),
+                blocker_code: Some("STALE".into()),
+                ..Default::default()
+            },
+            &[("BLOCKED", "stale-writer")],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(stale, crate::db::Error::Conflict(_)));
+    let events_after_stale: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM delivery_attempt_events WHERE attempt_id=?1 AND kind='BLOCKED'",
+    )
+    .bind(&attempt.attempt_id)
+    .fetch_one(fixture.db.test_pool())
+    .await
+    .unwrap();
+    assert_eq!(events_after_stale.0, 0);
+
+    let merged = fixture
+        .db
+        .transition_delivery_attempt(
+            &attempt.attempt_id,
+            claimed_attempt.state_version,
+            DeliveryAttemptUpdate {
+                state: Some(DeliveryAttemptState::Merged),
+                merge_commit_sha: Some(fixture.merge_sha.clone()),
+                merged_at: Some(Utc::now().to_rfc3339()),
+                clear_blocker: true,
+                ..Default::default()
+            },
+            &[("MERGED", fixture.merge_sha.as_str())],
+        )
+        .await
+        .unwrap();
+    assert_eq!(merged.state, DeliveryAttemptState::Merged);
+    assert_eq!(merged.state_version, 2);
+    let merged_events: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT kind,detail FROM delivery_attempt_events WHERE attempt_id=?1 ORDER BY sequence",
+    )
+    .bind(&attempt.attempt_id)
+    .fetch_all(fixture.db.test_pool())
+    .await
+    .unwrap();
+    let merged_event: Vec<_> = merged_events
+        .iter()
+        .filter(|(kind, _)| kind == "MERGED")
+        .collect();
+    assert_eq!(merged_event.len(), 1, "{merged_events:?}");
+    assert_eq!(merged_event[0].1, fixture.merge_sha);
+    assert!(!merged_events.iter().any(|(kind, _)| kind == "BLOCKED"));
+
+    let downgrade = fixture
+        .db
+        .update_delivery_attempt(
+            &attempt.attempt_id,
+            DeliveryAttemptUpdate {
+                state: Some(DeliveryAttemptState::Blocked),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        downgrade.is_err(),
+        "a terminal MERGED attempt must not be downgraded by an unconditional update"
+    );
+    let current = fixture
+        .db
+        .delivery_attempt(&attempt.attempt_id)
+        .await
+        .unwrap();
+    assert_eq!(current.state, DeliveryAttemptState::Merged);
+    assert_eq!(current.state_version, 2);
+    assert_eq!(
+        current.merge_commit_sha.as_deref(),
+        Some(fixture.merge_sha.as_str())
+    );
+}
