@@ -1330,6 +1330,10 @@ fn office_api_router(app: Arc<App>) -> Router {
             post(decide_agent_tool_owner_request),
         )
         .route("/actions", get(actions).post(create_action))
+        .route(
+            "/actions/{id}/acceptance-oracle",
+            get(get_action_acceptance_oracle).post(freeze_action_acceptance_oracle),
+        )
         .route("/office/overview", get(office_overview))
         .route("/office/decisions", get(office_decisions))
         .route("/office/participants", get(office_participants))
@@ -1816,6 +1820,10 @@ fn api_router(app: Arc<App>) -> Router {
             post(decide_agent_tool_owner_request),
         )
         .route("/actions", get(actions).post(create_action))
+        .route(
+            "/actions/{id}/acceptance-oracle",
+            get(get_action_acceptance_oracle).post(freeze_action_acceptance_oracle),
+        )
         .route("/actions/{id}/classify", post(classify_action))
         .route("/office/overview", get(office_overview))
         .route("/office/decisions", get(office_decisions))
@@ -7129,6 +7137,77 @@ async fn create_action(
         Err(error) => api_error(error),
     }
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptanceOracleRequest {
+    checks: Vec<factory_native::lead::SpecCheck>,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    campaign_id: Option<String>,
+}
+
+async fn freeze_action_acceptance_oracle(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AcceptanceOracleRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let action = match app.db.action(&id).await {
+        Ok(action) => action,
+        Err(error) => return api_error(error),
+    };
+    let config = match app.db.project_config(&action.project_id).await {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    let oracle = match factory_native::acceptance_oracle::AcceptanceOracle::new(
+        &action.id,
+        &action.project_id,
+        input.campaign_id.as_deref(),
+        input.request_id.as_deref(),
+        &action.spec.base_commit,
+        &action.spec.objective_sha256,
+        config.quality_profile,
+        factory_native::acceptance_oracle::OracleSource::Owner,
+        input.checks,
+        &chrono::Utc::now().to_rfc3339(),
+    ) {
+        Ok(oracle) => oracle,
+        Err(error) => return api_error(Error::Validation(error.to_string())),
+    };
+    match app.db.save_acceptance_oracle(&oracle).await {
+        Ok(saved) => (StatusCode::CREATED, Json(saved)).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn get_action_acceptance_oracle(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let action = match app.db.action(&id).await {
+        Ok(action) => action,
+        Err(error) => return api_error(error),
+    };
+    match app
+        .db
+        .acceptance_oracle_for_action(&action.id, &action.spec.base_commit)
+        .await
+    {
+        Ok(Some(oracle)) => Json(oracle).into_response(),
+        Ok(None) => api_error(Error::NotFound),
+        Err(error) => api_error(error),
+    }
+}
+
 async fn classify_action(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -46218,6 +46297,119 @@ mod tests {
             let (status, body) = merge_gate_denial(None).expect("missing gate must be denied");
             assert_eq!(status, StatusCode::CONFLICT);
             assert_eq!(body["kind"], "GATE_NOT_ACCEPTED");
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn acceptance_oracle_api_freezes_owner_oracle_once_and_rejects_conflict() {
+            use factory_native::db::ActionSpecInput;
+
+            let fixture = setup_with_projects_root(
+                None,
+                "https://provider.example/v1",
+                "https://provider.example/v1",
+                profile_content(),
+                None,
+            )
+            .await;
+            let allowed = vec!["seed.txt".to_string()];
+            let action = fixture
+                .app
+                .db
+                .create_action_with_spec(
+                    &fixture.project_id,
+                    "Freeze an exact acceptance oracle.",
+                    "opencode",
+                    "deepseek-v4.1-flash",
+                    "oracle-action",
+                    ActionSpecInput {
+                        allowed_paths: &allowed,
+                        checks: &[],
+                        dependency_plan: None,
+                    },
+                )
+                .await
+                .unwrap();
+            let checks = json!([
+                {
+                    "id": "build",
+                    "kind": "build",
+                    "description": "build",
+                    "command": ["cargo", "build"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30
+                },
+                {
+                    "id": "test",
+                    "kind": "test",
+                    "description": "test",
+                    "command": ["cargo", "test"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30
+                },
+                {
+                    "id": "functional",
+                    "kind": "functional",
+                    "description": "functional",
+                    "command": ["cargo", "test", "acceptance"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30
+                },
+                {
+                    "id": "negative",
+                    "kind": "negative",
+                    "description": "negative",
+                    "command": ["cargo", "test", "rejects"],
+                    "expectExit": 1,
+                    "timeoutSecs": 30
+                }
+            ]);
+            let path = format!("/actions/{}/acceptance-oracle", action.id);
+            let (status, oracle) = send(
+                &fixture.router,
+                "POST",
+                &path,
+                Some(json!({"checks": checks})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{oracle}");
+            assert_eq!(oracle["source"], "OWNER");
+            assert_eq!(oracle["digest"].as_str().unwrap().len(), 64);
+            let (get_status, fetched) = send(&fixture.router, "GET", &path, None).await;
+            assert_eq!(get_status, StatusCode::OK);
+            assert_eq!(fetched["digest"], oracle["digest"]);
+            let (replay_status, _) = send(
+                &fixture.router,
+                "POST",
+                &path,
+                Some(json!({"checks": checks})),
+            )
+            .await;
+            assert_eq!(replay_status, StatusCode::CREATED);
+            let mut changed = checks.clone();
+            changed[0]["command"] = json!(["cargo", "build", "--release"]);
+            let (conflict_status, _) = send(
+                &fixture.router,
+                "POST",
+                &path,
+                Some(json!({"checks": changed})),
+            )
+            .await;
+            assert_eq!(conflict_status, StatusCode::CONFLICT);
+            let mut trivial = checks.clone();
+            trivial[0]["command"] = json!(["true"]);
+            let (invalid_status, _) = send(
+                &fixture.router,
+                "POST",
+                &path,
+                Some(json!({"checks": trivial})),
+            )
+            .await;
+            assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
         }
     }
 

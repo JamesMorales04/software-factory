@@ -2907,7 +2907,7 @@ capabilities:
   purpose: Keep long-running agent work coherent through tool-result clearing, structured notes, bounded compaction and audited handoff
   product_objective: Reliable long-horizon autonomy
   decision_status: proposed
-  implementation_status: not_implemented
+  implementation_status: in_progress
   verification:
     deterministic: not_tested
     live_agent: not_tested
@@ -2935,8 +2935,9 @@ capabilities:
     isolation: []
   limitations:
   - A handoff summary is lossy; durable artifacts and Core evidence remain authoritative.
+  - An initial deterministic context library implements the 70% budget, clear-before-compact ordering, bounded compaction, handoff probes, bounded read-only tool helpers and repo-map-ranked Worker source snapshots; Worker turn-loop compaction/handoff and model-visible read-tool grants remain unimplemented.
   blockers:
-  - The context handler implementation and real long-horizon acceptance remain pending.
+  - The Worker turn-loop context handler integration, provider-session handoff wiring and real long-horizon acceptance remain pending.
 
 - id: CAP-058
   name: Triage, route and assurance

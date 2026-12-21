@@ -663,6 +663,8 @@ fn load_source_context(
     repository: &str,
     base_commit: &str,
     allowed_paths: &[String],
+    objective: &str,
+    checks: &[factory_native::lead::SpecCheck],
 ) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
     let listing = std::process::Command::new("git")
         .args([
@@ -677,17 +679,27 @@ fn load_source_context(
     if !listing.status.success() {
         return Err("source context Git listing failed".into());
     }
+    let candidates: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter(|path| {
+            factory_native::lead::is_safe_relative_path(path)
+                && factory_native::workspace::path_covered(path, allowed_paths)
+                && !is_sensitive_source_path(path)
+        })
+        .map(str::to_owned)
+        .collect();
+    let ranked = factory_native::context::rank_repo_paths(
+        &candidates,
+        objective,
+        checks,
+        &[],
+        candidates.len().max(1),
+    );
     let mut files = Vec::new();
     let mut total = 0usize;
-    for path in String::from_utf8_lossy(&listing.stdout).lines() {
+    for path in ranked {
         if files.len() >= 16 || total >= 64 * 1024 {
             break;
-        }
-        if !factory_native::lead::is_safe_relative_path(path)
-            || !factory_native::workspace::path_covered(path, allowed_paths)
-            || is_sensitive_source_path(path)
-        {
-            continue;
         }
         let output = std::process::Command::new("git")
             .args(["-C", repository, "show", &format!("{base_commit}:{path}")])
@@ -2608,6 +2620,8 @@ async fn run_provider_tool_loop(
         &context.assignment.repository,
         &context.assignment.action_spec.base_commit,
         &context.assignment.action_spec.allowed_paths,
+        &context.assignment.action_spec.objective,
+        &context.assignment.action_spec.checks,
     )?;
     let adopted_skills = serde_json::to_string(&context.assignment.skills)?;
     let provider_tools = provider_allowed_tools(context.assignment);
@@ -3369,6 +3383,8 @@ fn codex_prompt(context: &ProviderContext<'_>) -> Result<String, Box<dyn std::er
         &context.assignment.repository,
         &context.assignment.action_spec.base_commit,
         &context.assignment.action_spec.allowed_paths,
+        &context.assignment.action_spec.objective,
+        &context.assignment.action_spec.checks,
     )?;
     let adopted_skills = serde_json::to_string(&context.assignment.skills)?;
     let provider_tools = provider_allowed_tools(context.assignment);
@@ -5436,6 +5452,8 @@ async fn run_provider_patch(
         &context.assignment.repository,
         &context.assignment.action_spec.base_commit,
         &context.assignment.action_spec.allowed_paths,
+        &context.assignment.action_spec.objective,
+        &context.assignment.action_spec.checks,
     )?;
     let tool_instruction = if context.assignment.allowed_tools.is_empty() {
         "Return ONLY a JSON object of the form {\"files\":[{\"path\":\"relative/path\",\"content\":\"...\"}]}."
