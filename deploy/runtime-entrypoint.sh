@@ -15,18 +15,34 @@ if awk 'NF != 3 { bad=1 } $1 == 0 && $2 == 0 { bad=1 } END { exit bad ? 0 : 1 }'
   exit 78
 fi
 
-until [ -f /config/.ready ]; do
-  sleep 1
-done
-until [ -f /bundles/provider-rootfs.tar.ready ]; do
-  sleep 1
-done
-until [ -f /bundles/dependency-rootfs.tar.ready ]; do
-  sleep 1
-done
-until [ -f /bundles/environment-builder-rootfs.tar.ready ]; do
-  sleep 1
-done
+# Config is required; rootfs bundles are optional so a failed one-shot bundle
+# build cannot keep the runtime broker and the rest of the stack from starting.
+# Each wait is bounded and an absent optional bundle is reported explicitly.
+wait_for_file() {
+  path="$1"
+  label="$2"
+  seconds="$3"
+  required="${4:-0}"
+  waited=0
+  while [ ! -f "$path" ]; do
+    if [ "$waited" -ge "$seconds" ]; then
+      if [ "$required" = "1" ]; then
+        echo "factory-runtime: required $label did not become ready within ${seconds}s: $path" >&2
+        exit 78
+      fi
+      echo "factory-runtime: optional $label bundle unavailable after ${seconds}s; continuing without it" >&2
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 0
+}
+
+wait_for_file /config/.ready config "${FACTORY_RUNTIME_CONFIG_TIMEOUT_SECS:-120}" 1
+wait_for_file /bundles/provider-rootfs.tar.ready provider "${FACTORY_RUNTIME_PROVIDER_BUNDLE_TIMEOUT_SECS:-300}" 0 || true
+wait_for_file /bundles/dependency-rootfs.tar.ready dependency "${FACTORY_RUNTIME_DEPENDENCY_BUNDLE_TIMEOUT_SECS:-120}" 0 || true
+wait_for_file /bundles/environment-builder-rootfs.tar.ready environment-builder "${FACTORY_RUNTIME_BUILDER_BUNDLE_TIMEOUT_SECS:-120}" 0 || true
 
 if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
   echo "factory-runtime: cgroup v2 is required for bounded child execution" >&2

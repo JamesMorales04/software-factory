@@ -98,6 +98,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+macro_rules! log_line {
+    ($($arg:tt)*) => {
+        eprintln!("{}", factory_native::telemetry::redact(&format!($($arg)*)));
+    };
+}
+
 const CORE_TIMEOUT: Duration = Duration::from_secs(30);
 const SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -255,7 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && let Err(error) =
             recover_provider_sessions(&client, &core, &session_token, &worker_id).await
     {
-        eprintln!("worker startup provider recovery: {error}");
+        log_line!("worker startup provider recovery: {error}");
     }
 
     loop {
@@ -319,7 +325,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match response {
                     Ok(value) if value.status().is_success() => {
                         if consecutive_failures > 0 {
-                            eprintln!(
+                            log_line!(
                                 "worker heartbeat recovered after {consecutive_failures} failed renewal(s)"
                             );
                         }
@@ -330,13 +336,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         consecutive_failures = consecutive_failures.saturating_add(1);
                         if heartbeat_failure_action(status.as_u16()) == HeartbeatFailureAction::Stop
                         {
-                            eprintln!(
+                            log_line!(
                                 "worker heartbeat rejected status={status}; lease renewal stopped"
                             );
                             return;
                         }
                         if consecutive_failures == 1 || consecutive_failures.is_multiple_of(4) {
-                            eprintln!(
+                            log_line!(
                                 "worker heartbeat non-success status={status} consecutive_failures={consecutive_failures}; retrying"
                             );
                         }
@@ -344,7 +350,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);
                         if consecutive_failures == 1 || consecutive_failures.is_multiple_of(4) {
-                            eprintln!(
+                            log_line!(
                                 "worker heartbeat request failed: {error} consecutive_failures={consecutive_failures}; retrying"
                             );
                         }
@@ -432,7 +438,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &message,
                     )
                     .await?;
-                    eprintln!("sandbox candidate rejected: {message}");
+                    log_line!("sandbox candidate rejected: {message}");
                     if once {
                         return Ok(());
                     }
@@ -466,7 +472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &message,
                 )
                 .await?;
-                eprintln!("sandbox execution failed: {message}");
+                log_line!("sandbox execution failed: {message}");
                 if once {
                     return Err(error);
                 }
@@ -659,6 +665,19 @@ async fn unconfined_recovery_receipt(
     Ok("session_delete_verified_absent")
 }
 
+fn provider_session_lifetime() -> Result<Duration, Box<dyn std::error::Error>> {
+    let seconds = match env::var("FACTORY_PROVIDER_MAX_LIFETIME_SECS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .map_err(|_| "FACTORY_PROVIDER_MAX_LIFETIME_SECS must be an integer")?,
+        Err(_) => 3_600,
+    };
+    if !(1..=3_600).contains(&seconds) {
+        return Err("FACTORY_PROVIDER_MAX_LIFETIME_SECS must be between 1 and 3600".into());
+    }
+    Ok(Duration::from_secs(seconds))
+}
+
 fn load_source_context(
     repository: &str,
     base_commit: &str,
@@ -737,21 +756,48 @@ fn is_sensitive_source_content(content: &str) -> bool {
         "-----begin ",
         "access_token",
         "client_secret",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "akia",
+        "eyjhbgcio",
+        "-----begin rsa private key",
+        "-----begin openssh private key",
+        "-----begin ec private key",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
 }
 
 fn is_sensitive_source_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.split('/').any(|component| {
+        matches!(
+            component,
+            ".git" | ".ssh" | ".aws" | ".kube" | ".docker" | ".gnupg"
+        )
+    }) {
+        return true;
+    }
     let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     matches!(
         base.as_str(),
         ".env" | ".npmrc" | ".netrc" | "id_rsa" | "id_ed25519" | "credentials"
-    ) || base.contains("secret")
+    ) || base.starts_with(".env.")
+        || base.contains("secret")
         || base.contains("credential")
         || base.contains("password")
         || base.ends_with(".pem")
         || base.ends_with(".key")
+        || base.ends_with(".p12")
+        || base.ends_with(".pfx")
 }
 
 enum SandboxHandle {
@@ -1505,7 +1551,7 @@ async fn start_provider_runtime(
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(64 * 1024 * 1024);
-            let lifetime = Duration::ZERO;
+            let lifetime = provider_session_lifetime()?;
             let (egress, egress_bridge) = match env::var("FACTORY_PROVIDER_UPSTREAM_URL") {
                 Ok(upstream) => {
                     let credential =
@@ -1812,7 +1858,7 @@ async fn start_provider_runtime(
                 }
                 (None, env)
             };
-            let lifetime = Duration::ZERO;
+            let lifetime = provider_session_lifetime()?;
             let sandbox = ContainerProviderSandbox::start(ContainerSandboxConfig {
                 session_dir: session_dir.to_path_buf(),
                 broker_base: env::var("FACTORY_RUNTIME_BROKER_URL")
@@ -2472,7 +2518,7 @@ async fn finalize_stagnant_candidate(
     }
     let executed_checks = executions.len();
     cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await?;
-    eprintln!(
+    log_line!(
         "{}",
         json!({
             "event": "worker.stagnation_finalized",
@@ -2869,7 +2915,7 @@ async fn run_provider_tool_loop(
                     )
                     .await?
                 {
-                    eprintln!(
+                    log_line!(
                         "worker: deterministic frozen check failed; feeding the failure back to the provider"
                     );
                     post_final_nudge(
@@ -6040,7 +6086,7 @@ async fn execute_assignment(
         return Err(format!("sandbox exited with {:?}: {stderr}", result.exit_code).into());
     };
     if let Err(error) = cleanup_result {
-        eprintln!("Supervisor workspace cleanup failed: {error}");
+        log_line!("Supervisor workspace cleanup failed: {error}");
     }
     Ok(candidate)
 }
@@ -9361,5 +9407,20 @@ mod autonomy_reliability_tests {
         }
         assert_eq!(heartbeat_failure_action(401), HeartbeatFailureAction::Stop);
         assert_eq!(heartbeat_failure_action(403), HeartbeatFailureAction::Stop);
+    }
+    #[test]
+    fn sensitive_source_patterns_cover_common_tokens_and_paths() {
+        assert!(super::is_sensitive_source_content("AKIAIOSFODNN7EXAMPLE"));
+        assert!(super::is_sensitive_source_content("ghp_1234567890abcdef"));
+        assert!(super::is_sensitive_source_content("github_pat_abc"));
+        assert!(super::is_sensitive_source_content("xoxb-123-456"));
+        assert!(super::is_sensitive_source_content(
+            "eyJhbGciOiJIUzI1NiJ9.payload.signature"
+        ));
+        assert!(super::is_sensitive_source_path(".aws/credentials"));
+        assert!(super::is_sensitive_source_path(".ssh/id_ed25519"));
+        assert!(super::is_sensitive_source_path(".env.local"));
+        assert!(super::is_sensitive_source_path("cert.p12"));
+        assert!(!super::is_sensitive_source_path("src/lib.rs"));
     }
 }
