@@ -728,29 +728,36 @@ impl Database {
         .bind(candidate_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(AutonomyRepairRecord {
-            repair_id: row.try_get("repair_id")?,
-            campaign_id: row.try_get("campaign_id")?,
-            candidate_id: row.try_get("candidate_id")?,
-            work_item_id: row.try_get("work_item_id")?,
-            repair_trigger: row.try_get("repair_trigger")?,
-            risk_class: row.try_get("risk_class")?,
-            total_points: row.try_get::<i64, _>("total_points")? as u16,
-            critical_count: row.try_get::<i64, _>("critical_count")? as u32,
-            blocking_count: row.try_get::<i64, _>("blocking_count")? as u32,
-            warning_count: row.try_get::<i64, _>("warning_count")? as u32,
-            info_count: row.try_get::<i64, _>("info_count")? as u32,
-            cycle_index: row.try_get::<i64, _>("cycle_index")? as u32,
-            decision: row.try_get("decision")?,
-            reason_code: row.try_get("reason_code")?,
-            reason: row.try_get("reason")?,
-            policy_sha256: row.try_get("policy_sha256")?,
-            reviewer_receipt_id: row.try_get("reviewer_receipt_id")?,
-            created_at: row.try_get("created_at")?,
-        }))
+        row.as_ref().map(autonomy_repair_from_row).transpose()
+    }
+
+    /// AUTHORIZED autonomy repairs whose candidate has no linked repair
+    /// request yet, oldest first. The Core consumer revalidates the latest
+    /// candidate, Gate and policy before creating the linked request.
+    pub async fn authorized_repairs_awaiting_request(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<AutonomyRepairRecord>, Error> {
+        let limit = i64::from(limit.clamp(1, 64));
+        let rows = sqlx::query::query(
+            "SELECT ar.repair_id,ar.campaign_id,ar.candidate_id,ar.work_item_id,
+                    ar.repair_trigger,ar.risk_class,ar.total_points,ar.critical_count,
+                    ar.blocking_count,ar.warning_count,ar.info_count,ar.cycle_index,
+                    ar.decision,ar.reason_code,ar.reason,ar.policy_sha256,
+                    ar.reviewer_receipt_id,ar.created_at
+             FROM autonomy_repairs ar
+             WHERE ar.decision='AUTHORIZED'
+               AND ar.repair_trigger='QUALITY_GATE'
+               AND NOT EXISTS (
+                   SELECT 1 FROM repair_requests rr WHERE rr.candidate_id=ar.candidate_id
+               )
+             ORDER BY ar.created_at, ar.repair_id
+             LIMIT ?1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(autonomy_repair_from_row).collect()
     }
 
     /// Required reviewer roles frozen for this candidate. Empty for a legacy
@@ -2528,6 +2535,29 @@ async fn load_candidate_for_attempt(
     .fetch_optional(connection)
     .await?;
     row.map(candidate_from_columns).transpose()
+}
+
+fn autonomy_repair_from_row(row: &SqliteRow) -> Result<AutonomyRepairRecord, Error> {
+    Ok(AutonomyRepairRecord {
+        repair_id: row.try_get("repair_id")?,
+        campaign_id: row.try_get("campaign_id")?,
+        candidate_id: row.try_get("candidate_id")?,
+        work_item_id: row.try_get("work_item_id")?,
+        repair_trigger: row.try_get("repair_trigger")?,
+        risk_class: row.try_get("risk_class")?,
+        total_points: row.try_get::<i64, _>("total_points")? as u16,
+        critical_count: row.try_get::<i64, _>("critical_count")? as u32,
+        blocking_count: row.try_get::<i64, _>("blocking_count")? as u32,
+        warning_count: row.try_get::<i64, _>("warning_count")? as u32,
+        info_count: row.try_get::<i64, _>("info_count")? as u32,
+        cycle_index: row.try_get::<i64, _>("cycle_index")? as u32,
+        decision: row.try_get("decision")?,
+        reason_code: row.try_get("reason_code")?,
+        reason: row.try_get("reason")?,
+        policy_sha256: row.try_get("policy_sha256")?,
+        reviewer_receipt_id: row.try_get("reviewer_receipt_id")?,
+        created_at: row.try_get("created_at")?,
+    })
 }
 
 fn receipt_from_row(row: &SqliteRow) -> Result<QualityReceiptRecord, Error> {
