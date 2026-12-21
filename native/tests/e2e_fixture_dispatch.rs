@@ -6109,3 +6109,428 @@ async fn worker_gateway_call_is_bound_to_the_live_lease_and_audited() {
     core.stop();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refusal() {
+    let root = std::env::temp_dir().join(format!(
+        "factory-e2e-repair-consumer-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let repository = root.join("repo");
+    std::fs::create_dir(&repository).unwrap();
+    git(&repository, &["init", "-q"]);
+    git(&repository, &["config", "user.name", "E2E Fixture"]);
+    git(
+        &repository,
+        &["config", "user.email", "e2e@example.invalid"],
+    );
+    std::fs::write(repository.join("seed.txt"), "seed\n").unwrap();
+    git(&repository, &["add", "seed.txt"]);
+    git(&repository, &["commit", "-qm", "seed"]);
+    std::fs::write(repository.join("candidate.txt"), "candidate\n").unwrap();
+    git(&repository, &["add", "candidate.txt"]);
+    git(&repository, &["commit", "-qm", "candidate"]);
+    let candidate_commit = git(&repository, &["rev-parse", "HEAD"]);
+    let candidate_tree = git(&repository, &["rev-parse", "HEAD^{tree}"]);
+
+    let database = root.join("factory.sqlite");
+    let mut port = free_port();
+    let mut base_url = format!("http://127.0.0.1:{port}");
+    let mut core = CoreProcess::start(&database, port, &root.join("core.log"));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    wait_healthy(&client, &base_url, &mut core).await;
+
+    let project: Value = operator(
+        &client,
+        reqwest::Method::POST,
+        format!("{base_url}/projects"),
+        Some(json!({"repository": repository, "idempotency_key": "repair-consumer-project"})),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let configured = operator(
+        &client,
+        reqwest::Method::PUT,
+        format!("{base_url}/projects/{project_id}/config"),
+        Some(json!({
+            "expectedRevision": 1,
+            "allowedPaths": ["seed.txt"],
+            "capabilities": ["repository-edit"],
+            "qualityProfile": "generic",
+            "active": true
+        })),
+    )
+    .await;
+    assert!(
+        configured.status().is_success(),
+        "project config failed: {}",
+        configured.text().await.unwrap_or_default()
+    );
+
+    seed_provider_settings(&database, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(&database, "codex", "codex", "gpt-6-luna").await;
+    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+
+    let profile_response = operator(
+        &client,
+        reqwest::Method::POST,
+        format!("{base_url}/execution-profiles"),
+        Some(json!({
+            "name": "Autonomous R0",
+            "description": "startup repair consumer fixture",
+            "category": "BALANCED",
+            "roles": {
+                "lead": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+                "implementer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+                "semanticReviewer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"}
+            },
+            "operations": {
+                "modelRequestTimeoutSecs": 300,
+                "toolCallTimeoutSecs": 600,
+                "maxRequestBytes": 2097152,
+                "maxResponseBytes": 2097152,
+                "maxGenerationTokens": 8192,
+                "maxInFlightOperations": 4
+            },
+            "progress": {
+                "diagnoseAfterStagnantCheckpoints": 2,
+                "escalateAfterUnsuccessfulReplans": 1,
+                "observationTimeoutSecs": 300
+            },
+            "auto_start": {
+                "enabled": true,
+                "risk_classes": ["R0"]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(profile_response.status(), StatusCode::CREATED);
+    let profile: Value = profile_response.json().await.unwrap();
+    let profile_id = profile["id"].as_str().unwrap().to_owned();
+    let profile_revision = profile["revision"].as_u64().unwrap();
+    let profile_hash = profile["contentHash"].as_str().unwrap().to_owned();
+
+    let config: Value = operator(
+        &client,
+        reqwest::Method::GET,
+        format!("{base_url}/projects/{project_id}/config"),
+        None,
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let config_hash = config["configHash"].as_str().unwrap().to_owned();
+    let policy = operator(
+        &client,
+        reqwest::Method::POST,
+        format!("{base_url}/projects/{project_id}/execution-policy"),
+        Some(json!({
+            "execution_profile_id": profile_id,
+            "expected_revision": profile_revision,
+            "expected_revision_hash": profile_hash,
+            "project_config_hash": config_hash,
+            "autonomous": true,
+            "subscription_confirmed": true,
+            "acknowledge": true,
+            "idempotency_key": "repair-consumer-policy"
+        })),
+    )
+    .await;
+    assert!(
+        policy.status().is_success(),
+        "execution policy grant failed: {}",
+        policy.text().await.unwrap_or_default()
+    );
+
+    let mut campaign_ids = Vec::new();
+    let mut action_specs = Vec::new();
+    for suffix in ["repair", "refused"] {
+        let action: Value = operator(
+            &client,
+            reqwest::Method::POST,
+            format!("{base_url}/actions"),
+            Some(json!({
+                "project_id": project_id,
+                "objective": format!("bounded repair consumer {suffix}"),
+                "provider": "opencode",
+                "model": "deepseek-v4.1-flash",
+                "idempotency_key": format!("repair-consumer-action-{suffix}"),
+                "allowed_paths": ["seed.txt"],
+                "checks": []
+            })),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        let action_id = action["id"].as_str().unwrap().to_owned();
+        action_specs.push(action["spec_sha256"].as_str().unwrap().to_owned());
+        let campaign: Value = operator(
+            &client,
+            reqwest::Method::POST,
+            format!("{base_url}/campaigns"),
+            Some(json!({
+                "action_id": action_id,
+                "idempotency_key": format!("repair-consumer-campaign-{suffix}")
+            })),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        campaign_ids.push(campaign["id"].as_str().unwrap().to_owned());
+    }
+
+    core.stop();
+    let db = factory_native::db::Database::open(&database).await.unwrap();
+    let (intake_repair, _) = db
+        .create_intake_request(
+            &project_id,
+            "bounded repair consumer repair",
+            Some(&profile_id),
+            factory_native::intake::IntakeMode::Autonomous,
+            "repair-consumer-intake-repair",
+            "operator-token",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (intake_refused, _) = db
+        .create_intake_request(
+            &project_id,
+            "bounded repair consumer refused",
+            Some(&profile_id),
+            factory_native::intake::IntakeMode::Autonomous,
+            "repair-consumer-intake-refused",
+            "operator-token",
+            &[],
+        )
+        .await
+        .unwrap();
+    db.close().await;
+
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx_sqlite::SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    for (index, (campaign_id, intake_id, outcome)) in [
+        (&campaign_ids[0], &intake_repair.id, "REPAIR_REQUIRED"),
+        (&campaign_ids[1], &intake_refused.id, "ACCEPTED"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let suffix = if index == 0 { "repair" } else { "refused" };
+        let run_id = format!("run-auto-{suffix}");
+        let attempt_id = format!("attempt-auto-{suffix}");
+        let candidate_id = format!("candidate-auto-{suffix}");
+        let repair_id = format!("repair-auto-{suffix}");
+        sqlx::query::query("UPDATE intake_requests SET campaign_id=?1 WHERE id=?2")
+            .bind(campaign_id)
+            .bind(intake_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at) VALUES (?1,?2,'RUNNING',?3)",
+        )
+        .bind(&run_id)
+        .bind(campaign_id)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at) VALUES (?1,?2,'RUNNING',?3)",
+        )
+        .bind(&attempt_id)
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at)
+             VALUES (?1,?2,?3,?4,?5,'worker-auto',?6)",
+        )
+        .bind(&candidate_id)
+        .bind(&attempt_id)
+        .bind(&action_specs[index])
+        .bind(&candidate_commit)
+        .bind(&candidate_tree)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO gate_decisions(candidate_id,outcome,reasons_json,decided_at)
+             VALUES (?1,?2,?3,?4)",
+        )
+        .bind(&candidate_id)
+        .bind(outcome)
+        .bind(r#"["repair consumer verification fixture"]"#)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO autonomy_repairs
+             (repair_id,campaign_id,candidate_id,work_item_id,repair_trigger,risk_class,
+              total_points,critical_count,blocking_count,warning_count,info_count,
+              cycle_index,decision,reason_code,reason,policy_sha256,reviewer_receipt_id,
+              created_at)
+             VALUES (?1,?2,?3,?2,'QUALITY_GATE','R0',5,0,1,0,0,1,'AUTHORIZED',
+                     'authorized','bounded repair authorized',?4,'reviewer-1',?5)",
+        )
+        .bind(&repair_id)
+        .bind(campaign_id)
+        .bind(&candidate_id)
+        .bind("a".repeat(64))
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    port = free_port();
+    base_url = format!("http://127.0.0.1:{port}");
+    let mut core = CoreProcess::start(&database, port, &root.join("core.log"));
+    wait_healthy(&client, &base_url, &mut core).await;
+
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx_sqlite::SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (candidate_id, request_id): (String, String) = loop {
+        let linked: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT candidate_id,request_id FROM repair_requests WHERE candidate_id='candidate-auto-repair'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        let refused: (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM events WHERE subject_id=?1 AND kind='autonomy.repair_not_enqueued'",
+        )
+        .bind(&campaign_ids[1])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if let Some(linked) = linked
+            && refused.0 == 1
+        {
+            break linked;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "startup repair consumer did not process both decisions"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(candidate_id, "candidate-auto-repair");
+
+    let request: (String, String, String) = sqlx::query_as::query_as(
+        "SELECT objective,idempotency_key,mode FROM intake_requests WHERE id=?1",
+    )
+    .bind(&request_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        request.0.contains(&candidate_commit),
+        "objective: {}",
+        request.0
+    );
+    assert!(
+        request
+            .0
+            .contains("autonomy repair cycle 1 authorized by the frozen execution policy"),
+        "objective: {}",
+        request.0
+    );
+    assert_eq!(request.1, "repair-request:candidate-auto-repair");
+    assert_eq!(request.2, "AUTONOMOUS");
+
+    let enqueued: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT kind,detail FROM events WHERE subject_id=?1 AND kind='autonomy.repair_enqueued'",
+    )
+    .bind(&campaign_ids[0])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(enqueued.len(), 1, "{enqueued:?}");
+    assert!(enqueued[0].1.contains("repair_id=repair-auto-repair"));
+    assert!(enqueued[0].1.contains(&format!("request_id={request_id}")));
+    assert!(enqueued[0].1.contains("cycle=1"));
+    assert!(enqueued[0].1.contains("replayed=false"));
+
+    let refused: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT kind,detail FROM events WHERE subject_id=?1 AND kind='autonomy.repair_not_enqueued'",
+    )
+    .bind(&campaign_ids[1])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].1.contains("repair_id=repair-auto-refused"));
+    assert!(refused[0].1.contains("status=409"));
+    let refused_links: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM repair_requests WHERE candidate_id='candidate-auto-refused'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refused_links.0, 0);
+    let refused_requests: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM intake_requests WHERE idempotency_key='repair-request:candidate-auto-refused'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refused_requests.0, 0);
+
+    // Wait one more consumer poll interval and prove no duplicate request or
+    // event is produced for either decision.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let links: (i64,) = sqlx::query_as::query_as("SELECT COUNT(*) FROM repair_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(links.0, 1);
+    let enqueued_after: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM events WHERE kind='autonomy.repair_enqueued' OR kind='autonomy.repair_not_enqueued'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(enqueued_after.0, 2);
+    pool.close().await;
+
+    core.stop();
+    let _ = std::fs::remove_dir_all(root);
+}

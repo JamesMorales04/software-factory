@@ -9551,7 +9551,7 @@ async fn run_authorized_repair_consumer(app: Arc<App>) {
                         if prepared.should_start {
                             enqueue_autopilot(&app, &prepared.request_id).await;
                         }
-                        let _ = app
+                        if let Err(error) = app
                             .db
                             .record_event_once(
                                 &repair.campaign_id,
@@ -9564,11 +9564,18 @@ async fn run_authorized_repair_consumer(app: Arc<App>) {
                                     prepared.replayed
                                 ),
                             )
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(
+                                repair_id = %repair.repair_id,
+                                %error,
+                                "authorized repair enqueued event could not be recorded"
+                            );
+                        }
                     }
                     Err(response) => {
                         failed.insert(repair.repair_id.clone());
-                        let _ = app
+                        if let Err(error) = app
                             .db
                             .record_event_once(
                                 &repair.campaign_id,
@@ -9579,7 +9586,14 @@ async fn run_authorized_repair_consumer(app: Arc<App>) {
                                     response.status()
                                 ),
                             )
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(
+                                repair_id = %repair.repair_id,
+                                %error,
+                                "authorized repair refusal event could not be recorded"
+                            );
+                        }
                     }
                 }
             }
