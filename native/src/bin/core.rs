@@ -983,6 +983,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             promote_accepted_repairs(app_for_repairs).await;
         });
     }
+    {
+        let app_for_auto_repairs = Arc::clone(&app);
+        tokio::spawn(async move {
+            run_authorized_repair_consumer(app_for_auto_repairs).await;
+        });
+    }
     let router = build_router(Arc::clone(&app));
     let mut listeners = Vec::new();
     for addr in &control_addrs {
@@ -9171,64 +9177,70 @@ async fn resolve_campaign_progress_hold(
         Err(error) => api_error(error),
     }
 }
+#[derive(Debug, Clone)]
+struct PreparedRepairRequest {
+    request_id: String,
+    project_id: String,
+    candidate_id: String,
+    base_commit: String,
+    profile_id: String,
+    grant_delegation_id: Option<String>,
+    replayed: bool,
+    should_start: bool,
+}
 
-async fn repair_campaign(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
-    body: Bytes,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let input = if body.is_empty() {
-        RepairCampaignRequest {
-            confirm: false,
-            reason: String::new(),
+impl PreparedRepairRequest {
+    fn response_json(&self) -> Value {
+        let mut value = json!({
+            "requestId": self.request_id,
+            "projectId": self.project_id,
+            "candidateId": self.candidate_id,
+            "baseCommit": self.base_commit,
+            "profileId": self.profile_id,
+            "mode": "AUTONOMOUS",
+            "replayed": self.replayed,
+        });
+        if let Some(grant_delegation_id) = &self.grant_delegation_id {
+            value["grantDelegationId"] = json!(grant_delegation_id);
         }
-    } else {
-        match serde_json::from_slice::<RepairCampaignRequest>(&body) {
-            Ok(input) => input,
-            Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid repair payload"})),
-                )
-                    .into_response();
-            }
-        }
-    };
-    if !input.confirm {
-        return api_error(Error::Forbidden(
-            "repair requires explicit operator confirmation".into(),
-        ));
+        value
     }
-    if input.reason.len() > 1_000 {
-        return api_error(Error::Invalid("repair reason"));
+}
+
+async fn prepare_repair_campaign_request(
+    app: &Arc<App>,
+    id: &str,
+    repair_reason: &str,
+    principal_id: &str,
+    principal_label: Option<&str>,
+) -> Result<PreparedRepairRequest, Response> {
+    if repair_reason.len() > 1_000 {
+        return Err(api_error(Error::Invalid("repair reason")));
     }
-    if let Err(error) = app.db.campaign(&id).await {
-        return api_error(error);
+    if let Err(error) = app.db.campaign(id).await {
+        return Err(api_error(error));
     }
-    let candidate = match app.db.latest_candidate_for_campaign(&id).await {
+    let candidate = match app.db.latest_candidate_for_campaign(id).await {
         Ok(candidate) => candidate,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     let gate = match app.db.gate_for_candidate(&candidate.id).await {
         Ok(Some(gate)) => gate,
         Ok(None) => {
-            return api_error(Error::Conflict("repair requires a decided Quality Gate"));
+            return Err(api_error(Error::Conflict(
+                "repair requires a decided Quality Gate",
+            )));
         }
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     if gate.outcome != factory_native::quality::GateOutcome::RepairRequired {
-        return api_error(Error::Conflict(
+        return Err(api_error(Error::Conflict(
             "repair is available only for REPAIR_REQUIRED candidates",
-        ));
+        )));
     }
-    let intake = match app.db.intake_request_for_campaign(&id).await {
+    let intake = match app.db.intake_request_for_campaign(id).await {
         Ok(intake) => intake,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     let profile = match app
         .db
@@ -9236,7 +9248,7 @@ async fn repair_campaign(
         .await
     {
         Ok(profile) => profile,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     let proposal = app
         .db
@@ -9263,37 +9275,37 @@ async fn repair_campaign(
         factory_native::lead::RiskClass::R2 | factory_native::lead::RiskClass::R3
     ) && !charter_present
     {
-        return api_error(Error::Forbidden(
+        return Err(api_error(Error::Forbidden(
             "R2 and R3 repair requires an owner decision or a delegated owner charter".into(),
-        ));
+        )));
     }
     if charter_present
         && let Err(response) = charter_owner_decision_gate(
-            &app,
+            app,
             &intake.project_id,
             Some(&intake.id),
-            Some(&id),
+            Some(id),
             &intake.objective,
             risk,
             "repair",
         )
         .await
     {
-        return response;
+        return Err(response);
     }
     let Some(content) = profile.content.v2() else {
-        return api_error(Error::Forbidden(
+        return Err(api_error(Error::Forbidden(
             "repair requires a V2 execution profile".into(),
-        ));
+        )));
     };
     if !factory_native::intake::autonomous_subscription_profile(content) {
-        return api_error(Error::Forbidden(
+        return Err(api_error(Error::Forbidden(
             "repair currently requires OpenCode Go subscription Lead and implementer routes".into(),
-        ));
+        )));
     }
     let config = match app.db.project_config(&intake.project_id).await {
         Ok(config) => config,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     let receipts = app
         .db
@@ -9327,7 +9339,7 @@ async fn repair_campaign(
     }
     findings.sort();
     findings.dedup();
-    let reason = input.reason.trim();
+    let reason = repair_reason.trim();
     let objective = format!(
         "Repair the rejected candidate {}. Resolve these findings and preserve the frozen objective, allowed paths and quality policy: {}. The repair base is the candidate, not the Project base commit. Add regression coverage for every fixed behavior.{}",
         candidate.commit_sha,
@@ -9339,25 +9351,23 @@ async fn repair_campaign(
         }
     );
     if objective.len() > 4_000 {
-        return api_error(Error::Invalid("repair objective is too long"));
+        return Err(api_error(Error::Invalid("repair objective is too long")));
     }
     if let Some(existing) = match app.db.repair_request_for_candidate(&candidate.id).await {
         Ok(value) => value,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     } {
-        return Json(json!({
-            "requestId": existing,
-            "projectId": intake.project_id,
-            "candidateId": candidate.id,
-            "baseCommit": candidate.commit_sha,
-            "profileId": intake.profile_id,
-            "mode": "AUTONOMOUS",
-            "replayed": true,
-        }))
-        .into_response();
+        return Ok(PreparedRepairRequest {
+            request_id: existing,
+            project_id: intake.project_id.clone(),
+            candidate_id: candidate.id.clone(),
+            base_commit: candidate.commit_sha.clone(),
+            profile_id: intake.profile_id.clone(),
+            grant_delegation_id: None,
+            replayed: true,
+            should_start: false,
+        });
     }
-    let (principal_id, principal_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
     let next_config = if config.base_commit == candidate.commit_sha {
         config.clone()
     } else {
@@ -9371,7 +9381,7 @@ async fn repair_campaign(
             .await
         {
             Ok(config) => config,
-            Err(error) => return api_error(error),
+            Err(error) => return Err(api_error(error)),
         }
     };
     let grant = match app
@@ -9386,13 +9396,13 @@ async fn repair_campaign(
             autonomous: true,
             subscription_confirmed: true,
             idempotency_key: &format!("repair-policy-base:{}", candidate.id),
-            principal_id: &principal_id,
-            principal_label: principal_label.as_deref(),
+            principal_id,
+            principal_label,
         })
         .await
     {
         Ok(grant) => grant,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     let request_key = format!("repair-request:{}", candidate.id);
     let (request, created) = match app
@@ -9403,36 +9413,179 @@ async fn repair_campaign(
             Some(&intake.profile_id),
             factory_native::intake::IntakeMode::Autonomous,
             &request_key,
-            &principal_id,
+            principal_id,
             &[],
         )
         .await
     {
         Ok(value) => value,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
     let linked = match app.db.save_repair_request(&candidate.id, &request.id).await {
         Ok(request_id) => request_id,
-        Err(error) => return api_error(error),
+        Err(error) => return Err(api_error(error)),
     };
-    let should_start = match app.db.intake_request(&linked).await {
-        Ok(record) => record.campaign_id.is_none(),
-        Err(_) => false,
-    };
-    if linked == request.id && should_start {
-        enqueue_autopilot(&app, &request.id).await;
+    let replayed = !created || linked != request.id;
+    let should_start = linked == request.id
+        && matches!(
+            app.db.intake_request(&linked).await,
+            Ok(record) if record.campaign_id.is_none()
+        );
+    Ok(PreparedRepairRequest {
+        request_id: linked,
+        project_id: request.project_id,
+        candidate_id: candidate.id,
+        base_commit: candidate.commit_sha,
+        profile_id: request.profile_id,
+        grant_delegation_id: Some(grant.delegation.id),
+        replayed,
+        should_start,
+    })
+}
+
+async fn repair_campaign(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    body: Bytes,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
-    Json(json!({
-        "requestId": linked,
-        "projectId": request.project_id,
-        "candidateId": candidate.id,
-        "baseCommit": candidate.commit_sha,
-        "profileId": request.profile_id,
-        "mode": "AUTONOMOUS",
-        "grantDelegationId": grant.delegation.id,
-        "replayed": !created || linked != request.id,
-    }))
-    .into_response()
+    let input = if body.is_empty() {
+        RepairCampaignRequest {
+            confirm: false,
+            reason: String::new(),
+        }
+    } else {
+        match serde_json::from_slice::<RepairCampaignRequest>(&body) {
+            Ok(input) => input,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid repair payload"})),
+                )
+                    .into_response();
+            }
+        }
+    };
+    if !input.confirm {
+        return api_error(Error::Forbidden(
+            "repair requires explicit operator confirmation".into(),
+        ));
+    }
+    let (principal_id, principal_label) =
+        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match prepare_repair_campaign_request(
+        &app,
+        &id,
+        &input.reason,
+        &principal_id,
+        principal_label.as_deref(),
+    )
+    .await
+    {
+        Ok(prepared) => {
+            if prepared.should_start {
+                enqueue_autopilot(&app, &prepared.request_id).await;
+            }
+            Json(prepared.response_json()).into_response()
+        }
+        Err(response) => response,
+    }
+}
+
+/// Create the repair request for a Gate-authorized autonomy repair without
+/// human confirmation. The frozen autonomy policy already bounded risk,
+/// points and cycles; this path revalidates the latest candidate, Gate,
+/// profile routes and any active charter before creating the linked request.
+async fn create_automatic_repair_request(
+    app: &Arc<App>,
+    repair: &factory_native::db::AutonomyRepairRecord,
+) -> Result<PreparedRepairRequest, Response> {
+    if repair.decision != "AUTHORIZED" || repair.repair_trigger != "QUALITY_GATE" {
+        return Err(api_error(Error::Forbidden(
+            "autonomy repair is not authorized".into(),
+        )));
+    }
+    if !matches!(repair.risk_class.as_str(), "R0" | "R1") {
+        return Err(api_error(Error::Forbidden(
+            "autonomy repair is limited to R0 and R1".into(),
+        )));
+    }
+    let candidate = app
+        .db
+        .latest_candidate_for_campaign(&repair.campaign_id)
+        .await
+        .map_err(api_error)?;
+    if candidate.id != repair.candidate_id {
+        return Err(api_error(Error::Conflict(
+            "authorized repair candidate is not the latest candidate",
+        )));
+    }
+    let reason = format!(
+        "autonomy repair cycle {} authorized by the frozen execution policy",
+        repair.cycle_index
+    );
+    prepare_repair_campaign_request(
+        app,
+        &repair.campaign_id,
+        &reason,
+        "core:autonomy-repair",
+        None,
+    )
+    .await
+}
+
+async fn run_authorized_repair_consumer(app: Arc<App>) {
+    let mut failed = std::collections::HashSet::new();
+    loop {
+        if let Ok(repairs) = app.db.authorized_repairs_awaiting_request(16).await {
+            for repair in repairs {
+                if failed.contains(&repair.repair_id) {
+                    continue;
+                }
+                match create_automatic_repair_request(&app, &repair).await {
+                    Ok(prepared) => {
+                        if prepared.should_start {
+                            enqueue_autopilot(&app, &prepared.request_id).await;
+                        }
+                        let _ = app
+                            .db
+                            .record_event_once(
+                                &repair.campaign_id,
+                                "autonomy.repair_enqueued",
+                                &format!(
+                                    "repair_id={} request_id={} cycle={} replayed={}",
+                                    repair.repair_id,
+                                    prepared.request_id,
+                                    repair.cycle_index,
+                                    prepared.replayed
+                                ),
+                            )
+                            .await;
+                    }
+                    Err(response) => {
+                        failed.insert(repair.repair_id.clone());
+                        let _ = app
+                            .db
+                            .record_event_once(
+                                &repair.campaign_id,
+                                "autonomy.repair_not_enqueued",
+                                &format!(
+                                    "repair_id={} status={}",
+                                    repair.repair_id,
+                                    response.status()
+                                ),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
 }
 
 async fn cancel_campaign(
@@ -34156,6 +34309,258 @@ mod tests {
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
             let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn authorized_autonomy_repair_creates_a_linked_autonomous_request_once() {
+            use chrono::Utc;
+            use factory_native::db::{ActionSpecInput, NewCandidate};
+            use factory_native::intake::IntakeMode;
+            use factory_native::quality::CandidateFinalSource;
+            use factory_native::workspace::WorkspaceAllocator;
+            use std::process::Command;
+
+            let fixture = setup_with_projects_root(
+                None,
+                "https://provider.example/v1",
+                "https://provider.example/v1",
+                profile_content(),
+                None,
+            )
+            .await;
+            let (policy_status, policy_body, profile) = enable_autonomous_policy(&fixture).await;
+            assert!(
+                policy_status.is_success(),
+                "autonomous policy grant failed: {policy_status}: {policy_body}"
+            );
+            let allowed = vec!["seed.txt".to_string()];
+            let action = fixture
+                .app
+                .db
+                .create_action_with_spec(
+                    &fixture.project_id,
+                    "Repair the bounded candidate.",
+                    "opencode",
+                    "deepseek-v4.1-flash",
+                    "auto-repair-action",
+                    ActionSpecInput {
+                        allowed_paths: &allowed,
+                        checks: &[],
+                        dependency_plan: None,
+                    },
+                )
+                .await
+                .unwrap();
+            let content = profile.content.v2().expect("V2 profile").clone();
+            seed_core_test_environment(
+                &fixture.app.db,
+                &fixture.path,
+                &action.id,
+                &fixture.project_id,
+                &fixture.config.base_commit,
+                "R0",
+                None,
+            )
+            .await
+            .unwrap();
+            let action = fixture.app.db.action(&action.id).await.unwrap();
+            let campaign = fixture
+                .app
+                .db
+                .create_campaign(&action.id, "auto-repair-campaign")
+                .await
+                .unwrap();
+            fixture
+                .app
+                .db
+                .authorize_campaign(
+                    &campaign.id,
+                    &NewCampaignAuthorization {
+                        authorization_id: "auto-repair-auth".into(),
+                        risk_class: "R0".into(),
+                        execution_mode: "FIXTURE".into(),
+                        actor: "owner".into(),
+                        rationale: "auto repair fixture".into(),
+                        authorized_paths: vec!["seed.txt".into()],
+                        provider: String::new(),
+                        model: String::new(),
+                        provider_mode: String::new(),
+                        delegation_id: String::new(),
+                        allowed_tools: Vec::new(),
+                        monetary_envelope_id: factory_native::db::NO_BILLABLE_ENVELOPE.into(),
+                        progress: content.progress,
+                        operations: content.operations,
+                    },
+                )
+                .await
+                .unwrap();
+            let (intake, _) = fixture
+                .app
+                .db
+                .create_intake_request(
+                    &fixture.project_id,
+                    "Repair the bounded candidate.",
+                    Some(&profile.id),
+                    IntakeMode::Autonomous,
+                    "auto-repair-intake",
+                    "operator-token",
+                    &[],
+                )
+                .await
+                .unwrap();
+            let run = fixture
+                .app
+                .db
+                .create_run(&campaign.id, "auto-repair-run")
+                .await
+                .unwrap();
+            let attempt = fixture
+                .app
+                .db
+                .create_attempt(&run.id, "auto-repair-attempt")
+                .await
+                .unwrap();
+            let now_ms = Utc::now().timestamp_millis();
+            let lease = fixture
+                .app
+                .db
+                .claim_attempt("worker-auto-repair", now_ms, 60_000)
+                .await
+                .unwrap()
+                .unwrap();
+            let workspace_root = std::env::temp_dir()
+                .join(format!("factory-auto-repair-ws-{}", uuid::Uuid::new_v4()));
+            let allocator = WorkspaceAllocator::new(&fixture.repository, &workspace_root).unwrap();
+            let mut workspace = allocator
+                .allocate(&attempt.id, &fixture.config.base_commit)
+                .unwrap();
+            std::fs::write(workspace.path().join("seed.txt"), "candidate\n").unwrap();
+            for args in [vec!["add", "seed.txt"], vec!["commit", "-qm", "candidate"]] {
+                let output = Command::new("git")
+                    .arg("-C")
+                    .arg(workspace.path())
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            let revision = workspace.candidate_revision().unwrap();
+            workspace.cleanup().unwrap();
+            let candidate = fixture
+                .app
+                .db
+                .record_candidate(
+                    &NewCandidate {
+                        attempt_id: attempt.id.clone(),
+                        worker_id: "worker-auto-repair".into(),
+                        generation: lease.generation,
+                        action_spec_sha256: action.spec_sha256.clone(),
+                        commit_sha: revision.commit_sha.clone(),
+                        tree_sha: revision.tree_sha.clone(),
+                        final_source: CandidateFinalSource::ModelFinal,
+                        salvage: None,
+                    },
+                    now_ms,
+                )
+                .await
+                .unwrap();
+            let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", fixture.path.display()))
+                .await
+                .unwrap();
+            sqlx::query::query("UPDATE intake_requests SET campaign_id=?1 WHERE id=?2")
+                .bind(&campaign.id)
+                .bind(&intake.id)
+                .execute(&raw)
+                .await
+                .unwrap();
+            sqlx::query::query(
+                "INSERT INTO gate_decisions(candidate_id,outcome,reasons_json,decided_at)
+                 VALUES (?1,'REPAIR_REQUIRED',?2,?3)",
+            )
+            .bind(&candidate.id)
+            .bind(r#"["blocking reviewer finding remains open"]"#)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&raw)
+            .await
+            .unwrap();
+            sqlx::query::query(
+                "INSERT INTO autonomy_repairs
+                 (repair_id,campaign_id,candidate_id,work_item_id,repair_trigger,risk_class,
+                  total_points,critical_count,blocking_count,warning_count,info_count,
+                  cycle_index,decision,reason_code,reason,policy_sha256,reviewer_receipt_id,
+                  created_at)
+                 VALUES (?1,?2,?3,?4,'QUALITY_GATE','R0',5,0,1,0,0,1,'AUTHORIZED',
+                         'authorized','bounded repair authorized',?5,'reviewer-1',?6)",
+            )
+            .bind("repair-auto-1")
+            .bind(&campaign.id)
+            .bind(&candidate.id)
+            .bind(&campaign.id)
+            .bind("a".repeat(64))
+            .bind(Utc::now().to_rfc3339())
+            .execute(&raw)
+            .await
+            .unwrap();
+            raw.close().await;
+
+            let pending = fixture
+                .app
+                .db
+                .authorized_repairs_awaiting_request(16)
+                .await
+                .unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].candidate_id, candidate.id);
+            let prepared = match create_automatic_repair_request(&fixture.app, &pending[0]).await {
+                Ok(prepared) => prepared,
+                Err(response) => {
+                    panic!("automatic repair refused with status {}", response.status())
+                }
+            };
+            assert!(prepared.should_start);
+            assert_eq!(
+                fixture
+                    .app
+                    .db
+                    .repair_request_for_candidate(&candidate.id)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(prepared.request_id.as_str())
+            );
+            assert!(
+                fixture
+                    .app
+                    .db
+                    .authorized_repairs_awaiting_request(16)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let repair_intake = fixture
+                .app
+                .db
+                .intake_request(&prepared.request_id)
+                .await
+                .unwrap();
+            assert_eq!(repair_intake.mode, IntakeMode::Autonomous);
+            assert!(repair_intake.objective.contains(&candidate.commit_sha));
+            assert!(
+                repair_intake
+                    .objective
+                    .contains("blocking reviewer finding remains open")
+            );
+            assert!(repair_intake.objective.contains("autonomy repair cycle 1"));
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+            let _ = std::fs::remove_dir_all(workspace_root);
         }
 
         #[tokio::test]

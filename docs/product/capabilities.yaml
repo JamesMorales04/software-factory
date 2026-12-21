@@ -2828,7 +2828,7 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - Autonomous repair records a deterministic authorization decision; automatically scheduling the next repair attempt remains a separate bounded change.
+  - Autonomous repair records a deterministic authorization decision; the Core startup consumer now creates a linked autonomous repair request for AUTHORIZED R0/R1 decisions after revalidating the latest candidate, Gate, profile and charter; live provider repair acceptance remains pending.
   - Codex native review remains outside the Core chat-completions reservation ledger and is attested by the dedicated reviewer process under ADR-0032.
   - Autonomy defaults off for existing profiles; only explicitly enabled R0/R1 policies can authorize repair or autonomous progress replanning.
   - TRUSTED_LOCAL work is not isolation and does not certify SEC-01.
@@ -2892,14 +2892,14 @@ capabilities:
     isolation: []
   limitations:
   - The live autopilot run is an implementer browser self-test with the real OpenCode Go provider; independent verifier acceptance and Product Owner UAT remain pending.
-  - Autonomous Gate repair remains disabled. A blocked, failed or repair-required result needs an operator action or a new authorized request against a Project that contains the rejected candidate; a request from the base commit is not an in-place repair.
+  - Autonomous Gate repair creates a linked autonomous repair request for an AUTHORIZED R0/R1 Gate decision when the frozen autonomy policy allows, after revalidating the candidate, Gate, profile and charter; live provider repair acceptance remains NOT_TESTED. A request from the base commit is not an in-place repair.
   - The Issues auto-start is browser-side; this capability covers Core-owned unified-intake autopilot only.
   - The policy is limited to R0, one frozen profile revision, fixed paths/capabilities/route/operations/progress and the configured expiry. The current product supports autonomous execution only when the Lead and implementer both use the OpenCode Go subscription route; other profiles stay on manual review.
   - Office preparation readiness, the bounded refresh, the owner-wait stop and the focus/visibility resume are component-tested only; real Compose browser acceptance and independent verification of this slice remain NOT_TESTED.
   - A BLOCKED or FAILED request with missing artifacts renders a stopped-preparation state with a read-only Retry/focus path; it never claims automatic preparation or refresh. This is component-tested only and browser acceptance remains NOT_TESTED.
   - TRUSTED_LOCAL is broad local access; no isolation or security certification is claimed.
   blockers:
-  - Independent live acceptance, autonomous repair and the independent security review remain open.
+  - Independent live acceptance and the independent security review remain open.
 
 - id: CAP-057
   name: Context handler and session handoff
@@ -3246,7 +3246,7 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - The operator-confirmed repair path is implemented and exercised; autonomous Gate repair scheduling remains disabled. The implementation is an implementer self-test, not independent acceptance.
+  - The operator-confirmed repair path is implemented and exercised; the Core consumer creates a linked autonomous repair request for AUTHORIZED R0/R1 Gate decisions after revalidating candidate, Gate, profile and charter. Live provider repair acceptance and independent verification remain NOT_TESTED.
   blockers:
   - RepairPacket, Repairer execution and candidate-based workspace remain pending.
 
