@@ -13,6 +13,7 @@ import {
   Panel,
 } from "../components/ui/Surface";
 import {
+  type AutonomyCharter,
   CoreApiError,
   coreApi,
   type ProjectDiscoveryRecord,
@@ -24,6 +25,10 @@ import { useI18n } from "../i18n";
 
 function errorMessage(cause: unknown, fallback: string): string {
   return cause instanceof CoreApiError ? cause.message : fallback;
+}
+
+function isNotFound(cause: unknown): boolean {
+  return cause instanceof CoreApiError && cause.status === 404;
 }
 
 const INACTIVE_CAMPAIGN_STATUSES = new Set([
@@ -56,6 +61,9 @@ export function ProjectDetail() {
   const [configuring, setConfiguring] = useState(false);
   const [excludedInput, setExcludedInput] = useState("");
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [charter, setCharter] = useState<AutonomyCharter | null>(null);
+  const [charterError, setCharterError] = useState<string | null>(null);
+  const [savingCharter, setSavingCharter] = useState(false);
 
   async function reloadSummary() {
     const [nextSummary, nextDiscovery, nextSync] = await Promise.all([
@@ -103,6 +111,84 @@ export function ProjectDetail() {
       mounted = false;
     };
   }, [projectId, t]);
+
+  useEffect(() => {
+    let mounted = true;
+    setCharter(null);
+    setCharterError(null);
+    coreApi
+      .getAutonomyCharter(projectId)
+      .then((next) => {
+        if (mounted) {
+          setCharter(next);
+          setCharterError(null);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!mounted) return;
+        if (isNotFound(cause)) {
+          setCharter(null);
+          setCharterError(null);
+        } else {
+          setCharterError(
+            errorMessage(cause, t("projects.detail.charterLoadError")),
+          );
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [projectId, t]);
+
+  async function saveCharter() {
+    if (!summary) return;
+    setSavingCharter(true);
+    setNotice(null);
+    setCharterError(null);
+    try {
+      const next = await coreApi.saveAutonomyCharter(projectId, {
+        scopeSummary: summary.project.name.trim() || summary.project.id,
+        excludedPaths: summary.config.excluded_paths ?? [],
+        budgets: {
+          maxCostMicros: 100_000_000,
+          maxWallClockSecs: 86_400,
+          maxRepairCycles: 3,
+          maxToolInstalls: 10,
+        },
+        allowedExternalEffects: ["open_pr"],
+        reservedActions: [
+          "merge_protected_branch",
+          "deployment",
+          "data_deletion",
+          "secret_access",
+          "spend_over_budget",
+        ],
+      });
+      setCharter(next);
+      try {
+        const reloaded = await coreApi.getAutonomyCharter(projectId);
+        setCharter(reloaded ?? next);
+        setCharterError(null);
+      } catch (cause) {
+        if (isNotFound(cause)) {
+          setCharter(next);
+          setCharterError(null);
+        } else {
+          setCharter(next);
+          setCharterError(
+            errorMessage(cause, t("projects.detail.charterLoadError")),
+          );
+        }
+      }
+      setNotice(t("projects.detail.charterSaved"));
+    } catch (cause) {
+      setCharterError(
+        errorMessage(cause, t("projects.detail.charterSaveError")),
+      );
+    } finally {
+      setSavingCharter(false);
+    }
+  }
 
   async function configureProject() {
     setConfiguring(true);
@@ -570,6 +656,80 @@ export function ProjectDetail() {
           </Button>
         </Panel>
       </div>
+
+      <Panel
+        className="project-autonomy-charter"
+        data-testid="project-autonomy-charter"
+      >
+        <h2>{t("projects.detail.charterTitle")}</h2>
+        <p className="muted">{t("projects.detail.charterDescription")}</p>
+        {charterError && (
+          <p className="error" role="alert">
+            {charterError}
+          </p>
+        )}
+        {charter ? (
+          <>
+            <p className="muted">
+              {t("projects.detail.charterRevision", {
+                revision: charter.revision,
+              })}{" "}
+              ·{" "}
+              {charter.active
+                ? t("projects.detail.charterActive")
+                : t("projects.detail.charterInactive")}
+            </p>
+            <dl className="project-facts">
+              <dt>{t("projects.detail.charterScope")}</dt>
+              <dd>{charter.scopeSummary}</dd>
+              <dt>{t("projects.detail.charterExcluded")}</dt>
+              <dd>
+                {charter.excludedPaths.length > 0
+                  ? charter.excludedPaths.join(", ")
+                  : "—"}
+              </dd>
+              <dt>{t("projects.detail.charterBudgets")}</dt>
+              <dd>
+                <dl className="project-facts">
+                  <dt>{t("projects.detail.charterMaxCost")}</dt>
+                  <dd>{charter.budgets.maxCostMicros}</dd>
+                  <dt>{t("projects.detail.charterMaxWallClock")}</dt>
+                  <dd>{charter.budgets.maxWallClockSecs}</dd>
+                  <dt>{t("projects.detail.charterMaxRepair")}</dt>
+                  <dd>{charter.budgets.maxRepairCycles}</dd>
+                  <dt>{t("projects.detail.charterMaxToolInstalls")}</dt>
+                  <dd>{charter.budgets.maxToolInstalls}</dd>
+                </dl>
+              </dd>
+              <dt>{t("projects.detail.charterAllowedEffects")}</dt>
+              <dd>
+                {charter.allowedExternalEffects.length > 0
+                  ? charter.allowedExternalEffects.join(", ")
+                  : "—"}
+              </dd>
+              <dt>{t("projects.detail.charterReservedActions")}</dt>
+              <dd>
+                {charter.reservedActions.length > 0
+                  ? charter.reservedActions.join(", ")
+                  : "—"}
+              </dd>
+            </dl>
+          </>
+        ) : (
+          <p className="muted">{t("projects.detail.charterEmpty")}</p>
+        )}
+        <Button
+          variant="secondary"
+          disabled={savingCharter}
+          onClick={() => void saveCharter()}
+        >
+          {savingCharter
+            ? t("projects.detail.charterSaving")
+            : charter
+              ? t("projects.detail.charterSave")
+              : t("projects.detail.charterCreate")}
+        </Button>
+      </Panel>
 
       <DeliveryPolicyEditor projectId={projectId} />
 

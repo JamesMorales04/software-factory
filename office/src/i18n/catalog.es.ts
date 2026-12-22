@@ -164,12 +164,6 @@ export const es: Catalog = {
   "home.projectFallback": "Proyecto {id}",
   "home.project.label": "Proyecto",
   "home.project.select": "Selecciona un Proyecto",
-  "home.environmentConstraints.summary": "Restricciones de entorno (opcional)",
-  "home.environmentConstraints.help":
-    "JSON opcional para el entorno Nix/devenv generado: nixpkgs, toolchains, paquetes, servicios, navegadores y recursos. Core lo valida; los campos desconocidos se rechazan. Las convenciones confirmadas tienen prioridad.",
-  "home.environmentConstraints.label": "JSON de restricciones de entorno",
-  "home.environmentConstraints.invalid":
-    "Introduce un objeto JSON con campos de restricciones admitidos.",
   "home.objective.label": "Tu instrucción al Lead",
   "home.objective.placeholder":
     "Describe qué quieres construir, corregir o mejorar…",
@@ -565,6 +559,43 @@ export const es: Catalog = {
   "request.campaign.runsCandidates": "Ejecuciones / candidatos",
   "request.campaign.counts": "{runs} / {candidates}",
   "request.notExposed": "No expuesto",
+  "request.lead.title": "Plan del Lead",
+  "request.lead.summaryTitle": "Resumen del plan",
+  "request.lead.summaryEmpty": "Aún no se ha registrado un resumen del plan.",
+  "request.lead.summaryError":
+    "El resumen del plan no está disponible en este momento.",
+  "request.lead.prepare": "Preparar resumen del plan",
+  "request.lead.preparing": "Preparando resumen del plan…",
+  "request.lead.prepared": "Resumen del plan guardado.",
+  "request.lead.prepareError": "No se pudo guardar el resumen del plan.",
+  "request.lead.what": "Qué",
+  "request.lead.changes": "Cambios",
+  "request.lead.toolsToInstall": "Herramientas a instalar",
+  "request.lead.verification": "Verificación",
+  "request.lead.risk": "Riesgo",
+  "request.lead.externalEffects": "Efectos externos",
+  "request.lead.budget": "Presupuesto",
+  "request.lead.none": "Ninguno",
+  "request.lead.verificationDerived":
+    "{count} comprobaciones de propuesta definidas",
+  "request.lead.verificationPending": "pendiente",
+  "request.lead.riskDerived": "autónomo según el estatuto del proyecto",
+  "request.lead.questionsTitle": "Preguntas para ti",
+  "request.lead.questionsEmpty": "No hay preguntas del Lead.",
+  "request.lead.questionsError":
+    "Las preguntas del Lead no están disponibles en este momento.",
+  "request.lead.statusAsked": "Esperando respuesta",
+  "request.lead.statusAnswered": "Respondida",
+  "request.lead.statusCancelled": "Cancelada",
+  "request.lead.answerLabel": "Tu respuesta",
+  "request.lead.answerPlaceholder": "Escribe tu respuesta",
+  "request.lead.choicePlaceholder": "Elige una opción",
+  "request.lead.answerRequired": "Introduce una respuesta antes de enviar.",
+  "request.lead.submitAnswer": "Enviar respuesta",
+  "request.lead.submittingAnswer": "Enviando…",
+  "request.lead.answerError": "No se pudo guardar la respuesta.",
+  "request.lead.answeredNotice": "Respuesta guardada.",
+  "request.lead.yourAnswer": "Tu respuesta: {answer}",
   "request.conversation.title": "Conversación",
   "request.conversation.count": "{count} mensaje(s)",
   "request.conversation.description":
@@ -2307,6 +2338,32 @@ export const es: Catalog = {
     "Este proyecto no tiene remoto; se gestiona localmente.",
   "projects.detail.configure": "Configurar proyecto",
   "projects.detail.configuring": "Configurando…",
+  "projects.detail.charterTitle": "Estatuto de autonomía",
+  "projects.detail.charterDescription":
+    "Límites versionados y acciones reservadas para la autonomía delegada del proyecto.",
+  "projects.detail.charterEmpty":
+    "Aún no se ha registrado un estatuto de autonomía.",
+  "projects.detail.charterLoadError":
+    "No se pudo cargar el estatuto de autonomía.",
+  "projects.detail.charterSaveError":
+    "No se pudo guardar el estatuto de autonomía.",
+  "projects.detail.charterSaved": "Estatuto de autonomía guardado.",
+  "projects.detail.charterCreate": "Crear estatuto de autonomía",
+  "projects.detail.charterSave": "Guardar estatuto de autonomía",
+  "projects.detail.charterSaving": "Guardando estatuto de autonomía…",
+  "projects.detail.charterRevision": "Revisión {revision}",
+  "projects.detail.charterActive": "Activo",
+  "projects.detail.charterInactive": "Inactivo",
+  "projects.detail.charterScope": "Resumen del alcance",
+  "projects.detail.charterExcluded": "Rutas excluidas",
+  "projects.detail.charterBudgets": "Presupuestos",
+  "projects.detail.charterMaxCost": "Coste máximo (micros)",
+  "projects.detail.charterMaxWallClock": "Tiempo máximo (segundos)",
+  "projects.detail.charterMaxRepair": "Ciclos de reparación máximos",
+  "projects.detail.charterMaxToolInstalls":
+    "Instalaciones de herramientas máximas",
+  "projects.detail.charterAllowedEffects": "Efectos externos permitidos",
+  "projects.detail.charterReservedActions": "Acciones reservadas",
   "projects.detail.configured": "Proyecto configurado automáticamente.",
   "projects.detail.configureError":
     "Falló la configuración automática del proyecto.",
@@ -3727,6 +3784,8 @@ export const es: Catalog = {
     "Las llamadas a modelo del Revisor semántico están deshabilitadas por defecto. Habilitarlas autoriza llamadas a modelo acotadas y propiedad de Core para cada revisión de candidato; pueden generar cargos del proveedor. El verificador siempre ejecuta las comprobaciones congeladas de forma independiente.",
   "settings.runtime.enable":
     "Habilitar llamadas a modelo del Revisor semántico (ruta de proveedor de pago)",
+  "settings.runtime.alwaysOn":
+    "Las llamadas al Reviewer semántico con modelo están siempre activas para cada candidato; no existe un interruptor para apagarlas. Si la ruta del reviewer no está disponible, los candidatos fallan cerrados y nunca se aceptan sin evidencia semántica.",
   "settings.runtime.current": "Actual: {mechanism} · actualizado {date}",
   "settings.runtime.notLoaded": "Política del entorno no cargada.",
   "settings.runtime.save": "Guardar política del entorno",

@@ -103,6 +103,7 @@ impl CoreProcess {
             .env("FACTORY_WORKER_BOOTSTRAP_TOKEN", BOOTSTRAP_TOKEN)
             .env("FACTORY_VERIFIER_TOKEN", VERIFIER_TOKEN)
             .env("FACTORY_REVIEWER_TOKEN", REVIEWER_TOKEN)
+            .env("FACTORY_E2E_DETERMINISTIC_REVIEW", "1")
             .env("FACTORY_LEAD_FIXTURE_ASSESSOR", "1")
             .env("FACTORY_ENABLE_AUTONOMOUS_START", "1")
             .env("FACTORY_LEAD_FIXTURE_UNITS", units.to_string())
@@ -157,6 +158,7 @@ impl CoreProcess {
             .env("FACTORY_WORKER_BOOTSTRAP_TOKEN", BOOTSTRAP_TOKEN)
             .env("FACTORY_VERIFIER_TOKEN", VERIFIER_TOKEN)
             .env("FACTORY_REVIEWER_TOKEN", REVIEWER_TOKEN)
+            .env("FACTORY_E2E_DETERMINISTIC_REVIEW", "1")
             .env("FACTORY_ENABLE_AUTONOMOUS_START", "1")
             .env("FACTORY_MODEL_URL", model_url)
             .env("FACTORY_MODEL_TOKEN", "lead-model-token-0123456789abcdef")
@@ -6441,8 +6443,16 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
         .fetch_one(&pool)
         .await
         .unwrap();
+        let enqueued: (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM events WHERE subject_id=?1 AND kind='autonomy.repair_enqueued'",
+        )
+        .bind(&campaign_ids[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         if let Some(linked) = linked
             && refused.0 == 1
+            && enqueued.0 == 1
         {
             break linked;
         }

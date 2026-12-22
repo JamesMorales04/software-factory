@@ -73,6 +73,11 @@ async fn supervisor_allocation_error(
     format!("Supervisor refused {label}: {status} attempt={attempt_id}")
 }
 
+use factory_native::agentic::{ContextPolicy, HandoffSummary};
+use factory_native::context::{
+    ContextBudget, ContextError, ContextFacts, ContextHandler, ContextProbe, ContextStep,
+    ToolResultEntry, probes_for_handoff,
+};
 use factory_native::protocol::{
     DynamicToolCallParams, DynamicToolCallResult, DynamicToolContentItem, DynamicToolSpec, JsonRpc,
     RpcEvent, ThreadStartParams, ThreadTokenUsageUpdatedParams, TurnSandboxPolicy, TurnStartParams,
@@ -158,6 +163,13 @@ struct Assignment {
     #[serde(default)]
     environment_execution:
         Option<factory_native::planning::environment::EnvironmentExecutionBinding>,
+    /// Optional Core assignment override for deterministic context handling.
+    #[serde(default)]
+    context_policy: Option<ContextPolicy>,
+    /// Optional model context window override. Falls back to
+    /// `FACTORY_PROVIDER_MODEL_CONTEXT`, then the conservative 128k default.
+    #[serde(default)]
+    context_window_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize)]
@@ -1928,8 +1940,10 @@ async fn start_provider_runtime(
 fn validate_provider_tools(allowed_tools: &[String]) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     if allowed_tools.iter().any(|tool| {
-        !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
-            || !seen.insert(tool.as_str())
+        !matches!(
+            tool.as_str(),
+            "write_file" | "run_command" | "gateway_call" | "read_file" | "list_dir" | "grep"
+        ) || !seen.insert(tool.as_str())
     }) {
         return Err("provider assignment has an unsupported tool permission".into());
     }
@@ -2139,6 +2153,7 @@ struct TurnProgress {
     evidence: Vec<ProgressEvidence>,
     last_content: std::collections::BTreeMap<String, String>,
     last_check: std::collections::BTreeMap<String, String>,
+    check_outcomes: std::collections::BTreeMap<String, String>,
 }
 
 impl TurnProgress {
@@ -2175,6 +2190,7 @@ impl TurnProgress {
             evidence: Vec::new(),
             last_content: std::collections::BTreeMap::new(),
             last_check: std::collections::BTreeMap::new(),
+            check_outcomes: std::collections::BTreeMap::new(),
         }
     }
 
@@ -2245,6 +2261,8 @@ impl TurnProgress {
     /// The receipt binds the exact suite, candidate and result digest; the
     /// Worker cannot relabel a check by choosing its own identity.
     fn observe_check(&mut self, receipt: &ExecutionCheckReceiptRecord) {
+        self.check_outcomes
+            .insert(receipt.suite.clone(), receipt.outcome.clone());
         if self.last_check.get(&receipt.suite) == Some(&receipt.result_sha256) {
             return;
         }
@@ -2578,6 +2596,552 @@ async fn wait_for_provider_terminal(
     Ok(terminal)
 }
 
+fn provider_context_policy(assignment: &Assignment) -> ContextPolicy {
+    assignment.context_policy.clone().unwrap_or_default()
+}
+
+fn provider_context_window_tokens(assignment: &Assignment) -> u64 {
+    const DEFAULT_CONTEXT_WINDOW_TOKENS: u64 = 128_000;
+    const MAX_CONTEXT_WINDOW_TOKENS: u64 = 10_000_000;
+    assignment
+        .context_window_tokens
+        .filter(|value| (1..=MAX_CONTEXT_WINDOW_TOKENS).contains(value))
+        .or_else(|| {
+            env::var("FACTORY_PROVIDER_MODEL_CONTEXT")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| (1..=MAX_CONTEXT_WINDOW_TOKENS).contains(value))
+        })
+        .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS)
+}
+
+fn git_branch_name(repository: &str) -> String {
+    std::process::Command::new("git")
+        .args(["-C", repository, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|branch| !branch.is_empty() && branch.len() <= 128)
+        .unwrap_or_default()
+}
+
+fn git_commit_object_exists(repository: &str, commit: &str) -> bool {
+    if repository.trim().is_empty()
+        || !matches!(commit.len(), 40 | 64)
+        || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return false;
+    }
+    std::process::Command::new("git")
+        .args([
+            "-C",
+            repository,
+            "cat-file",
+            "-e",
+            &format!("{commit}^{{commit}}"),
+        ])
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+/// Build deterministic context facts only from Worker/Core observable state.
+/// Model prose is never copied into compact notes or the handoff summary.
+fn worker_context_facts(
+    assignment: &Assignment,
+    progress: &TurnProgress,
+    handle: &WorkspaceHandle,
+    passed_checks: &std::collections::BTreeSet<String>,
+) -> ContextFacts {
+    let spec = &assignment.action_spec;
+    let commit = if handle.base_commit.trim().is_empty() {
+        spec.base_commit.clone()
+    } else {
+        handle.base_commit.clone()
+    };
+    let changed_files: Vec<String> = progress.last_content.keys().cloned().collect();
+    let checks_run: Vec<String> = progress
+        .last_check
+        .keys()
+        .map(|suite| suite.replace('\0', " "))
+        .collect();
+    let failed_attempts: Vec<String> = progress
+        .check_outcomes
+        .iter()
+        .filter(|(_, outcome)| outcome.as_str() != "PASS")
+        .map(|(suite, outcome)| format!("{}: {outcome}", suite.replace('\0', " ")))
+        .collect();
+    let completed: Vec<String> = passed_checks
+        .iter()
+        .map(|id| format!("frozen check {id} passed"))
+        .collect();
+    let remaining: Vec<String> = spec
+        .checks
+        .iter()
+        .filter(|check| !passed_checks.contains(&check.id))
+        .map(|check| format!("frozen check {} not passed", check.id))
+        .collect();
+    let missing_ids = spec
+        .checks
+        .iter()
+        .filter(|check| !passed_checks.contains(&check.id))
+        .map(|check| check.id.clone())
+        .take(8)
+        .collect::<Vec<_>>();
+    let next_actions = if !missing_ids.is_empty() {
+        vec![format!(
+            "repair and pass frozen checks: {}",
+            missing_ids.join(", ")
+        )]
+    } else if changed_files.is_empty() && !spec.checks.is_empty() {
+        vec!["run the frozen acceptance checks and return final".into()]
+    } else if changed_files.is_empty() {
+        vec!["write the authorized file before returning final".into()]
+    } else {
+        vec!["return final with an empty files array after frozen checks pass".into()]
+    };
+    let candidate_tree = handle
+        .candidate
+        .as_ref()
+        .map(|candidate| candidate.tree_sha.clone())
+        .or_else(|| (!changed_files.is_empty()).then(|| progress.candidate_digest()));
+    let mut evidence_refs = vec![format!("action-spec:{}", assignment.action_spec_sha256)];
+    evidence_refs.extend(
+        progress
+            .last_check
+            .iter()
+            .map(|(suite, digest)| format!("check:{}:{digest}", suite.replace('\0', " "))),
+    );
+    if !changed_files.is_empty() {
+        evidence_refs.push(format!("candidate:{}", progress.candidate_digest()));
+    }
+    evidence_refs.truncate(16);
+    let acceptance_criteria = spec
+        .checks
+        .iter()
+        .map(|check| {
+            format!(
+                "{}: {}",
+                check.id,
+                check.description.chars().take(240).collect::<String>()
+            )
+        })
+        .collect();
+    let constraints = vec![
+        format!("allowed_paths={}", spec.allowed_paths.join(",")),
+        format!("excluded_paths={}", spec.excluded_paths.join(",")),
+    ];
+    let facts = vec![
+        format!("frozen_base_commit={}", spec.base_commit),
+        format!("allowed_paths={}", spec.allowed_paths.join(",")),
+        format!("excluded_paths={}", spec.excluded_paths.join(",")),
+        format!("changed_files={}", changed_files.len()),
+        format!("checks_passed={}", passed_checks.len()),
+        format!("checks_total={}", spec.checks.len()),
+    ];
+    ContextFacts {
+        objective: spec.objective.clone(),
+        acceptance_criteria,
+        constraints,
+        repo: spec.repository.clone(),
+        branch: git_branch_name(&spec.repository),
+        commit,
+        candidate_commit: handle
+            .candidate
+            .as_ref()
+            .map(|candidate| candidate.commit_sha.clone()),
+        candidate_tree,
+        completed,
+        in_progress: if changed_files.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "workspace edits applied for {} file(s)",
+                changed_files.len()
+            )]
+        },
+        remaining,
+        decisions: Vec::new(),
+        changed_files,
+        checks_run,
+        failed_attempts,
+        risks: Vec::new(),
+        next_actions,
+        evidence_refs,
+        facts,
+        hypotheses: Vec::new(),
+        unverified: Vec::new(),
+        budgets: vec![format!(
+            "window_tokens={}",
+            provider_context_window_tokens(assignment)
+        )],
+    }
+}
+
+/// Check every handoff probe against fresh deterministic Worker facts and the
+/// actual Git object store. A failed or unknown probe fails closed.
+fn validate_worker_context_probes(probes: &[ContextProbe], actual: &ContextFacts) -> Vec<bool> {
+    probes
+        .iter()
+        .map(|probe| match probe.name.as_str() {
+            "git_commit" => {
+                probe.expected == actual.commit
+                    && actual
+                        .facts
+                        .iter()
+                        .any(|fact| fact == &format!("frozen_base_commit={}", probe.expected))
+                    && git_commit_object_exists(&actual.repo, &probe.expected)
+            }
+            "candidate_tree" => actual.candidate_tree.as_deref() == Some(probe.expected.as_str()),
+            "evidence_ref" => actual
+                .evidence_refs
+                .iter()
+                .any(|reference| reference == &probe.expected),
+            _ => false,
+        })
+        .collect()
+}
+
+fn handoff_prompt_note(summary: &HandoffSummary) -> String {
+    let bounded = |value: &str, limit: usize| -> String { value.chars().take(limit).collect() };
+    let list = |values: &[String], limit: usize| -> String {
+        values
+            .iter()
+            .filter(|value| !value.trim().is_empty())
+            .take(limit)
+            .map(|value| value.trim().chars().take(240).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    let mut note = String::from(
+        "Deterministic context handoff (probes validated against Worker facts; continue under the same frozen lease and attempt):\n",
+    );
+    note.push_str(&format!(
+        "objective: {}\n",
+        bounded(&summary.objective, 400)
+    ));
+    note.push_str(&format!("commit: {}\n", bounded(&summary.commit, 128)));
+    if let Some(tree) = &summary.candidate_tree {
+        note.push_str(&format!("candidate_tree: {}\n", bounded(tree, 128)));
+    }
+    let completed = list(&summary.completed, 6);
+    if !completed.is_empty() {
+        note.push_str(&format!("completed: {completed}\n"));
+    }
+    let remaining = list(&summary.remaining, 6);
+    if !remaining.is_empty() {
+        note.push_str(&format!("remaining: {remaining}\n"));
+    }
+    let changed = list(&summary.changed_files, 8);
+    if !changed.is_empty() {
+        note.push_str(&format!("changed_files: {changed}\n"));
+    }
+    note.push_str(&format!(
+        "next_actions: {}\n",
+        list(&summary.next_actions, 6)
+    ));
+    note.push_str(&format!(
+        "evidence_refs: {}\n",
+        list(&summary.evidence_refs, 6)
+    ));
+    note
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkerContextEvent {
+    call_id: String,
+    decision: &'static str,
+    detail: String,
+}
+
+#[derive(Debug, Default)]
+struct WorkerContextObservation {
+    events: Vec<WorkerContextEvent>,
+    error: Option<ContextError>,
+}
+
+/// Worker-side state around `ContextHandler`. It owns the bounded tool result
+/// ledger and the deterministic runtime note injected into the next prompt.
+struct WorkerContextRuntime {
+    policy: ContextPolicy,
+    handler: ContextHandler,
+    tool_results: Vec<ToolResultEntry>,
+    cleared_calls: std::collections::BTreeSet<String>,
+    active_note: Option<String>,
+    event_sequence: u64,
+    compactions: u32,
+    handoffs: u32,
+    clears: u32,
+}
+
+impl WorkerContextRuntime {
+    fn new(policy: ContextPolicy, facts: ContextFacts) -> Self {
+        Self {
+            handler: ContextHandler::new(policy.clone(), facts),
+            policy,
+            tool_results: Vec::new(),
+            cleared_calls: std::collections::BTreeSet::new(),
+            active_note: None,
+            event_sequence: 0,
+            compactions: 0,
+            handoffs: 0,
+            clears: 0,
+        }
+    }
+
+    fn push_tool_result(&mut self, call_id: &str, content: &str) {
+        let bounded: String = content.chars().take(4_000).collect();
+        self.tool_results
+            .push(ToolResultEntry::new(call_id, &bounded));
+    }
+
+    fn active_prompt_note(&self) -> Option<&str> {
+        self.active_note.as_deref()
+    }
+
+    fn event(&mut self, kind: &str, decision: &'static str, detail: String) -> WorkerContextEvent {
+        self.event_sequence = self.event_sequence.saturating_add(1);
+        WorkerContextEvent {
+            call_id: format!("context.{kind}-{}", self.event_sequence),
+            decision,
+            detail: format!("kind=context.{kind} {detail}"),
+        }
+    }
+
+    fn observe_turn(
+        &mut self,
+        actual_facts: ContextFacts,
+        window_tokens: u64,
+        observed_input_tokens: Option<u64>,
+        fallback_bytes: usize,
+    ) -> WorkerContextObservation {
+        let mut events = Vec::new();
+        self.handler.update_facts(actual_facts.clone());
+        let budget = match ContextBudget::new(window_tokens, observed_input_tokens) {
+            Ok(budget) => budget
+                .with_policy(self.policy.clone())
+                .with_fallback_bytes(fallback_bytes),
+            Err(error) => {
+                return WorkerContextObservation {
+                    events,
+                    error: Some(error),
+                };
+            }
+        };
+        let mut cycle_notes: Vec<String> = Vec::new();
+        let mut cleared_this_turn = 0usize;
+        loop {
+            let step = match self.handler.observe(&budget, &mut self.tool_results) {
+                Ok(step) => step,
+                Err(error) => {
+                    events.push(self.event(
+                        "handoff",
+                        "ERROR",
+                        format!("status=failed reason={error}"),
+                    ));
+                    return WorkerContextObservation {
+                        events,
+                        error: Some(error),
+                    };
+                }
+            };
+            match step {
+                ContextStep::Keep => break,
+                ContextStep::ClearToolResults(cleared) => {
+                    self.clears = self.clears.saturating_add(1);
+                    cleared_this_turn = cleared_this_turn.saturating_add(cleared.len());
+                    for call_id in &cleared {
+                        if let Some(entry) = self
+                            .tool_results
+                            .iter_mut()
+                            .find(|entry| &entry.call_id == call_id)
+                        {
+                            entry.content = "[cleared]".into();
+                        }
+                        self.cleared_calls.insert(call_id.clone());
+                    }
+                    let digest = sha256_hex(cleared.join("\n").as_bytes());
+                    cycle_notes.push(format!(
+                        "Cleared {} old tool result(s); their content in later context is replaced with [cleared] (cleared_ref={digest}).",
+                        cleared.len()
+                    ));
+                    events.push(self.event(
+                        "cleared",
+                        "RESULT",
+                        format!(
+                            "cleared={} total_cleared={} cleared_ref={digest}",
+                            cleared.len(),
+                            self.cleared_calls.len()
+                        ),
+                    ));
+                }
+                ContextStep::Compact(notes) => {
+                    self.compactions = self.compactions.saturating_add(1);
+                    let digest = sha256_hex(notes.join("\n").as_bytes());
+                    let consecutive = self.handler.consecutive_compactions();
+                    cycle_notes.push(format!(
+                        "Deterministic context compaction (Worker facts only):\n{}",
+                        notes.join("\n")
+                    ));
+                    events.push(self.event(
+                        "compacted",
+                        "RESULT",
+                        format!(
+                            "notes={} consecutive={} compactions={} digest={digest}",
+                            notes.len(),
+                            consecutive,
+                            self.compactions
+                        ),
+                    ));
+                }
+                ContextStep::Handoff(summary) => {
+                    let probes = self
+                        .handler
+                        .pending_probes()
+                        .map(|probes| probes.to_vec())
+                        .unwrap_or_else(|| probes_for_handoff(&summary));
+                    let results = validate_worker_context_probes(&probes, &actual_facts);
+                    let passed = results.iter().filter(|result| **result).count();
+                    if passed != results.len() {
+                        events.push(self.event(
+                            "handoff",
+                            "ERROR",
+                            format!(
+                                "status=probe_failed probes={} passed={passed}",
+                                results.len()
+                            ),
+                        ));
+                        return WorkerContextObservation {
+                            events,
+                            error: Some(ContextError::ProbeFailed),
+                        };
+                    }
+                    if let Err(error) = self
+                        .handler
+                        .confirm_probes(self.policy.require_probe_after_handoff, &results)
+                    {
+                        events.push(self.event(
+                            "handoff",
+                            "ERROR",
+                            format!(
+                                "status=probe_failed probes={} passed={passed}",
+                                results.len()
+                            ),
+                        ));
+                        return WorkerContextObservation {
+                            events,
+                            error: Some(error),
+                        };
+                    }
+                    self.handoffs = self.handoffs.saturating_add(1);
+                    let summary_digest = sha256_hex(
+                        serde_json::to_string(&*summary)
+                            .unwrap_or_default()
+                            .as_bytes(),
+                    );
+                    let commit_digest = sha256_hex(summary.commit.as_bytes());
+                    let mut note = String::new();
+                    if cleared_this_turn > 0 {
+                        note.push_str(&format!(
+                            "Cleared {cleared_this_turn} old tool result(s); their content in later context was replaced with [cleared].\n"
+                        ));
+                    }
+                    note.push_str(&handoff_prompt_note(&summary));
+                    cycle_notes = vec![note];
+                    events.push(self.event(
+                        "handoff",
+                        "RESULT",
+                        format!(
+                            "status=validated probes={} passed={passed} commit_digest={commit_digest} candidate_tree={} evidence_refs={} handoffs={} summary_digest={summary_digest}",
+                            probes.len(),
+                            summary.candidate_tree.is_some(),
+                            summary.evidence_refs.len(),
+                            self.handoffs
+                        ),
+                    ));
+                    break;
+                }
+                ContextStep::Probe(_) => break,
+            }
+        }
+        if !cycle_notes.is_empty() {
+            self.active_note = Some(cycle_notes.join("\n"));
+        }
+        WorkerContextObservation {
+            events,
+            error: None,
+        }
+    }
+}
+
+async fn post_worker_context_events(
+    context: &ProviderContext<'_>,
+    events: &[WorkerContextEvent],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for event in events {
+        post_tool_event(
+            context,
+            &event.call_id,
+            "context",
+            event.decision,
+            &event.detail,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn append_legacy_context_note(prompt: &mut serde_json::Value, note: Option<&str>) {
+    if let Some(note) = note
+        && let Some(parts) = prompt
+            .get_mut("parts")
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        parts.push(json!({"type": "text", "text": format!("\n\n{note}")}));
+    }
+}
+
+fn append_codex_context_note(prompt: &mut String, note: Option<&str>) {
+    if let Some(note) = note {
+        prompt.push_str("\n\n");
+        prompt.push_str(note);
+    }
+}
+
+fn read_only_tool_unavailable_reason(tool: &str) -> String {
+    // Pending integration: the Supervisor owns the Attempt worktree and the
+    // Worker has no sandboxed workspace read endpoint. Never fall back to host
+    // filesystem access; expose only bounded source context and gateway_call.
+    format!(
+        "read-only tool {tool} is validated but unavailable: the Worker has no sandboxed workspace read path; use the bounded source context or authorized gateway_call"
+    )
+}
+
+fn read_only_query(tool: &str, arguments: &Value) -> Result<Option<String>, String> {
+    if tool != "grep" {
+        if arguments != &Value::Null {
+            return Err("arguments are only accepted by gateway_call or grep".into());
+        }
+        return Ok(None);
+    }
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| "grep requires arguments with a query string".to_string())?;
+    if object.keys().any(|key| key != "query") {
+        return Err("grep arguments only accept query".into());
+    }
+    let query = object
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "grep requires arguments.query".to_string())?;
+    let query = query.trim();
+    if query.is_empty() || query.len() > 200 {
+        return Err("grep query must be between 1 and 200 bytes".into());
+    }
+    Ok(Some(query.to_owned()))
+}
+
 async fn run_provider_tool_loop(
     context: &ProviderContext<'_>,
 ) -> Result<ProviderRun, Box<dyn std::error::Error>> {
@@ -2706,6 +3270,10 @@ async fn run_provider_tool_loop(
     let mut call_ids = std::collections::BTreeSet::new();
     let mut structured_output = StructuredOutputRepair::new(MAX_STRUCTURED_REPAIRS)?;
     let mut progress = TurnProgress::new(context);
+    let mut context_runtime = WorkerContextRuntime::new(
+        provider_context_policy(context.assignment),
+        worker_context_facts(context.assignment, &progress, &handle, &passed_checks),
+    );
     loop {
         if let Some(request) = progress.checkpoint_request() {
             let response = submit_progress_checkpoint(
@@ -2746,8 +3314,10 @@ async fn run_provider_tool_loop(
             }
         }
         progress.begin_turn();
+        let mut outbound_prompt = prompt.clone();
+        append_legacy_context_note(&mut outbound_prompt, context_runtime.active_prompt_note());
         let turn = if context.turn_policy.is_some() {
-            Some(authorize_provider_turn(context, &prompt).await?)
+            Some(authorize_provider_turn(context, &outbound_prompt).await?)
         } else {
             None
         };
@@ -2757,7 +3327,7 @@ async fn run_provider_tool_loop(
             context.password,
             context.api_directory,
             &session_id,
-            &prompt,
+            &outbound_prompt,
         )
         .await
         {
@@ -2840,6 +3410,23 @@ async fn run_provider_tool_loop(
         usage.known = usage.known || turn_usage.known;
         if let Ok(mut tracker) = context.usage_tracker.lock() {
             *tracker = usage;
+        }
+        let context_observation = context_runtime.observe_turn(
+            worker_context_facts(context.assignment, &progress, &handle, &passed_checks),
+            provider_context_window_tokens(context.assignment),
+            (turn_usage.input_tokens > 0).then_some(turn_usage.input_tokens),
+            serde_json::to_string(&outbound_prompt)
+                .map(|value| value.len())
+                .unwrap_or(0)
+                .saturating_add(
+                    serde_json::to_string(&message)
+                        .map(|value| value.len())
+                        .unwrap_or(0),
+                ),
+        );
+        post_worker_context_events(context, &context_observation.events).await?;
+        if let Some(error) = context_observation.error {
+            return Err(format!("context handler: {error}").into());
         }
         let action = match decode_structured_output(&mut structured_output, || {
             extract_action(&message).map_err(|error| error.to_string())
@@ -3011,6 +3598,7 @@ async fn run_provider_tool_loop(
                 if tool == "gateway_call" {
                     let (success, result) =
                         call_gateway_tool(context, &call_id, &arguments).await?;
+                    context_runtime.push_tool_result(&call_id, &result);
                     prompt = tool_result(
                         context.assignment.provider.as_str(),
                         context.assignment.model.as_str(),
@@ -3021,31 +3609,55 @@ async fn run_provider_tool_loop(
                     );
                     continue;
                 }
-                if arguments != Value::Null {
-                    post_tool_event(
-                        context,
-                        &call_id,
-                        &tool,
-                        "DENY",
-                        "arguments are only accepted by gateway_call",
-                    )
-                    .await?;
-                    prompt = tool_result(
-                        context.assignment.provider.as_str(),
-                        context.assignment.model.as_str(),
-                        &call_id,
-                        "denied",
-                        "arguments are only accepted by gateway_call",
-                        None,
-                    );
-                    continue;
-                }
-                let decision = decide_tool(context, &tool, &path, &content, &argv, timeout_secs);
+                let query = if matches!(tool.as_str(), "read_file" | "list_dir" | "grep") {
+                    match read_only_query(&tool, &arguments) {
+                        Ok(query) => query,
+                        Err(reason) => {
+                            post_tool_event(context, &call_id, &tool, "DENY", &reason).await?;
+                            context_runtime.push_tool_result(&call_id, &reason);
+                            prompt = tool_result(
+                                context.assignment.provider.as_str(),
+                                context.assignment.model.as_str(),
+                                &call_id,
+                                "denied",
+                                &reason,
+                                None,
+                            );
+                            continue;
+                        }
+                    }
+                } else {
+                    if arguments != Value::Null {
+                        let reason = "arguments are only accepted by gateway_call";
+                        post_tool_event(context, &call_id, &tool, "DENY", reason).await?;
+                        context_runtime.push_tool_result(&call_id, reason);
+                        prompt = tool_result(
+                            context.assignment.provider.as_str(),
+                            context.assignment.model.as_str(),
+                            &call_id,
+                            "denied",
+                            reason,
+                            None,
+                        );
+                        continue;
+                    }
+                    None
+                };
+                let decision = decide_tool(
+                    context,
+                    &tool,
+                    &path,
+                    &content,
+                    &argv,
+                    timeout_secs,
+                    query.as_deref(),
+                );
                 match decision {
                     Ok(ToolDecision::Write) => {
                         if progress.content_unchanged(&path, &content) {
                             post_tool_event(context, &call_id, &tool, "DENY", "identical content")
                                 .await?;
+                            context_runtime.push_tool_result(&call_id, "identical content");
                             prompt = tool_result(
                                 context.assignment.provider.as_str(),
                                 context.assignment.model.as_str(),
@@ -3084,6 +3696,7 @@ async fn run_provider_tool_loop(
                                     "write applied",
                                 )
                                 .await?;
+                                context_runtime.push_tool_result(&call_id, "write applied");
                                 prompt = tool_result(
                                     context.assignment.provider.as_str(),
                                     context.assignment.model.as_str(),
@@ -3096,6 +3709,7 @@ async fn run_provider_tool_loop(
                             Err(error) => {
                                 post_tool_event(context, &call_id, &tool, "ERROR", "write failed")
                                     .await?;
+                                context_runtime.push_tool_result(&call_id, "write failed");
                                 prompt = tool_result(
                                     context.assignment.provider.as_str(),
                                     context.assignment.model.as_str(),
@@ -3245,6 +3859,7 @@ async fn run_provider_tool_loop(
                                     &stderr,
                                     output_truncated,
                                 );
+                                context_runtime.push_tool_result(&call_id, &diagnostic);
                                 prompt = tool_result(
                                     context.assignment.provider.as_str(),
                                     context.assignment.model.as_str(),
@@ -3264,6 +3879,7 @@ async fn run_provider_tool_loop(
                                     &detail.chars().take(800).collect::<String>(),
                                 )
                                 .await?;
+                                context_runtime.push_tool_result(&call_id, &detail);
                                 prompt = tool_result(
                                     context.assignment.provider.as_str(),
                                     context.assignment.model.as_str(),
@@ -3275,8 +3891,22 @@ async fn run_provider_tool_loop(
                             }
                         }
                     }
+                    Ok(ToolDecision::ReadOnly) => {
+                        let reason = read_only_tool_unavailable_reason(&tool);
+                        post_tool_event(context, &call_id, &tool, "DENY", &reason).await?;
+                        context_runtime.push_tool_result(&call_id, &reason);
+                        prompt = tool_result(
+                            context.assignment.provider.as_str(),
+                            context.assignment.model.as_str(),
+                            &call_id,
+                            "denied",
+                            &reason,
+                            None,
+                        );
+                    }
                     Err(reason) => {
                         post_tool_event(context, &call_id, &tool, "DENY", &reason).await?;
+                        context_runtime.push_tool_result(&call_id, &reason);
                         prompt = tool_result(
                             context.assignment.provider.as_str(),
                             context.assignment.model.as_str(),
@@ -3323,6 +3953,51 @@ fn codex_upstream_tools(allowed_tools: &[String]) -> Vec<Value> {
                 "properties": {
                     "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 300}
+                }
+            },
+            "strict": false
+        }));
+    }
+    if allowed_tools.iter().any(|tool| tool == "read_file") {
+        tools.push(json!({
+            "type": "function",
+            "name": "read_file",
+            "description": "Read one bounded authorized repository file when a sandboxed workspace read path is available.",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string"}}
+            },
+            "strict": false
+        }));
+    }
+    if allowed_tools.iter().any(|tool| tool == "list_dir") {
+        tools.push(json!({
+            "type": "function",
+            "name": "list_dir",
+            "description": "List one bounded authorized repository directory when a sandboxed workspace read path is available.",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string"}}
+            },
+            "strict": false
+        }));
+    }
+    if allowed_tools.iter().any(|tool| tool == "grep") {
+        tools.push(json!({
+            "type": "function",
+            "name": "grep",
+            "description": "Search bounded authorized repository files when a sandboxed workspace read path is available.",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "query"],
+                "properties": {
+                    "path": {"type": "string"},
+                    "query": {"type": "string", "minLength": 1, "maxLength": 200}
                 }
             },
             "strict": false
@@ -3390,6 +4065,60 @@ fn codex_dynamic_tools(context: &ProviderContext<'_>) -> Vec<DynamicToolSpec> {
                 "properties": {
                     "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 300}
+                }
+            }),
+        });
+    }
+    if context
+        .assignment
+        .allowed_tools
+        .iter()
+        .any(|tool| tool == "read_file")
+    {
+        tools.push(DynamicToolSpec::Function {
+            name: "read_file".into(),
+            description: "Read one bounded authorized repository file when a sandboxed workspace read path is available.".into(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string"}}
+            }),
+        });
+    }
+    if context
+        .assignment
+        .allowed_tools
+        .iter()
+        .any(|tool| tool == "list_dir")
+    {
+        tools.push(DynamicToolSpec::Function {
+            name: "list_dir".into(),
+            description: "List one bounded authorized repository directory when a sandboxed workspace read path is available.".into(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string"}}
+            }),
+        });
+    }
+    if context
+        .assignment
+        .allowed_tools
+        .iter()
+        .any(|tool| tool == "grep")
+    {
+        tools.push(DynamicToolSpec::Function {
+            name: "grep".into(),
+            description: "Search bounded authorized repository files when a sandboxed workspace read path is available.".into(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "query"],
+                "properties": {
+                    "path": {"type": "string"},
+                    "query": {"type": "string", "minLength": 1, "maxLength": 200}
                 }
             }),
         });
@@ -3562,10 +4291,15 @@ async fn execute_codex_tool(
         }
         return call_gateway_tool(context, call_id, &arguments).await;
     }
+    let allowed_argument_keys: &[&str] = match tool {
+        "read_file" | "list_dir" => &["path"],
+        "grep" => &["path", "query"],
+        _ => &["path", "content", "argv", "timeout_secs"],
+    };
     if arguments.as_object().is_some_and(|object| {
         object
             .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "content" | "argv" | "timeout_secs"))
+            .any(|key| !allowed_argument_keys.contains(&key.as_str()))
     }) {
         return Ok((
             false,
@@ -3583,6 +4317,14 @@ async fn execute_codex_tool(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    let query = if tool == "grep" {
+        arguments
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let argv = arguments
         .get("argv")
         .and_then(Value::as_array)
@@ -3616,8 +4358,21 @@ async fn execute_codex_tool(
         .await?;
         return Ok((false, "provider cancellation was requested".into()));
     }
-    let decision = decide_tool(context, tool, &path, &content, &argv, timeout_secs);
+    let decision = decide_tool(
+        context,
+        tool,
+        &path,
+        &content,
+        &argv,
+        timeout_secs,
+        query.as_deref(),
+    );
     match decision {
+        Ok(ToolDecision::ReadOnly) => {
+            let reason = read_only_tool_unavailable_reason(tool);
+            post_tool_event(context, call_id, tool, "DENY", &reason).await?;
+            Ok((false, reason))
+        }
         Ok(ToolDecision::Write) => {
             if progress.content_unchanged(&path, &content) {
                 post_tool_event(context, call_id, tool, "DENY", "identical content").await?;
@@ -3949,6 +4704,15 @@ async fn run_codex_tool_loop(
     let mut last_turn_id = String::new();
     let mut active_reservation: Option<String> = None;
     let mut progress = TurnProgress::new(context);
+    let mut context_runtime = WorkerContextRuntime::new(
+        provider_context_policy(context.assignment),
+        worker_context_facts(
+            context.assignment,
+            &progress,
+            &handle,
+            &tool_state.passed_checks,
+        ),
+    );
     let result: Result<ProviderRun, Box<dyn std::error::Error>> = async {
         loop {
             if let Some(request) = progress.checkpoint_request() {
@@ -3990,8 +4754,11 @@ async fn run_codex_tool_loop(
                 }
             }
             progress.begin_turn();
+            let mut outbound_prompt = prompt.clone();
+            append_codex_context_note(&mut outbound_prompt, context_runtime.active_prompt_note());
             let turn = if context.turn_policy.is_some() {
-                let turn = authorize_provider_turn(context, &json!({"text": prompt})).await?;
+                let turn = authorize_provider_turn(context, &json!({"text": outbound_prompt.clone()}))
+                    .await?;
                 active_reservation = Some(turn.reservation_id.clone());
                 Some(turn)
             } else {
@@ -4006,7 +4773,9 @@ async fn run_codex_tool_loop(
             let started = match rpc
                 .start_turn(TurnStartParams {
                     thread_id: thread_id.clone(),
-                    input: vec![UserInput::Text { text: prompt.clone() }],
+                    input: vec![UserInput::Text {
+                        text: outbound_prompt.clone(),
+                    }],
                     approval_policy: factory_native::protocol::DenyApprovalPolicy::Never,
                     sandbox_policy: TurnSandboxPolicy::ReadOnly { network_access: false },
                     model: Some(context.assignment.model.clone()),
@@ -4090,6 +4859,7 @@ async fn run_codex_tool_loop(
                                 tokio::time::Instant::now() + tool_timeout,
                             )
                             .await?;
+                            context_runtime.push_tool_result(&call.call_id, &text);
                             rpc.respond(
                                 id,
                                 serde_json::to_value(DynamicToolCallResult {
@@ -4257,6 +5027,23 @@ async fn run_codex_tool_loop(
             if let Ok(mut tracker) = context.usage_tracker.lock() {
                 *tracker = usage;
             }
+            let context_observation = context_runtime.observe_turn(
+                worker_context_facts(
+                    context.assignment,
+                    &progress,
+                    &handle,
+                    &tool_state.passed_checks,
+                ),
+                provider_context_window_tokens(context.assignment),
+                (turn_usage.input_tokens > 0).then_some(turn_usage.input_tokens),
+                outbound_prompt
+                    .len()
+                    .saturating_add(final_text.as_ref().map_or(0, String::len)),
+            );
+            post_worker_context_events(context, &context_observation.events).await?;
+            if let Some(error) = context_observation.error {
+                return Err(format!("context handler: {error}").into());
+            }
             let Some(text) = final_text else {
                 post_final_nudge(
                     context,
@@ -4363,20 +5150,41 @@ async fn run_codex_tool_loop(
                     timeout_secs,
                     arguments: gateway_arguments,
                 } => {
-                    if tool != "gateway_call" && gateway_arguments != Value::Null {
+                    if tool != "gateway_call"
+                        && tool != "grep"
+                        && gateway_arguments != Value::Null
+                    {
                         post_tool_event(
                             context,
                             &call_id,
                             &tool,
                             "DENY",
-                            "arguments are only accepted by gateway_call",
+                            "arguments are only accepted by gateway_call or grep",
                         )
                         .await?;
-                        prompt = "arguments are only accepted by gateway_call; retry the tool with its declared fields.".into();
+                        context_runtime.push_tool_result(
+                            &call_id,
+                            "arguments are only accepted by gateway_call or grep",
+                        );
+                        prompt = "arguments are only accepted by gateway_call or grep; retry the tool with its declared fields.".into();
                         continue;
                     }
                     let arguments = if tool == "gateway_call" {
                         gateway_arguments
+                    } else if tool == "grep" {
+                        match read_only_query("grep", &gateway_arguments) {
+                            Ok(Some(query)) => json!({"path": path, "query": query}),
+                            Ok(None) => json!({"path": path}),
+                            Err(reason) => {
+                                post_tool_event(context, &call_id, &tool, "DENY", &reason)
+                                    .await?;
+                                context_runtime.push_tool_result(&call_id, &reason);
+                                prompt = format!("Tool result (success=false): {reason}.");
+                                continue;
+                            }
+                        }
+                    } else if matches!(tool.as_str(), "read_file" | "list_dir") {
+                        json!({"path": path})
                     } else {
                         json!({
                             "path": path,
@@ -4396,6 +5204,7 @@ async fn run_codex_tool_loop(
                         tokio::time::Instant::now() + tool_timeout,
                     )
                     .await?;
+                    context_runtime.push_tool_result(&call_id, &result);
                     prompt = format!(
                         "Tool result (success={success}): {result}. Continue with another dynamic tool or return the final JSON object."
                     );
@@ -4413,9 +5222,11 @@ async fn run_codex_tool_loop(
     result
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ToolDecision {
     Write,
     Run { check_id: String, timeout_secs: u64 },
+    ReadOnly,
 }
 
 fn gateway_call_arguments(arguments: &Value) -> Result<(String, Value), String> {
@@ -4569,10 +5380,9 @@ fn validate_assignment_tool_grant(
         &assignment.agent_session_id,
         Some(assignment.work_item_id.as_str()),
         Utc::now().timestamp_millis(),
-        if tool == "write_file" {
-            Some(path)
-        } else {
-            None
+        match tool {
+            "write_file" | "read_file" | "list_dir" | "grep" => Some(path),
+            _ => None,
         },
         argv,
     )
@@ -4602,6 +5412,7 @@ fn decide_tool(
     content: &str,
     argv: &[String],
     timeout_secs: u64,
+    query: Option<&str>,
 ) -> Result<ToolDecision, String> {
     if !context
         .assignment
@@ -4649,6 +5460,26 @@ fn decide_tool(
                 check_id: check.id.clone(),
                 timeout_secs: effective_check_timeout(context, check),
             })
+        }
+        "read_file" | "list_dir" | "grep" => {
+            authorize_write_path(
+                path,
+                &context.assignment.action_spec.allowed_paths,
+                &context.assignment.action_spec.excluded_paths,
+            )
+            .map_err(|_| "read path is outside the allowed scope".to_string())?;
+            if tool == "grep" {
+                let query = query.unwrap_or_default().trim();
+                if query.is_empty() || query.len() > 200 {
+                    return Err("grep query must be between 1 and 200 bytes".into());
+                }
+                Ok(ToolDecision::ReadOnly)
+            } else {
+                if query.is_some() {
+                    return Err(format!("{tool} does not accept a query"));
+                }
+                Ok(ToolDecision::ReadOnly)
+            }
         }
         _ => Err(format!("unknown tool {tool}")),
     }
@@ -6355,13 +7186,17 @@ mod tests {
 
     use super::{
         ActionSpec, Assignment, ContinuationDecision, DependencyAcquisitionState, Lease,
-        ProgressKind, ProviderContext, Supervisor, TurnProgress, WorkerProgressHalt,
-        WorkspaceHandle, WorkspaceStatus, finalize_candidate, gateway_call_arguments,
-        missing_check_instructions, opencode_first_action_instruction, provider_allowed_tools,
-        sha256_hex, strict_request_digest, submit_progress_checkpoint,
-        validate_assignment_tool_grant, validate_provider_tools, validated_loopback_url,
+        ProgressKind, ProviderContext, Supervisor, ToolDecision, TurnProgress,
+        WorkerContextRuntime, WorkerProgressHalt, WorkspaceHandle, WorkspaceStatus, decide_tool,
+        finalize_candidate, gateway_call_arguments, missing_check_instructions,
+        opencode_first_action_instruction, provider_allowed_tools, provider_context_window_tokens,
+        read_only_query, read_only_tool_unavailable_reason, sha256_hex, strict_request_digest,
+        submit_progress_checkpoint, validate_assignment_tool_grant, validate_provider_tools,
+        validate_worker_context_probes, validated_loopback_url,
     };
     use chrono::Utc;
+    use factory_native::agentic::ContextPolicy;
+    use factory_native::context::{ContextError, ContextFacts, ContextProbe};
     use factory_native::db::ExecutionCheckReceiptRecord;
     use factory_native::lead::{CheckKind, SpecCheck};
     use factory_native::planning::environment::{
@@ -6554,6 +7389,8 @@ mod tests {
         environment_checks: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         environment_check_response:
             std::sync::Arc<std::sync::Mutex<Option<(axum::http::StatusCode, serde_json::Value)>>>,
+        tool_events:
+            std::sync::Arc<std::sync::Mutex<Vec<factory_native::db::ProviderToolEventInput>>>,
         sequence: std::sync::Arc<std::sync::atomic::AtomicI64>,
     }
 
@@ -6570,6 +7407,7 @@ mod tests {
         axum::Json(input): axum::Json<factory_native::db::ProviderToolEventInput>,
     ) -> axum::Json<factory_native::db::ProviderToolEventRecord> {
         use std::sync::atomic::Ordering;
+        state.tool_events.lock().unwrap().push(input.clone());
         let execution_check = input.check.as_ref().map(|check| {
             let frozen = state
                 .checks
@@ -6862,6 +7700,8 @@ mod tests {
         environment_checks: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         environment_check_response:
             std::sync::Arc<std::sync::Mutex<Option<(axum::http::StatusCode, serde_json::Value)>>>,
+        tool_events:
+            std::sync::Arc<std::sync::Mutex<Vec<factory_native::db::ProviderToolEventInput>>>,
         provider_server: tokio::task::JoinHandle<()>,
         backend_server: tokio::task::JoinHandle<()>,
         root: std::path::PathBuf,
@@ -6958,6 +7798,7 @@ mod tests {
             let receipts = Arc::new(Mutex::new(Vec::new()));
             let environment_checks = Arc::new(Mutex::new(Vec::new()));
             let environment_check_response = Arc::new(Mutex::new(None));
+            let tool_events = Arc::new(Mutex::new(Vec::new()));
             let backend_state = AutoCheckBackendState {
                 base: base.clone(),
                 root: root.clone(),
@@ -6974,6 +7815,7 @@ mod tests {
                 receipts: Arc::clone(&receipts),
                 environment_checks: Arc::clone(&environment_checks),
                 environment_check_response: Arc::clone(&environment_check_response),
+                tool_events: Arc::clone(&tool_events),
                 sequence: Arc::new(std::sync::atomic::AtomicI64::new(1)),
             };
             let backend_router = axum::Router::new()
@@ -7042,6 +7884,7 @@ mod tests {
                 receipts,
                 environment_checks,
                 environment_check_response,
+                tool_events,
                 provider_server,
                 backend_server,
                 root,
@@ -7962,6 +8805,275 @@ mod tests {
         );
     }
 
+    fn context_test_repo() -> (std::path::PathBuf, String) {
+        let root = std::env::temp_dir().join(format!(
+            "factory-worker-context-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "fn base() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "src/lib.rs"]);
+        git(&["commit", "-qm", "base"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        (root, commit)
+    }
+
+    fn context_test_facts(repo: &std::path::Path, commit: &str) -> ContextFacts {
+        ContextFacts {
+            objective: "SENSITIVE_OBJECTIVE_BODY".into(),
+            acceptance_criteria: vec!["tests pass".into()],
+            constraints: vec!["allowed_paths=src".into()],
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "main".into(),
+            commit: commit.into(),
+            candidate_tree: Some("c".repeat(40)),
+            changed_files: vec!["src/lib.rs".into()],
+            next_actions: vec!["fix and rerun frozen checks".into()],
+            evidence_refs: vec!["action-spec:evidence".into()],
+            facts: vec![format!("frozen_base_commit={commit}")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn context_runtime_clears_compacts_hands_off_and_validates_probes() {
+        let (repo, commit) = context_test_repo();
+        let facts = context_test_facts(&repo, &commit);
+        let mut runtime = WorkerContextRuntime::new(ContextPolicy::default(), facts.clone());
+        runtime.push_tool_result("call-1", "TOP_SECRET_TOOL_RESULT_BODY");
+        let observation = runtime.observe_turn(facts.clone(), 1_000, Some(900), 0);
+        assert!(observation.error.is_none());
+        let kinds: Vec<String> = observation
+            .events
+            .iter()
+            .map(|event| {
+                event
+                    .detail
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "kind=context.cleared",
+                "kind=context.compacted",
+                "kind=context.compacted",
+                "kind=context.handoff",
+            ]
+        );
+        assert!(observation.events.iter().all(|event| {
+            event.call_id.starts_with("context.")
+                && !event.detail.contains("TOP_SECRET_TOOL_RESULT_BODY")
+                && !event.detail.contains("SENSITIVE_OBJECTIVE_BODY")
+                && !event.detail.contains(&repo.to_string_lossy().to_string())
+                && !event.detail.contains(&commit)
+                && !event.detail.contains("fix and rerun frozen checks")
+        }));
+        assert_eq!(runtime.clears, 1);
+        assert_eq!(runtime.compactions, 2);
+        assert_eq!(runtime.handoffs, 1);
+        assert!(runtime.tool_results[0].cleared);
+        assert_eq!(runtime.tool_results[0].content, "[cleared]");
+        assert_eq!(runtime.handler.consecutive_compactions(), 0);
+        assert!(runtime.handler.pending_probes().is_none());
+        let note = runtime.active_prompt_note().expect("handoff note");
+        assert!(note.contains("Deterministic context handoff"));
+        assert!(note.contains("fix and rerun frozen checks"));
+        assert!(note.contains("[cleared]"));
+        assert!(!note.contains("TOP_SECRET_TOOL_RESULT_BODY"));
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn context_handoff_probe_mismatch_fails_closed() {
+        let repo = std::env::temp_dir().join(format!(
+            "factory-worker-context-probe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&repo).unwrap();
+        let fake_commit = "a".repeat(40);
+        let facts = context_test_facts(&repo, &fake_commit);
+        let mut runtime = WorkerContextRuntime::new(ContextPolicy::default(), facts.clone());
+        let observation = runtime.observe_turn(facts.clone(), 1_000, Some(900), 0);
+        assert!(matches!(observation.error, Some(ContextError::ProbeFailed)));
+        assert!(observation.events.iter().any(|event| {
+            event.detail.contains("kind=context.handoff")
+                && event.detail.contains("status=probe_failed")
+        }));
+        assert_eq!(runtime.handler.consecutive_compactions(), 2);
+        assert!(runtime.handler.pending_probes().is_some());
+        let probes = vec![
+            ContextProbe {
+                name: "candidate_tree".into(),
+                expected: "d".repeat(40),
+            },
+            ContextProbe {
+                name: "evidence_ref".into(),
+                expected: "missing-evidence".into(),
+            },
+            ContextProbe {
+                name: "unknown_probe".into(),
+                expected: "value".into(),
+            },
+        ];
+        assert_eq!(
+            validate_worker_context_probes(&probes, &facts),
+            vec![false, false, false]
+        );
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn context_window_prefers_assignment_then_positive_override() {
+        let mut assignment = assignment_for_progress();
+        assert_eq!(provider_context_window_tokens(&assignment), 128_000);
+        assignment.context_window_tokens = Some(64_000);
+        assert_eq!(provider_context_window_tokens(&assignment), 64_000);
+        assignment.context_window_tokens = Some(0);
+        assert_eq!(provider_context_window_tokens(&assignment), 128_000);
+    }
+
+    #[test]
+    fn read_only_tools_validate_scope_and_deny_without_host_access() {
+        let mut assignment = assignment_for_progress();
+        assignment.allowed_tools = vec![
+            "write_file".into(),
+            "read_file".into(),
+            "list_dir".into(),
+            "grep".into(),
+        ];
+        assignment.action_spec.excluded_paths = vec!["generated".into()];
+        let client = reqwest::Client::new();
+        let core = reqwest::Url::parse("http://127.0.0.1:9").unwrap();
+        let supervisor = Supervisor {
+            client: client.clone(),
+            base: core.clone(),
+            token: "supervisor-token".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let provider_session = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let usage_tracker = std::sync::Arc::new(std::sync::Mutex::new(
+            factory_native::provider_patch::ProviderUsage::default(),
+        ));
+        let context = ProviderContext {
+            client: &client,
+            core: &core,
+            session_token: "session-token",
+            worker_id: "worker",
+            session_record_id: "session-record",
+            base_url: "",
+            password: "",
+            directory: "",
+            api_directory: "",
+            provider_kind: "opencode",
+            provider_session: &provider_session,
+            usage_tracker: &usage_tracker,
+            turn_policy: None,
+            assignment: &assignment,
+            supervisor: &supervisor,
+            enforce_check_completion: true,
+        };
+        assert!(validate_provider_tools(&assignment.allowed_tools).is_ok());
+        assert_eq!(
+            decide_tool(&context, "read_file", "src/lib.rs", "", &[], 60, None),
+            Ok(ToolDecision::ReadOnly)
+        );
+        assert_eq!(
+            decide_tool(&context, "list_dir", "src", "", &[], 60, None),
+            Ok(ToolDecision::ReadOnly)
+        );
+        assert_eq!(
+            decide_tool(&context, "grep", "src", "", &[], 60, Some("needle")),
+            Ok(ToolDecision::ReadOnly)
+        );
+        assert!(decide_tool(&context, "read_file", "docs/guide.md", "", &[], 60, None).is_err());
+        assert!(decide_tool(&context, "read_file", "../escape", "", &[], 60, None).is_err());
+        assert!(decide_tool(&context, "read_file", "generated/out.rs", "", &[], 60, None).is_err());
+        assert!(decide_tool(&context, "grep", "src", "", &[], 60, None).is_err());
+        assert!(decide_tool(&context, "grep", "src", "", &[], 60, Some("")).is_err());
+        assert!(
+            decide_tool(
+                &context,
+                "read_file",
+                "src/lib.rs",
+                "",
+                &[],
+                60,
+                Some("unexpected")
+            )
+            .is_err()
+        );
+        assert!(read_only_query("grep", &json!({"query": "needle"})).is_ok());
+        assert!(read_only_query("grep", &json!({"query": ""})).is_err());
+        assert!(read_only_query("read_file", &json!({"query": "needle"})).is_err());
+        let reason = read_only_tool_unavailable_reason("read_file");
+        assert!(reason.contains("no sandboxed workspace read path"));
+        assert!(reason.contains("bounded source context"));
+    }
+
+    #[tokio::test]
+    async fn provider_loop_integrates_context_handler_without_event_leak() {
+        let mut harness = AutoCheckHarness::start(
+            vec![auto_check_write_action(), auto_check_final_action()],
+            Vec::new(),
+            Vec::new(),
+        )
+        .await;
+        harness.assignment.context_window_tokens = Some(1);
+        let candidate = harness.run().await.expect("candidate finalized");
+        assert_eq!(candidate.commit_sha.len(), 40);
+        let prompts = harness.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        let second_prompt = prompts[1]
+            .get("parts")
+            .and_then(serde_json::Value::as_array)
+            .expect("prompt parts")
+            .iter()
+            .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        drop(prompts);
+        assert!(second_prompt.contains("Deterministic context handoff"));
+        assert!(second_prompt.contains("next_actions"));
+        let events = harness.tool_events.lock().unwrap();
+        let context_events = events
+            .iter()
+            .filter(|event| event.tool == "context")
+            .collect::<Vec<_>>();
+        assert!(context_events.iter().any(|event| {
+            event.decision == "RESULT" && event.detail.starts_with("kind=context.compacted")
+        }));
+        assert!(context_events.iter().any(|event| {
+            event.decision == "RESULT"
+                && event
+                    .detail
+                    .starts_with("kind=context.handoff status=validated")
+        }));
+        assert!(context_events.iter().all(|event| {
+            !event.detail.contains("fixed")
+                && !event.detail.contains("objective")
+                && !event.detail.contains("src/lib.rs")
+        }));
+    }
+
     #[test]
     fn provider_tool_sets_are_bounded_and_require_write_for_tool_loops() {
         assert!(validate_provider_tools(&[]).is_ok());
@@ -7971,6 +9083,16 @@ mod tests {
         assert!(validate_provider_tools(&["run_command".into()]).is_err());
         assert!(validate_provider_tools(&["write_file".into(), "write_file".into()]).is_err());
         assert!(validate_provider_tools(&["read_file".into()]).is_err());
+        assert!(
+            validate_provider_tools(&[
+                "write_file".into(),
+                "read_file".into(),
+                "list_dir".into(),
+                "grep".into(),
+            ])
+            .is_ok()
+        );
+        assert!(validate_provider_tools(&["write_file".into(), "unknown_tool".into()]).is_err());
     }
 
     #[test]
@@ -8070,6 +9192,8 @@ mod tests {
             attempt_grant: String::new(),
             skills: Vec::new(),
             environment_execution: None,
+            context_policy: None,
+            context_window_tokens: None,
         }
     }
 

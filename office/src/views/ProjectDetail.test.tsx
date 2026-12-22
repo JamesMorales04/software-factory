@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AutonomyCharter,
   ProjectDiscoveryRecord,
   ProjectDiscoveryView,
   ProjectSummary,
@@ -19,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   syncProject: vi.fn(),
   configureProject: vi.fn(),
   getProjectDeliveryPolicy: vi.fn(),
+  getAutonomyCharter: vi.fn(),
+  saveAutonomyCharter: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -169,6 +172,31 @@ const discoveryRecord: ProjectDiscoveryRecord = {
   },
 };
 
+const charter: AutonomyCharter = {
+  schemaVersion: 1,
+  projectId: "project-1",
+  revision: 1,
+  scopeSummary: "Widgets project",
+  excludedPaths: ["generated"],
+  budgets: {
+    maxCostMicros: 100_000_000,
+    maxWallClockSecs: 86_400,
+    maxRepairCycles: 3,
+    maxToolInstalls: 10,
+  },
+  allowedExternalEffects: ["open_pr"],
+  reservedActions: [
+    "merge_protected_branch",
+    "deployment",
+    "data_deletion",
+    "secret_access",
+    "spend_over_budget",
+  ],
+  active: true,
+  contentHash: "d".repeat(64),
+  createdAt: "2026-10-28T12:00:00Z",
+};
+
 const noDiscovery: ProjectDiscoveryView = {
   discovery: null,
   current_base_commit: summary.project.base_commit,
@@ -220,6 +248,8 @@ describe("ProjectDetail", () => {
       merge_method: "squash",
       source: "test",
     });
+    mocks.getAutonomyCharter.mockReset().mockResolvedValue(null);
+    mocks.saveAutonomyCharter.mockReset().mockResolvedValue(charter);
   });
 
   it("renders the Core-backed project summary and technical details", async () => {
@@ -365,5 +395,62 @@ describe("ProjectDetail", () => {
 
     expect(await screen.findByText("Project summary unavailable")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Back to Projects" })).toBeTruthy();
+  });
+
+  it("creates the autonomy charter from project defaults and reloads it", async () => {
+    mocks.getAutonomyCharter
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(charter);
+    const user = userEvent.setup();
+    renderDetail();
+
+    await screen.findByRole("heading", { name: "Widgets" });
+    expect(
+      await screen.findByText("No autonomy charter has been recorded yet."),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Create autonomy charter" }),
+    );
+    await waitFor(() =>
+      expect(mocks.saveAutonomyCharter).toHaveBeenCalledWith("project-1", {
+        scopeSummary: "Widgets",
+        excludedPaths: ["generated"],
+        budgets: {
+          maxCostMicros: 100_000_000,
+          maxWallClockSecs: 86_400,
+          maxRepairCycles: 3,
+          maxToolInstalls: 10,
+        },
+        allowedExternalEffects: ["open_pr"],
+        reservedActions: [
+          "merge_protected_branch",
+          "deployment",
+          "data_deletion",
+          "secret_access",
+          "spend_over_budget",
+        ],
+      }),
+    );
+    expect(await screen.findByText("Autonomy charter saved.")).toBeTruthy();
+    expect(await screen.findByText("Widgets project")).toBeTruthy();
+    expect(screen.getByText(/Revision 1/)).toBeTruthy();
+    expect(screen.getByText("100000000")).toBeTruthy();
+    expect(screen.getAllByText(/open_pr/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/merge_protected_branch/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Save autonomy charter" }),
+    ).toBeTruthy();
+    expect(mocks.getAutonomyCharter).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders an existing autonomy charter", async () => {
+    mocks.getAutonomyCharter.mockResolvedValue(charter);
+    renderDetail();
+
+    await screen.findByRole("heading", { name: "Widgets" });
+    expect(await screen.findByText("Widgets project")).toBeTruthy();
+    expect(screen.getByText(/Revision 1/)).toBeTruthy();
+    expect(screen.getByText("86400")).toBeTruthy();
+    expect(screen.getByText(/spend_over_budget/)).toBeTruthy();
   });
 });

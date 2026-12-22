@@ -300,7 +300,7 @@ describe("Home", () => {
       }),
     ).toBeDefined();
     expect(screen.getByText("Conversation with your Lead")).toBeDefined();
-    expect(screen.getByLabelText("Project")).toBeDefined();
+    expect(await screen.findByLabelText("Project")).toBeDefined();
     expect(screen.getByLabelText("Your instruction to the Lead")).toBeDefined();
     expect(screen.getByLabelText("Execution profile")).toBeDefined();
     expect(screen.queryByRole("radio", { name: /Autonomous/ })).toBeNull();
@@ -537,35 +537,27 @@ describe("Home", () => {
     });
   });
 
-  it("submits bounded environment constraints with a request", async () => {
+  it("sends the Lead instruction without environment constraints", async () => {
     renderHome();
     await screen.findByLabelText("Execution profile");
+    expect(screen.queryByText("Environment constraints (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Environment constraints JSON")).toBeNull();
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
       "Create a pinned Python environment.",
     );
-    await userEvent.click(
-      screen.getByText("Environment constraints (optional)"),
-    );
-    mocks.newIdempotencyKey.mockReturnValueOnce("idem-after-constraints");
-    await userEvent.click(
-      screen.getByLabelText("Environment constraints JSON"),
-    );
-    await userEvent.paste(
-      '{"nixpkgs":"github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d"}',
-    );
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
     expect(await screen.findByText("Request workspace probe")).toBeDefined();
-    expect(mocks.createIntakeRequest).toHaveBeenCalledWith({
+    const sent = mocks.createIntakeRequest.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(sent).toMatchObject({
       project_id: "project-1",
       objective: "Create a pinned Python environment.",
       mode: "REVIEW_PLAN",
-      idempotency_key: "idem-after-constraints",
-      environment_constraints: {
-        nixpkgs:
-          "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d",
-      },
     });
+    expect(sent).not.toHaveProperty("environment_constraints");
   });
 
   it("submits autonomous mode when the selected profile enables R0 auto-start", async () => {

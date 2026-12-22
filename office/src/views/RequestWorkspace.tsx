@@ -4,7 +4,7 @@ import { LinkedIssues } from "../components/office/LinkedIssues";
 import { StatusBadge } from "../components/office/StatusBadge";
 import { Badge } from "../components/ui/Badge";
 import { Button, buttonClass } from "../components/ui/Button";
-import { Checkbox, Textarea } from "../components/ui/Field";
+import { Checkbox, Select, Textarea } from "../components/ui/Field";
 import {
   EmptyState,
   ErrorState,
@@ -16,7 +16,9 @@ import {
   CoreApiError,
   coreApi,
   type IntakeRequestProjection,
+  type LeadQuestion,
   newIdempotencyKey,
+  type PlanSummary,
   type ProviderExtraUsageView,
 } from "../coreApi";
 import { shortId } from "../format";
@@ -85,18 +87,67 @@ export function RequestWorkspace() {
   const [repairError, setRepairError] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [authoredSpecFrozen, setAuthoredSpecFrozen] = useState(false);
+  const [planSummary, setPlanSummary] = useState<PlanSummary | null>(null);
+  const [planSummaryError, setPlanSummaryError] = useState<string | null>(null);
+  const [questions, setQuestions] = useState<LeadQuestion[]>([]);
+  const [questionsError, setQuestionsError] = useState<string | null>(null);
+  const [preparingSummary, setPreparingSummary] = useState(false);
+  const [answeringId, setAnsweringId] = useState<string | null>(null);
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
+  const [answerErrors, setAnswerErrors] = useState<
+    Record<string, string | undefined>
+  >({});
+  const [leadError, setLeadError] = useState<string | null>(null);
+  const [leadNotice, setLeadNotice] = useState<string | null>(null);
   const messageKey = useRef(newIdempotencyKey());
   const pollFailureCount = useRef(0);
   const pollResumeAt = useRef(0);
   const latestRequestId = useRef(requestId);
+
+  const loadLead = useCallback(async () => {
+    const id = requestId;
+    try {
+      const next = await coreApi.getPlanSummary(id);
+      if (latestRequestId.current !== id) return;
+      setPlanSummary(next);
+      setPlanSummaryError(null);
+    } catch (cause) {
+      if (latestRequestId.current !== id) return;
+      if (isNotFound(cause)) {
+        setPlanSummary(null);
+        setPlanSummaryError(null);
+      } else {
+        setPlanSummaryError(
+          errorMessage(cause, t("request.lead.summaryError")),
+        );
+      }
+    }
+    try {
+      const next = await coreApi.listLeadQuestions(id);
+      if (latestRequestId.current !== id) return;
+      setQuestions(next);
+      setQuestionsError(null);
+    } catch (cause) {
+      if (latestRequestId.current !== id) return;
+      if (isNotFound(cause)) {
+        setQuestions([]);
+        setQuestionsError(null);
+      } else {
+        setQuestionsError(
+          errorMessage(cause, t("request.lead.questionsError")),
+        );
+      }
+    }
+  }, [requestId, t]);
 
   const load = useCallback(
     async (background = false) => {
       try {
         const next = await coreApi.getIntakeRequest(requestId);
         setData(next);
-        void coreApi
-          .listProjects()
+        void loadLead();
+        void Promise.resolve()
+          .then(() => coreApi.listProjects())
           .then((projects) => {
             const project = projects.find((item) => item.id === next.projectId);
             if (project) setProjectName(project.name || project.repository);
@@ -120,7 +171,7 @@ export function RequestWorkspace() {
         }
       }
     },
-    [requestId, t],
+    [requestId, t, loadLead],
   );
 
   useEffect(() => {
@@ -171,6 +222,16 @@ export function RequestWorkspace() {
     setMessageBody("");
     setCancelOpen(false);
     setCancelReason("");
+    setPlanSummary(null);
+    setPlanSummaryError(null);
+    setQuestions([]);
+    setQuestionsError(null);
+    setPreparingSummary(false);
+    setAnsweringId(null);
+    setAnswerDrafts({});
+    setAnswerErrors({});
+    setLeadError(null);
+    setLeadNotice(null);
     pollFailureCount.current = 0;
     setPollStalled(false);
     messageKey.current = newIdempotencyKey();
@@ -501,6 +562,81 @@ export function RequestWorkspace() {
     if (ok) {
       messageKey.current = newIdempotencyKey();
       setMessageBody("");
+    }
+  }
+
+  async function preparePlanSummary() {
+    if (!data) return;
+    setPreparingSummary(true);
+    setLeadError(null);
+    setLeadNotice(null);
+    try {
+      const proposal = data.proposal;
+      const changeList =
+        proposal?.workUnits
+          .map((unit) => unit.description.trim())
+          .filter((description) => description !== "") ?? [];
+      const checkCount = proposal
+        ? proposal.acceptanceCriteria.length + proposal.negativeCases.length
+        : 0;
+      const riskList =
+        proposal?.risks
+          .map((risk) => risk.trim())
+          .filter((risk) => risk !== "") ?? [];
+      await coreApi.savePlanSummary(data.id, {
+        what: data.objective,
+        changes: changeList.length > 0 ? changeList : [data.objective],
+        tools_to_install: [],
+        verification_summary:
+          checkCount > 0
+            ? t("request.lead.verificationDerived", { count: checkCount })
+            : t("request.lead.verificationPending"),
+        risk_summary:
+          riskList.length > 0
+            ? riskList.join("; ")
+            : t("request.lead.riskDerived"),
+        external_effects: ["open_pr"],
+      });
+      await loadLead();
+      setLeadNotice(t("request.lead.prepared"));
+    } catch (cause) {
+      setLeadError(errorMessage(cause, t("request.lead.prepareError")));
+    } finally {
+      setPreparingSummary(false);
+    }
+  }
+
+  async function submitAnswer(event: React.FormEvent, question: LeadQuestion) {
+    event.preventDefault();
+    if (!data) return;
+    const answer = (answerDrafts[question.questionId] ?? "").trim();
+    if (answer === "") {
+      setAnswerErrors((current) => ({
+        ...current,
+        [question.questionId]: t("request.lead.answerRequired"),
+      }));
+      return;
+    }
+    setAnswerErrors((current) => ({
+      ...current,
+      [question.questionId]: undefined,
+    }));
+    setAnsweringId(question.questionId);
+    setLeadError(null);
+    setLeadNotice(null);
+    try {
+      await coreApi.answerLeadQuestion(data.id, question.questionId, answer);
+      setAnswerDrafts((current) => {
+        const next = { ...current };
+        delete next[question.questionId];
+        return next;
+      });
+      await loadLead();
+      setLeadNotice(t("request.lead.answeredNotice"));
+    } catch (cause) {
+      setLeadError(errorMessage(cause, t("request.lead.answerError")));
+    } finally {
+      setAnsweringId(null);
     }
   }
 
@@ -1106,6 +1242,217 @@ export function RequestWorkspace() {
               <p className="muted">{t("request.cancelled.description")}</p>
             </Panel>
           )}
+
+          <Panel
+            className="request-panel request-lead"
+            data-testid="request-lead"
+          >
+            <div className="section-heading">
+              <h2>{t("request.lead.title")}</h2>
+            </div>
+            <h3>{t("request.lead.summaryTitle")}</h3>
+            {planSummaryError && (
+              <p className="muted" role="status">
+                {planSummaryError}
+              </p>
+            )}
+            {planSummary ? (
+              <dl className="request-facts">
+                <div>
+                  <dt>{t("request.lead.what")}</dt>
+                  <dd>{planSummary.what}</dd>
+                </div>
+                <div>
+                  <dt>{t("request.lead.changes")}</dt>
+                  <dd>
+                    {planSummary.changes.length > 0
+                      ? planSummary.changes.join("; ")
+                      : t("request.lead.none")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("request.lead.toolsToInstall")}</dt>
+                  <dd>
+                    {planSummary.toolsToInstall.length > 0
+                      ? planSummary.toolsToInstall.join(", ")
+                      : t("request.lead.none")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("request.lead.verification")}</dt>
+                  <dd>{planSummary.verificationSummary}</dd>
+                </div>
+                <div>
+                  <dt>{t("request.lead.risk")}</dt>
+                  <dd>{planSummary.riskSummary}</dd>
+                </div>
+                <div>
+                  <dt>{t("request.lead.externalEffects")}</dt>
+                  <dd>
+                    {planSummary.externalEffects.length > 0
+                      ? planSummary.externalEffects.join(", ")
+                      : t("request.lead.none")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("request.lead.budget")}</dt>
+                  <dd>{planSummary.budgetSummary}</dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="muted">{t("request.lead.summaryEmpty")}</p>
+            )}
+            {planSummary === null &&
+              (data.proposal !== null || data.plan !== null) && (
+                <Button
+                  variant="secondary"
+                  disabled={preparingSummary || offline}
+                  onClick={() => void preparePlanSummary()}
+                >
+                  {preparingSummary
+                    ? t("request.lead.preparing")
+                    : t("request.lead.prepare")}
+                </Button>
+              )}
+
+            <h3>{t("request.lead.questionsTitle")}</h3>
+            {questionsError && (
+              <p className="muted" role="status">
+                {questionsError}
+              </p>
+            )}
+            {questions.length === 0 ? (
+              !questionsError && (
+                <p className="muted">{t("request.lead.questionsEmpty")}</p>
+              )
+            ) : (
+              <ul className="request-lead-questions">
+                {questions.map((question) => {
+                  const inputId = `lead-answer-${question.questionId}`;
+                  const asked = question.status === "ASKED";
+                  const statusLabel =
+                    question.status === "ASKED"
+                      ? t("request.lead.statusAsked")
+                      : question.status === "ANSWERED"
+                        ? t("request.lead.statusAnswered")
+                        : t("request.lead.statusCancelled");
+                  return (
+                    <li key={question.questionId}>
+                      <div className="section-heading">
+                        <strong>{question.prompt}</strong>
+                        <Badge
+                          tone={
+                            question.status === "ANSWERED"
+                              ? "success"
+                              : question.status === "ASKED"
+                                ? "attention"
+                                : "muted"
+                          }
+                        >
+                          {statusLabel}
+                        </Badge>
+                      </div>
+                      {question.options.length > 0 && (
+                        <p className="muted">{question.options.join(" · ")}</p>
+                      )}
+                      {question.status === "ANSWERED" &&
+                        question.answer !== null && (
+                          <p>
+                            {t("request.lead.yourAnswer", {
+                              answer: question.answer,
+                            })}
+                          </p>
+                        )}
+                      {asked && (
+                        <form
+                          className="request-lead-answer"
+                          onSubmit={(event) =>
+                            void submitAnswer(event, question)
+                          }
+                        >
+                          {question.kind === "CHOICE" &&
+                          question.options.length > 0 ? (
+                            <Select
+                              id={inputId}
+                              label={t("request.lead.answerLabel")}
+                              value={answerDrafts[question.questionId] ?? ""}
+                              onChange={(event) => {
+                                setAnswerDrafts((current) => ({
+                                  ...current,
+                                  [question.questionId]: event.target.value,
+                                }));
+                                setAnswerErrors((current) => ({
+                                  ...current,
+                                  [question.questionId]: undefined,
+                                }));
+                              }}
+                              error={answerErrors[question.questionId] ?? null}
+                              disabled={
+                                answeringId === question.questionId || offline
+                              }
+                            >
+                              <option value="">
+                                {t("request.lead.choicePlaceholder")}
+                              </option>
+                              {question.options.map((option) => (
+                                <option key={option} value={option}>
+                                  {option}
+                                </option>
+                              ))}
+                            </Select>
+                          ) : (
+                            <Textarea
+                              id={inputId}
+                              label={t("request.lead.answerLabel")}
+                              value={answerDrafts[question.questionId] ?? ""}
+                              onChange={(event) => {
+                                setAnswerDrafts((current) => ({
+                                  ...current,
+                                  [question.questionId]: event.target.value,
+                                }));
+                                setAnswerErrors((current) => ({
+                                  ...current,
+                                  [question.questionId]: undefined,
+                                }));
+                              }}
+                              placeholder={t("request.lead.answerPlaceholder")}
+                              error={answerErrors[question.questionId] ?? null}
+                              rows={2}
+                              disabled={
+                                answeringId === question.questionId || offline
+                              }
+                            />
+                          )}
+                          <div className="request-form-actions">
+                            <Button
+                              type="submit"
+                              disabled={
+                                answeringId === question.questionId || offline
+                              }
+                            >
+                              {answeringId === question.questionId
+                                ? t("request.lead.submittingAnswer")
+                                : t("request.lead.submitAnswer")}
+                            </Button>
+                          </div>
+                        </form>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {leadError && (
+              <p className="ui-callout ui-callout--danger" role="alert">
+                {leadError}
+              </p>
+            )}
+            {leadNotice && (
+              <p className="notice" role="status">
+                {leadNotice}
+              </p>
+            )}
+          </Panel>
 
           <RequestAssessment assessment={data.assessment} />
           <RequestPlan

@@ -597,7 +597,12 @@ try {
     `unexpected browser console errors: ${unexpectedConsole.join("; ")}`,
   );
   const unexpectedNotFound = notFound.filter(
-    (url) => !/\/core-api\/quality\/candidates\/[^/]+\/gate$/.test(url),
+    (url) =>
+      !/\/core-api\/quality\/candidates\/[^/]+\/gate$/.test(url) &&
+      !/\/core-api\/projects\/[^/]+\/autonomy-charter$/.test(url) &&
+      !/\/core-api\/agentic\/requests\/[^/]+\/(plan-summary|questions)$/.test(
+        url,
+      ),
   );
   assert.deepEqual(
     unexpectedNotFound,

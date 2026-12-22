@@ -1744,6 +1744,92 @@ export interface ProjectConfigureResult {
   summary: string;
 }
 
+export interface AutonomyBudgets {
+  maxCostMicros: number;
+  maxWallClockSecs: number;
+  maxRepairCycles: number;
+  maxToolInstalls: number;
+}
+
+export interface AutonomyCharter {
+  schemaVersion: number;
+  projectId: string;
+  revision: number;
+  scopeSummary: string;
+  excludedPaths: string[];
+  budgets: AutonomyBudgets;
+  allowedExternalEffects: string[];
+  reservedActions: string[];
+  active: boolean;
+  contentHash: string;
+  createdAt: string;
+}
+
+export interface SaveAutonomyCharterInput {
+  scopeSummary?: string;
+  excludedPaths?: string[];
+  budgets?: AutonomyBudgets;
+  allowedExternalEffects?: string[];
+  reservedActions?: string[];
+}
+
+export type LeadQuestionKind = "CHOICE" | "FREE_TEXT";
+
+export type LeadQuestionStatus = "ASKED" | "ANSWERED" | "CANCELLED";
+
+export interface LeadQuestion {
+  questionId: string;
+  kind: LeadQuestionKind;
+  prompt: string;
+  options: string[];
+  required: boolean;
+  status: LeadQuestionStatus;
+  answer: string | null;
+}
+
+export interface LeadQuestionInput {
+  prompt: string;
+  kind: LeadQuestionKind;
+  options?: string[];
+  required?: boolean;
+}
+
+export interface PlanSummary {
+  schemaVersion: number;
+  requestId: string | null;
+  what: string;
+  changes: string[];
+  toolsToInstall: string[];
+  verificationSummary: string;
+  riskSummary: string;
+  externalEffects: string[];
+  budgetSummary: string;
+  questions: LeadQuestion[];
+  digest: string;
+}
+
+export interface SavePlanSummaryQuestionInput {
+  question_id: string;
+  kind: LeadQuestionKind;
+  prompt: string;
+  options: string[];
+  required: boolean;
+  answer?: string | null;
+  status?: LeadQuestionStatus;
+}
+
+/** Core accepts snake_case fields on the PlanSummary write route. */
+export interface SavePlanSummaryInput {
+  what?: string;
+  changes?: string[];
+  tools_to_install?: string[];
+  verification_summary?: string;
+  risk_summary?: string;
+  external_effects?: string[];
+  budget_summary?: string;
+  questions?: SavePlanSummaryQuestionInput[];
+}
+
 export interface ProviderRoute {
   provider: string;
   model: string;
@@ -4977,6 +5063,54 @@ export const coreApi = {
     request<DelegationDetail>(`/delegations/${encodeURIComponent(id)}`),
   getProjectConfig: (projectId: string) =>
     request<ProjectConfig>(`/projects/${encodeURIComponent(projectId)}/config`),
+  getAutonomyCharter: async (
+    projectId: string,
+  ): Promise<AutonomyCharter | null> => {
+    try {
+      return await request<AutonomyCharter>(
+        `/projects/${encodeURIComponent(projectId)}/autonomy-charter`,
+      );
+    } catch (error) {
+      if (error instanceof CoreApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  },
+  saveAutonomyCharter: (
+    projectId: string,
+    input: SaveAutonomyCharterInput = {},
+  ) =>
+    request<AutonomyCharter>(
+      `/projects/${encodeURIComponent(projectId)}/autonomy-charter`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(input.scopeSummary !== undefined
+            ? { scope_summary: input.scopeSummary }
+            : {}),
+          ...(input.excludedPaths !== undefined
+            ? { excluded_paths: input.excludedPaths }
+            : {}),
+          ...(input.budgets !== undefined
+            ? {
+                budgets: {
+                  max_cost_micros: input.budgets.maxCostMicros,
+                  max_wall_clock_secs: input.budgets.maxWallClockSecs,
+                  max_repair_cycles: input.budgets.maxRepairCycles,
+                  max_tool_installs: input.budgets.maxToolInstalls,
+                },
+              }
+            : {}),
+          ...(input.allowedExternalEffects !== undefined
+            ? { allowed_external_effects: input.allowedExternalEffects }
+            : {}),
+          ...(input.reservedActions !== undefined
+            ? { reserved_actions: input.reservedActions }
+            : {}),
+        }),
+      },
+    ),
   listProjectRefs: (projectId: string) =>
     request<ProjectRefsProjection>(
       `/projects/${encodeURIComponent(projectId)}/refs`,
@@ -5052,6 +5186,45 @@ export const coreApi = {
   getAgenticPlanning: (id: string) =>
     request<AgenticPlanningProjection>(
       `/agentic/requests/${encodeURIComponent(id)}/planning`,
+    ),
+  getPlanSummary: async (requestId: string): Promise<PlanSummary | null> => {
+    try {
+      return await request<PlanSummary>(
+        `/agentic/requests/${encodeURIComponent(requestId)}/plan-summary`,
+      );
+    } catch (error) {
+      if (error instanceof CoreApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  },
+  savePlanSummary: (requestId: string, input: SavePlanSummaryInput = {}) =>
+    request<PlanSummary>(
+      `/agentic/requests/${encodeURIComponent(requestId)}/plan-summary`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  listLeadQuestions: (requestId: string) =>
+    request<LeadQuestion[]>(
+      `/agentic/requests/${encodeURIComponent(requestId)}/questions`,
+    ),
+  askLeadQuestion: (requestId: string, input: LeadQuestionInput) =>
+    request<LeadQuestion>(
+      `/agentic/requests/${encodeURIComponent(requestId)}/questions`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: input.prompt,
+          kind: input.kind,
+          options: input.options ?? [],
+          required: input.required ?? true,
+        }),
+      },
+    ),
+  answerLeadQuestion: (requestId: string, questionId: string, answer: string) =>
+    request<LeadQuestion>(
+      `/agentic/requests/${encodeURIComponent(requestId)}/questions/${encodeURIComponent(questionId)}/answer`,
+      { method: "POST", body: JSON.stringify({ answer }) },
     ),
   getAgenticEnvironment: (id: string) =>
     request<EnvironmentStateView>(

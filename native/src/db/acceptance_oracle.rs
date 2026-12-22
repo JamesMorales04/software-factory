@@ -82,7 +82,7 @@ impl Database {
     }
 }
 
-async fn load_acceptance_oracle(
+pub(super) async fn load_acceptance_oracle(
     connection: &mut SqliteConnection,
     action_id: &str,
     base_commit: &str,

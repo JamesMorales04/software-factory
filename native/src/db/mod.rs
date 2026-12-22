@@ -532,6 +532,11 @@ pub struct CandidateInspection {
     pub base_commit: String,
     pub integration: bool,
     pub lineage: Vec<String>,
+    /// Frozen independent acceptance oracle bound to the exact Action and base
+    /// commit, when one exists. The verifier must execute its checks and bind
+    /// its digest into the receipt.
+    #[serde(default)]
+    pub acceptance_oracle: Option<crate::acceptance_oracle::AcceptanceOracle>,
     /// Exact frozen environment bound to the Campaign. The verifier selects
     /// every check's builder image from this record.
     #[serde(default)]
@@ -674,6 +679,10 @@ pub struct QualityReceiptInput {
     pub principal_id: String,
     #[serde(default)]
     pub reviewer_role: Option<crate::planning::ReviewerRole>,
+    /// Digest of the frozen acceptance oracle this receipt certifies, or empty
+    /// for legacy Actions with no frozen oracle.
+    #[serde(default)]
+    pub oracle_digest: String,
     pub action_spec_sha256: String,
     pub commit_sha: String,
     pub tree_sha: String,
@@ -710,6 +719,8 @@ pub struct QualityReceiptRecord {
     pub role: QualityRole,
     pub principal_id: String,
     pub reviewer_role: Option<crate::planning::ReviewerRole>,
+    #[serde(default)]
+    pub oracle_digest: String,
     pub action_spec_sha256: String,
     pub commit_sha: String,
     pub tree_sha: String,

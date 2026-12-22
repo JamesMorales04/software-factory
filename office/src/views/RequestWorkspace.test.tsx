@@ -32,6 +32,11 @@ const mocks = vi.hoisted(() => ({
   declareProviderExtraUsage: vi.fn(),
   revokeProviderExtraUsage: vi.fn(),
   createIntakeSubscriptionAdmission: vi.fn(),
+  getPlanSummary: vi.fn(),
+  savePlanSummary: vi.fn(),
+  listLeadQuestions: vi.fn(),
+  askLeadQuestion: vi.fn(),
+  answerLeadQuestion: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -305,6 +310,11 @@ describe("RequestWorkspace", () => {
     mocks.createIntakeSubscriptionAdmission
       .mockReset()
       .mockResolvedValue({ admissionId: "admission-1", state: "ACTIVE" });
+    mocks.getPlanSummary.mockReset().mockResolvedValue(null);
+    mocks.savePlanSummary.mockReset();
+    mocks.listLeadQuestions.mockReset().mockResolvedValue([]);
+    mocks.askLeadQuestion.mockReset();
+    mocks.answerLeadQuestion.mockReset();
     mocks.getRequestTrace.mockReset().mockResolvedValue({
       requestId: "request-1",
       run: null,
@@ -1389,5 +1399,166 @@ describe("RequestWorkspace", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText(/undefined/)).toBeNull();
+  });
+
+  it("renders the Lead plan summary in plain language", async () => {
+    mocks.getPlanSummary.mockResolvedValue({
+      schemaVersion: 1,
+      requestId: "lead-1",
+      what: "Deliver the CSV export endpoint",
+      changes: ["Add the exporter module"],
+      toolsToInstall: ["ripgrep"],
+      verificationSummary: "2 proposal checks defined",
+      riskSummary: "Local API changes only",
+      externalEffects: ["open_pr"],
+      budgetSummary: "within charter revision 1",
+      questions: [],
+      digest: "e".repeat(64),
+    });
+    renderRequest();
+
+    expect(
+      await screen.findByText("Deliver the CSV export endpoint"),
+    ).toBeTruthy();
+    expect(screen.getByText("Add the exporter module")).toBeTruthy();
+    expect(screen.getByText("ripgrep")).toBeTruthy();
+    expect(screen.getByText("2 proposal checks defined")).toBeTruthy();
+    expect(screen.getByText("Local API changes only")).toBeTruthy();
+    expect(screen.getByText("within charter revision 1")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Prepare plan summary" }),
+    ).toBeNull();
+  });
+
+  it("prepares a plan summary from the proposal and reloads it", async () => {
+    mocks.getPlanSummary.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      schemaVersion: 1,
+      requestId: "lead-1",
+      what: "Delivered summary objective",
+      changes: ["Add the exporter module"],
+      toolsToInstall: [],
+      verificationSummary: "1 proposal checks defined",
+      riskSummary: "Large report payloads",
+      externalEffects: ["open_pr"],
+      budgetSummary: "within charter",
+      questions: [],
+      digest: "f".repeat(64),
+    });
+    const user = userEvent.setup();
+    renderRequest();
+
+    const prepare = await screen.findByRole("button", {
+      name: "Prepare plan summary",
+    });
+    await user.click(prepare);
+    await waitFor(() =>
+      expect(mocks.savePlanSummary).toHaveBeenCalledWith("request-1", {
+        what: "Add a CSV export endpoint",
+        changes: ["Implement the endpoint"],
+        tools_to_install: [],
+        verification_summary: "1 proposal checks defined",
+        risk_summary: "Large report payloads",
+        external_effects: ["open_pr"],
+      }),
+    );
+    expect(await screen.findByText("Delivered summary objective")).toBeTruthy();
+    expect(screen.getByText("Add the exporter module")).toBeTruthy();
+    expect(screen.getByText("Plan summary saved.")).toBeTruthy();
+    expect(mocks.getPlanSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it("validates and submits a free-text Lead question answer", async () => {
+    const asked = {
+      questionId: "question-1",
+      kind: "FREE_TEXT" as const,
+      prompt: "Which database should the export target?",
+      options: [],
+      required: true,
+      status: "ASKED" as const,
+      answer: null,
+    };
+    const answered = {
+      ...asked,
+      status: "ANSWERED" as const,
+      answer: "Postgres",
+    };
+    mocks.listLeadQuestions
+      .mockResolvedValueOnce([asked])
+      .mockResolvedValue([answered]);
+    mocks.answerLeadQuestion.mockResolvedValue(answered);
+    const user = userEvent.setup();
+    renderRequest();
+
+    expect(
+      await screen.findByText("Which database should the export target?"),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Submit answer" }));
+    expect(mocks.answerLeadQuestion).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText("Enter an answer before submitting."),
+    ).toBeTruthy();
+    await user.type(screen.getByLabelText("Your answer"), "Postgres");
+    await user.click(screen.getByRole("button", { name: "Submit answer" }));
+    await waitFor(() =>
+      expect(mocks.answerLeadQuestion).toHaveBeenCalledWith(
+        "request-1",
+        "question-1",
+        "Postgres",
+      ),
+    );
+    expect(await screen.findByText("Your answer: Postgres")).toBeTruthy();
+    expect(screen.getByText("Answer saved.")).toBeTruthy();
+    expect(screen.getByText("Answered")).toBeTruthy();
+  });
+
+  it("submits a choice Lead question answer", async () => {
+    const asked = {
+      questionId: "question-2",
+      kind: "CHOICE" as const,
+      prompt: "Which merge strategy?",
+      options: ["squash", "merge"],
+      required: true,
+      status: "ASKED" as const,
+      answer: null,
+    };
+    const answered = {
+      ...asked,
+      status: "ANSWERED" as const,
+      answer: "squash",
+    };
+    mocks.listLeadQuestions
+      .mockResolvedValueOnce([asked])
+      .mockResolvedValue([answered]);
+    mocks.answerLeadQuestion.mockResolvedValue(answered);
+    const user = userEvent.setup();
+    renderRequest();
+
+    expect(await screen.findByText("Which merge strategy?")).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("Your answer"), "squash");
+    await user.click(screen.getByRole("button", { name: "Submit answer" }));
+    await waitFor(() =>
+      expect(mocks.answerLeadQuestion).toHaveBeenCalledWith(
+        "request-1",
+        "question-2",
+        "squash",
+      ),
+    );
+    expect(await screen.findByText("Your answer: squash")).toBeTruthy();
+  });
+
+  it("keeps the request usable when Lead endpoints fail", async () => {
+    mocks.getPlanSummary.mockRejectedValue(
+      new CoreApiError(500, "plan summary unavailable"),
+    );
+    mocks.listLeadQuestions.mockRejectedValue(
+      new CoreApiError(500, "questions unavailable"),
+    );
+    renderRequest();
+
+    expect(await screen.findByText("plan summary unavailable")).toBeTruthy();
+    expect(screen.getByText("questions unavailable")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Approve frozen plan and start" }),
+    ).toBeTruthy();
   });
 });

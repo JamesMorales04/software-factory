@@ -1883,6 +1883,7 @@ fn quality_receipt_for(
         receipt_id: id.into(),
         principal_id: principal.into(),
         reviewer_role: None,
+        oracle_digest: String::new(),
         action_spec_sha256: spec_sha256.into(),
         commit_sha: commit_sha.into(),
         tree_sha: tree_sha.into(),
@@ -2205,6 +2206,7 @@ fn model_review_receipt(
         receipt_id: id.into(),
         principal_id: "reviewer-model".into(),
         reviewer_role: None,
+        oracle_digest: String::new(),
         action_spec_sha256: fixture.spec_sha256.clone(),
         commit_sha: fixture.commit_sha.clone(),
         tree_sha: fixture.tree_sha.clone(),
@@ -5802,4 +5804,251 @@ async fn identity_facts_stage_upgrade_preserves_old_spec_rows_and_is_idempotent(
     reopened.close().await;
     let _ = std::fs::remove_dir_all(subset);
     let _ = std::fs::remove_file(path);
+}
+
+fn oracle_spec_check(
+    id: &str,
+    kind: crate::lead::CheckKind,
+    command: &[&str],
+    expect_exit: i32,
+) -> crate::lead::SpecCheck {
+    crate::lead::SpecCheck {
+        id: id.into(),
+        kind,
+        description: format!("{id} oracle check"),
+        command: command.iter().map(|value| (*value).to_owned()).collect(),
+        expect_exit,
+        timeout_secs: 30,
+        environment_plan_id: None,
+        environment_spec_sha256: None,
+    }
+}
+
+fn oracle_checks() -> Vec<crate::lead::SpecCheck> {
+    use crate::lead::CheckKind;
+    vec![
+        oracle_spec_check("build", CheckKind::Build, &["cargo", "build"], 0),
+        oracle_spec_check("test", CheckKind::Test, &["cargo", "test"], 0),
+        oracle_spec_check(
+            "functional",
+            CheckKind::Functional,
+            &["cargo", "test", "acceptance"],
+            0,
+        ),
+        oracle_spec_check(
+            "negative",
+            CheckKind::Negative,
+            &["cargo", "test", "rejects"],
+            1,
+        ),
+    ]
+}
+
+async fn save_fixture_oracle(
+    fixture: &CandidateFixture,
+) -> crate::acceptance_oracle::AcceptanceOracle {
+    let (action_id, project_id, base_commit): (String, String, String) = sqlx::query_as::query_as(
+        "SELECT ac.id,ac.project_id,p.base_commit FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             JOIN campaigns c ON c.id=r.campaign_id
+             JOIN actions ac ON ac.id=c.action_id
+             JOIN projects p ON p.id=ac.project_id
+             WHERE cd.id=?1",
+    )
+    .bind(&fixture.candidate_id)
+    .fetch_one(&fixture.db.pool)
+    .await
+    .unwrap();
+    let oracle = crate::acceptance_oracle::AcceptanceOracle::new(
+        &action_id,
+        &project_id,
+        None,
+        None,
+        &base_commit,
+        &"b".repeat(64),
+        crate::lead::QualityProfile::Generic,
+        crate::acceptance_oracle::OracleSource::Owner,
+        oracle_checks(),
+        "2026-12-22T00:00:00Z",
+    )
+    .unwrap();
+    fixture.db.save_acceptance_oracle(&oracle).await.unwrap()
+}
+
+#[tokio::test]
+async fn oracle_digest_is_persisted_replayed_and_exposed_to_verifier_inspection() {
+    let fixture = candidate_fixture().await;
+    let oracle = save_fixture_oracle(&fixture).await;
+    let loaded = fixture
+        .db
+        .candidate_acceptance_oracle(&fixture.candidate_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        loaded.as_ref().map(|oracle| oracle.digest.as_str()),
+        Some(oracle.digest.as_str())
+    );
+
+    let mut verifier = quality_receipt(&fixture, "verifier-oracle", "verifier-1");
+    verifier.oracle_digest = oracle.digest.clone();
+    let ingested = fixture
+        .db
+        .record_quality_receipt(&fixture.candidate_id, QualityRole::Verifier, &verifier)
+        .await
+        .unwrap();
+    assert_eq!(ingested.receipt.oracle_digest, oracle.digest);
+    let replay = fixture
+        .db
+        .record_quality_receipt(&fixture.candidate_id, QualityRole::Verifier, &verifier)
+        .await
+        .unwrap();
+    assert_eq!(replay.receipt.oracle_digest, oracle.digest);
+
+    let mut reviewer = quality_receipt(&fixture, "reviewer-oracle", "reviewer-1");
+    reviewer.oracle_digest = oracle.digest.clone();
+    let accepted = fixture
+        .db
+        .record_quality_receipt(&fixture.candidate_id, QualityRole::Reviewer, &reviewer)
+        .await
+        .unwrap();
+    assert_eq!(accepted.gate.unwrap().outcome, GateOutcome::Accepted);
+
+    let database_path = fixture.root.join("factory.sqlite");
+    fixture.db.close().await;
+    let reopened = Database::open(&database_path).await.unwrap();
+    let receipts = reopened
+        .quality_receipts(&fixture.candidate_id)
+        .await
+        .unwrap();
+    assert_eq!(receipts.len(), 2);
+    assert!(
+        receipts
+            .iter()
+            .all(|receipt| receipt.oracle_digest == oracle.digest)
+    );
+    reopened.close().await;
+    let _ = std::fs::remove_file(fixture.root.join("factory.sqlite"));
+}
+
+#[tokio::test]
+async fn oracle_receipt_rejects_missing_mismatched_and_unexpected_digests() {
+    let fixture = candidate_fixture().await;
+    let oracle = save_fixture_oracle(&fixture).await;
+
+    let missing = quality_receipt(&fixture, "verifier-oracle-missing", "verifier-1");
+    let error = fixture
+        .db
+        .record_quality_receipt(&fixture.candidate_id, QualityRole::Verifier, &missing)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Validation(ref message) if message.contains("oracle digest")),
+        "{error:?}"
+    );
+
+    let mut mismatched = quality_receipt(&fixture, "verifier-oracle-mismatch", "verifier-1");
+    mismatched.oracle_digest = "c".repeat(64);
+    assert!(mismatched.oracle_digest != oracle.digest);
+    let error = fixture
+        .db
+        .record_quality_receipt(&fixture.candidate_id, QualityRole::Verifier, &mismatched)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Validation(ref message) if message.contains("does not match")),
+        "{error:?}"
+    );
+
+    let mut malformed = quality_receipt(&fixture, "verifier-oracle-malformed", "verifier-1");
+    malformed.oracle_digest = "not-a-digest".into();
+    assert!(matches!(
+        fixture
+            .db
+            .record_quality_receipt(&fixture.candidate_id, QualityRole::Verifier, &malformed)
+            .await,
+        Err(Error::Invalid(_))
+    ));
+
+    let legacy = candidate_fixture().await;
+    let mut unexpected = quality_receipt(&legacy, "verifier-legacy-unexpected", "verifier-1");
+    unexpected.oracle_digest = "d".repeat(64);
+    assert!(matches!(
+        legacy
+            .db
+            .record_quality_receipt(&legacy.candidate_id, QualityRole::Verifier, &unexpected)
+            .await,
+        Err(Error::Validation(_))
+    ));
+    legacy
+        .db
+        .record_quality_receipt(
+            &legacy.candidate_id,
+            QualityRole::Verifier,
+            &quality_receipt(&legacy, "verifier-legacy-empty", "verifier-1"),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn gate_blocks_when_verifier_receipt_lacks_a_frozen_oracle_digest() {
+    let fixture = candidate_fixture().await;
+    fixture
+        .db
+        .record_quality_receipt(
+            &fixture.candidate_id,
+            QualityRole::Verifier,
+            &quality_receipt(&fixture, "verifier-pre-oracle", "verifier-1"),
+        )
+        .await
+        .unwrap();
+    let accepted = fixture
+        .db
+        .record_quality_receipt(
+            &fixture.candidate_id,
+            QualityRole::Reviewer,
+            &quality_receipt(&fixture, "reviewer-pre-oracle", "reviewer-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.gate.unwrap().outcome, GateOutcome::Accepted);
+
+    save_fixture_oracle(&fixture).await;
+    let revised = fixture
+        .db
+        .reevaluate_gate_for_candidate(&fixture.candidate_id)
+        .await
+        .unwrap()
+        .expect("gate revision");
+    assert_eq!(revised.outcome, GateOutcome::NotTested);
+    assert!(
+        revised
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("acceptance oracle digest"))
+    );
+}
+
+#[tokio::test]
+async fn semantic_review_settings_are_always_enabled_and_refuse_disable() {
+    let fixture = candidate_fixture().await;
+    let settings = fixture.db.factory_settings().await.unwrap();
+    assert!(settings.semantic_review_enabled);
+    assert!(matches!(
+        fixture.db.update_factory_settings(false, "operator").await,
+        Err(Error::Conflict(_))
+    ));
+    sqlx::query::query("UPDATE factory_settings SET semantic_review_enabled=0 WHERE id=1")
+        .execute(&fixture.db.pool)
+        .await
+        .unwrap();
+    let settings = fixture.db.factory_settings().await.unwrap();
+    assert!(settings.semantic_review_enabled);
+    let updated = fixture
+        .db
+        .update_factory_settings(true, "operator")
+        .await
+        .unwrap();
+    assert!(updated.semantic_review_enabled);
 }
