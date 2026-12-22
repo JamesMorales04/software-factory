@@ -201,3 +201,13 @@ This guide does not claim:
 - that any independent verification occurred.
 
 Those remain `NOT_IMPLEMENTED`, `NOT_TESTED` or `BLOCKED` as stated above.
+
+## Container-native PowerShell launcher (developer preview, NOT_TESTED)
+
+`factory.ps1` at the repository root is an initial Windows PowerShell launcher
+for the container-native Compose stack. It mirrors `./factory open|recover`:
+checks Podman, runs `podman compose up -d --build`, waits boundedly for Core
+health, prints the one-time enrollment/recovery code, and opens Office on
+loopback. It owns no Factory authority and stores no credentials. It has not
+been exercised on a real Windows 11/Podman Machine host; Windows verification
+remains `NOT_TESTED`.

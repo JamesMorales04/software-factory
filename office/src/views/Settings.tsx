@@ -659,9 +659,7 @@ export function Settings() {
   const needsProviderSettings = tab === "providers" || tab === "runtime";
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [runtime, setRuntime] = useState<FactorySettings | null>(null);
-  const [reviewEnabled, setReviewEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
 
@@ -679,7 +677,6 @@ export function Settings() {
       ]);
       setProviders(providerResponse.providers);
       setRuntime(runtimeSettings);
-      setReviewEnabled(runtimeSettings.semanticReviewEnabled);
       setLastLoadedAt(new Date().toISOString());
       setLoaded(true);
       setError(null);
@@ -695,25 +692,6 @@ export function Settings() {
   useEffect(() => {
     if (needsProviderSettings) void load();
   }, [load, needsProviderSettings]);
-
-  async function saveRuntime(event: React.FormEvent) {
-    event.preventDefault();
-    setNotice(null);
-    setError(null);
-    try {
-      const next = await coreApi.updateRuntimeSettings({
-        semanticReviewEnabled: reviewEnabled,
-      });
-      setRuntime(next);
-      setNotice(t("settings.runtime.saved"));
-    } catch (cause) {
-      setError(
-        cause instanceof CoreApiError
-          ? cause.message
-          : t("settings.runtime.saveFailed"),
-      );
-    }
-  }
 
   if (needsProviderSettings && error && !loaded) {
     return (
@@ -783,7 +761,6 @@ export function Settings() {
           {error} {t("settings.error.stale")}
         </div>
       )}
-      {notice && <p className="notice">{notice}</p>}
       <Tabs
         items={tabs}
         value={tab}
@@ -839,31 +816,17 @@ export function Settings() {
               <span className="muted">{t("settings.runtime.hint")}</span>
             </div>
             <p className="muted">{t("settings.runtime.description")}</p>
-            <form
-              className="settings-form"
-              onSubmit={(event) => void saveRuntime(event)}
-            >
-              <Checkbox
-                label={t("settings.runtime.enable")}
-                checked={reviewEnabled}
-                onChange={(event) => setReviewEnabled(event.target.checked)}
-              />
-              <p className="muted">
-                {runtime
-                  ? t("settings.runtime.current", {
-                      mechanism: runtime.semanticReviewEnabled
-                        ? "MODEL"
-                        : "DETERMINISTIC",
-                      date: formatTimestamp(runtime.updatedAt),
-                    })
-                  : t("settings.runtime.notLoaded")}
-              </p>
-              <div className="row">
-                <Button type="submit" variant="primary">
-                  {t("settings.runtime.save")}
-                </Button>
-              </div>
-            </form>
+            <p className="ui-callout ui-callout--info" role="status">
+              {t("settings.runtime.alwaysOn")}
+            </p>
+            <p className="muted">
+              {runtime
+                ? t("settings.runtime.current", {
+                    mechanism: "MODEL",
+                    date: formatTimestamp(runtime.updatedAt),
+                  })
+                : t("settings.runtime.notLoaded")}
+            </p>
           </Panel>
           <Panel>
             <div className="section-heading">

@@ -493,7 +493,7 @@ describe("Settings", () => {
     ).toBeNull();
   });
 
-  it("deep-links to runtime policy and saves it", async () => {
+  it("deep-links to runtime policy and shows semantic review as always enabled", async () => {
     renderSettings("/settings?tab=runtime");
     await screen.findByRole("heading", {
       name: "Review and runtime policy",
@@ -503,19 +503,18 @@ describe("Settings", () => {
         .getByRole("tab", { name: "Runtime policy" })
         .getAttribute("aria-selected"),
     ).toBe("true");
-    await userEvent.click(
-      screen.getByLabelText(
+    expect(
+      screen.getByText(/always enabled for every candidate/i),
+    ).toBeDefined();
+    expect(
+      screen.queryByLabelText(
         "Enable semantic Reviewer model calls (paid provider route)",
       ),
-    );
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save runtime policy" }),
-    );
-    await waitFor(() =>
-      expect(mocks.updateRuntimeSettings).toHaveBeenCalledWith({
-        semanticReviewEnabled: true,
-      }),
-    );
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Save runtime policy" }),
+    ).toBeNull();
+    expect(mocks.updateRuntimeSettings).not.toHaveBeenCalled();
   });
 
   it("discovers the Agents tab and opens it from the deep link", async () => {

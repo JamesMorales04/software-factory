@@ -825,6 +825,8 @@ struct QualityReceiptRequest {
     cost_micros: u64,
     #[serde(default, rename = "usageKnown")]
     usage_known: bool,
+    #[serde(default, rename = "oracleDigest")]
+    oracle_digest: String,
 }
 
 #[tokio::main]
@@ -3066,7 +3068,7 @@ async fn review_config(
             "DETERMINISTIC",
             String::new(),
             String::new(),
-            "semantic review is disabled by operator policy",
+            "semantic review is always enabled but no reviewer route is configured",
         ),
         factory_native::semantic_review::ReviewerSelection::Chat { provider, model } => (
             "MODEL",
@@ -12209,19 +12211,6 @@ async fn model_call(
     if !authenticated {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if role == factory_native::db::ModelCallRole::SemanticReviewer {
-        let settings = match app.db.factory_settings().await {
-            Ok(settings) => settings,
-            Err(error) => return api_error(error),
-        };
-        if !settings.semantic_review_enabled {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error":"semantic review is disabled by the operator"})),
-            )
-                .into_response();
-        }
-    }
     if matches!(
         role,
         factory_native::db::ModelCallRole::SemanticReviewer
@@ -12364,10 +12353,46 @@ async fn quality_receipt(State(app): State<Arc<App>>, headers: HeaderMap, body: 
                 .into_response();
         }
     }
+    let oracle = match app
+        .db
+        .candidate_acceptance_oracle(&input.candidate_id)
+        .await
+    {
+        Ok(oracle) => oracle,
+        Err(error) => return api_error(error),
+    };
+    if let Some(oracle) = oracle.as_ref() {
+        if let Err(error) = oracle.validate() {
+            return api_error(Error::Validation(format!(
+                "acceptance oracle is invalid: {error}"
+            )));
+        }
+        if input.oracle_digest.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "acceptance oracle digest is required for this receipt",
+                    "code": "ORACLE_DIGEST_REQUIRED",
+                })),
+            )
+                .into_response();
+        }
+        if oracle.verify_digest(&input.oracle_digest).is_err() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "acceptance oracle digest does not match the frozen oracle",
+                    "code": "ORACLE_DIGEST_MISMATCH",
+                })),
+            )
+                .into_response();
+        }
+    }
     let receipt = QualityReceiptInput {
         receipt_id: input.receipt_id,
         principal_id: input.principal_id,
         reviewer_role: input.reviewer_role,
+        oracle_digest: input.oracle_digest,
         action_spec_sha256: input.action_spec_sha256,
         commit_sha: input.commit_sha,
         tree_sha: input.tree_sha,
@@ -32698,7 +32723,9 @@ mod tests {
             autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         });
         let router = build_router(Arc::clone(&app));
-        let disabled_model_call = axum::http::Request::builder()
+        // Semantic review is always enabled. With no reviewer route configured
+        // it fails closed explicitly instead of being operator-disabled.
+        let unconfigured_model_call = axum::http::Request::builder()
             .method("POST")
             .uri("/model/calls")
             .header(
@@ -32724,11 +32751,11 @@ mod tests {
         assert_eq!(
             router
                 .clone()
-                .oneshot(disabled_model_call)
+                .oneshot(unconfigured_model_call)
                 .await
                 .unwrap()
                 .status(),
-            StatusCode::FORBIDDEN
+            StatusCode::SERVICE_UNAVAILABLE
         );
 
         let config = axum::http::Request::builder()
@@ -32740,11 +32767,35 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let response = router.clone().oneshot(config).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("DETERMINISTIC"));
+
+        let disable = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/settings/runtime")
+            .header("authorization", "Bearer operator-token")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"semanticReviewEnabled":false}"#))
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(disable).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let settings = axum::http::Request::builder()
+            .uri("/settings/runtime")
+            .header("authorization", "Bearer operator-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(settings).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), 4096)
             .await
             .unwrap();
-        assert!(String::from_utf8_lossy(&body).contains("DETERMINISTIC"));
+        let settings: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(settings["semanticReviewEnabled"], true);
 
         let enable = axum::http::Request::builder()
             .method("PUT")
@@ -44031,14 +44082,15 @@ mod tests {
                     .to_string(),
                 ),
             ] {
+                let model_backed = role == "reviewer";
                 sqlx::query::query(
                     "INSERT INTO quality_receipts
                      (receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,
                       commit_sha,tree_sha,result,evidence,findings_json,mechanism,model_provider,
                       model_name,model_reservation_id,model_request_sha256,input_tokens,
                       output_tokens,total_tokens,cost_micros,usage_known,received_at)
-                     VALUES (?1,?2,?3,?4,'',?5,?6,?7,'PASS','EXECUTED',?8,'DETERMINISTIC',
-                             '','','','',0,0,0,0,0,?9)",
+                     VALUES (?1,?2,?3,?4,'',?5,?6,?7,'PASS','EXECUTED',?8,?10,?11,
+                             ?12,?13,?14,?15,?15,?15,0,?15,?9)",
                 )
                 .bind(receipt_id)
                 .bind(&candidate_id)
@@ -44049,6 +44101,24 @@ mod tests {
                 .bind("b".repeat(40))
                 .bind(findings)
                 .bind(&now)
+                .bind(if model_backed {
+                    "MODEL"
+                } else {
+                    "DETERMINISTIC"
+                })
+                .bind(if model_backed { "opencode-go" } else { "" })
+                .bind(if model_backed {
+                    "deepseek-v4.1-flash"
+                } else {
+                    ""
+                })
+                .bind(if model_backed { "reservation-1" } else { "" })
+                .bind(if model_backed {
+                    "c".repeat(64)
+                } else {
+                    String::new()
+                })
+                .bind(if model_backed { 1_i64 } else { 0_i64 })
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -47803,6 +47873,236 @@ mod tests {
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
             let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn quality_receipt_api_requires_matching_frozen_oracle_digest() {
+            use factory_native::db::{ActionSpecInput, NewCandidate};
+            use factory_native::workspace::WorkspaceAllocator;
+
+            let fixture = setup_with_projects_root(
+                None,
+                "https://provider.example/v1",
+                "https://provider.example/v1",
+                profile_content(),
+                None,
+            )
+            .await;
+            let allowed = vec!["seed.txt".to_string()];
+            let action = fixture
+                .app
+                .db
+                .create_action_with_spec(
+                    &fixture.project_id,
+                    "Bind quality receipts to the frozen oracle.",
+                    "opencode",
+                    "deepseek-v4.1-flash",
+                    "oracle-receipt-action",
+                    ActionSpecInput {
+                        allowed_paths: &allowed,
+                        checks: &[],
+                        dependency_plan: None,
+                    },
+                )
+                .await
+                .unwrap();
+            seed_core_test_environment(
+                &fixture.app.db,
+                &fixture.path,
+                &action.id,
+                &fixture.project_id,
+                &fixture.config.base_commit,
+                "R0",
+                None,
+            )
+            .await
+            .unwrap();
+            let action = fixture.app.db.action(&action.id).await.unwrap();
+            let content = fixture.profile.content.v2().expect("V2 profile").clone();
+            let campaign = fixture
+                .app
+                .db
+                .create_campaign(&action.id, "oracle-receipt-campaign")
+                .await
+                .unwrap();
+            fixture
+                .app
+                .db
+                .authorize_campaign(
+                    &campaign.id,
+                    &NewCampaignAuthorization {
+                        authorization_id: "oracle-receipt-auth".into(),
+                        risk_class: "R0".into(),
+                        execution_mode: "FIXTURE".into(),
+                        actor: "owner".into(),
+                        rationale: "oracle receipt fixture".into(),
+                        authorized_paths: allowed.clone(),
+                        provider: String::new(),
+                        model: String::new(),
+                        provider_mode: String::new(),
+                        delegation_id: String::new(),
+                        allowed_tools: Vec::new(),
+                        monetary_envelope_id: factory_native::db::NO_BILLABLE_ENVELOPE.into(),
+                        progress: content.progress,
+                        operations: content.operations,
+                    },
+                )
+                .await
+                .unwrap();
+            let run = fixture
+                .app
+                .db
+                .create_run(&campaign.id, "oracle-receipt-run")
+                .await
+                .unwrap();
+            let attempt = fixture
+                .app
+                .db
+                .create_attempt(&run.id, "oracle-receipt-attempt")
+                .await
+                .unwrap();
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let lease = fixture
+                .app
+                .db
+                .claim_attempt("worker-oracle-receipt", now_ms, 60_000)
+                .await
+                .unwrap()
+                .unwrap();
+            let workspace_root = std::env::temp_dir().join(format!(
+                "factory-oracle-receipt-ws-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let allocator = WorkspaceAllocator::new(&fixture.repository, &workspace_root).unwrap();
+            let mut workspace = allocator
+                .allocate(&attempt.id, &fixture.config.base_commit)
+                .unwrap();
+            std::fs::write(workspace.path().join("seed.txt"), "oracle candidate\n").unwrap();
+            for args in [vec!["add", "seed.txt"], vec!["commit", "-qm", "candidate"]] {
+                let output = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(workspace.path())
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{args:?}");
+            }
+            let revision = workspace.candidate_revision().unwrap();
+            workspace.cleanup().unwrap();
+            let candidate = fixture
+                .app
+                .db
+                .record_candidate(
+                    &NewCandidate {
+                        attempt_id: attempt.id.clone(),
+                        worker_id: "worker-oracle-receipt".into(),
+                        generation: lease.generation,
+                        action_spec_sha256: action.spec_sha256.clone(),
+                        commit_sha: revision.commit_sha.clone(),
+                        tree_sha: revision.tree_sha.clone(),
+                        final_source: factory_native::quality::CandidateFinalSource::ModelFinal,
+                        salvage: None,
+                    },
+                    now_ms,
+                )
+                .await
+                .unwrap();
+            let checks = json!([
+                {
+                    "id": "build",
+                    "kind": "build",
+                    "description": "build",
+                    "command": ["cargo", "build"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30
+                },
+                {
+                    "id": "test",
+                    "kind": "test",
+                    "description": "test",
+                    "command": ["cargo", "test"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30
+                },
+                {
+                    "id": "functional",
+                    "kind": "functional",
+                    "description": "functional",
+                    "command": ["cargo", "test", "acceptance"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30
+                },
+                {
+                    "id": "negative",
+                    "kind": "negative",
+                    "description": "negative",
+                    "command": ["cargo", "test", "rejects"],
+                    "expectExit": 1,
+                    "timeoutSecs": 30
+                }
+            ]);
+            let (status, oracle) = send(
+                &fixture.router,
+                "POST",
+                &format!("/actions/{}/acceptance-oracle", action.id),
+                Some(json!({"checks": checks})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{oracle}");
+            let digest = oracle["digest"].as_str().unwrap().to_owned();
+            let receipt = |receipt_id: &str, oracle_digest: Option<&str>| {
+                let mut body = json!({
+                    "candidate_id": candidate.id,
+                    "receipt_id": receipt_id,
+                    "principal_id": "verifier-process",
+                    "actionSpecSha256": candidate.action_spec_sha256,
+                    "commitSha": candidate.commit_sha,
+                    "treeSha": candidate.tree_sha,
+                    "result": "PASS",
+                    "evidence": "EXECUTED",
+                    "findings": [],
+                });
+                if let Some(oracle_digest) = oracle_digest {
+                    body["oracleDigest"] = json!(oracle_digest);
+                }
+                body
+            };
+            let (status, missing) = send_as(
+                &fixture.router,
+                "POST",
+                "/quality/receipts",
+                "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
+                Some(receipt("oracle-receipt-missing", None)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+            assert_eq!(missing["code"], "ORACLE_DIGEST_REQUIRED");
+            let (status, mismatch) = send_as(
+                &fixture.router,
+                "POST",
+                "/quality/receipts",
+                "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
+                Some(receipt("oracle-receipt-mismatch", Some(&"c".repeat(64)))),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{mismatch}");
+            assert_eq!(mismatch["code"], "ORACLE_DIGEST_MISMATCH");
+            let (status, accepted) = send_as(
+                &fixture.router,
+                "POST",
+                "/quality/receipts",
+                "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
+                Some(receipt("oracle-receipt-valid", Some(&digest))),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{accepted}");
+            assert_eq!(accepted["receipt"]["oracle_digest"], digest);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+            let _ = std::fs::remove_dir_all(workspace_root);
         }
     }
 

@@ -151,7 +151,10 @@ impl AcceptanceOracle {
                 "unsupported acceptance oracle schema version".into(),
             ));
         }
-        if !self.digest.is_empty() && self.digest != self.compute_digest()? {
+        if self.digest.len() != 64
+            || !self.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || self.digest != self.compute_digest()?
+        {
             return Err(OracleError::DigestMismatch);
         }
         let expected_id = self.compute_id()?;

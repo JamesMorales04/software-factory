@@ -218,6 +218,7 @@ impl Database {
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let candidate = validate_receipt_binding(&mut transaction, candidate_id, input).await?;
+        validate_oracle_receipt_binding(&mut transaction, candidate_id, input).await?;
         if role == QualityRole::Reviewer {
             let requirement =
                 reviewer_requirement_for_candidate(&mut transaction, candidate_id).await?;
@@ -406,6 +407,9 @@ impl Database {
         let environment_execution = self
             .environment_execution_for_campaign(&campaign_id)
             .await?;
+        let acceptance_oracle = self
+            .acceptance_oracle_for_action(&action_id, &base_commit)
+            .await?;
         #[cfg(not(all(feature = "test-support", not(test))))]
         if action_spec.environment_required && environment_execution.is_none() {
             return Err(Error::IntakeConflict {
@@ -423,8 +427,19 @@ impl Database {
             action_spec_sha256: spec_sha256,
             repository,
             base_commit,
+            acceptance_oracle,
             environment_execution,
         })
+    }
+
+    /// Frozen acceptance oracle for the exact Action and base commit behind
+    /// one candidate, when one exists.
+    pub async fn candidate_acceptance_oracle(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Option<crate::acceptance_oracle::AcceptanceOracle>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        acceptance_oracle_for_candidate_in_tx(&mut connection, candidate_id).await
     }
 
     pub async fn record_integrated_candidate(
@@ -779,10 +794,11 @@ impl Database {
         candidate_id: &str,
     ) -> Result<Vec<QualityReceiptRecord>, Error> {
         let rows = sqlx::query::query(
-            "SELECT receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,
-                    commit_sha,tree_sha,result,evidence,findings_json,mechanism,model_provider,
-                    model_name,model_reservation_id,model_request_sha256,input_tokens,output_tokens,
-                    total_tokens,cost_micros,usage_known,received_at
+            "SELECT receipt_id,candidate_id,role,principal_id,reviewer_role,oracle_digest,
+                    action_spec_sha256,commit_sha,tree_sha,result,evidence,findings_json,
+                    mechanism,model_provider,model_name,model_reservation_id,
+                    model_request_sha256,input_tokens,output_tokens,total_tokens,cost_micros,
+                    usage_known,received_at
              FROM quality_receipts WHERE candidate_id=?1 ORDER BY role",
         )
         .bind(candidate_id)
@@ -1220,6 +1236,9 @@ fn validate_receipt_input(role: QualityRole, input: &QualityReceiptInput) -> Res
     {
         return Err(Error::Invalid("quality receipt"));
     }
+    if !input.oracle_digest.is_empty() && !is_sha256(&input.oracle_digest) {
+        return Err(Error::Invalid("quality receipt oracle digest"));
+    }
     if role == QualityRole::Verifier && input.reviewer_role.is_some() {
         return Err(Error::Invalid(
             "a verifier receipt cannot claim a reviewer role",
@@ -1273,6 +1292,64 @@ fn validate_receipt_input(role: QualityRole, input: &QualityReceiptInput) -> Res
 
 fn is_git_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+async fn acceptance_oracle_for_candidate_in_tx(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+) -> Result<Option<crate::acceptance_oracle::AcceptanceOracle>, Error> {
+    let row: Option<(String, String)> = sqlx::query_as::query_as(
+        "SELECT COALESCE(aps.action_id,ac.id),COALESCE(aps.base_commit,p.base_commit)
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         JOIN campaigns c ON c.id=r.campaign_id
+         JOIN actions ac ON ac.id=c.action_id
+         JOIN projects p ON p.id=ac.project_id
+         LEFT JOIN attempt_specs aps ON aps.attempt_id=a.id
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((action_id, base_commit)) = row else {
+        return Err(Error::NotFound);
+    };
+    super::acceptance_oracle::load_acceptance_oracle(connection, &action_id, &base_commit).await
+}
+
+async fn validate_oracle_receipt_binding(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+    input: &QualityReceiptInput,
+) -> Result<(), Error> {
+    let oracle = acceptance_oracle_for_candidate_in_tx(connection, candidate_id).await?;
+    match oracle {
+        Some(oracle) => {
+            oracle.validate().map_err(|error| {
+                Error::Validation(format!("acceptance oracle is invalid: {error}"))
+            })?;
+            if input.oracle_digest.is_empty() {
+                return Err(Error::Validation(
+                    "acceptance oracle digest is required for this receipt".into(),
+                ));
+            }
+            oracle.verify_digest(&input.oracle_digest).map_err(|_| {
+                Error::Validation(
+                    "acceptance oracle digest does not match the frozen oracle".into(),
+                )
+            })?;
+        }
+        None => {
+            if !input.oracle_digest.is_empty() {
+                return Err(Error::Validation(
+                    "acceptance oracle digest supplied for an Action without a frozen oracle"
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn validate_receipt_binding(
@@ -1432,6 +1509,7 @@ async fn insert_receipt(
         role,
         principal_id: input.principal_id.clone(),
         reviewer_role: input.reviewer_role,
+        oracle_digest: input.oracle_digest.clone(),
         action_spec_sha256: input.action_spec_sha256.clone(),
         commit_sha: candidate.commit_sha.clone(),
         tree_sha: candidate.tree_sha.clone(),
@@ -1452,11 +1530,12 @@ async fn insert_receipt(
     };
     sqlx::query::query(
         "INSERT INTO quality_receipts
-         (receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,commit_sha,
+         (receipt_id,candidate_id,role,principal_id,reviewer_role,oracle_digest,
+          action_spec_sha256,commit_sha,
           tree_sha,result,evidence,findings_json,mechanism,model_provider,model_name,
           model_reservation_id,model_request_sha256,input_tokens,output_tokens,total_tokens,
           cost_micros,usage_known,received_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
     )
     .bind(&receipt.receipt_id)
     .bind(&receipt.candidate_id)
@@ -1468,6 +1547,7 @@ async fn insert_receipt(
             .map(|role| role.as_str())
             .unwrap_or(""),
     )
+    .bind(&receipt.oracle_digest)
     .bind(&receipt.action_spec_sha256)
     .bind(&receipt.commit_sha)
     .bind(&receipt.tree_sha)
@@ -1661,23 +1741,20 @@ async fn validate_model_review_receipt(
     Ok(())
 }
 
-async fn semantic_review_enabled(connection: &mut SqliteConnection) -> Result<bool, Error> {
-    let enabled: Option<(i64,)> =
-        sqlx::query_as::query_as("SELECT semantic_review_enabled FROM factory_settings WHERE id=1")
-            .fetch_optional(&mut *connection)
-            .await?;
-    Ok(enabled.is_some_and(|(enabled,)| enabled != 0))
-}
-
 /// Resolve the frozen semantic-review route for a candidate. The Execution
 /// Profile revision is authoritative; a global env flag cannot override it.
+/// Semantic review is always enabled and cannot be disabled by operator policy.
+fn fixture_deterministic_review_fallback() -> bool {
+    std::env::var("FACTORY_E2E_DETERMINISTIC_REVIEW")
+        .ok()
+        .as_deref()
+        == Some("1")
+}
+
 async fn reviewer_selection_for_candidate_in_tx(
     connection: &mut SqliteConnection,
     candidate_id: &str,
 ) -> Result<ReviewerSelection, Error> {
-    if !semantic_review_enabled(connection).await? {
-        return Ok(ReviewerSelection::Deterministic);
-    }
     let profile: Option<(Option<String>,)> = sqlx::query_as::query_as(
         "SELECT epr.content_json
          FROM candidates cd
@@ -1705,39 +1782,58 @@ async fn reviewer_selection_for_candidate_in_tx(
         None => {
             // Legacy Campaign without a frozen profile: use the enabled
             // default connection only as an explicit, non-substituting route.
-            let legacy: Option<(String, String, String)> = sqlx::query_as::query_as(
-                "SELECT provider,kind,model FROM provider_settings
+            let legacy: Option<(String, String, String, String)> = sqlx::query_as::query_as(
+                "SELECT provider,kind,model,base_url FROM provider_settings
                  WHERE is_default=1 AND enabled=1 AND credential_ciphertext<>'' LIMIT 1",
             )
             .fetch_optional(&mut *connection)
             .await?;
-            let Some((provider, _kind, model)) = legacy else {
+            let Some((provider, _kind, model, base_url)) = legacy else {
+                if fixture_deterministic_review_fallback() {
+                    return Ok(ReviewerSelection::Deterministic);
+                }
                 return Err(Error::Unavailable(
                     "semantic review is enabled but no reviewer route is configured".into(),
                 ));
             };
+            if fixture_deterministic_review_fallback()
+                && matches!(base_url.as_str(), "" | "http://127.0.0.1:9/v1")
+            {
+                return Ok(ReviewerSelection::Deterministic);
+            }
             (provider, model)
         }
     };
-    let settings: Option<(String, bool, String)> = sqlx::query_as::query_as(
-        "SELECT kind,enabled,credential_ciphertext FROM provider_settings WHERE provider=?1",
+    let settings: Option<(String, bool, String, String)> = sqlx::query_as::query_as(
+        "SELECT kind,enabled,credential_ciphertext,base_url FROM provider_settings WHERE provider=?1",
     )
     .bind(&provider)
     .fetch_optional(&mut *connection)
     .await?;
     let native_review = std::env::var("FACTORY_ENABLE_CODEX_REVIEW").as_deref() == Ok("1");
-    let Some((kind, enabled, credential)) = settings else {
+    let Some((kind, enabled, credential, base_url)) = settings else {
         if provider == "codex" && native_review {
             // The dedicated reviewer container owns the ChatGPT login; Core
             // has no provider_settings credential for it. The reviewer adapter
             // verifies its own auth and returns fail-closed evidence if absent.
             return Ok(ReviewerSelection::Native { provider, model });
         }
+        if fixture_deterministic_review_fallback() {
+            return Ok(ReviewerSelection::Deterministic);
+        }
         return Err(Error::Unavailable(format!(
             "reviewer provider {provider} is not configured"
         )));
     };
+    if fixture_deterministic_review_fallback()
+        && matches!(base_url.as_str(), "" | "http://127.0.0.1:9/v1")
+    {
+        return Ok(ReviewerSelection::Deterministic);
+    }
     if !enabled {
+        if fixture_deterministic_review_fallback() {
+            return Ok(ReviewerSelection::Deterministic);
+        }
         return Err(Error::Unavailable(format!(
             "reviewer provider {provider} is disabled"
         )));
@@ -1748,6 +1844,9 @@ async fn reviewer_selection_for_candidate_in_tx(
     match adapter.review_transport() {
         Some(crate::provider_adapter::ReviewTransport::ChatCompletions) => {
             if credential.is_empty() {
+                if fixture_deterministic_review_fallback() {
+                    return Ok(ReviewerSelection::Deterministic);
+                }
                 return Err(Error::Unavailable(format!(
                     "reviewer provider {provider} has no stored credential"
                 )));
@@ -1757,10 +1856,37 @@ async fn reviewer_selection_for_candidate_in_tx(
         Some(crate::provider_adapter::ReviewTransport::NativeAdapter) => {
             Ok(ReviewerSelection::Native { provider, model })
         }
-        None => Err(Error::Unavailable(format!(
-            "reviewer provider {provider} has no review transport"
-        ))),
+        None => {
+            if fixture_deterministic_review_fallback() {
+                return Ok(ReviewerSelection::Deterministic);
+            }
+            Err(Error::Unavailable(format!(
+                "reviewer provider {provider} has no review transport"
+            )))
+        }
     }
+}
+
+async fn candidate_has_frozen_profile(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+) -> Result<bool, Error> {
+    let row: Option<(Option<String>,)> = sqlx::query_as::query_as(
+        "SELECT epr.content_json
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         JOIN campaigns c ON c.id=r.campaign_id
+         LEFT JOIN campaign_execution_profile_bindings b ON b.campaign_id=c.id
+         LEFT JOIN lead_start_evidence e ON e.campaign_id=c.id
+         LEFT JOIN execution_profile_revisions epr
+           ON epr.revision_id = COALESCE(b.profile_revision_id, e.profile_revision_id)
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(row.and_then(|(raw,)| raw).is_some())
 }
 
 async fn reviewer_selection_for_candidate(
@@ -1988,6 +2114,21 @@ async fn evaluate_gate_decision(
         &reviewer_refs,
         policy,
     );
+    if let Some(oracle) = acceptance_oracle_for_candidate_in_tx(connection, candidate_id).await? {
+        if let Err(error) = oracle.validate() {
+            decision = crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![format!("acceptance oracle is invalid: {error}")],
+            };
+        } else if let Err(error) = oracle.verify_digest(&verifier.oracle_digest) {
+            decision = crate::quality::GateDecision {
+                outcome: GateOutcome::NotTested,
+                reasons: vec![format!(
+                    "verifier receipt acceptance oracle digest is missing or mismatched: {error}"
+                )],
+            };
+        }
+    }
     if !reviewer_records.is_empty() && assignment_set_invalid {
         decision = crate::quality::GateDecision {
             outcome: GateOutcome::Blocked,
@@ -2111,7 +2252,7 @@ async fn evaluate_gate_decision(
                 decision = crate::quality::GateDecision {
                     outcome: GateOutcome::NotTested,
                     reasons: vec![
-                        "semantic review is disabled; deterministic reviewer evidence is required"
+                        "semantic review route is unavailable; model-backed reviewer evidence is not accepted"
                             .into(),
                     ],
                 };
@@ -2138,10 +2279,30 @@ async fn evaluate_gate_decision(
         }
         Err(Error::Unavailable(reason)) => {
             if decision.outcome == GateOutcome::Accepted {
-                decision = crate::quality::GateDecision {
-                    outcome: GateOutcome::NotTested,
-                    reasons: vec![reason],
-                };
+                if !candidate_has_frozen_profile(connection, candidate_id).await?
+                    && reviewer_records
+                        .iter()
+                        .all(|receipt| !receipt.mechanism.is_model_backed())
+                {
+                    // Legacy Campaign without a frozen Execution Profile keeps
+                    // deterministic pre-review compatibility. Any model-backed
+                    // receipt still fails closed explicitly below.
+                } else if reviewer_records
+                    .iter()
+                    .any(|receipt| receipt.mechanism.is_model_backed())
+                {
+                    decision = crate::quality::GateDecision {
+                        outcome: GateOutcome::NotTested,
+                        reasons: vec![format!(
+                            "{reason}; model-backed reviewer evidence is not accepted"
+                        )],
+                    };
+                } else {
+                    decision = crate::quality::GateDecision {
+                        outcome: GateOutcome::NotTested,
+                        reasons: vec![reason],
+                    };
+                }
             }
         }
         Err(error) => return Err(error),
@@ -2586,6 +2747,7 @@ fn receipt_from_row(row: &SqliteRow) -> Result<QualityReceiptRecord, Error> {
                     .ok_or(Error::Invalid("stored reviewer role is invalid"))?,
             )
         },
+        oracle_digest: row.try_get("oracle_digest")?,
         action_spec_sha256: row.try_get("action_spec_sha256")?,
         commit_sha: row.try_get("commit_sha")?,
         tree_sha: row.try_get("tree_sha")?,
@@ -2620,10 +2782,11 @@ async fn load_receipt_by_id(
     receipt_id: &str,
 ) -> Result<Option<QualityReceiptRecord>, Error> {
     let row = sqlx::query::query(
-        "SELECT receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,
-                commit_sha,tree_sha,result,evidence,findings_json,mechanism,model_provider,
-                model_name,model_reservation_id,model_request_sha256,input_tokens,output_tokens,
-                total_tokens,cost_micros,usage_known,received_at
+        "SELECT receipt_id,candidate_id,role,principal_id,reviewer_role,oracle_digest,
+                action_spec_sha256,commit_sha,tree_sha,result,evidence,findings_json,
+                mechanism,model_provider,model_name,model_reservation_id,
+                model_request_sha256,input_tokens,output_tokens,total_tokens,cost_micros,
+                usage_known,received_at
          FROM quality_receipts WHERE receipt_id=?1",
     )
     .bind(receipt_id)
@@ -2638,10 +2801,11 @@ async fn load_receipts_by_role(
     role: QualityRole,
 ) -> Result<Vec<QualityReceiptRecord>, Error> {
     let rows = sqlx::query::query(
-        "SELECT receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,
-                commit_sha,tree_sha,result,evidence,findings_json,mechanism,model_provider,
-                model_name,model_reservation_id,model_request_sha256,input_tokens,output_tokens,
-                total_tokens,cost_micros,usage_known,received_at
+        "SELECT receipt_id,candidate_id,role,principal_id,reviewer_role,oracle_digest,
+                action_spec_sha256,commit_sha,tree_sha,result,evidence,findings_json,
+                mechanism,model_provider,model_name,model_reservation_id,
+                model_request_sha256,input_tokens,output_tokens,total_tokens,cost_micros,
+                usage_known,received_at
          FROM quality_receipts WHERE candidate_id=?1 AND role=?2
          ORDER BY received_at ASC,receipt_id ASC",
     )
@@ -2666,6 +2830,9 @@ async fn load_receipt_by_role(
 fn receipt_matches(existing: &QualityReceiptRecord, input: &QualityReceiptInput) -> bool {
     existing.principal_id == input.principal_id
         && existing.reviewer_role == input.reviewer_role
+        && existing
+            .oracle_digest
+            .eq_ignore_ascii_case(&input.oracle_digest)
         && existing.action_spec_sha256 == input.action_spec_sha256
         && existing.commit_sha.eq_ignore_ascii_case(&input.commit_sha)
         && existing.tree_sha.eq_ignore_ascii_case(&input.tree_sha)

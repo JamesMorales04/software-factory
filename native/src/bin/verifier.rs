@@ -92,6 +92,31 @@ impl fmt::Display for VerificationError {
 
 impl std::error::Error for VerificationError {}
 
+/// Validate the frozen acceptance oracle carried by an inspection and return
+/// its canonical digest. An invalid, empty or mismatched oracle fails closed.
+fn oracle_digest_for_inspection(inspection: &CandidateInspection) -> Result<String, String> {
+    let Some(oracle) = inspection.acceptance_oracle.as_ref() else {
+        return Ok(String::new());
+    };
+    if oracle.digest.trim().is_empty() {
+        return Err("acceptance oracle is missing its digest".into());
+    }
+    oracle
+        .validate()
+        .map_err(|error| format!("acceptance oracle is invalid: {error}"))?;
+    if oracle.action_id != inspection.action_id
+        || !oracle
+            .base_commit
+            .eq_ignore_ascii_case(&inspection.base_commit)
+        || oracle.project_id != inspection.action_spec.project_id
+    {
+        return Err("acceptance oracle identity does not match the candidate".into());
+    }
+    oracle
+        .frozen_digest()
+        .map_err(|error| format!("acceptance oracle digest is invalid: {error}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ChangedPathModes {
     path: String,
@@ -245,7 +270,19 @@ async fn run_candidate(
         .error_for_status()?
         .json()
         .await?;
-    if inspection.action_spec.checks.is_empty() {
+    let oracle_digest = match oracle_digest_for_inspection(&inspection) {
+        Ok(digest) => digest,
+        Err(message) => {
+            return Err(
+                format!("acceptance oracle rejected; no receipt submitted: {message}").into(),
+            );
+        }
+    };
+    let oracle_has_checks = inspection
+        .acceptance_oracle
+        .as_ref()
+        .is_some_and(|oracle| !oracle.checks.is_empty());
+    if inspection.action_spec.checks.is_empty() && !oracle_has_checks {
         return Err("candidate ActionSpec has no executable checks; refusing PASS".into());
     }
     let (outcome, failure) =
@@ -272,6 +309,7 @@ async fn run_candidate(
             "treeSha": inspection.candidate.tree_sha,
             "result": outcome,
             "evidence": "EXECUTED",
+            "oracleDigest": oracle_digest,
             "findings": failure.as_deref().map(failure_findings).unwrap_or_default()
         }))
         .send()
@@ -326,8 +364,15 @@ async fn verify_candidate(
             &inspection.candidate.tree_sha,
         )?;
     }
+    oracle_digest_for_inspection(inspection).map_err(|message| {
+        VerificationError::Infrastructure(format!("{message}; refusing PASS"))
+    })?;
     enforce_candidate_scope(inspection)?;
-    if inspection.action_spec.checks.is_empty() {
+    let oracle_has_checks = inspection
+        .acceptance_oracle
+        .as_ref()
+        .is_some_and(|oracle| !oracle.checks.is_empty());
+    if inspection.action_spec.checks.is_empty() && !oracle_has_checks {
         return Err(VerificationError::Infrastructure(
             "candidate ActionSpec has no executable checks; refusing PASS".into(),
         ));
@@ -440,30 +485,31 @@ async fn sandboxed_checks(
         .map_err(|error| {
             VerificationError::Infrastructure(format!("verifier worktree allocation: {error}"))
         })?;
-    let result = if let Some(execution) = inspection.environment_execution.as_ref() {
-        run_sandboxed_checks(
-            &backend,
-            workspace.path(),
-            execution,
-            &inspection.action_spec.checks,
-        )
-        .await
-    } else {
-        #[cfg(all(feature = "test-support", not(test)))]
-        {
-            run_generic_sandboxed_checks(
-                &backend,
-                workspace.path(),
-                &image,
-                &inspection.action_spec.checks,
-            )
-            .await
+    let mut suites: Vec<&[SpecCheck]> = vec![inspection.action_spec.checks.as_slice()];
+    if let Some(oracle) = inspection.acceptance_oracle.as_ref() {
+        suites.push(oracle.checks.as_slice());
+    }
+    let mut result = Ok(());
+    for checks in suites {
+        if checks.is_empty() {
+            continue;
         }
-        #[cfg(not(all(feature = "test-support", not(test))))]
-        {
-            unreachable!("the environment execution was required above")
+        let outcome = if let Some(execution) = inspection.environment_execution.as_ref() {
+            run_sandboxed_checks(&backend, workspace.path(), execution, checks).await
+        } else {
+            #[cfg(all(feature = "test-support", not(test)))]
+            {
+                run_generic_sandboxed_checks(&backend, workspace.path(), &image, checks).await
+            }
+            #[cfg(not(all(feature = "test-support", not(test))))]
+            {
+                unreachable!("the environment execution was required above")
+            }
+        };
+        if result.is_ok() {
+            result = outcome;
         }
-    };
+    }
     let _ = workspace.cleanup();
     result
 }
@@ -2013,6 +2059,7 @@ mod tests {
             base_commit: "d".repeat(40),
             integration: false,
             lineage: Vec::new(),
+            acceptance_oracle: None,
             environment_execution: None,
         };
         let error = require_environment_execution(&inspection).unwrap_err();
@@ -2475,5 +2522,128 @@ mod tests {
             .expect_err("partial binding must be refused");
         assert!(error.to_string().contains("ENVIRONMENT_PLAN_REQUIRED"));
         let _ = std::fs::remove_dir_all(worktree);
+    }
+
+    fn oracle_test_inspection(
+        oracle: Option<factory_native::acceptance_oracle::AcceptanceOracle>,
+    ) -> CandidateInspection {
+        CandidateInspection {
+            candidate: factory_native::db::CandidateRecord {
+                id: "candidate-1".into(),
+                attempt_id: "attempt-1".into(),
+                action_spec_sha256: "a".repeat(64),
+                commit_sha: "b".repeat(40),
+                tree_sha: "c".repeat(40),
+                implementer_id: "worker-1".into(),
+                integration: false,
+                lineage: Vec::new(),
+                final_source: factory_native::quality::CandidateFinalSource::ModelFinal,
+                created_at: "2026-11-10T12:00:00Z".into(),
+            },
+            action_id: "action-1".into(),
+            action_spec: factory_native::db::ActionSpec {
+                schema_version: 1,
+                project_id: "project-1".into(),
+                repository: "/tmp/repo".into(),
+                base_commit: "d".repeat(40),
+                objective: "test".into(),
+                objective_sha256: "e".repeat(64),
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                allowed_paths: vec!["src".into()],
+                excluded_paths: Vec::new(),
+                checks: vec![check("action", vec!["cargo", "check"], 0)],
+                dependency_plan: None,
+                dependencies_required: false,
+                environment_plan_id: None,
+                environment_plan_sha256: None,
+                environment_spec_sha256: None,
+                environment_builder_image: None,
+                environment_builder_image_digest: None,
+                environment_required: false,
+                environment_spec_id: None,
+            },
+            action_spec_sha256: "a".repeat(64),
+            repository: "/tmp/repo".into(),
+            base_commit: "d".repeat(40),
+            integration: false,
+            lineage: Vec::new(),
+            acceptance_oracle: oracle,
+            environment_execution: None,
+        }
+    }
+
+    #[test]
+    fn oracle_digest_is_validated_and_required_for_inspection() {
+        let checks = vec![
+            SpecCheck {
+                id: "build".into(),
+                kind: CheckKind::Build,
+                description: "build".into(),
+                command: vec!["cargo".into(), "build".into()],
+                expect_exit: 0,
+                timeout_secs: 30,
+                environment_plan_id: None,
+                environment_spec_sha256: None,
+            },
+            SpecCheck {
+                id: "test".into(),
+                kind: CheckKind::Test,
+                description: "test".into(),
+                command: vec!["cargo".into(), "test".into()],
+                expect_exit: 0,
+                timeout_secs: 30,
+                environment_plan_id: None,
+                environment_spec_sha256: None,
+            },
+            SpecCheck {
+                id: "functional".into(),
+                kind: CheckKind::Functional,
+                description: "functional".into(),
+                command: vec!["cargo".into(), "test".into(), "acceptance".into()],
+                expect_exit: 0,
+                timeout_secs: 30,
+                environment_plan_id: None,
+                environment_spec_sha256: None,
+            },
+            SpecCheck {
+                id: "negative".into(),
+                kind: CheckKind::Negative,
+                description: "negative".into(),
+                command: vec!["cargo".into(), "test".into(), "rejects".into()],
+                expect_exit: 1,
+                timeout_secs: 30,
+                environment_plan_id: None,
+                environment_spec_sha256: None,
+            },
+        ];
+        let oracle = factory_native::acceptance_oracle::AcceptanceOracle::new(
+            "action-1",
+            "project-1",
+            None,
+            None,
+            &"d".repeat(40),
+            &"e".repeat(64),
+            factory_native::lead::QualityProfile::Generic,
+            factory_native::acceptance_oracle::OracleSource::Owner,
+            checks,
+            "2026-12-22T00:00:00Z",
+        )
+        .unwrap();
+        let digest = oracle.digest.clone();
+        let mut inspection = oracle_test_inspection(Some(oracle));
+        assert_eq!(oracle_digest_for_inspection(&inspection).unwrap(), digest);
+        inspection
+            .acceptance_oracle
+            .as_mut()
+            .unwrap()
+            .digest
+            .clear();
+        assert!(oracle_digest_for_inspection(&inspection).is_err());
+        inspection.acceptance_oracle.as_mut().unwrap().digest = digest;
+        inspection.acceptance_oracle.as_mut().unwrap().action_id = "other-action".into();
+        assert!(oracle_digest_for_inspection(&inspection).is_err());
+        let no_oracle = oracle_test_inspection(None);
+        assert_eq!(oracle_digest_for_inspection(&no_oracle).unwrap(), "");
     }
 }

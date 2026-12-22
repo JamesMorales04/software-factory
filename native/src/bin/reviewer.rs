@@ -282,6 +282,31 @@ async fn run_candidate(
         .json()
         .await?;
     let action_spec_sha256 = inspection.action_spec_sha256.clone();
+    let oracle_digest = match inspection.acceptance_oracle.as_ref() {
+        Some(oracle) => {
+            if oracle.digest.trim().is_empty() {
+                return Err("acceptance oracle is missing its digest; refusing receipt".into());
+            }
+            oracle
+                .validate()
+                .map_err(|error| format!("acceptance oracle is invalid: {error}"))?;
+            if oracle.action_id != inspection.action_id
+                || !oracle
+                    .base_commit
+                    .eq_ignore_ascii_case(&inspection.base_commit)
+                || oracle.project_id != inspection.action_spec.project_id
+            {
+                return Err(
+                    "acceptance oracle identity does not match the candidate; refusing receipt"
+                        .into(),
+                );
+            }
+            oracle
+                .frozen_digest()
+                .map_err(|error| format!("acceptance oracle digest is invalid: {error}"))?
+        }
+        None => String::new(),
+    };
     let frozen = review_mechanism(config, candidate_id).await?;
     let selection = match config.mechanism {
         Some(mechanism) => ReviewSelection {
@@ -365,6 +390,7 @@ async fn run_candidate(
             "receipt_id": Uuid::new_v4().to_string(),
             "principal_id": config.principal,
             "reviewerRole": config.role.as_str(),
+            "oracleDigest": oracle_digest,
             "actionSpecSha256": action_spec_sha256,
             "commitSha": outcome.commit_sha,
             "treeSha": outcome.tree_sha,
