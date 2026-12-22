@@ -272,6 +272,7 @@ export interface ProjectSummary {
     revision: number;
     config_hash: string;
     allowed_paths: string[];
+    excluded_paths?: string[];
     capabilities: string[];
     quality_profile: string;
     active: boolean;
@@ -1701,6 +1702,7 @@ export interface ProjectConfig {
   repository: string;
   baseCommit: string;
   allowedPaths: string[];
+  excludedPaths?: string[];
   capabilities: string[];
   qualityProfile: string;
   active: boolean;
@@ -1710,9 +1712,36 @@ export interface ProjectConfig {
 export interface UpdateProjectConfig {
   expectedRevision: number;
   allowedPaths: string[];
+  excludedPaths?: string[];
   capabilities: string[];
   qualityProfile: string;
   active: boolean;
+}
+
+export type ProjectSyncState =
+  | "UP_TO_DATE"
+  | "BEHIND"
+  | "DIVERGED"
+  | "LOCAL_ONLY"
+  | "FETCH_ERROR"
+  | "UNKNOWN";
+
+export interface ProjectSyncStatus {
+  projectId: string;
+  remoteUrl: string;
+  branch: string;
+  localBaseCommit: string;
+  remoteCommit: string | null;
+  state: ProjectSyncState;
+  lastFetchedAt: string | null;
+  lastError: string | null;
+}
+
+export interface ProjectConfigureResult {
+  project: Project;
+  config: ProjectConfig;
+  discovery: unknown;
+  summary: string;
 }
 
 export interface ProviderRoute {
@@ -5455,6 +5484,20 @@ export const coreApi = {
   scanProjectDiscovery: (projectId: string) =>
     request<ProjectDiscoveryRecord>(
       `/projects/${encodeURIComponent(projectId)}/discovery`,
+      { method: "POST" },
+    ),
+  getProjectSync: (projectId: string) =>
+    request<ProjectSyncStatus>(
+      `/projects/${encodeURIComponent(projectId)}/sync`,
+    ),
+  syncProject: (projectId: string) =>
+    request<ProjectSyncStatus>(
+      `/projects/${encodeURIComponent(projectId)}/sync`,
+      { method: "POST" },
+    ),
+  configureProject: (projectId: string) =>
+    request<ProjectConfigureResult>(
+      `/projects/${encodeURIComponent(projectId)}/configure`,
       { method: "POST" },
     ),
   listActions: () => request<Action[]>("/actions"),

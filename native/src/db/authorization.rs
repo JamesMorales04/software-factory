@@ -1117,6 +1117,7 @@ mod tests {
             provider: "opencode".into(),
             model: "deepseek-v4.1-flash".into(),
             allowed_paths: vec!["src".into()],
+            excluded_paths: Vec::new(),
             checks: vec![SpecCheck {
                 id: "test".into(),
                 kind: CheckKind::Test,

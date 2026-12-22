@@ -121,6 +121,8 @@ pub struct ActionSpec {
     #[serde(default)]
     pub allowed_paths: Vec<String>,
     #[serde(default)]
+    pub excluded_paths: Vec<String>,
+    #[serde(default)]
     pub checks: Vec<SpecCheck>,
     /// Frozen dependency acquisition plan. `None` means the action does not
     /// require brokered dependency acquisition. A present plan is validated

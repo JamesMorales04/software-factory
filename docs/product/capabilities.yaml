@@ -418,7 +418,8 @@ capabilities:
     uat: []
     deployment: []
     isolation: []
-  limitations: []
+  limitations:
+  - Phase 4 Wave 1 adds allow-all project path exclusions enforced in Core/ActionSpec/Worker/Verifier, automatic `POST /projects/{id}/configure` capability/quality derivation, `GET/POST /projects/{id}/sync` remote status and fast-forward base update, and simplified Office Project surfaces. The configure heuristic is a placeholder for the Lead onboarding agent; live private HTTPS fetch, Lead chat/autonomy, context/oracle, Windows and full browser autonomous E2E remain pending (Waves 2–4).
   blockers: []
 - id: CAP-002
   name: Action and frozen specification

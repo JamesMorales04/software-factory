@@ -67,31 +67,43 @@ impl Database {
         validate_project_id(project_id)?;
         crate::project_policy::validate_excluded_paths(excluded_paths)
             .map_err(|error| Error::Validation(error.to_string()))?;
-        let encoded = serde_json::to_string(excluded_paths)
-            .map_err(|_| Error::Invalid("project excluded paths encoding"))?;
+        let current = match self.project_config(project_id).await {
+            Ok(config) => config,
+            Err(Error::NotFound) => {
+                let _write = self.write_lock.lock().await;
+                let mut transaction = self.pool.begin().await?;
+                let config = self
+                    .ensure_project_config(&mut transaction, project_id)
+                    .await?;
+                transaction.commit().await?;
+                config
+            }
+            Err(error) => return Err(error),
+        };
+        let next = self
+            .update_project_config(
+                project_id,
+                &NewProjectConfig {
+                    expected_revision: current.revision,
+                    allowed_paths: current.allowed_paths,
+                    excluded_paths: excluded_paths.to_vec(),
+                    capabilities: current.capabilities,
+                    quality_profile: current.quality_profile,
+                    active: current.active,
+                },
+            )
+            .await?;
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
-        self.ensure_project_config(&mut transaction, project_id)
-            .await?;
-        sqlx::query::query(
-            "UPDATE project_configs
-             SET excluded_paths_json=?1, updated_at=?2
-             WHERE project_id=?3",
-        )
-        .bind(&encoded)
-        .bind(Utc::now().to_rfc3339())
-        .bind(project_id)
-        .execute(&mut *transaction)
-        .await?;
         record_event(
             &mut transaction,
             project_id,
             "project.excluded_paths_updated",
-            &format!("excluded_paths={}", excluded_paths.len()),
+            &format!("excluded_paths={}", next.excluded_paths.len()),
         )
         .await?;
         transaction.commit().await?;
-        Ok(excluded_paths.to_vec())
+        Ok(next.excluded_paths)
     }
 
     pub async fn upsert_project_sync_status(
@@ -728,6 +740,15 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let created = db
+            .set_project_excluded_paths("project-1", &["generated".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(created, vec!["generated".to_owned()]);
+        let first = db.project_config("project-1").await.unwrap();
+        assert_eq!(first.excluded_paths, vec!["generated".to_owned()]);
+        assert_eq!(first.config_hash, first.compute_hash());
+
         let saved = db
             .set_project_excluded_paths("project-1", &["generated".to_owned(), "*.snap".to_owned()])
             .await
@@ -737,11 +758,16 @@ mod tests {
             db.get_project_excluded_paths("project-1").await.unwrap(),
             saved
         );
+        let second = db.project_config("project-1").await.unwrap();
+        assert_eq!(second.revision, first.revision + 1);
+        assert_ne!(second.config_hash, first.config_hash);
+        assert_eq!(second.config_hash, second.compute_hash());
         assert!(matches!(
             db.set_project_excluded_paths("project-1", &["../escape".to_owned()])
                 .await,
             Err(Error::Validation(_))
         ));
+        assert_eq!(db.project_config("project-1").await.unwrap(), second);
         assert!(matches!(
             db.get_project_excluded_paths("missing").await,
             Err(Error::NotFound)
@@ -752,7 +778,12 @@ mod tests {
         .fetch_all(&db.pool)
         .await
         .unwrap();
-        assert_eq!(events[0].0, "project.excluded_paths_updated");
+        let kinds = events.into_iter().map(|(kind,)| kind).collect::<Vec<_>>();
+        assert!(kinds.contains(&"project.config_updated".to_owned()));
+        assert_eq!(
+            kinds.last().map(String::as_str),
+            Some("project.excluded_paths_updated")
+        );
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

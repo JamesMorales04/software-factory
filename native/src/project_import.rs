@@ -31,6 +31,8 @@ use crate::lead::{Capability, CheckKind, SpecCheck, validate_mixed_checks};
 
 const MAX_URL_BYTES: usize = 2048;
 const CLONE_TIMEOUT: Duration = Duration::from_secs(300);
+const SYNC_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+const REV_PARSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PROJECT_NAME_CHARS: usize = 200;
 const MAX_MANIFESTS: usize = 120;
 const MAX_TREE_BYTES: usize = 8 * 1024 * 1024;
@@ -451,6 +453,71 @@ async fn import_url(
     }
 }
 
+fn git_hardening_env(
+    allow_insecure_http: bool,
+    token: Option<&str>,
+    allow_local_protocol: bool,
+) -> Vec<(String, String)> {
+    let mut config = vec![
+        ("http.followRedirects".to_owned(), "false".to_owned()),
+        ("credential.helper".to_owned(), String::new()),
+        ("http.proxy".to_owned(), String::new()),
+    ];
+    if let Some(token) = token {
+        config.push((
+            "http.extraHeader".to_owned(),
+            format!(
+                "Authorization: Basic {}",
+                base64_standard(format!("x-access-token:{token}").as_bytes())
+            ),
+        ));
+    }
+    let protocol = if allow_local_protocol {
+        "file"
+    } else if allow_insecure_http {
+        "https:http"
+    } else {
+        "https"
+    };
+    let mut env = vec![
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_LFS_SKIP_SMUDGE".into(), "1".into()),
+        ("GIT_ALLOW_PROTOCOL".into(), protocol.into()),
+        ("NO_PROXY".into(), "*".into()),
+        ("no_proxy".into(), "*".into()),
+        ("HTTP_PROXY".into(), String::new()),
+        ("HTTPS_PROXY".into(), String::new()),
+        ("ALL_PROXY".into(), String::new()),
+        ("http_proxy".into(), String::new()),
+        ("https_proxy".into(), String::new()),
+        ("all_proxy".into(), String::new()),
+        ("GIT_CONFIG_COUNT".into(), config.len().to_string()),
+    ];
+    for (index, (key, value)) in config.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{index}"), key.clone()));
+        env.push((format!("GIT_CONFIG_VALUE_{index}"), value.clone()));
+    }
+    env
+}
+
+fn redact_git_error(stderr: &[u8], token: Option<&str>) -> String {
+    let mut detail: String = String::from_utf8_lossy(stderr).chars().take(512).collect();
+    if let Some(token) = token {
+        let encoded = base64_standard(format!("x-access-token:{token}").as_bytes());
+        detail = detail.replace(&format!("Authorization: Basic {encoded}"), "<redacted>");
+        detail = detail.replace(&encoded, "<redacted>");
+        detail = detail.replace(token, "<redacted>");
+    }
+    detail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned()
+}
+
 struct GitCommandSpec {
     args: Vec<String>,
     env: Vec<(String, String)>,
@@ -478,50 +545,163 @@ impl GitCommandSpec {
             url.into(),
             destination.to_string_lossy().into_owned(),
         ];
-        let mut config = vec![
-            ("http.followRedirects".to_owned(), "false".to_owned()),
-            ("credential.helper".to_owned(), String::new()),
-            ("http.proxy".to_owned(), String::new()),
-        ];
-        if let Some(token) = token {
-            config.push((
-                "http.extraHeader".to_owned(),
-                format!(
-                    "Authorization: Basic {}",
-                    base64_standard(format!("x-access-token:{token}").as_bytes())
-                ),
-            ));
-        }
-        let mut env = vec![
-            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-            ("GIT_LFS_SKIP_SMUDGE".into(), "1".into()),
-            (
-                "GIT_ALLOW_PROTOCOL".into(),
-                if allow_insecure_http {
-                    "https:http".into()
-                } else {
-                    "https".into()
-                },
-            ),
-            ("NO_PROXY".into(), "*".into()),
-            ("no_proxy".into(), "*".into()),
-            ("HTTP_PROXY".into(), String::new()),
-            ("HTTPS_PROXY".into(), String::new()),
-            ("ALL_PROXY".into(), String::new()),
-            ("http_proxy".into(), String::new()),
-            ("https_proxy".into(), String::new()),
-            ("all_proxy".into(), String::new()),
-            ("GIT_CONFIG_COUNT".into(), config.len().to_string()),
-        ];
-        for (index, (key, value)) in config.iter().enumerate() {
-            env.push((format!("GIT_CONFIG_KEY_{index}"), key.clone()));
-            env.push((format!("GIT_CONFIG_VALUE_{index}"), value.clone()));
-        }
+        let env = git_hardening_env(allow_insecure_http, token, false);
         args.shrink_to_fit();
         Self { args, env }
     }
+}
+
+struct GitFetchSpec {
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl GitFetchSpec {
+    fn build(
+        url: &str,
+        branch: &str,
+        allow_insecure_http: bool,
+        token: Option<&str>,
+        allow_local_protocol: bool,
+    ) -> Self {
+        let mut args = vec![
+            "-c".into(),
+            "core.hooksPath=/dev/null".into(),
+            "-c".into(),
+            if allow_local_protocol {
+                "protocol.file.allow=always".into()
+            } else {
+                "protocol.file.allow=never".into()
+            },
+            "-c".into(),
+            "protocol.ext.allow=never".into(),
+            "fetch".into(),
+            "--quiet".into(),
+            "--no-tags".into(),
+            "--no-recurse-submodules".into(),
+            "--".into(),
+            url.into(),
+            format!("refs/heads/{branch}:refs/factory/sync/{branch}"),
+        ];
+        args.shrink_to_fit();
+        Self {
+            args,
+            env: git_hardening_env(allow_insecure_http, token, allow_local_protocol),
+        }
+    }
+}
+
+/// Fetch one branch from the configured remote into a private sync ref without
+/// touching the working tree, branches or Project base commit. Returns the
+/// exact fetched commit id; the token reaches `git` only through ephemeral
+/// process configuration and is redacted from any error detail.
+pub async fn refresh_remote_reference(
+    repository: &Path,
+    url: &str,
+    branch: &str,
+    allow_insecure_http: bool,
+    token: Option<&str>,
+) -> Result<String, ImportError> {
+    validate_url(url, allow_insecure_http)?;
+    crate::github::validate_default_branch(branch)
+        .map_err(|_| ImportError::Invalid("remote sync branch has an unsafe shape".into()))?;
+    if branch.contains("@{") {
+        return Err(ImportError::Invalid(
+            "remote sync branch has an unsafe shape".into(),
+        ));
+    }
+    if let Some(token) = token
+        && (token.is_empty()
+            || token.len() > 512
+            || !token.bytes().all(|byte| byte.is_ascii_graphic()))
+    {
+        return Err(ImportError::Invalid(
+            "GitHub credential has an unsafe shape".into(),
+        ));
+    }
+    fetch_remote_ref_impl(repository, url, branch, allow_insecure_http, token, false).await
+}
+
+async fn fetch_remote_ref_impl(
+    repository: &Path,
+    url: &str,
+    branch: &str,
+    allow_insecure_http: bool,
+    token: Option<&str>,
+    allow_local_protocol: bool,
+) -> Result<String, ImportError> {
+    let spec = GitFetchSpec::build(
+        url,
+        branch,
+        allow_insecure_http,
+        token,
+        allow_local_protocol,
+    );
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repository)
+        .args(&spec.args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/tmp")
+        .env("TERM", "dumb")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (key, value) in spec.env {
+        command.env(key, value);
+    }
+    let output = time::timeout(SYNC_FETCH_TIMEOUT, command.output())
+        .await
+        .map_err(|_| ImportError::Git("remote fetch timed out".into()))?
+        .map_err(ImportError::Io)?;
+    if !output.status.success() {
+        return Err(ImportError::Git(redact_git_error(&output.stderr, token)));
+    }
+    let reference = format!("refs/factory/sync/{branch}");
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repository)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "protocol.ext.allow=never",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+        ])
+        .arg(&reference)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/tmp")
+        .env("TERM", "dumb")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = time::timeout(REV_PARSE_TIMEOUT, command.output())
+        .await
+        .map_err(|_| ImportError::Git("remote ref resolution timed out".into()))?
+        .map_err(ImportError::Io)?;
+    if !output.status.success() {
+        return Err(ImportError::Git(redact_git_error(&output.stderr, token)));
+    }
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !is_commit_id(&commit) {
+        return Err(ImportError::Git(
+            "remote ref did not resolve to an exact commit".into(),
+        ));
+    }
+    Ok(commit.to_ascii_lowercase())
 }
 
 async fn clone(
@@ -1850,5 +2030,131 @@ mod tests {
         let error = discover(&root, "HEAD").unwrap_err();
         assert!(error.to_string().contains("exact commit"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sync_fetch_command_keeps_tokens_out_of_argv_and_hardens_git() {
+        let spec = GitFetchSpec::build(
+            "https://github.com/acme/private-widgets.git",
+            "main",
+            false,
+            Some("ghp_sync_token_1234567890"),
+            false,
+        );
+        assert!(!spec.args.iter().any(|arg| arg.contains("ghp_sync")));
+        assert!(spec.args.iter().any(|arg| arg == "fetch"));
+        assert!(spec.args.iter().any(|arg| arg == "--no-tags"));
+        assert!(
+            spec.args
+                .iter()
+                .any(|arg| arg == "refs/heads/main:refs/factory/sync/main")
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(key, value)| key == "GIT_ALLOW_PROTOCOL" && value == "https")
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(key, value)| key == "GIT_TERMINAL_PROMPT" && value == "0")
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(key, value)| { key == "GIT_CONFIG_KEY_3" && value == "http.extraHeader" })
+        );
+        let error = redact_git_error(
+            b"fatal: Authorization: Basic c2VjcmV0 token=ghp_sync_token_1234567890",
+            Some("ghp_sync_token_1234567890"),
+        );
+        assert!(!error.contains("ghp_sync_token_1234567890"));
+        assert!(error.contains("<redacted>"));
+    }
+
+    #[tokio::test]
+    async fn refresh_fetches_new_commit_without_touching_the_working_tree() {
+        let root = fixture_root("remote-refresh");
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("README.md"), "base\n").unwrap();
+        git(&seed, &["init", "-q"]);
+        git(&seed, &["checkout", "-q", "-b", "main"]);
+        git(&seed, &["config", "user.email", "fixture@example.com"]);
+        git(&seed, &["config", "user.name", "Fixture"]);
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "-q", "-m", "base"]);
+        let base = git(&seed, &["rev-parse", "HEAD"]);
+
+        let bare = root.join("remote.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "--bare", "-q"]);
+        let bare_path = bare.to_str().unwrap();
+        git(&seed, &["remote", "add", "origin", bare_path]);
+        git(&seed, &["push", "-q", "origin", "main"]);
+        git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+        let managed = root.join("managed");
+        let clone = std::process::Command::new("git")
+            .args(["clone", "-q", bare_path, managed.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            clone.status.success(),
+            "{}",
+            String::from_utf8_lossy(&clone.stderr)
+        );
+
+        let initial = fetch_remote_ref_impl(&managed, bare_path, "main", false, None, true)
+            .await
+            .unwrap();
+        assert_eq!(initial, base);
+
+        std::fs::write(seed.join("README.md"), "updated\n").unwrap();
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "-q", "-m", "next"]);
+        let next = git(&seed, &["rev-parse", "HEAD"]);
+        git(&seed, &["push", "-q", "origin", "main"]);
+
+        let head_before = git(&managed, &["rev-parse", "HEAD"]);
+        let status_before = git(&managed, &["status", "--porcelain"]);
+        let refreshed = fetch_remote_ref_impl(&managed, bare_path, "main", false, None, true)
+            .await
+            .unwrap();
+        assert_eq!(refreshed, next);
+        assert_ne!(refreshed, base);
+        git(
+            &managed,
+            &["cat-file", "-e", &format!("{refreshed}^{{commit}}")],
+        );
+        assert_eq!(git(&managed, &["rev-parse", "HEAD"]), head_before);
+        assert_eq!(git(&managed, &["status", "--porcelain"]), status_before);
+        assert!(status_before.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(managed.join("README.md")).unwrap(),
+            "base\n"
+        );
+        assert!(crate::workspace::is_ancestor(&managed, &base, &next).unwrap());
+        assert_eq!(
+            crate::project_sync::classify_sync(&base, Some(&next), true, false),
+            crate::project_sync::ProjectSyncState::Behind
+        );
+
+        assert!(matches!(
+            refresh_remote_reference(&managed, bare_path, "main", false, None).await,
+            Err(ImportError::Invalid(_))
+        ));
+        assert!(matches!(
+            refresh_remote_reference(
+                &managed,
+                "https://example.com/repo.git",
+                "--upload-pack=evil",
+                false,
+                None,
+            )
+            .await,
+            Err(ImportError::Invalid(_))
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

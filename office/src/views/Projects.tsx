@@ -10,7 +10,6 @@ import {
   type GitHubRepository,
   newIdempotencyKey,
   type Project,
-  type ProjectConfig,
   type ProjectImportOptions,
 } from "../coreApi";
 import { shortId } from "../format";
@@ -75,12 +74,6 @@ export function Projects() {
   const [url, setUrl] = useState("");
   const [urlName, setUrlName] = useState("");
 
-  const [selected, setSelected] = useState<Project | null>(null);
-  const [config, setConfig] = useState<ProjectConfig | null>(null);
-  const [configPaths, setConfigPaths] = useState("");
-  const [configCapabilities, setConfigCapabilities] = useState<string[]>([]);
-  const [qualityProfile, setQualityProfile] = useState("generic");
-  const [active, setActive] = useState(true);
   const attemptKey = useRef(newIdempotencyKey());
 
   async function refresh() {
@@ -722,31 +715,38 @@ export function Projects() {
                       </Link>
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => {
-                          setSelected(project);
+                          setBusy(true);
                           setError(null);
+                          setNotice(null);
                           void coreApi
-                            .getProjectConfig(project.id)
-                            .then((next) => {
-                              setConfig(next);
-                              setConfigPaths(
-                                next.allowedPaths.join(", ") || ".",
+                            .configureProject(project.id)
+                            .then(async () => {
+                              await refresh();
+                              setNotice(
+                                t("projects.configure.notice", {
+                                  name: projectName(project),
+                                }),
                               );
-                              setConfigCapabilities(next.capabilities);
-                              setQualityProfile(next.qualityProfile);
-                              setActive(next.active);
+                              void navigate(
+                                `/projects/${encodeURIComponent(project.id)}`,
+                              );
                             })
                             .catch((cause) =>
                               setError(
                                 errorMessage(
                                   cause,
-                                  t("projects.error.configLoad"),
+                                  t("projects.configure.error"),
                                 ),
                               ),
-                            );
+                            )
+                            .finally(() => setBusy(false));
                         }}
                       >
-                        {t("projects.configure")}
+                        {busy
+                          ? t("projects.configure.running")
+                          : t("projects.configure")}
                       </button>
                     </td>
                   </tr>
@@ -756,113 +756,6 @@ export function Projects() {
           </section>
         )}
       </section>
-
-      {selected && config && (
-        <form
-          className="create"
-          onSubmit={(event) => {
-            event.preventDefault();
-            setBusy(true);
-            setError(null);
-            void coreApi
-              .updateProjectConfig(selected.id, {
-                expectedRevision: config.revision,
-                allowedPaths: (() => {
-                  const paths = configPaths
-                    .split(",")
-                    .map((path) => path.trim())
-                    .filter(Boolean);
-                  return paths.length > 0 ? paths : ["."];
-                })(),
-                capabilities: configCapabilities,
-                qualityProfile,
-                active,
-              })
-              .then((next) => {
-                setConfig(next);
-                setNotice(
-                  t("projects.config.notice", {
-                    revision: next.revision,
-                    hash: next.configHash.slice(0, 12),
-                  }),
-                );
-              })
-              .catch((cause) =>
-                setError(errorMessage(cause, t("projects.error.configSave"))),
-              )
-              .finally(() => setBusy(false));
-          }}
-        >
-          <h3>{t("projects.config.title", { id: shortId(selected.id) })}</h3>
-          <p className="muted">
-            {t("projects.config.revision", { revision: config.revision })} ·{" "}
-            {t("projects.config.base")}{" "}
-            <code>{shortId(config.baseCommit, 12)}</code> ·{" "}
-            {t("projects.config.hash")}{" "}
-            <code>{shortId(config.configHash, 12)}</code>
-          </p>
-          <label>
-            {t("projects.config.allowedPaths")}
-            <input
-              value={configPaths}
-              onChange={(event) => setConfigPaths(event.target.value)}
-              placeholder={t("projects.config.allowedPathsPlaceholder")}
-            />
-          </label>
-          <p className="muted">{t("projects.config.allowedPathsHelp")}</p>
-          <p className="muted">
-            {t("projects.config.allowedPathsDefaultNote")}
-          </p>
-          <fieldset>
-            <legend>{t("projects.config.capabilities")}</legend>
-            {[
-              "repository-edit",
-              "generic-toolchain",
-              "node-toolchain",
-              "browser",
-            ].map((capability) => (
-              <label className="inline" key={capability}>
-                <input
-                  type="checkbox"
-                  checked={configCapabilities.includes(capability)}
-                  onChange={(event) =>
-                    setConfigCapabilities((current) =>
-                      event.target.checked
-                        ? [...current, capability]
-                        : current.filter((item) => item !== capability),
-                    )
-                  }
-                />
-                {capability}
-              </label>
-            ))}
-          </fieldset>
-          <div className="grid-2">
-            <label>
-              {t("projects.config.qualityProfile")}
-              <select
-                value={qualityProfile}
-                onChange={(event) => setQualityProfile(event.target.value)}
-              >
-                <option value="generic">generic</option>
-                <option value="node-basic">node-basic</option>
-                <option value="node-browser">node-browser</option>
-              </select>
-            </label>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={active}
-                onChange={(event) => setActive(event.target.checked)}
-              />
-              {t("projects.config.active")}
-            </label>
-          </div>
-          <button type="submit" disabled={busy}>
-            {busy ? t("projects.config.saving") : t("projects.config.save")}
-          </button>
-        </form>
-      )}
     </div>
   );
 }

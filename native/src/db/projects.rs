@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use super::lifecycle::CAMPAIGN_EFFECTIVE_STATUS_SQL;
+use super::project_configs::load_project_config;
 use crate::project_import::ProjectDiscovery;
 
 /// Explicit source metadata captured when a Project is registered. The source
@@ -325,6 +326,15 @@ impl Database {
             return Ok(action);
         }
         let project = load_project(&mut transaction, project_id).await?;
+        let excluded_paths = match load_project_config(&mut transaction, project_id).await {
+            Ok(config) => {
+                crate::project_policy::validate_excluded_paths(&config.excluded_paths)
+                    .map_err(|error| Error::Delegation(error.to_string()))?;
+                config.excluded_paths
+            }
+            Err(Error::NotFound) => Vec::new(),
+            Err(error) => return Err(error),
+        };
         let objective_sha256 = sha256_hex(objective.as_bytes());
         let action_id = Uuid::new_v4().to_string();
         #[allow(unused_mut)]
@@ -338,6 +348,7 @@ impl Database {
             provider: provider.into(),
             model: model.into(),
             allowed_paths: allowed_paths.to_vec(),
+            excluded_paths,
             checks: checks.to_vec(),
             dependency_plan: dependency_plan.cloned(),
             dependencies_required: dependency_plan.is_some_and(|plan| {

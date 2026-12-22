@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   getProjectDiscovery: vi.fn(),
   scanProjectDiscovery: vi.fn(),
   updateProjectConfig: vi.fn(),
+  getProjectSync: vi.fn(),
+  syncProject: vi.fn(),
+  configureProject: vi.fn(),
   getProjectDeliveryPolicy: vi.fn(),
 }));
 
@@ -92,7 +95,8 @@ const summary: ProjectSummary = {
   config: {
     revision: 1,
     config_hash: "b".repeat(64),
-    allowed_paths: ["src"],
+    allowed_paths: ["."],
+    excluded_paths: ["generated"],
     capabilities: ["repository-edit"],
     quality_profile: "generic",
     active: true,
@@ -191,6 +195,23 @@ describe("ProjectDetail", () => {
     mocks.getProjectDiscovery.mockReset().mockResolvedValue(noDiscovery);
     mocks.scanProjectDiscovery.mockReset();
     mocks.updateProjectConfig.mockReset();
+    mocks.getProjectSync.mockReset().mockResolvedValue({
+      projectId: "project-1",
+      remoteUrl: "https://github.com/acme/widgets",
+      branch: "main",
+      localBaseCommit: summary.project.base_commit,
+      remoteCommit: summary.project.base_commit,
+      state: "UP_TO_DATE",
+      lastFetchedAt: "2026-10-28T12:00:00Z",
+      lastError: null,
+    });
+    mocks.syncProject.mockReset();
+    mocks.configureProject.mockReset().mockResolvedValue({
+      project: summary.project,
+      config: summary.config,
+      discovery: null,
+      summary: "configured",
+    });
     mocks.getProjectDeliveryPolicy.mockReset().mockResolvedValue({
       policy: null,
       revisions: [],
@@ -255,109 +276,53 @@ describe("ProjectDetail", () => {
     expect(screen.queryByText("Authorized")).toBeNull();
   });
 
-  it("scans bounded manifests and shows advisory checks", async () => {
-    mocks.scanProjectDiscovery.mockResolvedValue(discoveryRecord);
-    mocks.getProjectSummary.mockResolvedValueOnce(summary).mockResolvedValue({
-      ...summary,
-      tooling: {
-        base_commit: discoveryRecord.baseCommit,
-        scanned_at: discoveryRecord.scannedAt,
-        stale: false,
-        toolchains: discoveryRecord.discovery.toolchains,
-        suggested_capabilities: discoveryRecord.discovery.suggestedCapabilities,
-        suggested_checks: discoveryRecord.discovery.suggestedChecks,
-        truncated: false,
-        provenance: discoveryRecord.discovery.provenance,
-      },
+  it("configures the project automatically and reloads discovery", async () => {
+    mocks.getProjectDiscovery.mockResolvedValue({
+      discovery: discoveryRecord,
+      current_base_commit: summary.project.base_commit,
+      stale: false,
     });
     const user = userEvent.setup();
     renderDetail();
 
     await screen.findByRole("heading", { name: "Widgets" });
-    await user.click(screen.getByRole("button", { name: "Scan repository" }));
+    await user.click(screen.getByRole("button", { name: "Configure project" }));
     await waitFor(() =>
-      expect(mocks.scanProjectDiscovery).toHaveBeenCalledWith("project-1"),
+      expect(mocks.configureProject).toHaveBeenCalledWith("project-1"),
     );
+    expect(
+      await screen.findByText("Project configured automatically."),
+    ).toBeTruthy();
     expect(await screen.findByText("Rust (Cargo)")).toBeTruthy();
-    expect(screen.getByText("Suggested capabilities")).toBeTruthy();
-    expect(screen.getByText("cargo test --all-targets")).toBeTruthy();
-    expect(screen.getByText(/advisory evidence, not proof/)).toBeTruthy();
   });
 
-  it("applies discovered capabilities with explicit paths and the current revision", async () => {
-    mocks.getProjectSummary.mockResolvedValue({
-      ...summary,
-      tooling: {
-        base_commit: discoveryRecord.baseCommit,
-        scanned_at: discoveryRecord.scannedAt,
-        stale: false,
-        toolchains: discoveryRecord.discovery.toolchains,
-        suggested_capabilities: discoveryRecord.discovery.suggestedCapabilities,
-        suggested_checks: discoveryRecord.discovery.suggestedChecks,
-        truncated: false,
-        provenance: discoveryRecord.discovery.provenance,
-      },
-    });
-    mocks.getProjectDiscovery.mockResolvedValue({
-      discovery: discoveryRecord,
-      current_base_commit: summary.project.base_commit,
-      stale: false,
-    });
-    mocks.updateProjectConfig.mockResolvedValue({
+  it("updates the project from a synced remote and reports the new state", async () => {
+    mocks.syncProject.mockResolvedValue({
       projectId: "project-1",
-      revision: 2,
-      configHash: "c".repeat(64),
-      repository: "/projects/project-abc",
-      baseCommit: summary.project.base_commit,
-      allowedPaths: ["src"],
-      capabilities: ["repository-edit", "generic-toolchain"],
-      qualityProfile: "generic",
-      active: true,
-      updatedAt: "2026-10-28T12:00:00Z",
+      remoteUrl: "https://github.com/acme/widgets",
+      branch: "main",
+      localBaseCommit: "f".repeat(40),
+      remoteCommit: "f".repeat(40),
+      state: "BEHIND",
+      lastFetchedAt: "2026-10-28T12:05:00Z",
+      lastError: null,
     });
     const user = userEvent.setup();
     renderDetail();
 
-    await screen.findByText("Suggested capabilities");
-    await user.click(
-      screen.getByRole("button", { name: "Apply suggested capabilities" }),
-    );
+    await screen.findByRole("heading", { name: "Widgets" });
+    await user.click(screen.getByRole("button", { name: "Update project" }));
     await waitFor(() =>
-      expect(mocks.updateProjectConfig).toHaveBeenCalledWith("project-1", {
-        expectedRevision: 1,
-        allowedPaths: ["src"],
-        capabilities: ["repository-edit", "generic-toolchain"],
-        qualityProfile: "generic",
-        active: true,
-      }),
+      expect(mocks.syncProject).toHaveBeenCalledWith("project-1"),
     );
     expect(
       await screen.findByText(
-        "Suggested capabilities were added to the Project configuration revision.",
+        "Project base updated to the latest remote commit.",
       ),
     ).toBeTruthy();
   });
 
-  it("defaults an empty project boundary to '.' before applying capabilities", async () => {
-    mocks.getProjectSummary.mockResolvedValue({
-      ...summary,
-      config: { ...summary.config, allowed_paths: [] },
-      tooling: {
-        base_commit: discoveryRecord.baseCommit,
-        scanned_at: discoveryRecord.scannedAt,
-        stale: false,
-        toolchains: discoveryRecord.discovery.toolchains,
-        suggested_capabilities: discoveryRecord.discovery.suggestedCapabilities,
-        suggested_checks: discoveryRecord.discovery.suggestedChecks,
-        truncated: false,
-        provenance: discoveryRecord.discovery.provenance,
-      },
-    });
-    mocks.getProjectDiscovery.mockResolvedValue({
-      discovery: discoveryRecord,
-      current_base_commit: summary.project.base_commit,
-      stale: false,
-    });
+  it("saves only exclusions while keeping the Lead-derived contract", async () => {
     mocks.updateProjectConfig.mockResolvedValue({
       projectId: "project-1",
       revision: 2,
@@ -365,7 +330,8 @@ describe("ProjectDetail", () => {
       repository: "/projects/project-abc",
       baseCommit: summary.project.base_commit,
       allowedPaths: ["."],
-      capabilities: ["repository-edit", "generic-toolchain"],
+      excludedPaths: ["generated", "docs/private.md"],
+      capabilities: ["repository-edit"],
       qualityProfile: "generic",
       active: true,
       updatedAt: "2026-10-28T12:00:00Z",
@@ -373,26 +339,24 @@ describe("ProjectDetail", () => {
     const user = userEvent.setup();
     renderDetail();
 
-    await screen.findByText("Suggested capabilities");
-    const boundary = screen.getByLabelText(
-      /Repository boundary \(outer limit\) for suggested capabilities/,
-    ) as HTMLInputElement;
-    expect(boundary.value).toBe(".");
-    expect(
-      screen.getAllByText(/only the outer boundary/).length,
-    ).toBeGreaterThan(0);
-    await user.click(
-      screen.getByRole("button", { name: "Apply suggested capabilities" }),
-    );
+    const excluded = (await screen.findByLabelText(
+      "Excluded paths",
+    )) as HTMLInputElement;
+    expect(excluded.value).toBe("generated");
+    await user.clear(excluded);
+    await user.type(excluded, "generated, docs/private.md");
+    await user.click(screen.getByRole("button", { name: "Save exclusions" }));
     await waitFor(() =>
       expect(mocks.updateProjectConfig).toHaveBeenCalledWith("project-1", {
         expectedRevision: 1,
         allowedPaths: ["."],
-        capabilities: ["repository-edit", "generic-toolchain"],
+        excludedPaths: ["generated", "docs/private.md"],
+        capabilities: ["repository-edit"],
         qualityProfile: "generic",
         active: true,
       }),
     );
+    expect(await screen.findByText("Exclusions saved.")).toBeTruthy();
   });
 
   it("renders a recovery action when the summary cannot be loaded", async () => {

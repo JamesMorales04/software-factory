@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   registerProject: vi.fn(),
   getProjectConfig: vi.fn(),
   updateProjectConfig: vi.fn(),
+  configureProject: vi.fn(),
   getProjectImportOptions: vi.fn(),
   listGitHubRepositories: vi.fn(),
   importGitHubProject: vi.fn(),
@@ -119,6 +120,24 @@ describe("Projects onboarding and list states", () => {
     mocks.registerProject.mockReset();
     mocks.getProjectConfig.mockReset();
     mocks.updateProjectConfig.mockReset();
+    mocks.configureProject.mockReset().mockResolvedValue({
+      project,
+      config: {
+        projectId: project.id,
+        revision: 2,
+        configHash: "e".repeat(64),
+        repository: project.repository,
+        baseCommit: project.base_commit,
+        allowedPaths: ["."],
+        excludedPaths: [],
+        capabilities: ["repository-edit"],
+        qualityProfile: "generic",
+        active: true,
+        updatedAt: "2026-11-26T10:01:00Z",
+      },
+      discovery: null,
+      summary: "configured",
+    });
     mocks.getProjectImportOptions
       .mockReset()
       .mockResolvedValue(disconnectedOptions);
@@ -156,55 +175,18 @@ describe("Projects onboarding and list states", () => {
     expect(screen.getByRole("button", { name: "Configurar" })).toBeTruthy();
   });
 
-  it("defaults a new project repository boundary to '.' and sends it", async () => {
-    mocks.getProjectConfig.mockResolvedValue({
-      projectId: project.id,
-      revision: 1,
-      configHash: "d".repeat(64),
-      repository: project.repository,
-      baseCommit: project.base_commit,
-      allowedPaths: [],
-      capabilities: [],
-      qualityProfile: "generic",
-      active: true,
-      updatedAt: "2026-11-26T10:00:00Z",
-    });
-    mocks.updateProjectConfig.mockResolvedValue({
-      projectId: project.id,
-      revision: 2,
-      configHash: "e".repeat(64),
-      repository: project.repository,
-      baseCommit: project.base_commit,
-      allowedPaths: ["."],
-      capabilities: [],
-      qualityProfile: "generic",
-      active: true,
-      updatedAt: "2026-11-26T10:01:00Z",
-    });
+  it("auto-configures a project from the table without technical forms", async () => {
     const user = userEvent.setup();
     renderProjects();
 
-    await user.click(await screen.findByRole("button", { name: "Configurar" }));
-    const boundary = (await screen.findByLabelText(
-      /Boundary del repositorio/,
-    )) as HTMLInputElement;
-    expect(boundary.value).toBe(".");
-    expect(screen.getByText(/Es sólo el límite exterior/)).toBeDefined();
-
-    await user.click(
-      screen.getByRole("button", {
-        name: "Guardar configuración del proyecto",
-      }),
-    );
+    const configure = await screen.findByRole("button", { name: "Configurar" });
+    await user.click(configure);
     await waitFor(() =>
-      expect(mocks.updateProjectConfig).toHaveBeenCalledWith(project.id, {
-        expectedRevision: 1,
-        allowedPaths: ["."],
-        capabilities: [],
-        qualityProfile: "generic",
-        active: true,
-      }),
+      expect(mocks.configureProject).toHaveBeenCalledWith(project.id),
     );
+    expect(
+      await screen.findByText("Widgets se configuró automáticamente."),
+    ).toBeTruthy();
   });
 
   it("renders the translated empty state with a real onboarding action", async () => {

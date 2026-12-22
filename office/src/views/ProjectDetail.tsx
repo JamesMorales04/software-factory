@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, ScanSearch, Wrench } from "lucide-react";
+import { ArrowLeft, RefreshCw, Wrench } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { DeliveryPolicyEditor } from "../components/office/DeliveryPolicyEditor";
@@ -17,6 +17,7 @@ import {
   coreApi,
   type ProjectDiscoveryRecord,
   type ProjectSummary,
+  type ProjectSyncStatus,
 } from "../coreApi";
 import { shortId } from "../format";
 import { useI18n } from "../i18n";
@@ -50,9 +51,24 @@ export function ProjectDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [applying, setApplying] = useState(false);
-  const [applyPaths, setApplyPaths] = useState("");
+  const [sync, setSync] = useState<ProjectSyncStatus | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [configuring, setConfiguring] = useState(false);
+  const [excludedInput, setExcludedInput] = useState("");
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  async function reloadSummary() {
+    const [nextSummary, nextDiscovery, nextSync] = await Promise.all([
+      coreApi.getProjectSummary(projectId),
+      coreApi.getProjectDiscovery(projectId).catch(() => ({
+        discovery: null,
+        current_base_commit: "",
+        stale: false,
+      })),
+      coreApi.getProjectSync(projectId).catch(() => null),
+    ]);
+    return { nextSummary, nextDiscovery, nextSync };
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -60,18 +76,20 @@ export function ProjectDetail() {
       setLoading(true);
       setError(null);
       try {
-        const [nextSummary, nextDiscovery] = await Promise.all([
+        const [nextSummary, nextDiscovery, nextSync] = await Promise.all([
           coreApi.getProjectSummary(projectId),
           coreApi.getProjectDiscovery(projectId).catch(() => ({
             discovery: null,
             current_base_commit: "",
             stale: false,
           })),
+          coreApi.getProjectSync(projectId).catch(() => null),
         ]);
         if (!mounted) return;
         setSummary(nextSummary);
         setDiscovery(nextDiscovery.discovery);
-        setApplyPaths(nextSummary.config.allowed_paths.join(", ") || ".");
+        setSync(nextSync);
+        setExcludedInput((nextSummary.config.excluded_paths ?? []).join(", "));
       } catch (cause) {
         if (mounted) {
           setError(errorMessage(cause, t("projects.detail.error")));
@@ -86,67 +104,98 @@ export function ProjectDetail() {
     };
   }, [projectId, t]);
 
-  async function scan() {
-    setScanning(true);
+  async function configureProject() {
+    setConfiguring(true);
     setError(null);
     setNotice(null);
     try {
-      const record = await coreApi.scanProjectDiscovery(projectId);
-      setDiscovery(record);
-      const nextSummary = await coreApi.getProjectSummary(projectId);
+      await coreApi.configureProject(projectId);
+      const { nextSummary, nextDiscovery, nextSync } = await reloadSummary();
       setSummary(nextSummary);
-      setNotice(
-        t("projects.detail.scanNotice", {
-          count: record.discovery.toolchains.length,
-        }),
-      );
+      setDiscovery(nextDiscovery.discovery);
+      setSync(nextSync);
+      setExcludedInput((nextSummary.config.excluded_paths ?? []).join(", "));
+      setNotice(t("projects.detail.configured"));
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.detail.errorScan")));
+      setError(errorMessage(cause, t("projects.detail.configureError")));
     } finally {
-      setScanning(false);
+      setConfiguring(false);
     }
   }
 
-  async function applyCapabilities() {
-    if (!summary) return;
-    setApplying(true);
+  async function updateSync() {
+    setSyncing(true);
     setError(null);
     setNotice(null);
     try {
-      const capabilities = new Set(summary.config.capabilities);
-      for (const capability of summary.tooling?.suggested_capabilities ?? []) {
-        capabilities.add(capability);
+      const next = await coreApi.syncProject(projectId);
+      setSync(next);
+      if (next.state === "FETCH_ERROR") {
+        setError(
+          t("projects.detail.syncError", {
+            error: next.lastError ?? "unknown",
+          }),
+        );
+        return;
       }
+      const { nextSummary, nextDiscovery, nextSync } = await reloadSummary();
+      setSummary(nextSummary);
+      setDiscovery(nextDiscovery.discovery);
+      setSync(nextSync ?? next);
+      if (next.state === "BEHIND") {
+        setNotice(t("projects.detail.syncBehindNotice"));
+      } else if (next.state === "DIVERGED") {
+        setNotice(t("projects.detail.syncDiverged"));
+      } else if (next.state === "LOCAL_ONLY") {
+        setNotice(t("projects.detail.syncLocalOnly"));
+      } else {
+        setNotice(t("projects.detail.syncUpdated"));
+      }
+    } catch (cause) {
+      setError(errorMessage(cause, t("projects.detail.syncError")));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function savePolicy() {
+    if (!summary) return;
+    setSavingPolicy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const excludedPaths = excludedInput
+        .split(",")
+        .map((path) => path.trim())
+        .filter(Boolean);
       const next = await coreApi.updateProjectConfig(projectId, {
         expectedRevision: summary.config.revision,
-        allowedPaths: (() => {
-          const paths = applyPaths
-            .split(",")
-            .map((path) => path.trim())
-            .filter(Boolean);
-          return paths.length > 0 ? paths : ["."];
-        })(),
-        capabilities: [...capabilities],
+        allowedPaths: ["."],
+        excludedPaths,
+        capabilities: summary.config.capabilities,
         qualityProfile: summary.config.quality_profile,
         active: summary.config.active,
       });
       setSummary({
         ...summary,
         config: {
+          ...summary.config,
           revision: next.revision,
           config_hash: next.configHash,
           allowed_paths: next.allowedPaths,
+          excluded_paths: next.excludedPaths ?? excludedPaths,
           capabilities: next.capabilities,
           quality_profile: next.qualityProfile,
           active: next.active,
           updated_at: next.updatedAt,
         },
       });
-      setNotice(t("projects.detail.applied"));
+      setExcludedInput((next.excludedPaths ?? excludedPaths).join(", "));
+      setNotice(t("projects.detail.policySaved"));
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.detail.errorApply")));
+      setError(errorMessage(cause, t("projects.detail.policyError")));
     } finally {
-      setApplying(false);
+      setSavingPolicy(false);
     }
   }
 
@@ -223,12 +272,33 @@ export function ProjectDetail() {
           </>
         }
         actions={
-          <Link
-            className="ui-button ui-button--secondary ui-button--md"
-            to={`/projects/${encodeURIComponent(project.id)}/files`}
-          >
-            {t("projects.detail.browseFiles")}
-          </Link>
+          <div className="project-actions">
+            <Button
+              variant="primary"
+              onClick={() => void configureProject()}
+              disabled={configuring}
+            >
+              {configuring
+                ? t("projects.detail.configuring")
+                : t("projects.detail.configure")}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => void updateSync()}
+              disabled={syncing}
+            >
+              <RefreshCw size={16} aria-hidden="true" />{" "}
+              {syncing
+                ? t("projects.detail.syncing")
+                : t("projects.detail.syncUpdate")}
+            </Button>
+            <Link
+              className="ui-button ui-button--secondary ui-button--md"
+              to={`/projects/${encodeURIComponent(project.id)}/files`}
+            >
+              {t("projects.detail.browseFiles")}
+            </Link>
+          </div>
         }
       />
       {error && (
@@ -273,6 +343,70 @@ export function ProjectDetail() {
               <code>{project.remote_origin || "—"}</code>
             </dd>
           </dl>
+        </Panel>
+
+        <Panel data-testid="project-sync">
+          <h2>{t("projects.detail.syncTitle")}</h2>
+          {sync ? (
+            <>
+              <dl className="project-facts">
+                <dt>{t("projects.detail.syncState")}</dt>
+                <dd>
+                  <Badge
+                    tone={
+                      sync.state === "UP_TO_DATE"
+                        ? "success"
+                        : sync.state === "BEHIND" || sync.state === "DIVERGED"
+                          ? "attention"
+                          : sync.state === "FETCH_ERROR"
+                            ? "danger"
+                            : "muted"
+                    }
+                  >
+                    {sync.state}
+                  </Badge>
+                </dd>
+                <dt>{t("projects.detail.syncRemote")}</dt>
+                <dd>
+                  <code>{sync.remoteUrl || "—"}</code>
+                </dd>
+                <dt>{t("projects.detail.syncBranch")}</dt>
+                <dd>
+                  <code>{sync.branch}</code>
+                </dd>
+                <dt>{t("projects.detail.syncLocalBase")}</dt>
+                <dd>
+                  <code title={sync.localBaseCommit}>
+                    {shortId(sync.localBaseCommit, 12)}
+                  </code>
+                </dd>
+                <dt>{t("projects.detail.syncRemoteCommit")}</dt>
+                <dd>
+                  <code title={sync.remoteCommit ?? ""}>
+                    {sync.remoteCommit ? shortId(sync.remoteCommit, 12) : "—"}
+                  </code>
+                </dd>
+                <dt>{t("projects.detail.syncLastFetched")}</dt>
+                <dd>
+                  {sync.lastFetchedAt
+                    ? formatDate(sync.lastFetchedAt)
+                    : t("projects.detail.syncNever")}
+                </dd>
+              </dl>
+              {sync.state === "LOCAL_ONLY" && (
+                <p className="muted">{t("projects.detail.syncLocalOnly")}</p>
+              )}
+              {sync.lastError && (
+                <p className="error" role="alert">
+                  {t("projects.detail.syncError", {
+                    error: sync.lastError,
+                  })}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="muted">{t("projects.detail.syncNever")}</p>
+          )}
         </Panel>
 
         <Panel>
@@ -410,22 +544,30 @@ export function ProjectDetail() {
               ))
             )}
           </div>
+          <p className="muted">{t("projects.detail.capabilitiesReadOnly")}</p>
           <dl className="project-facts">
             <dt>{t("projects.detail.qualityProfile")}</dt>
             <dd>{summary.config.quality_profile}</dd>
             <dt>{t("projects.detail.configRevision")}</dt>
             <dd>{summary.config.revision}</dd>
-            <dt>{t("projects.detail.allowedPaths")}</dt>
-            <dd>
-              <code>{summary.config.allowed_paths.join(", ") || "."}</code>
-            </dd>
           </dl>
-          <p className="muted">{t("projects.detail.allowedPathsHelp")}</p>
-          {summary.config.allowed_paths.length === 0 && (
-            <p className="muted">
-              {t("projects.detail.allowedPathsEmptyNote")}
-            </p>
-          )}
+          <p className="muted">{t("projects.detail.qualityProfileReadOnly")}</p>
+          <label className="project-apply-paths">
+            {t("projects.detail.excludedPaths")}
+            <input
+              value={excludedInput}
+              onChange={(event) => setExcludedInput(event.target.value)}
+              placeholder={t("projects.detail.excludedPathsPlaceholder")}
+            />
+          </label>
+          <p className="muted">{t("projects.detail.excludedPathsHelp")}</p>
+          <Button
+            variant="secondary"
+            disabled={savingPolicy}
+            onClick={() => void savePolicy()}
+          >
+            {t("projects.detail.savePolicy")}
+          </Button>
         </Panel>
       </div>
 
@@ -440,25 +582,6 @@ export function ProjectDetail() {
             </h2>
             <p className="muted">{t("projects.detail.toolingDescription")}</p>
           </div>
-          <Button
-            variant="secondary"
-            onClick={() => void scan()}
-            disabled={scanning}
-          >
-            {scanning ? (
-              <>
-                <RefreshCw size={16} className="ui-spin" aria-hidden="true" />{" "}
-                {t("projects.detail.scanning")}
-              </>
-            ) : (
-              <>
-                <ScanSearch size={16} aria-hidden="true" />{" "}
-                {discovery
-                  ? t("projects.detail.rescan")
-                  : t("projects.detail.scan")}
-              </>
-            )}
-          </Button>
         </div>
         {!discovery ? (
           <p className="muted">{t("projects.detail.noDiscovery")}</p>
@@ -509,24 +632,7 @@ export function ProjectDetail() {
                     </Badge>
                   ))}
                 </div>
-                <label className="project-apply-paths">
-                  {t("projects.detail.allowedPathsRequired")}
-                  <input
-                    value={applyPaths}
-                    onChange={(event) => setApplyPaths(event.target.value)}
-                    placeholder="."
-                  />
-                </label>
-                <p className="muted">{t("projects.detail.allowedPathsHelp")}</p>
-                <Button
-                  variant="primary"
-                  disabled={applying}
-                  onClick={() => void applyCapabilities()}
-                >
-                  {applying
-                    ? t("projects.detail.applying")
-                    : t("projects.detail.applyCapabilities")}
-                </Button>
+
                 <h3>{t("projects.detail.suggestedChecks")}</h3>
                 {summary.tooling.suggested_checks.length === 0 ? (
                   <p className="muted">

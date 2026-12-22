@@ -9,6 +9,8 @@ use sqlx_sqlite::SqliteConnection;
 pub struct NewProjectConfig {
     pub expected_revision: u32,
     pub allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub excluded_paths: Vec<String>,
     pub capabilities: Vec<Capability>,
     pub quality_profile: QualityProfile,
     pub active: bool,
@@ -29,6 +31,8 @@ impl Database {
             return Err(Error::Invalid("project config revision"));
         }
         validate_repository_paths("allowedPaths", &input.allowed_paths)?;
+        crate::project_policy::validate_excluded_paths(&input.excluded_paths)
+            .map_err(|error| Error::Validation(error.to_string()))?;
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let current = load_project_config(&mut transaction, project_id).await?;
@@ -56,6 +60,7 @@ impl Database {
         next.repository = repository;
         next.base_commit = base_commit;
         next.allowed_paths = input.allowed_paths.clone();
+        next.excluded_paths = input.excluded_paths.clone();
         next.capabilities = input.capabilities.clone();
         next.quality_profile = input.quality_profile;
         next.active = input.active;
@@ -132,6 +137,75 @@ impl Database {
             &format!(
                 "repair_base_candidate={} revision={}",
                 candidate_commit, next.revision
+            ),
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(next)
+    }
+
+    /// Advance the Project base to a remote commit only when it is a
+    /// fast-forward descendant of the current base. The write is a new
+    /// versioned project-config revision with a fencing revision and an audit
+    /// event in one transaction. Replaying the current base is idempotent.
+    pub async fn advance_project_base_for_remote_sync(
+        &self,
+        project_id: &str,
+        remote_commit: &str,
+        expected_config_revision: u32,
+    ) -> Result<ProjectConfig, Error> {
+        if !crate::project_import::is_commit_id(remote_commit) {
+            return Err(Error::Invalid("remote sync commit"));
+        }
+        let remote_commit = remote_commit.to_ascii_lowercase();
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let current = load_project_config(&mut transaction, project_id).await?;
+        if current.base_commit.eq_ignore_ascii_case(&remote_commit) {
+            transaction.commit().await?;
+            return Ok(current);
+        }
+        if current.revision != expected_config_revision {
+            return Err(Error::Conflict("project config revision is stale"));
+        }
+        let (repository,): (String,) =
+            sqlx::query_as::query_as("SELECT repository FROM projects WHERE id=?1")
+                .bind(project_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+        if !crate::workspace::is_ancestor(
+            std::path::Path::new(&repository),
+            &current.base_commit,
+            &remote_commit,
+        )
+        .map_err(|error| Error::Validation(error.to_string()))?
+        {
+            return Err(Error::Conflict(
+                "remote sync commit is not a descendant of the current Project base",
+            ));
+        }
+        sqlx::query::query("UPDATE projects SET base_commit=?1 WHERE id=?2")
+            .bind(&remote_commit)
+            .bind(project_id)
+            .execute(&mut *transaction)
+            .await?;
+        let mut next = current;
+        next.revision = next
+            .revision
+            .checked_add(1)
+            .ok_or(Error::Constraint("project config revision overflow".into()))?;
+        next.repository = repository;
+        next.base_commit = remote_commit.clone();
+        next.updated_at = Utc::now().to_rfc3339();
+        next.config_hash = next.compute_hash();
+        write_project_config(&mut transaction, &next).await?;
+        record_event(
+            &mut transaction,
+            project_id,
+            "project.base_advanced",
+            &format!(
+                "remote_sync_commit={} revision={}",
+                remote_commit, next.revision
             ),
         )
         .await?;
@@ -282,7 +356,8 @@ impl Database {
                     config_hash: String::new(),
                     repository,
                     base_commit,
-                    allowed_paths: Vec::new(),
+                    allowed_paths: vec![".".into()],
+                    excluded_paths: Vec::new(),
                     capabilities: Vec::new(),
                     quality_profile: QualityProfile::Generic,
                     active: true,
@@ -307,7 +382,7 @@ pub(super) async fn load_project_config(
     use sqlx::row::Row;
     let row = sqlx::query::query(
         "SELECT project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-                capabilities_json,quality_profile,active,updated_at
+                excluded_paths_json,capabilities_json,quality_profile,active,updated_at
          FROM project_configs WHERE project_id=?1",
     )
     .bind(project_id)
@@ -317,9 +392,18 @@ pub(super) async fn load_project_config(
         return Err(Error::NotFound);
     };
     let paths: String = row.try_get("allowed_paths_json")?;
+    let excluded: String = row
+        .try_get::<String, _>("excluded_paths_json")
+        .unwrap_or_else(|_| "[]".into());
     let capabilities: String = row.try_get("capabilities_json")?;
     let active: i64 = row.try_get("active")?;
     let quality: String = row.try_get("quality_profile")?;
+    let excluded_paths = if excluded.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&excluded)
+            .map_err(|_| Error::Invalid("stored project excluded paths"))?
+    };
     let config = ProjectConfig {
         project_id: row.try_get("project_id")?,
         revision: u32::try_from(row.try_get::<i64, _>("revision")?)
@@ -329,6 +413,7 @@ pub(super) async fn load_project_config(
         base_commit: row.try_get("base_commit")?,
         allowed_paths: serde_json::from_str(&paths)
             .map_err(|_| Error::Invalid("stored project allowed paths"))?,
+        excluded_paths,
         capabilities: serde_json::from_str(&capabilities)
             .map_err(|_| Error::Invalid("stored project capabilities"))?,
         quality_profile: serde_json::from_value(serde_json::Value::String(quality))
@@ -350,6 +435,8 @@ async fn write_project_config(
 ) -> Result<(), Error> {
     let paths = serde_json::to_string(&config.allowed_paths)
         .map_err(|_| Error::Invalid("project allowed paths encoding"))?;
+    let excluded_paths = serde_json::to_string(&config.excluded_paths)
+        .map_err(|_| Error::Invalid("project excluded paths encoding"))?;
     let capabilities = serde_json::to_string(&config.capabilities)
         .map_err(|_| Error::Invalid("project capabilities encoding"))?;
     let quality = serde_json::to_value(config.quality_profile)
@@ -360,12 +447,13 @@ async fn write_project_config(
     sqlx::query::query(
         "INSERT INTO project_configs
          (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-          capabilities_json,quality_profile,active,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+          excluded_paths_json,capabilities_json,quality_profile,active,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
          ON CONFLICT(project_id) DO UPDATE SET
            revision=excluded.revision,config_hash=excluded.config_hash,
            repository=excluded.repository,base_commit=excluded.base_commit,
            allowed_paths_json=excluded.allowed_paths_json,
+           excluded_paths_json=excluded.excluded_paths_json,
            capabilities_json=excluded.capabilities_json,
            quality_profile=excluded.quality_profile,active=excluded.active,
            updated_at=excluded.updated_at",
@@ -376,6 +464,7 @@ async fn write_project_config(
     .bind(&config.repository)
     .bind(&config.base_commit)
     .bind(paths)
+    .bind(excluded_paths)
     .bind(capabilities)
     .bind(quality)
     .bind(i64::from(config.active))
@@ -478,6 +567,98 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    fn git_in(repository: &str, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repository)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn remote_sync_advances_base_only_for_fast_forward_descendants() {
+        let (path, db, candidate) = fixture().await;
+        let initial = db.project_config("project").await.unwrap();
+        let advanced = db
+            .advance_project_base_for_remote_sync("project", &candidate, initial.revision)
+            .await
+            .unwrap();
+        assert_eq!(advanced.revision, 2);
+        assert_eq!(advanced.base_commit, candidate);
+        assert_eq!(advanced.config_hash, advanced.compute_hash());
+        assert_ne!(advanced.config_hash, initial.config_hash);
+        let stored: (String,) =
+            sqlx::query_as::query_as("SELECT base_commit FROM projects WHERE id='project'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.0, candidate);
+        let events: Vec<(String, String)> = sqlx::query_as::query_as(
+            "SELECT kind,detail FROM events WHERE subject_id='project' ORDER BY sequence",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert!(events.iter().any(|(kind, detail)| {
+            kind == "project.base_advanced"
+                && detail == &format!("remote_sync_commit={candidate} revision=2")
+        }));
+
+        let replay = db
+            .advance_project_base_for_remote_sync("project", &candidate, 999)
+            .await
+            .unwrap();
+        assert_eq!(replay.revision, 2);
+
+        let repository = advanced.repository.clone();
+        git_in(&repository, &["commit", "--allow-empty", "-qm", "next"]);
+        let next = git_in(&repository, &["rev-parse", "HEAD"]);
+        assert!(matches!(
+            db.advance_project_base_for_remote_sync("project", &next, initial.revision)
+                .await,
+            Err(Error::Conflict(_))
+        ));
+        let advanced_again = db
+            .advance_project_base_for_remote_sync("project", &next, advanced.revision)
+            .await
+            .unwrap();
+        assert_eq!(advanced_again.revision, 3);
+        assert_eq!(advanced_again.base_commit, next);
+        assert_eq!(advanced_again.config_hash, advanced_again.compute_hash());
+
+        let tree = git_in(&repository, &["rev-parse", "HEAD^{tree}"]);
+        let unrelated = git_in(&repository, &["commit-tree", &tree, "-m", "unrelated"]);
+        assert!(matches!(
+            db.advance_project_base_for_remote_sync(
+                "project",
+                &unrelated,
+                advanced_again.revision,
+            )
+            .await,
+            Err(Error::Conflict(_))
+        ));
+        assert_eq!(
+            db.project_config("project").await.unwrap().base_commit,
+            next
+        );
+        assert!(matches!(
+            db.advance_project_base_for_remote_sync("project", "HEAD", 3)
+                .await,
+            Err(Error::Invalid(_))
+        ));
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn merged_delivery_advances_the_base_only_for_the_default_branch() {
         let (path, db, _candidate) = fixture().await;
@@ -558,23 +739,110 @@ mod tests {
         let (path, db, _candidate) = fixture().await;
         let initial = db.project_config("project").await.unwrap();
         assert_eq!(initial.revision, 1);
+        assert_eq!(initial.allowed_paths, vec![".".to_string()]);
+        assert!(initial.excluded_paths.is_empty());
         assert_eq!(initial.config_hash, initial.compute_hash());
         assert!(initial.active);
         let update = NewProjectConfig {
             expected_revision: 1,
             allowed_paths: vec!["src".into()],
+            excluded_paths: vec!["generated".into(), "*.snap".into()],
             capabilities: vec![Capability::RepositoryEdit],
             quality_profile: QualityProfile::NodeBasic,
             active: true,
         };
         let next = db.update_project_config("project", &update).await.unwrap();
         assert_eq!(next.revision, 2);
+        assert_eq!(next.excluded_paths, vec!["generated", "*.snap"]);
         assert_ne!(next.config_hash, initial.config_hash);
         assert_eq!(next.config_hash, next.compute_hash());
+        let loaded = db.project_config("project").await.unwrap();
+        assert_eq!(loaded, next);
         assert!(matches!(
             db.update_project_config("project", &update).await,
             Err(Error::Conflict(_))
         ));
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn project_config_rejects_unsafe_excluded_paths_and_defaults_omitted() {
+        let (path, db, _candidate) = fixture().await;
+        let invalid = NewProjectConfig {
+            expected_revision: 1,
+            allowed_paths: vec![".".into()],
+            excluded_paths: vec!["../escape".into()],
+            capabilities: vec![Capability::RepositoryEdit],
+            quality_profile: QualityProfile::Generic,
+            active: true,
+        };
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
+        let stored = db.project_config("project").await.unwrap();
+        assert_eq!(stored.revision, 1);
+        assert_eq!(stored.allowed_paths, vec![".".to_string()]);
+        assert!(stored.excluded_paths.is_empty());
+
+        let omitted: NewProjectConfig = serde_json::from_value(serde_json::json!({
+            "expectedRevision": 1,
+            "allowedPaths": ["src"],
+            "capabilities": ["repository-edit"],
+            "qualityProfile": "generic",
+            "active": true,
+        }))
+        .unwrap();
+        assert!(omitted.excluded_paths.is_empty());
+        let updated = db.update_project_config("project", &omitted).await.unwrap();
+        assert!(updated.excluded_paths.is_empty());
+        assert_eq!(updated.allowed_paths, vec!["src".to_string()]);
+        assert_eq!(updated.config_hash, updated.compute_hash());
+        let mut with_exclusion = updated.clone();
+        with_exclusion.excluded_paths = vec!["generated".into()];
+        assert_ne!(with_exclusion.compute_hash(), updated.config_hash);
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn action_spec_copies_project_excluded_paths() {
+        let (path, db, _candidate) = fixture().await;
+        let updated = db
+            .update_project_config(
+                "project",
+                &NewProjectConfig {
+                    expected_revision: 1,
+                    allowed_paths: vec![".".into()],
+                    excluded_paths: vec!["generated".into(), "*.snap".into()],
+                    capabilities: vec![Capability::RepositoryEdit],
+                    quality_profile: QualityProfile::Generic,
+                    active: true,
+                },
+            )
+            .await
+            .unwrap();
+        let action = db
+            .create_action_with_spec(
+                "project",
+                "Implement the feature.",
+                "opencode",
+                "deepseek-v4.1-flash",
+                "excluded-paths-action",
+                ActionSpecInput {
+                    allowed_paths: &updated.allowed_paths,
+                    checks: &[],
+                    dependency_plan: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(action.spec.allowed_paths, vec![".".to_string()]);
+        assert_eq!(
+            action.spec.excluded_paths,
+            vec!["generated".to_string(), "*.snap".to_string()]
+        );
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

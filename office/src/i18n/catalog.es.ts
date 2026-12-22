@@ -2283,6 +2283,45 @@ export const es: Catalog = {
   "projects.table.actions": "Acciones",
   "projects.browseFiles": "Explorar archivos",
   "projects.configure": "Configurar",
+  "projects.configure.running": "Configurando…",
+  "projects.configure.notice": "{name} se configuró automáticamente.",
+  "projects.configure.error":
+    "No se pudo configurar automáticamente el proyecto.",
+  "projects.detail.syncTitle": "Sincronización del repositorio",
+  "projects.detail.syncState": "Estado",
+  "projects.detail.syncRemote": "Remoto",
+  "projects.detail.syncBranch": "Rama",
+  "projects.detail.syncLocalBase": "Commit base local",
+  "projects.detail.syncRemoteCommit": "Commit remoto",
+  "projects.detail.syncLastFetched": "Última comprobación",
+  "projects.detail.syncNever": "Aún no comprobado",
+  "projects.detail.syncUpdate": "Actualizar proyecto",
+  "projects.detail.syncing": "Comprobando remoto…",
+  "projects.detail.syncUpdated": "El proyecto está actualizado.",
+  "projects.detail.syncBehindNotice":
+    "Base del proyecto actualizada al último commit remoto.",
+  "projects.detail.syncDiverged":
+    "La base local y el remoto divergen; Core no sobrescribió la base local.",
+  "projects.detail.syncError": "Falló la comprobación remota: {error}",
+  "projects.detail.syncLocalOnly":
+    "Este proyecto no tiene remoto; se gestiona localmente.",
+  "projects.detail.configure": "Configurar proyecto",
+  "projects.detail.configuring": "Configurando…",
+  "projects.detail.configured": "Proyecto configurado automáticamente.",
+  "projects.detail.configureError":
+    "Falló la configuración automática del proyecto.",
+  "projects.detail.excludedPaths": "Rutas excluidas",
+  "projects.detail.excludedPathsHelp":
+    "Todas las rutas del repositorio son editables por defecto. Añade rutas o globs que el Lead no deba modificar; las rutas sensibles siempre quedan excluidas.",
+  "projects.detail.excludedPathsPlaceholder":
+    "generated, docs/private.md, *.snap",
+  "projects.detail.savePolicy": "Guardar exclusiones",
+  "projects.detail.policySaved": "Exclusiones guardadas.",
+  "projects.detail.policyError": "No se pudieron guardar las exclusiones.",
+  "projects.detail.capabilitiesReadOnly":
+    "El Lead las elige automáticamente al configurar; cámbialas hablando con el Lead.",
+  "projects.detail.qualityProfileReadOnly":
+    "Contrato de verificación derivado automáticamente; no se elige a mano.",
   "projects.config.title": "Configuración del proyecto — {id}",
   "projects.config.revision": "Revisión {revision}",
   "projects.config.base": "base",
