@@ -118,6 +118,7 @@ async fn fixture(project: &str, repo: &str, repo_id: i64, auto_start: bool) -> F
             &NewProjectConfig {
                 expected_revision: 1,
                 allowed_paths: vec!["src".into()],
+                excluded_paths: Vec::new(),
                 capabilities: vec![Capability::RepositoryEdit],
                 quality_profile: QualityProfile::Generic,
                 active: true,

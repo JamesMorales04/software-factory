@@ -2212,6 +2212,44 @@ export const en = {
   "projects.table.actions": "Actions",
   "projects.browseFiles": "Browse files",
   "projects.configure": "Configure",
+  "projects.configure.running": "Configuring…",
+  "projects.configure.notice": "{name} was configured automatically.",
+  "projects.configure.error":
+    "The project could not be configured automatically.",
+  "projects.detail.syncTitle": "Repository sync",
+  "projects.detail.syncState": "Status",
+  "projects.detail.syncRemote": "Remote",
+  "projects.detail.syncBranch": "Branch",
+  "projects.detail.syncLocalBase": "Local base commit",
+  "projects.detail.syncRemoteCommit": "Remote commit",
+  "projects.detail.syncLastFetched": "Last checked",
+  "projects.detail.syncNever": "Not checked yet",
+  "projects.detail.syncUpdate": "Update project",
+  "projects.detail.syncing": "Checking remote…",
+  "projects.detail.syncUpdated": "Project is up to date.",
+  "projects.detail.syncBehindNotice":
+    "Project base updated to the latest remote commit.",
+  "projects.detail.syncDiverged":
+    "Local base and remote diverge; Core did not overwrite the local base.",
+  "projects.detail.syncError": "Remote check failed: {error}",
+  "projects.detail.syncLocalOnly":
+    "This project has no remote; it is managed locally.",
+  "projects.detail.configure": "Configure project",
+  "projects.detail.configuring": "Configuring…",
+  "projects.detail.configured": "Project configured automatically.",
+  "projects.detail.configureError": "Automatic project configuration failed.",
+  "projects.detail.excludedPaths": "Excluded paths",
+  "projects.detail.excludedPathsHelp":
+    "All repository paths are editable by default. Add paths or globs the Lead must not modify; sensitive paths are always excluded.",
+  "projects.detail.excludedPathsPlaceholder":
+    "generated, docs/private.md, *.snap",
+  "projects.detail.savePolicy": "Save exclusions",
+  "projects.detail.policySaved": "Exclusions saved.",
+  "projects.detail.policyError": "Exclusions could not be saved.",
+  "projects.detail.capabilitiesReadOnly":
+    "Chosen automatically by the Lead during configuration; change them by chatting with the Lead.",
+  "projects.detail.qualityProfileReadOnly":
+    "Derived verification contract; not selected manually.",
   "projects.config.title": "Project configuration — {id}",
   "projects.config.revision": "Revision {revision}",
   "projects.config.base": "base",

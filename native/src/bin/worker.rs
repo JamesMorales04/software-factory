@@ -682,6 +682,7 @@ fn load_source_context(
     repository: &str,
     base_commit: &str,
     allowed_paths: &[String],
+    excluded_paths: &[String],
     objective: &str,
     checks: &[factory_native::lead::SpecCheck],
 ) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
@@ -703,6 +704,7 @@ fn load_source_context(
         .filter(|path| {
             factory_native::lead::is_safe_relative_path(path)
                 && factory_native::workspace::path_covered(path, allowed_paths)
+                && factory_native::project_policy::path_write_allowed(path, excluded_paths)
                 && !is_sensitive_source_path(path)
         })
         .map(str::to_owned)
@@ -2666,6 +2668,7 @@ async fn run_provider_tool_loop(
         &context.assignment.repository,
         &context.assignment.action_spec.base_commit,
         &context.assignment.action_spec.allowed_paths,
+        &context.assignment.action_spec.excluded_paths,
         &context.assignment.action_spec.objective,
         &context.assignment.action_spec.checks,
     )?;
@@ -3429,6 +3432,7 @@ fn codex_prompt(context: &ProviderContext<'_>) -> Result<String, Box<dyn std::er
         &context.assignment.repository,
         &context.assignment.action_spec.base_commit,
         &context.assignment.action_spec.allowed_paths,
+        &context.assignment.action_spec.excluded_paths,
         &context.assignment.action_spec.objective,
         &context.assignment.action_spec.checks,
     )?;
@@ -4575,6 +4579,22 @@ fn validate_assignment_tool_grant(
     .map_err(|error| error.to_string())
 }
 
+fn authorize_write_path(
+    path: &str,
+    allowed_paths: &[String],
+    excluded_paths: &[String],
+) -> Result<(), String> {
+    if !factory_native::lead::is_safe_relative_path(path)
+        || !factory_native::workspace::path_covered(path, allowed_paths)
+    {
+        return Err("write path is outside the allowed scope".into());
+    }
+    if !factory_native::project_policy::path_write_allowed(path, excluded_paths) {
+        return Err("write path is excluded by the project policy".into());
+    }
+    Ok(())
+}
+
 fn decide_tool(
     context: &ProviderContext<'_>,
     tool: &str,
@@ -4597,14 +4617,11 @@ fn decide_tool(
     }
     match tool {
         "write_file" => {
-            if !factory_native::lead::is_safe_relative_path(path)
-                || !factory_native::workspace::path_covered(
-                    path,
-                    &context.assignment.action_spec.allowed_paths,
-                )
-            {
-                return Err("write path is outside the allowed scope".into());
-            }
+            authorize_write_path(
+                path,
+                &context.assignment.action_spec.allowed_paths,
+                &context.assignment.action_spec.excluded_paths,
+            )?;
             if content.len() > 256 * 1024 {
                 return Err("write content exceeds the per-file bound".into());
             }
@@ -5498,6 +5515,7 @@ async fn run_provider_patch(
         &context.assignment.repository,
         &context.assignment.action_spec.base_commit,
         &context.assignment.action_spec.allowed_paths,
+        &context.assignment.action_spec.excluded_paths,
         &context.assignment.action_spec.objective,
         &context.assignment.action_spec.checks,
     )?;
@@ -5716,6 +5734,14 @@ async fn run_provider_patch(
     .await?;
     let plan = extract_plan(&response, &context.assignment.action_spec.allowed_paths)
         .map_err(|error| format!("provider plan rejected: {error}"))?;
+    for file in &plan.files {
+        authorize_write_path(
+            &file.path,
+            &context.assignment.action_spec.allowed_paths,
+            &context.assignment.action_spec.excluded_paths,
+        )
+        .map_err(|error| format!("provider plan rejected: {error}"))?;
+    }
     if plan.files.is_empty() {
         return Err("provider plan has no files".into());
     }
@@ -8014,6 +8040,7 @@ mod tests {
                 provider: "opencode".into(),
                 model: "deepseek-v4.1-flash".into(),
                 allowed_paths: vec!["src".into()],
+                excluded_paths: Vec::new(),
                 checks: Vec::new(),
                 dependency_plan: None,
                 dependencies_required: false,
@@ -9422,5 +9449,121 @@ mod autonomy_reliability_tests {
         assert!(super::is_sensitive_source_path(".env.local"));
         assert!(super::is_sensitive_source_path("cert.p12"));
         assert!(!super::is_sensitive_source_path("src/lib.rs"));
+    }
+
+    #[test]
+    fn write_authorization_honors_allow_all_with_exclusions_and_legacy_scope() {
+        let allow_all = vec![".".to_string()];
+        let none: Vec<String> = Vec::new();
+        authorize_write_path("src/lib.rs", &allow_all, &none).unwrap();
+        authorize_write_path("docs/guide.md", &allow_all, &none).unwrap();
+
+        let excluded = vec!["generated".to_string(), "*.snap".to_string()];
+        assert!(authorize_write_path("generated/out.rs", &allow_all, &excluded).is_err());
+        assert!(authorize_write_path("ui/main.snap", &allow_all, &excluded).is_err());
+        assert!(authorize_write_path("src/lib.rs", &allow_all, &excluded).is_ok());
+
+        for path in [
+            ".git/config",
+            ".env.local",
+            "secrets/token.txt",
+            "certs/key.pem",
+        ] {
+            assert!(
+                authorize_write_path(path, &allow_all, &none).is_err(),
+                "hard-excluded path {path} was authorized"
+            );
+        }
+
+        let narrow = vec!["src".to_string()];
+        assert!(authorize_write_path("src/lib.rs", &narrow, &none).is_ok());
+        assert!(authorize_write_path("docs/guide.md", &narrow, &none).is_err());
+        assert!(authorize_write_path("../escape.rs", &allow_all, &none).is_err());
+    }
+
+    #[test]
+    fn source_context_filters_hard_excluded_and_configured_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "factory-worker-source-context-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("generated")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+        std::fs::write(root.join("docs/guide.md"), "guide\n").unwrap();
+        std::fs::write(root.join("generated/out.rs"), "pub fn generated() {}\n").unwrap();
+        std::fs::write(root.join(".env"), "FACTORY_TEST=not-a-real-secret\n").unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "fixture@example.invalid"],
+            vec!["config", "user.name", "Fixture"],
+            vec!["add", "--all"],
+            vec!["commit", "-qm", "base"],
+        ] {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        }
+        let base = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let repository = root.to_string_lossy().into_owned();
+        let paths = |context: Vec<serde_json::Value>| -> Vec<String> {
+            context
+                .into_iter()
+                .filter_map(|value| {
+                    value
+                        .get("path")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect()
+        };
+
+        let allow_all = vec![".".to_string()];
+        let none: Vec<String> = Vec::new();
+        let context =
+            super::load_source_context(&repository, &base, &allow_all, &none, "lib", &[]).unwrap();
+        let listed = paths(context);
+        assert!(listed.iter().any(|path| path == "src/lib.rs"), "{listed:?}");
+        assert!(
+            listed.iter().any(|path| path == "docs/guide.md"),
+            "{listed:?}"
+        );
+        assert!(!listed.iter().any(|path| path == ".env"), "{listed:?}");
+
+        let excluded = vec!["generated".to_string()];
+        let context =
+            super::load_source_context(&repository, &base, &allow_all, &excluded, "lib", &[])
+                .unwrap();
+        let listed = paths(context);
+        assert!(listed.iter().any(|path| path == "src/lib.rs"), "{listed:?}");
+        assert!(
+            !listed.iter().any(|path| path == "generated/out.rs"),
+            "{listed:?}"
+        );
+
+        let narrow = vec!["src".to_string()];
+        let context =
+            super::load_source_context(&repository, &base, &narrow, &none, "lib", &[]).unwrap();
+        let listed = paths(context);
+        assert!(listed.iter().any(|path| path == "src/lib.rs"), "{listed:?}");
+        assert!(
+            !listed.iter().any(|path| path == "docs/guide.md"),
+            "{listed:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

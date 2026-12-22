@@ -1217,6 +1217,8 @@ fn office_api_router(app: Arc<App>) -> Router {
             "/projects/{id}/config",
             get(project_config).put(update_project_config),
         )
+        .route("/projects/{id}/sync", get(project_sync).post(sync_project))
+        .route("/projects/{id}/configure", post(configure_project))
         .route("/projects/{id}/files", get(project_files))
         .route("/projects/{id}/file", get(project_file))
         .route("/projects/{id}/refs", get(project_refs))
@@ -1707,6 +1709,8 @@ fn api_router(app: Arc<App>) -> Router {
             "/projects/{id}/config",
             get(project_config).put(update_project_config),
         )
+        .route("/projects/{id}/sync", get(project_sync).post(sync_project))
+        .route("/projects/{id}/configure", post(configure_project))
         .route("/projects/{id}/files", get(project_files))
         .route("/projects/{id}/file", get(project_file))
         .route("/projects/{id}/refs", get(project_refs))
@@ -4235,6 +4239,394 @@ async fn update_project_config(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectSyncStatusView {
+    project_id: String,
+    remote_url: String,
+    branch: String,
+    local_base_commit: String,
+    remote_commit: Option<String>,
+    state: factory_native::project_sync::ProjectSyncState,
+    last_fetched_at: Option<String>,
+    last_error: Option<String>,
+}
+
+impl From<factory_native::project_sync::ProjectSyncStatus> for ProjectSyncStatusView {
+    fn from(status: factory_native::project_sync::ProjectSyncStatus) -> Self {
+        Self {
+            project_id: status.project_id,
+            remote_url: status.remote_url,
+            branch: status.branch,
+            local_base_commit: status.local_base_commit,
+            remote_commit: status.remote_commit,
+            state: status.state,
+            last_fetched_at: status.last_fetched_at,
+            last_error: status.last_error,
+        }
+    }
+}
+
+fn project_sync_remote_and_branch(project: &Project) -> (String, String) {
+    let remote_url = if !project.source_url.trim().is_empty() {
+        project.source_url.trim().to_owned()
+    } else {
+        project.remote_origin.trim().to_owned()
+    };
+    let branch = if !project.default_branch.trim().is_empty() {
+        project.default_branch.trim().to_owned()
+    } else {
+        "main".to_owned()
+    };
+    (remote_url, branch)
+}
+
+fn bounded_sync_error(detail: &str) -> String {
+    let mut text = detail.replace('\0', " ").trim().to_owned();
+    if text.is_empty() {
+        text = "remote fetch failed".into();
+    }
+    if text.len() > 2_000 {
+        let mut end = 2_000;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    if text.trim().is_empty() {
+        "remote fetch failed".into()
+    } else {
+        text
+    }
+}
+
+async fn record_project_sync_fetch_error(
+    app: &App,
+    project_id: &str,
+    remote_url: String,
+    branch: String,
+    local_base_commit: String,
+    remote_commit: Option<String>,
+    detail: &str,
+) -> Response {
+    let status = factory_native::project_sync::ProjectSyncStatus {
+        project_id: project_id.to_owned(),
+        remote_url,
+        branch,
+        local_base_commit,
+        remote_commit,
+        state: factory_native::project_sync::ProjectSyncState::FetchError,
+        last_fetched_at: Some(chrono::Utc::now().to_rfc3339()),
+        last_error: Some(bounded_sync_error(detail)),
+    };
+    match app.db.upsert_project_sync_status(&status).await {
+        Ok(saved) => (StatusCode::OK, Json(ProjectSyncStatusView::from(saved))).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn project_sync(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let project = match app.db.project(&id).await {
+        Ok(project) => project,
+        Err(error) => return api_error(error),
+    };
+    let config = match app.db.project_config(&id).await {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    match app.db.get_project_sync_status(&id).await {
+        Ok(Some(status)) => {
+            return (StatusCode::OK, Json(ProjectSyncStatusView::from(status))).into_response();
+        }
+        Ok(None) => {}
+        Err(error) => return api_error(error),
+    }
+    let (remote_url, branch) = project_sync_remote_and_branch(&project);
+    let state = if remote_url.is_empty() {
+        factory_native::project_sync::ProjectSyncState::LocalOnly
+    } else {
+        factory_native::project_sync::ProjectSyncState::Unknown
+    };
+    let status = factory_native::project_sync::ProjectSyncStatus {
+        project_id: id,
+        remote_url,
+        branch,
+        local_base_commit: config.base_commit,
+        remote_commit: None,
+        state,
+        last_fetched_at: None,
+        last_error: None,
+    };
+    (StatusCode::OK, Json(ProjectSyncStatusView::from(status))).into_response()
+}
+
+async fn sync_project(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let project = match app.db.project(&id).await {
+        Ok(project) => project,
+        Err(error) => return api_error(error),
+    };
+    let config = match app.db.project_config(&id).await {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    let (remote_url, branch) = project_sync_remote_and_branch(&project);
+    if remote_url.is_empty() {
+        let status = factory_native::project_sync::ProjectSyncStatus {
+            project_id: id,
+            remote_url,
+            branch,
+            local_base_commit: config.base_commit,
+            remote_commit: None,
+            state: factory_native::project_sync::ProjectSyncState::LocalOnly,
+            last_fetched_at: None,
+            last_error: None,
+        };
+        return match app.db.upsert_project_sync_status(&status).await {
+            Ok(saved) => (StatusCode::OK, Json(ProjectSyncStatusView::from(saved))).into_response(),
+            Err(error) => api_error(error),
+        };
+    }
+    let existing_remote = match app.db.get_project_sync_status(&id).await {
+        Ok(status) => status.and_then(|status| status.remote_commit),
+        Err(error) => return api_error(error),
+    };
+    let is_github = project.source_kind == "github"
+        || reqwest::Url::parse(&remote_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"));
+    let credential = if is_github {
+        load_github_credential(&app).await.ok()
+    } else {
+        None
+    };
+    let repository = PathBuf::from(&project.repository);
+    let fetched = factory_native::project_import::refresh_remote_reference(
+        &repository,
+        &remote_url,
+        &branch,
+        app.allow_insecure_git,
+        credential.as_ref().map(|credential| credential.token()),
+    )
+    .await;
+    let remote = match fetched {
+        Ok(remote) => remote,
+        Err(error) => {
+            return record_project_sync_fetch_error(
+                &app,
+                &id,
+                remote_url,
+                branch,
+                config.base_commit,
+                existing_remote,
+                &error.to_string(),
+            )
+            .await;
+        }
+    };
+    let local_advanced = if config.base_commit.eq_ignore_ascii_case(&remote) {
+        false
+    } else {
+        match factory_native::workspace::is_ancestor(&repository, &remote, &config.base_commit) {
+            Ok(value) => value,
+            Err(error) => {
+                return record_project_sync_fetch_error(
+                    &app,
+                    &id,
+                    remote_url,
+                    branch,
+                    config.base_commit,
+                    existing_remote,
+                    &error.to_string(),
+                )
+                .await;
+            }
+        }
+    };
+    let is_ancestor_local_remote =
+        match factory_native::workspace::is_ancestor(&repository, &config.base_commit, &remote) {
+            Ok(value) => value,
+            Err(error) => {
+                return record_project_sync_fetch_error(
+                    &app,
+                    &id,
+                    remote_url,
+                    branch,
+                    config.base_commit,
+                    existing_remote.or(Some(remote)),
+                    &error.to_string(),
+                )
+                .await;
+            }
+        };
+    let mut state = factory_native::project_sync::classify_sync(
+        &config.base_commit,
+        Some(&remote),
+        is_ancestor_local_remote,
+        local_advanced,
+    );
+    let mut local_base_commit = config.base_commit.clone();
+    if state == factory_native::project_sync::ProjectSyncState::Behind {
+        match app
+            .db
+            .advance_project_base_for_remote_sync(&id, &remote, config.revision)
+            .await
+        {
+            Ok(updated) => {
+                local_base_commit = updated.base_commit;
+                state = factory_native::project_sync::ProjectSyncState::UpToDate;
+            }
+            Err(error) => return api_error(error),
+        }
+    }
+    let status = factory_native::project_sync::ProjectSyncStatus {
+        project_id: id,
+        remote_url,
+        branch,
+        local_base_commit,
+        remote_commit: Some(remote),
+        state,
+        last_fetched_at: Some(chrono::Utc::now().to_rfc3339()),
+        last_error: None,
+    };
+    match app.db.upsert_project_sync_status(&status).await {
+        Ok(saved) => (StatusCode::OK, Json(ProjectSyncStatusView::from(saved))).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn configure_project(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let project = match app.db.project(&id).await {
+        Ok(project) => project,
+        Err(error) => return api_error(error),
+    };
+    let config = match app.db.project_config(&id).await {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    let repository = PathBuf::from(&project.repository);
+    let base_commit = config.base_commit.clone();
+    let discovery = match tokio::task::spawn_blocking(move || {
+        factory_native::project_import::discover(&repository, &base_commit)
+    })
+    .await
+    {
+        Ok(Ok(discovery)) => discovery,
+        Ok(Err(error)) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": format!("toolchain discovery failed: {error}")})),
+            )
+                .into_response();
+        }
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("toolchain discovery task failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let mut capabilities = if discovery.suggested_capabilities.is_empty() {
+        vec![
+            factory_native::lead::Capability::RepositoryEdit,
+            factory_native::lead::Capability::GenericToolchain,
+        ]
+    } else {
+        discovery.suggested_capabilities.clone()
+    };
+    if !capabilities.contains(&factory_native::lead::Capability::RepositoryEdit) {
+        capabilities.insert(0, factory_native::lead::Capability::RepositoryEdit);
+    }
+    let quality_profile = if capabilities.contains(&factory_native::lead::Capability::Browser) {
+        factory_native::lead::QualityProfile::NodeBrowser
+    } else if capabilities.contains(&factory_native::lead::Capability::NodeToolchain) {
+        factory_native::lead::QualityProfile::NodeBasic
+    } else {
+        factory_native::lead::QualityProfile::Generic
+    };
+    let excluded_paths = config.excluded_paths.clone();
+    let updated = match app
+        .db
+        .update_project_config(
+            &id,
+            &NewProjectConfig {
+                expected_revision: config.revision,
+                allowed_paths: vec![".".into()],
+                excluded_paths: excluded_paths.clone(),
+                capabilities: capabilities.clone(),
+                quality_profile,
+                active: true,
+            },
+        )
+        .await
+    {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    if let Err(error) = app.db.save_project_discovery(&id, &discovery).await {
+        return api_error(error);
+    }
+    let project_label = if project.name.trim().is_empty() {
+        project.id.clone()
+    } else {
+        project.name.trim().to_owned()
+    };
+    let capability_labels = capabilities
+        .iter()
+        .map(|capability| {
+            serde_json::to_value(capability)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{capability:?}"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let quality_label = serde_json::to_value(quality_profile)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{quality_profile:?}"));
+    let exclusions = if excluded_paths.is_empty() {
+        "none".to_owned()
+    } else {
+        excluded_paths.join(", ")
+    };
+    let summary = format!(
+        "Configured {project_label} with {capability_labels} and {quality_label}; exclusions: {exclusions}"
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "project": project,
+            "config": updated,
+            "discovery": discovery,
+            "summary": summary,
+        })),
+    )
+        .into_response()
+}
+
 async fn project_files(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -5270,6 +5662,7 @@ async fn project_summary(
             "revision": config.revision,
             "config_hash": config.config_hash,
             "allowed_paths": config.allowed_paths,
+            "excluded_paths": config.excluded_paths,
             "capabilities": config.capabilities,
             "quality_profile": config.quality_profile,
             "active": config.active,
@@ -28103,6 +28496,318 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_sync_and_configure_are_core_governed() {
+        use tower::ServiceExt;
+
+        async fn send(
+            router: &Router,
+            method: &str,
+            uri: &str,
+            token: Option<&str>,
+            body: Option<Value>,
+        ) -> (StatusCode, Value) {
+            let mut builder = axum::http::Request::builder().method(method).uri(uri);
+            if let Some(token) = token {
+                builder = builder.header("authorization", format!("Bearer {token}"));
+            }
+            let body = if let Some(body) = body {
+                builder = builder.header("content-type", "application/json");
+                axum::body::Body::from(body.to_string())
+            } else {
+                axum::body::Body::empty()
+            };
+            let response = router
+                .clone()
+                .oneshot(builder.body(body).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let value = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            (status, value)
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "factory-core-project-sync-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let repository = root.join("checkout");
+        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::write(
+            repository.join("package.json"),
+            r#"{"name":"fixture","scripts":{"test":"echo ok"},"devDependencies":{"@playwright/test":"^1.0.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repository.join("playwright.config.ts"),
+            "export default {};\n",
+        )
+        .unwrap();
+        let git = |arguments: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repository)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+
+        let invalid_repository = root.join("invalid-remote");
+        std::fs::create_dir_all(&invalid_repository).unwrap();
+        std::fs::write(invalid_repository.join("README.md"), "fixture\n").unwrap();
+        for arguments in [
+            vec!["init", "-q"],
+            vec!["config", "user.name", "Fixture"],
+            vec!["config", "user.email", "fixture@example.invalid"],
+            vec!["add", "."],
+            vec!["commit", "-qm", "fixture"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&invalid_repository)
+                    .args(&arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let path = root.join("factory.sqlite");
+        let db = Database::open(&path).await.unwrap();
+        let project = db
+            .register_project_with_source(
+                &repository,
+                &factory_native::db::RegisterProjectSource {
+                    name: "Widgets".into(),
+                    source_kind: "local".into(),
+                    source_url: String::new(),
+                    source_key: "local:widgets".into(),
+                    source_visibility: String::new(),
+                    default_branch: "main".into(),
+                },
+                "project-sync-key",
+            )
+            .await
+            .unwrap();
+        let invalid_project = db
+            .register_project_with_source(
+                &invalid_repository,
+                &factory_native::db::RegisterProjectSource {
+                    name: "Broken Remote".into(),
+                    source_kind: "git".into(),
+                    source_url: "ftp://invalid.example/repo.git".into(),
+                    source_key: "git:broken-remote".into(),
+                    source_visibility: String::new(),
+                    default_branch: "main".into(),
+                },
+                "project-sync-invalid-key",
+            )
+            .await
+            .unwrap();
+        let app = Arc::new(App {
+            db,
+            operator_token: "operator-token".into(),
+            worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
+            verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            verifier_principal: "verifier-process".into(),
+            reviewer_identities: test_reviewer_identities(),
+            lead_fixture_assessor: false,
+            lead_autonomous_start: false,
+            model_gateway: None,
+            tool_gateway: None,
+            master_key: None,
+            github: factory_native::github::GitHubClient::production().unwrap(),
+            github_sync: tokio::sync::Mutex::new(()),
+            enrollment_code_file: None,
+            projects_root: Some(root.clone()),
+            allow_insecure_git: false,
+            setup: Mutex::new(SetupState {
+                failures: 0,
+                blocked_until_ms: 0,
+            }),
+            attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
+            observability: factory_native::observability::ExporterHandle::disabled(),
+            environment_builder: std::sync::RwLock::new(
+                factory_native::planning::environment::unavailable_environment_builder(),
+            ),
+            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        });
+        let router = build_router(app);
+
+        let (status, _) = send(
+            &router,
+            "GET",
+            &format!("/projects/{}/sync", project.id),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = send(
+            &router,
+            "POST",
+            &format!("/projects/{}/configure", project.id),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, initial_sync) = send(
+            &router,
+            "GET",
+            &format!("/projects/{}/sync", project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{initial_sync}");
+        assert_eq!(initial_sync["projectId"], project.id);
+        assert_eq!(initial_sync["remoteUrl"], "");
+        assert_eq!(initial_sync["branch"], "main");
+        assert_eq!(initial_sync["localBaseCommit"], project.base_commit);
+        assert_eq!(initial_sync["remoteCommit"], Value::Null);
+        assert_eq!(initial_sync["state"], "LOCAL_ONLY");
+        assert_eq!(initial_sync["lastFetchedAt"], Value::Null);
+        assert_eq!(initial_sync["lastError"], Value::Null);
+
+        let (status, local_sync) = send(
+            &router,
+            "POST",
+            &format!("/projects/{}/sync", project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{local_sync}");
+        assert_eq!(local_sync["state"], "LOCAL_ONLY");
+        let (status, stored_sync) = send(
+            &router,
+            "GET",
+            &format!("/projects/{}/sync", project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stored_sync, local_sync);
+
+        let (status, policy) = send(
+            &router,
+            "PUT",
+            &format!("/projects/{}/config", project.id),
+            Some("operator-token"),
+            Some(json!({
+                "expectedRevision": 1,
+                "allowedPaths": ["src"],
+                "excludedPaths": ["generated"],
+                "capabilities": ["repository-edit"],
+                "qualityProfile": "generic",
+                "active": true,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{policy}");
+        assert_eq!(policy["revision"], 2);
+        let previous_hash = policy["configHash"].as_str().unwrap().to_owned();
+
+        let (status, configured) = send(
+            &router,
+            "POST",
+            &format!("/projects/{}/configure", project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{configured}");
+        assert_eq!(configured["project"]["id"], project.id);
+        assert_eq!(configured["config"]["revision"], 3);
+        assert_eq!(configured["config"]["allowedPaths"], json!(["."]));
+        assert_eq!(configured["config"]["excludedPaths"], json!(["generated"]));
+        assert_ne!(configured["config"]["configHash"], previous_hash);
+        assert_eq!(configured["config"]["qualityProfile"], "node-browser");
+        assert_eq!(configured["config"]["active"], true);
+        let capabilities = configured["config"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert!(capabilities.contains(&"repository-edit".to_owned()));
+        assert!(capabilities.contains(&"node-toolchain".to_owned()));
+        assert!(capabilities.contains(&"browser".to_owned()));
+        assert_eq!(configured["discovery"]["baseCommit"], project.base_commit);
+        let summary = configured["summary"].as_str().unwrap();
+        assert!(summary.starts_with("Configured Widgets with "));
+        assert!(summary.contains("node-browser"));
+        assert!(summary.contains("exclusions: generated"));
+
+        let (status, discovery) = send(
+            &router,
+            "GET",
+            &format!("/projects/{}/discovery", project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{discovery}");
+        assert_eq!(discovery["discovery"]["baseCommit"], project.base_commit);
+        assert_eq!(discovery["stale"], false);
+
+        let (status, failed_sync) = send(
+            &router,
+            "POST",
+            &format!("/projects/{}/sync", invalid_project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{failed_sync}");
+        assert_eq!(failed_sync["state"], "FETCH_ERROR");
+        assert_eq!(failed_sync["remoteCommit"], Value::Null);
+        assert_eq!(failed_sync["localBaseCommit"], invalid_project.base_commit);
+        assert!(
+            failed_sync["lastFetchedAt"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+        );
+        assert!(
+            failed_sync["lastError"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value.len() <= 2_000)
+        );
+        let (status, persisted_failure) = send(
+            &router,
+            "GET",
+            &format!("/projects/{}/sync", invalid_project.id),
+            Some("operator-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(persisted_failure, failed_sync);
+
+        drop(router);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn delegation_api_requires_operator_and_rejects_autonomy() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
@@ -32747,6 +33452,7 @@ mod tests {
                 &factory_native::db::NewProjectConfig {
                     expected_revision: 1,
                     allowed_paths: vec!["src".into()],
+                    excluded_paths: Vec::new(),
                     capabilities: vec![
                         factory_native::lead::Capability::RepositoryEdit,
                         factory_native::lead::Capability::GenericToolchain,
@@ -33661,6 +34367,7 @@ mod tests {
                     &NewProjectConfig {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
                         capabilities: vec![Capability::RepositoryEdit],
                         quality_profile: QualityProfile::Generic,
                         active: true,
@@ -33954,6 +34661,7 @@ mod tests {
                 provider: grant.route.provider.clone(),
                 model: grant.route.model.clone(),
                 allowed_paths: config.allowed_paths.clone(),
+                excluded_paths: config.excluded_paths.clone(),
                 checks: checks(),
                 dependency_plan: None,
                 dependencies_required: false,
@@ -39743,6 +40451,7 @@ mod tests {
                 provider: grant.route.provider.clone(),
                 model: grant.route.model.clone(),
                 allowed_paths: config.allowed_paths.clone(),
+                excluded_paths: config.excluded_paths.clone(),
                 checks: checks(),
                 dependency_plan: None,
                 dependencies_required: false,
@@ -43528,6 +44237,7 @@ mod tests {
                     &NewProjectConfig {
                         expected_revision: config.revision,
                         allowed_paths: config.allowed_paths,
+                        excluded_paths: config.excluded_paths,
                         capabilities,
                         quality_profile: config.quality_profile,
                         active: true,
@@ -44782,6 +45492,7 @@ mod tests {
                     &NewProjectConfig {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
                         capabilities: vec![factory_native::lead::Capability::RepositoryEdit],
                         quality_profile: factory_native::lead::QualityProfile::Generic,
                         active: true,
@@ -44954,6 +45665,7 @@ mod tests {
                     &NewProjectConfig {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
                         capabilities: vec![factory_native::lead::Capability::RepositoryEdit],
                         quality_profile: factory_native::lead::QualityProfile::Generic,
                         active: true,
@@ -45079,6 +45791,7 @@ mod tests {
                     &NewProjectConfig {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
                         capabilities: vec![
                             factory_native::lead::Capability::RepositoryEdit,
                             factory_native::lead::Capability::GenericToolchain,
@@ -45331,6 +46044,7 @@ mod tests {
                     &NewProjectConfig {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
                         capabilities: vec![
                             factory_native::lead::Capability::RepositoryEdit,
                             factory_native::lead::Capability::GenericToolchain,

@@ -124,6 +124,7 @@ async fn fixture() -> Fixture {
             &NewProjectConfig {
                 expected_revision: 1,
                 allowed_paths: vec!["src".into()],
+                excluded_paths: Vec::new(),
                 capabilities: vec![Capability::RepositoryEdit],
                 quality_profile: QualityProfile::Generic,
                 active: true,

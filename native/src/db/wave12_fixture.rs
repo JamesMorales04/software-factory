@@ -186,6 +186,7 @@ impl Database {
             repository: REPOSITORY.into(),
             base_commit: base_commit.clone(),
             allowed_paths: vec!["src".into()],
+            excluded_paths: Vec::new(),
             capabilities: vec![crate::lead::Capability::RepositoryEdit],
             quality_profile: crate::lead::QualityProfile::Generic,
             active: true,
@@ -1252,6 +1253,7 @@ fn wave12_project_config(now: &str) -> crate::lead::ProjectConfig {
         repository: REPOSITORY.into(),
         base_commit: "a".repeat(40),
         allowed_paths: vec!["src".into()],
+        excluded_paths: Vec::new(),
         capabilities: vec![crate::lead::Capability::RepositoryEdit],
         quality_profile: crate::lead::QualityProfile::Generic,
         active: true,
@@ -1271,6 +1273,7 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
         provider: "opencode-go".into(),
         model: "deepseek-v4.1-flash".into(),
         allowed_paths: vec!["src".into()],
+        excluded_paths: Vec::new(),
         checks: vec![
             SpecCheck {
                 id: "wave12-format".into(),

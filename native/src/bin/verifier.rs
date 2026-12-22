@@ -106,6 +106,7 @@ enum ScopeViolation {
     UnsafePath(String),
     TypeChange(String),
     OutsideAllowedPaths(String),
+    ExcludedPath(String),
 }
 
 impl fmt::Display for ScopeViolation {
@@ -123,6 +124,10 @@ impl fmt::Display for ScopeViolation {
             Self::OutsideAllowedPaths(path) => write!(
                 formatter,
                 "candidate changed a path outside the frozen allowed paths: {path:?}"
+            ),
+            Self::ExcludedPath(path) => write!(
+                formatter,
+                "candidate changed a path excluded by the project path policy: {path:?}"
             ),
         }
     }
@@ -1425,9 +1430,12 @@ fn enforce_candidate_scope(inspection: &CandidateInspection) -> Result<(), Verif
         &inspection.base_commit,
         &inspection.candidate.commit_sha,
     )?;
-    if let Some(violation) =
-        scope_violation(&changed, &inspection.action_spec.allowed_paths, &modes)
-    {
+    if let Some(violation) = scope_violation(
+        &changed,
+        &inspection.action_spec.allowed_paths,
+        &inspection.action_spec.excluded_paths,
+        &modes,
+    ) {
         return Err(VerificationError::Check(format!(
             "candidate scope rejected: {violation}"
         )));
@@ -1438,6 +1446,7 @@ fn enforce_candidate_scope(inspection: &CandidateInspection) -> Result<(), Verif
 fn scope_violation(
     paths: &[String],
     allowed: &[String],
+    excluded: &[String],
     modes: &[ChangedPathModes],
 ) -> Option<ScopeViolation> {
     if paths.is_empty() {
@@ -1466,6 +1475,9 @@ fn scope_violation(
         }
         if !workspace::path_covered(path, allowed) {
             return Some(ScopeViolation::OutsideAllowedPaths(path.clone()));
+        }
+        if !factory_native::project_policy::path_write_allowed(path, excluded) {
+            return Some(ScopeViolation::ExcludedPath(path.clone()));
         }
     }
     None
@@ -1983,6 +1995,7 @@ mod tests {
                 provider: "opencode-go".into(),
                 model: "deepseek-v4.1-flash".into(),
                 allowed_paths: vec!["src".into()],
+                excluded_paths: Vec::new(),
                 checks: Vec::new(),
                 dependency_plan: None,
                 dependencies_required: false,
@@ -2160,22 +2173,25 @@ mod tests {
     #[test]
     fn scope_decision_rejects_empty_unsafe_out_of_scope_and_links() {
         let allowed = vec!["src".to_string()];
+        let none: Vec<String> = Vec::new();
         assert_eq!(
             scope_violation(
                 &["src/a.rs".to_string()],
                 &allowed,
+                &none,
                 &[modes("src/a.rs", "100644", "100644")]
             ),
             None
         );
         assert_eq!(
-            scope_violation(&[], &allowed, &[]),
+            scope_violation(&[], &allowed, &none, &[]),
             Some(ScopeViolation::Empty)
         );
         assert_eq!(
             scope_violation(
                 &["docs/a.md".to_string()],
                 &allowed,
+                &none,
                 &[modes("docs/a.md", "100644", "100644")]
             ),
             Some(ScopeViolation::OutsideAllowedPaths("docs/a.md".into()))
@@ -2184,6 +2200,7 @@ mod tests {
             scope_violation(
                 &["src/link".to_string()],
                 &allowed,
+                &none,
                 &[modes("src/link", "100644", "120000")]
             ),
             Some(ScopeViolation::TypeChange("src/link".into()))
@@ -2192,6 +2209,7 @@ mod tests {
             scope_violation(
                 &["src/gitlink".to_string()],
                 &allowed,
+                &none,
                 &[modes("src/gitlink", "160000", "160000")]
             ),
             Some(ScopeViolation::TypeChange("src/gitlink".into()))
@@ -2200,6 +2218,7 @@ mod tests {
             scope_violation(
                 &["../escape".to_string()],
                 &allowed,
+                &none,
                 &[modes("../escape", "100644", "100644")]
             ),
             Some(ScopeViolation::UnsafePath("../escape".into()))
@@ -2208,6 +2227,7 @@ mod tests {
             scope_violation(
                 &["src/a.rs".to_string()],
                 &allowed,
+                &none,
                 &[modes("src/b.rs", "100644", "100644")]
             ),
             Some(ScopeViolation::Inconsistent)
@@ -2216,9 +2236,64 @@ mod tests {
             scope_violation(
                 &["src/a.rs".to_string()],
                 &[],
+                &none,
                 &[modes("src/a.rs", "100644", "100644")]
             ),
             Some(ScopeViolation::OutsideAllowedPaths("src/a.rs".into()))
+        );
+    }
+
+    #[test]
+    fn scope_decision_enforces_allow_all_with_exclusions_and_hard_secrets() {
+        let allow_all = vec![".".to_string()];
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            scope_violation(
+                &["src/lib.rs".to_string()],
+                &allow_all,
+                &none,
+                &[modes("src/lib.rs", "100644", "100644")]
+            ),
+            None
+        );
+        let excluded = vec!["generated".to_string(), "*.snap".to_string()];
+        assert_eq!(
+            scope_violation(
+                &["generated/output.rs".to_string()],
+                &allow_all,
+                &excluded,
+                &[modes("generated/output.rs", "100644", "100644")]
+            ),
+            Some(ScopeViolation::ExcludedPath("generated/output.rs".into()))
+        );
+        assert_eq!(
+            scope_violation(
+                &["ui/main.snap".to_string()],
+                &allow_all,
+                &excluded,
+                &[modes("ui/main.snap", "100644", "100644")]
+            ),
+            Some(ScopeViolation::ExcludedPath("ui/main.snap".into()))
+        );
+        assert_eq!(
+            scope_violation(
+                &["config/.env.production".to_string()],
+                &allow_all,
+                &none,
+                &[modes("config/.env.production", "100644", "100644")]
+            ),
+            Some(ScopeViolation::ExcludedPath(
+                "config/.env.production".into()
+            ))
+        );
+        assert_eq!(
+            scope_violation(
+                &["certs/server.key".to_string()],
+                &allow_all,
+                &none,
+                &[modes("certs/server.key", "100644", "100644")]
+            ),
+            Some(ScopeViolation::ExcludedPath("certs/server.key".into()))
         );
     }
 
