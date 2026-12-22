@@ -1,0 +1,129 @@
+# Local portable configuration (`factory.local.json`)
+
+**Status:** Draft contract for W0; schema `version 1` implemented in W7.
+**Owner:** Core. **Related:** [ADR-0051](../architecture/decisions/ADR-0051-core-configurable-kernel.md).
+
+## Purpose
+
+`factory.local.json` is a portable, local-only file containing every durable
+configuration value and secret needed to rebuild a single-owner Factory
+installation after a volume wipe or machine change. It is **not** a backup of
+work state (Campaigns, workspaces, candidates, receipts, audit log, sessions).
+
+- Real file: `factory.local.json` at repository root or `~/.config/factory/factory.local.json`.
+- Committed example: [`factory.example.json`](../../factory.example.json) with
+  placeholders and every field.
+- `.gitignore` must ignore `factory.local.json`, `*.local.json` and variants.
+- No master key or encryption-at-rest layer exists for this local product; the
+  file contains secrets in clear text locally. Recommended permissions `0600`.
+- Runtime config lives in the JSON; environment variables override it with
+  precedence `env > config > defaults`.
+- Import accepts only the current `schemaVersion`; no legacy conversion.
+- Export/import are atomic: validate the whole file, refuse unknown fields,
+  apply all sections or none, and require Core idle or a fresh volume.
+
+## Schema (`schemaVersion: 1`, initial shape)
+
+Field names are finalised by W7; every new Core setting in W1–W6 must be added
+here and to `factory.example.json` in the same wave.
+
+### `runtime`
+
+| Field | Meaning |
+|---|---|
+| `officePort` | Local Office publication port |
+| `defaultExecutionProfile` | Profile id used when a request does not choose one |
+| `environmentBuilder` | `image`, `digest`, `defaultPlatform`, `platforms[]`, `defaultNixpkgs` |
+| `storage` | retention/pagination/artifact thresholds (technical, no productivity caps) |
+| `progress` | evidence-delta no-progress policy (`enabled`, thresholds, action) |
+
+### `access`
+
+| Field | Meaning |
+|---|---|
+| `mode` | `local` (default) or `tailscale` |
+| `tailscale` | `enabled`, `hostname`, `trustedOrigin`, optional `authKey`; Serve private, no Funnel |
+| `remoteAccessToken` | Optional static token for non-loopback requests; not required by default |
+
+Local loopback Office has no enrollment, login, device sessions, cookies or
+recovery codes. Internal process tokens are managed automatically by the stack
+and are not Owner configuration.
+
+### `providers[]`
+
+`id`, `adapter` (e.g. `openai-chat-completions`, `codex-app-server`),
+`displayName`, `baseUrl`, `apiKey`/token, `authMode`, `defaultModel`,
+`models[]`, `enabled`, `isDefault`, `pricing`, `funding` (subscription/billable,
+extra-usage declaration if applicable), adapter metadata.
+
+### `executionProfiles[]`
+
+`id`, `name`, `description`, `roles` (`lead`, `implementer`, `semanticReviewer`
+and future role ids from the registry), `reasoning`, `operations` (technical),
+`progress` overrides, `autoStart` risk classes.
+
+### `agentRoles[]` (when persisted configurable)
+
+Role id/purpose, route/provider/model override, fallback policy, capabilities,
+tool pack references, skills. Minimal routing config exists in W1; full agent
+role refactor is tracked separately in `docs/implementation/core-program-tracker.md`.
+
+### `projects[]`
+
+- `name`, `source` (`kind: git`, `url`, `defaultBranch`, optional `baseCommit`),
+  optional `repository`.
+- `exclusions[]` (allow-all minus exclusions), optional hard-exclusion
+  exceptions with audit rationale.
+- `capabilities[]` (tokens; optional/derived), `qualityProfile`
+  (`requiredChecks`/`requiredKinds`/tags), `licensePolicy`
+  (`allowed[]`, `denied[]`, `allowUnfree`), `documentationBaseline`
+  (`none`/preset/custom), `platforms[]`.
+- `charter`: `scopeSummary`, `excludedPaths`, `allowedExternalEffects`,
+  `reservedActions`, `budgets` with `null` = unlimited, optionally visible in UI.
+- `environment.dynamicTools`: `enabled`, `autoInstall`, `licensePolicy`,
+  `maxToolInstalls` (null = unlimited).
+- `dependencies`: strategy/adapter config if not Nix-provided/default.
+
+### `tools`
+
+Tool acquisition policy, catalog overrides, MCP server definitions with
+transport/url/token, temporary grants excluded (state, not configuration).
+
+### `integrations`
+
+- `github`: token/credential, default branch, sync/delivery configuration as
+  applicable.
+- `tailscale`: see `access.tailscale`.
+
+## Included vs excluded
+
+**Included:** all durable user/project/profile/provider/integration/tool
+configuration and secrets; runtime/portable settings; no ephemeral work.
+
+**Excluded:** active/terminal campaigns, work graphs, attempts, leases,
+candidates, receipts, evidence, events/audit log, workspaces/containers, device
+sessions (removed mostly), bootstrap/recovery codes (removed), caches/models.
+Providers requiring interactive OAuth/device login may carry a marker and need
+re-authentication after restore.
+
+## Commands (W7)
+
+```sh
+./factory config export ./factory.local.json
+./factory config validate ./factory.local.json
+./factory config import ./factory.local.json
+```
+
+Core endpoints: `GET /config/export`, `POST /config/validate`,
+`POST /config/import` (owner/local process authentication). Import on a fresh
+volume creates providers/profiles/projects/etc., writes secrets, and returns a
+ready state; Office opens without enrollment. If imported over existing data,
+Core must be idle and the import replaces configuration sections atomically.
+
+## Tests required
+
+- Example file schema validation and unknown-field rejection.
+- Export → import on fresh volume → projects/providers/charters restored.
+- Provider token and Tailscale config round-trip; project re-clone/registration.
+- No work-state rows exported; no secrets in logs/events.
+- Env override precedence and atomic failure without partial writes.
