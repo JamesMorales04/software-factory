@@ -467,6 +467,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "project.config_updated",
     "project.discovery_completed",
     "project.registered",
+    "quality.acceptance_oracle_frozen",
     "quality.gate_decided",
     "quality.gate_reevaluated",
     "quality.receipt_recorded",
@@ -1137,6 +1138,7 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+mod acceptance_oracle;
 mod access_revocation;
 mod accounting;
 mod agent_roles;

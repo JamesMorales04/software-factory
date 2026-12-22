@@ -32,6 +32,12 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
+macro_rules! log_line {
+    ($($arg:tt)*) => {
+        eprintln!("{}", factory_native::telemetry::redact(&format!($($arg)*)));
+    };
+}
+
 const MAX_GIT_STREAM_BYTES: usize = 1024 * 1024;
 
 const GIT_CONTEXT_VARIABLES: [&str; 9] = [
@@ -160,7 +166,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn watch(config: &VerifierConfig) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("verifier watch mode: polling Core for candidate-bound verification work");
+    log_line!("verifier watch mode: polling Core for candidate-bound verification work");
     loop {
         let response = config
             .client
@@ -184,20 +190,20 @@ async fn watch(config: &VerifierConfig) -> Result<(), Box<dyn std::error::Error>
                         })
                         .unwrap_or_default(),
                     Err(error) => {
-                        eprintln!("verifier watch: unreadable pending response: {error}");
+                        log_line!("verifier watch: unreadable pending response: {error}");
                         Vec::new()
                     }
                 }
             }
             Ok(response) => {
-                eprintln!(
+                log_line!(
                     "verifier watch: Core pending query returned {}",
                     response.status()
                 );
                 Vec::new()
             }
             Err(error) => {
-                eprintln!("verifier watch: Core is unavailable: {error}");
+                log_line!("verifier watch: Core is unavailable: {error}");
                 Vec::new()
             }
         };
@@ -209,7 +215,7 @@ async fn watch(config: &VerifierConfig) -> Result<(), Box<dyn std::error::Error>
             match run_candidate(config, &candidate_id).await {
                 Ok(()) => {}
                 Err(error) => {
-                    eprintln!("verifier watch: candidate {candidate_id} failed: {error}");
+                    log_line!("verifier watch: candidate {candidate_id} failed: {error}");
                     tokio::time::sleep(Duration::from_secs(10)).await;
                 }
             }

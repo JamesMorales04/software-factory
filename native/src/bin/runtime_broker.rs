@@ -795,6 +795,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(error.into());
         }
     }
+    match app.sweep_provider_containers().await {
+        Ok(removed) => {
+            tracing::info!(removed, "provider container epoch sweep finished");
+        }
+        Err(error) => {
+            tracing::error!(%error, "provider container epoch sweep failed; refusing startup");
+            return Err(error.into());
+        }
+    }
     app.prepare_environment_builder().await;
 
     let dependency_setup = setup_dependency_acquisition(&app).await;
@@ -1448,6 +1457,48 @@ impl App {
         if failures > 0 {
             return Err(format!(
                 "environment container epoch sweep could not remove {failures} container(s)"
+            ));
+        }
+        Ok(removed)
+    }
+
+    /// Remove provider containers left behind by an abrupt broker stop. The
+    /// provider reaper owns normal lifetime cleanup; this startup sweep closes
+    /// the hard-kill gap before any new provider session can start.
+    async fn sweep_provider_containers(&self) -> Result<usize, String> {
+        let bytes = self
+            .run_bounded(
+                [
+                    "ps",
+                    "-a",
+                    "--filter",
+                    "label=io.software-factory.owner=provider",
+                    "--format",
+                    "{{.Names}}",
+                ],
+                "provider container epoch sweep",
+                MAX_RESOURCE_INVENTORY_BYTES,
+            )
+            .await?;
+        let mut removed = 0usize;
+        let mut failures = 0usize;
+        for name in String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|name| name.starts_with("factory-provider-"))
+        {
+            let output = self
+                .podman_output(["rm", "--force", "--time=0", name])
+                .await;
+            if output.is_ok_and(|output| output.status.success()) {
+                removed = removed.saturating_add(1);
+            } else {
+                failures = failures.saturating_add(1);
+            }
+        }
+        if failures > 0 {
+            return Err(format!(
+                "provider container epoch sweep could not remove {failures} container(s)"
             ));
         }
         Ok(removed)
@@ -3134,7 +3185,6 @@ async fn run_child(
         // volume, so build artifacts never enter the exported tar.
         "--tmpfs=/cargo-target:rw,nodev,nosuid,size=512m".to_owned(),
         "--cap-drop=all".to_owned(),
-        "--cap-add=NET_ADMIN".to_owned(),
         "--security-opt=no-new-privileges".to_owned(),
         "--ulimit=fsize=67108864".to_owned(),
         "--pids-limit=128".to_owned(),
@@ -3308,8 +3358,8 @@ async fn start_provider(
     if !valid_provider_session_subdir(&input.session_subdir) {
         return bad_request("invalid provider session directory");
     }
-    if input.timeout_secs > MAX_PROVIDER_RUNTIME.as_secs() {
-        return bad_request("provider timeout is outside the allowed bound");
+    if input.timeout_secs == 0 || input.timeout_secs > MAX_PROVIDER_RUNTIME.as_secs() {
+        return bad_request("provider timeout must be between 1 and the allowed bound");
     }
     if let Err(error) = validate_env(&input.env) {
         return bad_request(&error);
@@ -10707,6 +10757,39 @@ exit 0
         assert_eq!(app.sweep_environment_containers().await.unwrap(), 1);
         let log = std::fs::read_to_string(log_path).unwrap();
         assert!(log.contains("rm --force --time=0 factory-env-"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn startup_epoch_sweep_removes_leftover_provider_containers() {
+        let directory = std::env::temp_dir().join(format!(
+            "factory-provider-container-sweep-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let log_path = directory.join("podman.log");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+case "$1" in
+  ps) printf '%s\n' 'factory-provider-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; exit 0 ;;
+  rm) exit 0 ;;
+esac
+exit 0
+"#,
+            log_path.display()
+        );
+        let (podman, _serial) = fake_podman(&script).await;
+        let app = test_app(podman);
+        assert_eq!(app.sweep_provider_containers().await.unwrap(), 1);
+        let log = std::fs::read_to_string(log_path).unwrap();
+        assert!(
+            log.contains("label=io.software-factory.owner=provider"),
+            "{log}"
+        );
+        assert!(
+            log.contains("rm --force --time=0 factory-provider-"),
+            "{log}"
+        );
     }
 
     #[tokio::test]

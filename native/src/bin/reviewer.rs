@@ -33,6 +33,12 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+macro_rules! log_line {
+    ($($arg:tt)*) => {
+        eprintln!("{}", factory_native::telemetry::redact(&format!($($arg)*)));
+    };
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelCallResponse {
@@ -201,7 +207,7 @@ async fn review_mechanism(
 }
 
 async fn watch(config: &ReviewerConfig) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("reviewer watch mode: polling Core for candidate-bound review work");
+    log_line!("reviewer watch mode: polling Core for candidate-bound review work");
     loop {
         let response = config
             .client
@@ -225,20 +231,20 @@ async fn watch(config: &ReviewerConfig) -> Result<(), Box<dyn std::error::Error>
                         })
                         .unwrap_or_default(),
                     Err(error) => {
-                        eprintln!("reviewer watch: unreadable pending response: {error}");
+                        log_line!("reviewer watch: unreadable pending response: {error}");
                         Vec::new()
                     }
                 }
             }
             Ok(response) => {
-                eprintln!(
+                log_line!(
                     "reviewer watch: Core pending query returned {}",
                     response.status()
                 );
                 Vec::new()
             }
             Err(error) => {
-                eprintln!("reviewer watch: Core is unavailable: {error}");
+                log_line!("reviewer watch: Core is unavailable: {error}");
                 Vec::new()
             }
         };
@@ -250,7 +256,7 @@ async fn watch(config: &ReviewerConfig) -> Result<(), Box<dyn std::error::Error>
             match run_candidate(config, &candidate_id).await {
                 Ok(()) => {}
                 Err(error) => {
-                    eprintln!("reviewer watch: candidate {candidate_id} failed: {error}");
+                    log_line!("reviewer watch: candidate {candidate_id} failed: {error}");
                     tokio::time::sleep(Duration::from_secs(10)).await;
                 }
             }
@@ -746,7 +752,7 @@ async fn codex_outcome(
         }
     };
     if !outcome.cleanup_ok {
-        eprintln!("reviewer: Codex review snapshot cleanup failed for candidate {candidate_id}");
+        log_line!("reviewer: Codex review snapshot cleanup failed for candidate {candidate_id}");
     }
     let usage_known = outcome.usage.is_some();
     let usage = outcome.usage.unwrap_or_default();

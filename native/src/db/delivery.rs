@@ -203,6 +203,7 @@ fn attempt_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<DeliveryAttemptRecor
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         merged_at: row.try_get("merged_at")?,
+        state_version: row.try_get::<i64, _>("state_version")? as u32,
     })
 }
 
@@ -540,7 +541,7 @@ impl Database {
                     charter_grant_id,pull_request_number,base_branch,expected_head_sha,
                     observed_head_sha,observed_base_sha,merge_method,state,merge_commit_sha,
                     incident_id,post_merge_check_id,blocker_code,blocker_detail,created_at,
-                    updated_at,merged_at
+                    updated_at,merged_at,state_version
              FROM delivery_attempts
              WHERE candidate_id=?1 AND policy_revision=?2 AND expected_head_sha=?3
                AND operation=?4
@@ -610,7 +611,7 @@ impl Database {
                     charter_grant_id,pull_request_number,base_branch,expected_head_sha,
                     observed_head_sha,observed_base_sha,merge_method,state,merge_commit_sha,
                     incident_id,post_merge_check_id,blocker_code,blocker_detail,created_at,
-                    updated_at,merged_at
+                    updated_at,merged_at,state_version
              FROM delivery_attempts WHERE idempotency_key=?1",
         )
         .bind(&input.idempotency_key)
@@ -659,7 +660,7 @@ impl Database {
                     charter_grant_id,pull_request_number,base_branch,expected_head_sha,
                     observed_head_sha,observed_base_sha,merge_method,state,merge_commit_sha,
                     incident_id,post_merge_check_id,blocker_code,blocker_detail,created_at,
-                    updated_at,merged_at
+                    updated_at,merged_at,state_version
              FROM delivery_attempts WHERE attempt_id=?1",
         )
         .bind(attempt_id)
@@ -681,7 +682,7 @@ impl Database {
                     charter_grant_id,pull_request_number,base_branch,expected_head_sha,
                     observed_head_sha,observed_base_sha,merge_method,state,merge_commit_sha,
                     incident_id,post_merge_check_id,blocker_code,blocker_detail,created_at,
-                    updated_at,merged_at
+                    updated_at,merged_at,state_version
              FROM delivery_attempts
              WHERE campaign_id=?1 AND candidate_id=?2
              ORDER BY created_at DESC,attempt_id DESC LIMIT 1",
@@ -716,7 +717,8 @@ impl Database {
                blocker_detail=CASE WHEN ?15 THEN NULL ELSE COALESCE(?10,blocker_detail) END,
                merged_at=COALESCE(?11,merged_at),
                pull_request_number=COALESCE(?12,pull_request_number),
-               updated_at=?13
+               updated_at=?13,
+               state_version=state_version+1
              WHERE attempt_id=?14",
         )
         .bind(state)
@@ -743,6 +745,88 @@ impl Database {
         self.delivery_attempt(attempt_id).await
     }
 
+    /// Compare-and-swap transition. A stale writer that read an older
+    /// `state_version` cannot overwrite the current state or append a false
+    /// success event; the optional audit event is inserted in the same
+    /// transaction as the state change.
+    pub async fn transition_delivery_attempt(
+        &self,
+        attempt_id: &str,
+        expected_version: u32,
+        input: DeliveryAttemptUpdate,
+        events: &[(&str, &str)],
+    ) -> Result<DeliveryAttemptRecord, Error> {
+        let _write = self.write_lock.lock().await;
+        let now = Utc::now().to_rfc3339();
+        let state = input.state.map(DeliveryAttemptState::as_str);
+        let authorization = input.authorization.map(DeliveryAuthorization::as_str);
+        let mut transaction = self.pool.begin().await?;
+        let affected = sqlx::query::query(
+            "UPDATE delivery_attempts SET
+               state=COALESCE(?1,state),
+               authorization=COALESCE(?2,authorization),
+               charter_grant_id=COALESCE(?3,charter_grant_id),
+               observed_head_sha=COALESCE(?4,observed_head_sha),
+               observed_base_sha=COALESCE(?5,observed_base_sha),
+               merge_commit_sha=COALESCE(?6,merge_commit_sha),
+               incident_id=COALESCE(?7,incident_id),
+               post_merge_check_id=COALESCE(?8,post_merge_check_id),
+               blocker_code=CASE WHEN ?15 THEN NULL ELSE COALESCE(?9,blocker_code) END,
+               blocker_detail=CASE WHEN ?15 THEN NULL ELSE COALESCE(?10,blocker_detail) END,
+               merged_at=COALESCE(?11,merged_at),
+               pull_request_number=COALESCE(?12,pull_request_number),
+               updated_at=?13,
+               state_version=state_version+1
+             WHERE attempt_id=?14 AND state_version=?16",
+        )
+        .bind(state)
+        .bind(authorization)
+        .bind(input.charter_grant_id)
+        .bind(input.observed_head_sha)
+        .bind(input.observed_base_sha)
+        .bind(input.merge_commit_sha)
+        .bind(input.incident_id)
+        .bind(input.post_merge_check_id)
+        .bind(input.blocker_code)
+        .bind(input.blocker_detail)
+        .bind(input.merged_at)
+        .bind(input.pull_request_number.map(|number| number as i64))
+        .bind(&now)
+        .bind(attempt_id)
+        .bind(input.clear_blocker)
+        .bind(i64::from(expected_version))
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+        if affected == 0 {
+            let existing = sqlx::query::query(
+                "SELECT state_version FROM delivery_attempts WHERE attempt_id=?1",
+            )
+            .bind(attempt_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            return match existing {
+                Some(_) => Err(Error::Conflict("delivery attempt version conflict")),
+                None => Err(Error::NotFound),
+            };
+        }
+        for (kind, detail) in events {
+            sqlx::query::query(
+                "INSERT INTO delivery_attempt_events(event_id,attempt_id,kind,detail,recorded_at)
+                 VALUES (?1,?2,?3,?4,?5)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(attempt_id)
+            .bind(kind)
+            .bind(detail)
+            .bind(&now)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        self.delivery_attempt(attempt_id).await
+    }
+
     /// Atomically claim the merge write. A duplicate concurrent delivery must
     /// not call the merge API twice even when both requests read the same
     /// durable attempt.
@@ -753,7 +837,8 @@ impl Database {
         let _write = self.write_lock.lock().await;
         let now = Utc::now().to_rfc3339();
         let claimed = sqlx::query::query(
-            "UPDATE delivery_attempts SET state='MERGING',updated_at=?1
+            "UPDATE delivery_attempts SET state='MERGING',updated_at=?1,
+                    state_version=state_version+1
              WHERE attempt_id=?2 AND state IN ('PENDING','AUTHORIZED','BLOCKED')",
         )
         .bind(&now)
@@ -1095,7 +1180,8 @@ impl Database {
             .execute(&mut *transaction)
             .await?;
             sqlx::query::query(
-                "UPDATE delivery_attempts SET state='REVERTED',updated_at=?1 WHERE attempt_id=?2",
+                "UPDATE delivery_attempts SET state='REVERTED',updated_at=?1,
+                        state_version=state_version+1 WHERE attempt_id=?2",
             )
             .bind(&now)
             .bind(&attempt_id)
@@ -1192,7 +1278,7 @@ impl Database {
                     charter_grant_id,pull_request_number,base_branch,expected_head_sha,
                     observed_head_sha,observed_base_sha,merge_method,state,merge_commit_sha,
                     incident_id,post_merge_check_id,blocker_code,blocker_detail,created_at,
-                    updated_at,merged_at
+                    updated_at,merged_at,state_version
              FROM delivery_attempts WHERE campaign_id=?1 AND candidate_id=?2
              ORDER BY created_at DESC,attempt_id DESC",
         )

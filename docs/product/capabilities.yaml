@@ -1535,6 +1535,7 @@ capabilities:
   - The deterministic fake-GitHub and local bare-remote journey does not certify real GitHub branch protection, permissions or merge behavior.
   - R0 auto-merge defaults to disabled because a Project must append a RISK_TIERED policy and configure required checks.
   - A post-merge failure freezes auto-merge and requires a manual, reviewed revert; Factory does not auto-revert.
+  - Delivery attempt transitions now use optimistic CAS (`state_version`) with atomic audit events and a terminal-state downgrade guard; automatic Gate-triggered delivery and durable out-of-request post-merge polling remain pending.
   - No authenticated human-review record exists yet for R1/R2/R3 salvage, so delivery blocks it with SALVAGE_HUMAN_REVIEW_REQUIRED rather than inventing approval.
   - Real authorized GitHub delivery remains NOT_TESTED.
   blockers:
@@ -2907,7 +2908,7 @@ capabilities:
   purpose: Keep long-running agent work coherent through tool-result clearing, structured notes, bounded compaction and audited handoff
   product_objective: Reliable long-horizon autonomy
   decision_status: proposed
-  implementation_status: not_implemented
+  implementation_status: in_progress
   verification:
     deterministic: not_tested
     live_agent: not_tested
@@ -2935,8 +2936,9 @@ capabilities:
     isolation: []
   limitations:
   - A handoff summary is lossy; durable artifacts and Core evidence remain authoritative.
+  - An initial deterministic context library implements the 70% budget, clear-before-compact ordering, bounded compaction, handoff probes, bounded read-only tool helpers and repo-map-ranked Worker source snapshots; Worker turn-loop compaction/handoff and model-visible read-tool grants remain unimplemented.
   blockers:
-  - The context handler implementation and real long-horizon acceptance remain pending.
+  - The Worker turn-loop context handler integration, provider-session handoff wiring and real long-horizon acceptance remain pending.
 
 - id: CAP-058
   name: Triage, route and assurance
