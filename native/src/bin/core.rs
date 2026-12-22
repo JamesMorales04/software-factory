@@ -15655,21 +15655,21 @@ fn stack_selection_system_prompt(schema: &str) -> String {
     format!(
         "You are the bounded Software Factory Stack Selector. Return ONLY one JSON object that \
 validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. \
-Choose exactly one deterministic option from the supplied list. Echo its optionId, language and \
-framework. You may omit optionId only when language and framework identify exactly one option. \
-Choose an option whose requiredCapability is present in the supplied project capabilities. \
-Rationale is required: provide one concise single sentence of at most {max_rationale} characters \
-explaining why the selected deterministic option fits the objective and the supplied project \
-capabilities. A concrete environmentProposal is also required for this greenfield selection: it MUST \
-cover the selected language/framework with at least one toolchain or package (exact or numeric-prefix \
-versions), at least build/test/lint/format/typecheck/run commands as argv vectors where applicable, \
-bounded resources, and no unfree package. The proposal must actually cover the selected language and \
-framework with a matching toolchain id, package name/attribute or command runtime (for example \
-python/fastapi, rust/axum, node/typescript/react); a mismatched proposal fails closed. An exact \
-pinned nixpkgs revision may be supplied; omit nixpkgs to use the builder's documented default. Never invent an option, language, framework, \
-capability, path, package or command. There is no language default. Model output is advisory; Core \
-validates the selection and the environment proposal against the deterministic catalog, the \
-existing environment compiler and the project's authorized capabilities.\n\nJSON Schema:\n{schema}",
+The supplied options are suggestions, not an allowlist. You may select one of them by echoing its \
+optionId, language and framework, or propose any other concrete bounded language and framework by \
+leaving optionId empty when no suggested option fits. For a suggested option its language and \
+framework must match exactly. Rationale is required: provide one concise single sentence of at most \
+{max_rationale} characters explaining why the proposed stack fits the objective, the repository \
+evidence and the available environment. A concrete environmentProposal is required for every \
+greenfield selection: it MUST cover the proposed language/framework with at least one toolchain or \
+package (exact or numeric-prefix versions) and build/test/lint/format/typecheck/run commands as \
+argv vectors where applicable, plus functional and negative verification commands when possible, \
+bounded resources and no unfree package. Use any toolchain, package or pinned external input the \
+project needs; packages may come from the pinned nixpkgs attribute or an exact pinned flake input \
+with revision/hash. Do not invent paths or authority. An exact pinned nixpkgs revision may be \
+supplied; omit nixpkgs to use the builder's documented default. Model output is advisory; Core \
+validates the selection shape and the environment proposal with the environment builder and \
+policy; unbuildable or unauthorized proposals fail closed.\n\nJSON Schema:\n{schema}",
         max_rationale = factory_native::planning::stack::MAX_SELECTION_RATIONALE_CHARS,
         schema = schema
     )
@@ -16011,9 +16011,13 @@ async fn repair_planning_artifacts(
     }
 
     let stack_was_missing = missing_set.contains("STACK");
+    let mut repaired_environment_proposal = None;
     let stack_decision = if stack_was_missing {
         match compile_stack_decision(app, record, lane, &context.stack, &config, true).await {
-            Ok(stack) => Some(stack.decision),
+            Ok(stack) => {
+                repaired_environment_proposal = stack.environment_proposal;
+                Some(stack.decision)
+            }
             Err(PlanningCompileFailure::Conflict(conflict)) => {
                 return Err(planning_compile_conflict_response(conflict, missing));
             }
@@ -16070,6 +16074,10 @@ async fn repair_planning_artifacts(
             )
         })
         .unwrap_or_else(|| context.stack.clone());
+    let environment_proposal = match repaired_environment_proposal {
+        Some(proposal) => Some(proposal),
+        None => stored_stack_environment_proposal(app, record).await,
+    };
 
     let documentation = if missing_set.contains("DOCUMENTATION") {
         let documentation =
@@ -16160,12 +16168,25 @@ async fn repair_planning_artifacts(
         reviewer_plan
             .validate()
             .map_err(|error| api_error(Error::Validation(error)))?;
-        let definition = factory_native::planning::dod::build_definition_of_done(
-            lane,
-            &artifact_stack,
-            documentation.clone(),
-            reviewer_plan,
-        );
+        let definition = match environment_proposal.as_ref() {
+            Some(proposal) => {
+                factory_native::planning::dod::build_definition_of_done_with_commands(
+                    lane,
+                    &artifact_stack,
+                    documentation.clone(),
+                    reviewer_plan,
+                    &proposal.commands,
+                    &[],
+                )
+                .map_err(|error| api_error(Error::Validation(error)))?
+            }
+            None => factory_native::planning::dod::build_definition_of_done(
+                lane,
+                &artifact_stack,
+                documentation.clone(),
+                reviewer_plan,
+            ),
+        };
         definition
             .validate()
             .map_err(|error| api_error(Error::Validation(error)))?;
@@ -16273,12 +16294,23 @@ async fn persist_planning_plan(
     reviewer_plan
         .validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
-    let dod = factory_native::planning::dod::build_definition_of_done(
-        lane,
-        &stack.stack_profile,
-        documentation.clone(),
-        reviewer_plan.clone(),
-    );
+    let dod = match stack.environment_proposal.as_ref() {
+        Some(proposal) => factory_native::planning::dod::build_definition_of_done_with_commands(
+            lane,
+            &stack.stack_profile,
+            documentation.clone(),
+            reviewer_plan.clone(),
+            &proposal.commands,
+            &[],
+        )
+        .map_err(|error| api_error(Error::Validation(error)))?,
+        None => factory_native::planning::dod::build_definition_of_done(
+            lane,
+            &stack.stack_profile,
+            documentation.clone(),
+            reviewer_plan.clone(),
+        ),
+    };
     dod.validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
 
@@ -43423,8 +43455,32 @@ mod tests {
                     "attribution": "axum is MIT licensed."
                 }],
                 "commands": {
+                    "build": {
+                        "argv": ["cargo", "build"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
                     "test": {
                         "argv": ["cargo", "test"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
+                    "lint": {
+                        "argv": ["cargo", "clippy"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
+                    "functional": {
+                        "argv": ["cargo", "run"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
+                    "negative": {
+                        "argv": ["cargo", "test", "--bad"],
                         "cwd": ".",
                         "timeoutSecs": 300,
                         "expectExit": 0
@@ -43582,17 +43638,24 @@ mod tests {
                 factory_native::planning::PlanningLane::FormalSpec,
                 true,
             );
-            let dod = factory_native::planning::dod::build_definition_of_done(
+            let proposal = compiled
+                .environment_proposal
+                .as_ref()
+                .expect("greenfield selection carries an environment proposal");
+            let dod = factory_native::planning::dod::build_definition_of_done_with_commands(
                 factory_native::planning::PlanningLane::FormalSpec,
                 &compiled.stack_profile,
                 factory_native::planning::DocumentationPlan::default(),
                 reviewer_plan,
-            );
+                &proposal.commands,
+                &[],
+            )
+            .unwrap();
             dod.validate().unwrap();
             assert!(
                 dod.project_checks
                     .iter()
-                    .any(|check| check.id == "rust-test"),
+                    .any(|check| check.id == "env-test"),
                 "{dod:?}"
             );
 
@@ -44664,8 +44727,32 @@ mod tests {
                     }
                 ],
                 "commands": {
+                    "build": {
+                        "argv": ["python3", "-m", "compileall"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
                     "test": {
                         "argv": ["python3", "-m", "pytest"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
+                    "lint": {
+                        "argv": ["python3", "-m", "ruff", "check", "."],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
+                    "functional": {
+                        "argv": ["python3", "-m", "src"],
+                        "cwd": ".",
+                        "timeoutSecs": 300,
+                        "expectExit": 0
+                    },
+                    "negative": {
+                        "argv": ["python3", "-m", "pytest", "-k", "negative"],
                         "cwd": ".",
                         "timeoutSecs": 300,
                         "expectExit": 0

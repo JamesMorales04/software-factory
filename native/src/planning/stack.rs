@@ -2,12 +2,13 @@
 //!
 //! Stack selection is a Core policy decision, not a model privilege. An
 //! existing repository stack is preserved. For a greenfield request, one
-//! bounded Lead-route model call may select an exact deterministic option (or a
-//! language/framework that maps to one); Core validates the catalog entry and
-//! the required project capability and records `StackSource::Model`. An unknown,
-//! empty or unauthorized selection fails closed; there is no per-language
-//! default. A stack change that exceeds the R0 autonomy budget still requires
-//! owner approval through the existing autonomy policy.
+//! bounded Lead-route model call may select one of the deterministic
+//! suggestions or any other bounded language/framework identifier; Core
+//! validates the concrete environment proposal and records
+//! `StackSource::Model`. The suggestion catalog is advisory, not an allowlist;
+//! there is no per-language default. A stack change that exceeds the R0
+//! autonomy budget still requires owner approval through the existing autonomy
+//! policy.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,9 @@ use crate::planning::{
 
 const MAX_CAPABILITIES: usize = 16;
 pub const MAX_SELECTION_RATIONALE_CHARS: usize = 500;
+const MAX_STACK_IDENTIFIER_CHARS: usize = 64;
+const STACK_LANGUAGE_EVIDENCE_PREFIX: &str = "stack-language:";
+const STACK_FRAMEWORK_EVIDENCE_PREFIX: &str = "stack-framework:";
 
 /// One deterministic Core-supported stack option. The catalog is a bounded
 /// decision surface, not a per-language package or image default. A model may
@@ -70,23 +74,59 @@ pub enum StackSelectionError {
     EnvironmentRequired(String),
     #[error("the environment proposal does not cover the selected stack: {0}")]
     EnvironmentMismatch(String),
-    #[error("the stack selection {0:?} is not one of the deterministic options")]
-    Unknown(String),
     #[error("the selected stack requires an unauthorized project capability: {0:?}")]
     Unauthorized(Capability),
 }
 
-/// Exact language/toolchain alias tokens. Prefixes are intentionally not
-/// accepted: `python-tools` is not Python.
-fn stack_language_kind(value: &str) -> Option<&'static str> {
+fn validate_stack_identifier(label: &str, value: &str) -> Result<(), StackSelectionError> {
+    if value.is_empty() || value.chars().count() > MAX_STACK_IDENTIFIER_CHARS {
+        return Err(StackSelectionError::Invalid(format!(
+            "{label} must be between 1 and {MAX_STACK_IDENTIFIER_CHARS} characters"
+        )));
+    }
+    if !value.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '+' | '#')
+    }) {
+        return Err(StackSelectionError::Invalid(format!(
+            "{label} contains characters outside the bounded identifier set"
+        )));
+    }
+    Ok(())
+}
+
+/// Common toolchain spellings normalized only as coverage hints. Any other
+/// bounded identifier is accepted verbatim; this is not an allowlist.
+fn canonical_language_token(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
         "nodejs" | "node" | "typescript" | "javascript" | "npm" | "pnpm" | "yarn" | "bun" => {
-            Some("node")
+            "node".into()
         }
-        "python" | "python3" | "pip" | "pytest" => Some("python"),
-        "rust" | "rustc" | "cargo" => Some("rust"),
-        _ => None,
+        "python" | "python3" | "pip" | "pytest" => "python".into(),
+        "rust" | "rustc" | "cargo" => "rust".into(),
+        other => other.into(),
     }
+}
+
+/// Generic identifier evidence for an arbitrary stack. Exact identifiers and
+/// version suffixes (`elixir-1.18`, `python3.12`, `node22`) count; unrelated
+/// prefixes such as `python-tools` do not.
+fn identifier_matches(candidate: &str, expected: &str) -> bool {
+    let candidate = candidate.trim().to_ascii_lowercase();
+    let expected = expected.trim().to_ascii_lowercase();
+    if candidate.is_empty() || expected.is_empty() {
+        return false;
+    }
+    if candidate == expected {
+        return true;
+    }
+    let Some(remainder) = candidate.strip_prefix(&expected) else {
+        return false;
+    };
+    let remainder = remainder.trim_start_matches(['-', '_', '.', '@', '+']);
+    remainder
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_digit())
 }
 
 fn normalize_framework(value: &str) -> String {
@@ -107,24 +147,26 @@ fn generic_framework(value: &str) -> bool {
 }
 
 fn proposal_covers_selected_stack(
-    selected: &StackSelectionOption,
+    language_value: &str,
+    framework_value: &str,
     proposal: &EnvironmentProposal,
 ) -> (bool, bool) {
-    let language = stack_language_kind(&selected.language)
-        .map(str::to_owned)
-        .unwrap_or_else(|| selected.language.trim().to_ascii_lowercase());
-    let framework = normalize_framework(&selected.framework);
-    let require_framework = !generic_framework(&selected.framework);
+    let language = canonical_language_token(language_value);
+    let framework = normalize_framework(framework_value);
+    let require_framework = !generic_framework(framework_value);
     let mut language_covered = false;
     let mut framework_covered = false;
     let mut inspect = |candidate: &str| {
         let candidate = candidate.trim();
-        if stack_language_kind(candidate).is_some_and(|kind| kind == language.as_str())
-            || candidate.eq_ignore_ascii_case(&language)
+        if canonical_language_token(candidate) == language
+            || identifier_matches(candidate, &language)
         {
             language_covered = true;
         }
-        if require_framework && normalize_framework(candidate) == framework {
+        if require_framework
+            && (normalize_framework(candidate) == framework
+                || identifier_matches(candidate, &framework))
+        {
             framework_covered = true;
         }
     };
@@ -157,10 +199,10 @@ pub fn resolve_model_stack_selection(
     let language = selection.language.trim();
     let framework = selection.framework.trim();
     let option_id = selection.option_id.trim();
-    if language.is_empty() || framework.is_empty() {
-        return Err(StackSelectionError::Invalid(
-            "language and framework are required".into(),
-        ));
+    validate_stack_identifier("language", language)?;
+    validate_stack_identifier("framework", framework)?;
+    if !option_id.is_empty() {
+        validate_stack_identifier("optionId", option_id)?;
     }
     if selection.rationale.trim().is_empty()
         || selection.rationale.chars().count() > MAX_SELECTION_RATIONALE_CHARS
@@ -174,20 +216,22 @@ pub fn resolve_model_stack_selection(
             option.language.eq_ignore_ascii_case(language)
                 && option.framework.eq_ignore_ascii_case(framework)
         });
-        let selected = matches
-            .next()
-            .ok_or_else(|| StackSelectionError::Unknown(format!("{language}/{framework}")))?;
+        let matched = matches.next().cloned();
         if matches.next().is_some() {
             return Err(StackSelectionError::Invalid(
                 "language and framework identify more than one deterministic option".into(),
             ));
         }
-        selected
+        matched
     } else {
         let selected = options
             .iter()
             .find(|option| option.id == option_id)
-            .ok_or_else(|| StackSelectionError::Unknown(option_id.into()))?;
+            .ok_or_else(|| {
+                StackSelectionError::Invalid(format!(
+                    "option {option_id:?} is not among the supplied stack suggestions"
+                ))
+            })?;
         if !selected.language.eq_ignore_ascii_case(language)
             || !selected.framework.eq_ignore_ascii_case(framework)
         {
@@ -195,13 +239,31 @@ pub fn resolve_model_stack_selection(
                 "option {option_id:?} does not match the returned language/framework"
             )));
         }
-        selected
+        Some(selected.clone())
     };
-    if !project_capabilities.contains(&selected.required_capability) {
-        return Err(StackSelectionError::Unauthorized(
-            selected.required_capability,
-        ));
-    }
+    let selected = match selected {
+        Some(selected) => {
+            if !project_capabilities.contains(&selected.required_capability) {
+                return Err(StackSelectionError::Unauthorized(
+                    selected.required_capability,
+                ));
+            }
+            selected
+        }
+        None => {
+            // Arbitrary language/framework selection: the concrete environment
+            // proposal is the authority-bearing evidence, not the suggestion
+            // catalog or a per-language capability mapping.
+            let id = arbitrary_stack_id(language, framework);
+            StackSelectionOption {
+                id,
+                language: language.to_owned(),
+                framework: framework.to_owned(),
+                summary: format!("Model-selected {language} stack using {framework}."),
+                required_capability: Capability::GenericToolchain,
+            }
+        }
+    };
     selection
         .environment_proposal
         .validate()
@@ -223,20 +285,33 @@ pub fn resolve_model_stack_selection(
                 .into(),
         ));
     }
-    let (language_covered, framework_covered) = proposal_covers_selected_stack(selected, proposal);
+    let (language_covered, framework_covered) =
+        proposal_covers_selected_stack(&selected.language, &selected.framework, proposal);
     if !language_covered {
         return Err(StackSelectionError::EnvironmentMismatch(format!(
-            "no exact toolchain, package or executable covers language {}",
+            "no matching toolchain, package or executable covers language {}",
             selected.language
         )));
     }
     if !framework_covered {
         return Err(StackSelectionError::EnvironmentMismatch(format!(
-            "no exact package or executable covers framework {}",
+            "no matching package or executable covers framework {}",
             selected.framework
         )));
     }
-    Ok(selected.clone())
+    Ok(selected)
+}
+
+fn arbitrary_stack_id(language: &str, framework: &str) -> String {
+    let mut id = format!(
+        "{}-{}",
+        language.trim().to_ascii_lowercase(),
+        framework.trim().to_ascii_lowercase()
+    );
+    if id.chars().count() > MAX_STACK_IDENTIFIER_CHARS {
+        id = id.chars().take(MAX_STACK_IDENTIFIER_CHARS).collect();
+    }
+    id
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -293,6 +368,20 @@ pub fn selection_options(objective: &str) -> Vec<StackSelectionOption> {
         required_capability: Capability::GenericToolchain,
     });
     options
+}
+
+fn stack_language_evidence(language: &str) -> String {
+    format!(
+        "{STACK_LANGUAGE_EVIDENCE_PREFIX}{}",
+        language.trim().to_ascii_lowercase()
+    )
+}
+
+fn stack_framework_evidence(framework: &str) -> String {
+    format!(
+        "{STACK_FRAMEWORK_EVIDENCE_PREFIX}{}",
+        framework.trim().to_ascii_lowercase()
+    )
 }
 
 fn option(id: &str, summary: String, evidence_refs: Vec<String>) -> StackOption {
@@ -409,6 +498,9 @@ pub fn build_stack_decision(
             });
         }
     };
+    validate_stack_identifier("language", language)
+        .and_then(|()| validate_stack_identifier("framework", framework))
+        .map_err(|error| StackBuildError::Invalid(error.to_string()))?;
     let capabilities = capabilities(detected, language, framework);
     let dependency_plan = dependency_plan_for(language);
     let decision = StackDecision {
@@ -418,7 +510,10 @@ pub fn build_stack_decision(
         options: vec![option(
             "user-selected",
             format!("Owner-selected stack: {language} / {framework}."),
-            Vec::new(),
+            vec![
+                stack_language_evidence(language),
+                stack_framework_evidence(framework),
+            ],
         )],
         selected: "user-selected".into(),
         reason:
@@ -452,6 +547,11 @@ fn dependency_plan_for(language: &str) -> DependencyPlan {
 
 fn catalog_option(candidate: &StackSelectionOption, selected_id: &str) -> StackOption {
     let selected = candidate.id == selected_id;
+    let mut evidence_refs = vec!["deterministic-stack-options".into()];
+    if selected {
+        evidence_refs.push(stack_language_evidence(&candidate.language));
+        evidence_refs.push(stack_framework_evidence(&candidate.framework));
+    }
     StackOption {
         id: candidate.id.clone(),
         summary: candidate.summary.clone(),
@@ -467,7 +567,7 @@ fn catalog_option(candidate: &StackSelectionOption, selected_id: &str) -> StackO
             "Deterministic Core candidate considered by the Lead planner.".into()
         }],
         cons: Vec::new(),
-        evidence_refs: vec!["deterministic-stack-options".into()],
+        evidence_refs,
     }
 }
 
@@ -482,23 +582,24 @@ pub fn build_model_stack_decision(
     candidates: &[StackSelectionOption],
     _objective: &str,
 ) -> Result<StackDecision, StackBuildError> {
-    if candidates.is_empty() || !candidates.iter().any(|option| option.id == selected.id) {
-        return Err(StackBuildError::Invalid(
-            "the selected stack is not one of the deterministic options".into(),
-        ));
+    validate_stack_identifier("selected stack id", &selected.id)
+        .map_err(|error| StackBuildError::Invalid(error.to_string()))?;
+    let mut options: Vec<StackOption> = candidates
+        .iter()
+        .map(|option| catalog_option(option, &selected.id))
+        .collect();
+    if !options.iter().any(|option| option.id == selected.id) {
+        options.push(catalog_option(selected, &selected.id));
     }
     let decision = StackDecision {
         schema_version: crate::planning::SCHEMA_VERSION,
         source: StackSource::Model,
         constraints: Vec::new(),
-        options: candidates
-            .iter()
-            .map(|option| catalog_option(option, &selected.id))
-            .collect(),
+        options,
         selected: selected.id.clone(),
         reason: format!(
-            "The semantic triage and deterministic stack were empty. The bounded Lead planner selected deterministic option {}; Core validated it against the catalog and project capabilities. Model output granted no capabilities or paths.",
-            selected.id
+            "The semantic triage and deterministic stack were empty. The bounded Lead planner selected {} / {}; Core validated the concrete environment proposal. Model output granted no capabilities or paths.",
+            selected.language, selected.framework
         ),
         confidence: "model-selected".into(),
         required_capabilities: capabilities(detected, &selected.language, &selected.framework),
@@ -518,20 +619,35 @@ pub fn build_model_stack_decision(
 pub fn selected_stack_profile(
     detected: &StackProfile,
     decision: &StackDecision,
-    objective: &str,
+    _objective: &str,
 ) -> StackProfile {
     let mut profile = detected.clone();
-    let Some(selected) = selection_options(objective)
-        .into_iter()
+    let Some(selected) = decision
+        .options
+        .iter()
         .find(|option| option.id == decision.selected)
     else {
         return profile;
     };
+    let language = selected
+        .evidence_refs
+        .iter()
+        .find_map(|value| value.strip_prefix(STACK_LANGUAGE_EVIDENCE_PREFIX));
+    let framework = selected
+        .evidence_refs
+        .iter()
+        .find_map(|value| value.strip_prefix(STACK_FRAMEWORK_EVIDENCE_PREFIX));
+    if language.is_none() && framework.is_none() {
+        return profile;
+    }
     for (target, value) in [
-        (&mut profile.languages, selected.language.as_str()),
-        (&mut profile.frameworks, selected.framework.as_str()),
+        (&mut profile.languages, language),
+        (&mut profile.frameworks, framework),
     ] {
-        if !value.is_empty() && !target.iter().any(|item| item.eq_ignore_ascii_case(value)) {
+        if let Some(value) = value
+            && !value.is_empty()
+            && !target.iter().any(|item| item.eq_ignore_ascii_case(value))
+        {
             target.push(value.to_owned());
         }
     }
@@ -917,7 +1033,7 @@ mod tests {
         };
         assert!(matches!(
             resolve_model_stack_selection(&options, &unknown, &[Capability::GenericToolchain]),
-            Err(StackSelectionError::Unknown(_))
+            Err(StackSelectionError::Invalid(_))
         ));
 
         let unauthorized = StackSelectionModel {
@@ -1037,5 +1153,169 @@ mod tests {
         assert_eq!(decision.source, StackSource::User);
         assert_eq!(decision.selected, "user-selected");
         assert!(decision.required_capabilities.contains(&"python".into()));
+        let profile =
+            selected_stack_profile(&StackProfile::default(), &decision, "build a service");
+        assert!(profile.languages.iter().any(|value| value == "python"));
+        assert!(profile.frameworks.iter().any(|value| value == "fastapi"));
+    }
+
+    fn arbitrary_proposal(language: &str, framework: &str) -> EnvironmentProposal {
+        use crate::planning::environment::{
+            CommandRequirement, PackageRequirement, ToolchainRequirement,
+        };
+        EnvironmentProposal {
+            toolchains: vec![ToolchainRequirement {
+                id: language.into(),
+                version: "1.0.0".into(),
+                source: "stack-selection".into(),
+                evidence: vec![format!("selected {language}")],
+            }],
+            packages: vec![PackageRequirement {
+                name: framework.into(),
+                version: "1.0".into(),
+                license: "MIT".into(),
+                source: "nixpkgs".into(),
+                attr: framework.into(),
+                sha256: String::new(),
+                unfree: false,
+                attribution: format!("{framework} is MIT licensed."),
+            }],
+            commands: std::collections::BTreeMap::from([(
+                "test".into(),
+                CommandRequirement {
+                    argv: vec![language.into(), "test".into()],
+                    cwd: ".".into(),
+                    timeout_secs: 300,
+                    expect_exit: 0,
+                },
+            )]),
+            nixpkgs: Some("github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into()),
+            ..EnvironmentProposal::default()
+        }
+    }
+
+    #[test]
+    fn arbitrary_language_stacks_are_accepted_with_concrete_proposals() {
+        let options = selection_options("Build a calculator application. You choose the stack.");
+        for (language, framework) in [
+            ("elixir", "phoenix"),
+            ("zig", "zap"),
+            ("haskell", "servant"),
+        ] {
+            let selection = StackSelectionModel {
+                option_id: String::new(),
+                language: language.into(),
+                framework: framework.into(),
+                rationale: format!("A {language} stack fits this objective."),
+                environment_proposal: arbitrary_proposal(language, framework),
+            };
+            let selected = resolve_model_stack_selection(&options, &selection, &[])
+                .unwrap_or_else(|error| panic!("{language}/{framework} rejected: {error}"));
+            assert_eq!(selected.language, language);
+            assert_eq!(selected.framework, framework);
+            assert_eq!(selected.id, format!("{language}-{framework}"));
+
+            let decision = build_model_stack_decision(
+                PlanningLane::FormalSpec,
+                &StackProfile::default(),
+                &selected,
+                &options,
+                "Build a calculator application. You choose the stack.",
+            )
+            .unwrap();
+            assert!(
+                decision
+                    .options
+                    .iter()
+                    .any(|option| option.id == selected.id)
+            );
+            let profile = selected_stack_profile(
+                &StackProfile::default(),
+                &decision,
+                "Build a calculator application. You choose the stack.",
+            );
+            assert!(profile.languages.iter().any(|value| value == language));
+            assert!(profile.frameworks.iter().any(|value| value == framework));
+        }
+    }
+
+    #[test]
+    fn arbitrary_language_stack_requires_a_covering_proposal() {
+        let options = selection_options("Build a calculator application. You choose the stack.");
+        let missing = StackSelectionModel {
+            option_id: String::new(),
+            language: "elixir".into(),
+            framework: "phoenix".into(),
+            rationale: "A small Elixir service fits.".into(),
+            environment_proposal: EnvironmentProposal::default(),
+        };
+        assert!(matches!(
+            resolve_model_stack_selection(&options, &missing, &[]),
+            Err(StackSelectionError::EnvironmentRequired(_))
+        ));
+
+        let mut no_commands = arbitrary_proposal("elixir", "phoenix");
+        no_commands.commands.clear();
+        let selection = StackSelectionModel {
+            option_id: String::new(),
+            language: "elixir".into(),
+            framework: "phoenix".into(),
+            rationale: "A small Elixir service fits.".into(),
+            environment_proposal: no_commands,
+        };
+        assert!(matches!(
+            resolve_model_stack_selection(&options, &selection, &[]),
+            Err(StackSelectionError::EnvironmentRequired(_))
+        ));
+
+        let mismatch = StackSelectionModel {
+            option_id: String::new(),
+            language: "elixir".into(),
+            framework: "phoenix".into(),
+            rationale: "A small Elixir service fits.".into(),
+            environment_proposal: arbitrary_proposal("zig", "zap"),
+        };
+        assert!(matches!(
+            resolve_model_stack_selection(&options, &mismatch, &[]),
+            Err(StackSelectionError::EnvironmentMismatch(_))
+        ));
+
+        let mut unfree = arbitrary_proposal("elixir", "phoenix");
+        unfree.packages[0].unfree = true;
+        let unauthorized = StackSelectionModel {
+            option_id: String::new(),
+            language: "elixir".into(),
+            framework: "phoenix".into(),
+            rationale: "A small Elixir service fits.".into(),
+            environment_proposal: unfree,
+        };
+        assert!(matches!(
+            resolve_model_stack_selection(&options, &unauthorized, &[]),
+            Err(StackSelectionError::EnvironmentRequired(_))
+        ));
+
+        let invalid = StackSelectionModel {
+            option_id: String::new(),
+            language: "elixir language".into(),
+            framework: "phoenix".into(),
+            rationale: "Unsafe identifier characters must be rejected.".into(),
+            environment_proposal: arbitrary_proposal("elixir", "phoenix"),
+        };
+        assert!(matches!(
+            resolve_model_stack_selection(&options, &invalid, &[]),
+            Err(StackSelectionError::Invalid(_))
+        ));
+
+        let too_long = StackSelectionModel {
+            option_id: String::new(),
+            language: "a".repeat(65),
+            framework: "phoenix".into(),
+            rationale: "Overlong identifiers must be rejected.".into(),
+            environment_proposal: arbitrary_proposal("elixir", "phoenix"),
+        };
+        assert!(matches!(
+            resolve_model_stack_selection(&options, &too_long, &[]),
+            Err(StackSelectionError::Invalid(_))
+        ));
     }
 }
