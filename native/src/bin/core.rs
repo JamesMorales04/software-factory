@@ -19,6 +19,11 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{any, delete, get, post},
 };
+use factory_native::autonomy_charter::{
+    AUTONOMY_CHARTER_SCHEMA_VERSION, AutonomyBudgets, AutonomyCharter, LeadQuestion,
+    LeadQuestionKind, LeadQuestionStatus, MAX_QUESTION_ANSWER_LEN, PLAN_SUMMARY_SCHEMA_VERSION,
+    PlanSummary,
+};
 use factory_native::lead::{LeadPlanProposal, LeadRequestState, StandingDelegation};
 use factory_native::quality::{EvidenceKind, GateOutcome, ReceiptResult};
 use factory_native::{
@@ -1217,6 +1222,10 @@ fn office_api_router(app: Arc<App>) -> Router {
             "/projects/{id}/config",
             get(project_config).put(update_project_config),
         )
+        .route(
+            "/projects/{id}/autonomy-charter",
+            get(get_project_autonomy_charter).post(save_project_autonomy_charter),
+        )
         .route("/projects/{id}/sync", get(project_sync).post(sync_project))
         .route("/projects/{id}/configure", post(configure_project))
         .route("/projects/{id}/files", get(project_files))
@@ -1354,6 +1363,18 @@ fn office_api_router(app: Arc<App>) -> Router {
             get(get_agentic_plan).post(plan_agentic_request),
         )
         .route("/agentic/requests/{id}/planning", get(get_agentic_planning))
+        .route(
+            "/agentic/requests/{id}/plan-summary",
+            get(get_agentic_plan_summary).post(save_agentic_plan_summary),
+        )
+        .route(
+            "/agentic/requests/{id}/questions",
+            get(get_agentic_questions).post(ask_agentic_question),
+        )
+        .route(
+            "/agentic/requests/{id}/questions/{question_id}/answer",
+            post(answer_agentic_question),
+        )
         .route(
             "/agentic/requests/{id}/environment",
             get(get_agentic_environment),
@@ -1709,6 +1730,10 @@ fn api_router(app: Arc<App>) -> Router {
             "/projects/{id}/config",
             get(project_config).put(update_project_config),
         )
+        .route(
+            "/projects/{id}/autonomy-charter",
+            get(get_project_autonomy_charter).post(save_project_autonomy_charter),
+        )
         .route("/projects/{id}/sync", get(project_sync).post(sync_project))
         .route("/projects/{id}/configure", post(configure_project))
         .route("/projects/{id}/files", get(project_files))
@@ -1847,6 +1872,18 @@ fn api_router(app: Arc<App>) -> Router {
             get(get_agentic_plan).post(plan_agentic_request),
         )
         .route("/agentic/requests/{id}/planning", get(get_agentic_planning))
+        .route(
+            "/agentic/requests/{id}/plan-summary",
+            get(get_agentic_plan_summary).post(save_agentic_plan_summary),
+        )
+        .route(
+            "/agentic/requests/{id}/questions",
+            get(get_agentic_questions).post(ask_agentic_question),
+        )
+        .route(
+            "/agentic/requests/{id}/questions/{question_id}/answer",
+            post(answer_agentic_question),
+        )
         .route(
             "/agentic/requests/{id}/environment",
             get(get_agentic_environment),
@@ -4235,6 +4272,561 @@ async fn update_project_config(
     }
     match app.db.update_project_config(&id, &input).await {
         Ok(config) => (StatusCode::OK, Json(config)).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+const DEFAULT_AUTONOMY_CHARTER_SCOPE_SUMMARY: &str = "Autonomous project";
+const MAX_PLAN_SUMMARY_REVISIONS: u32 = 1_000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutonomyBudgetsView {
+    max_cost_micros: u64,
+    max_wall_clock_secs: u64,
+    max_repair_cycles: u32,
+    max_tool_installs: u32,
+}
+
+impl From<&AutonomyBudgets> for AutonomyBudgetsView {
+    fn from(budgets: &AutonomyBudgets) -> Self {
+        Self {
+            max_cost_micros: budgets.max_cost_micros,
+            max_wall_clock_secs: budgets.max_wall_clock_secs,
+            max_repair_cycles: budgets.max_repair_cycles,
+            max_tool_installs: budgets.max_tool_installs,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutonomyCharterView {
+    schema_version: u32,
+    project_id: String,
+    revision: u32,
+    scope_summary: String,
+    excluded_paths: Vec<String>,
+    budgets: AutonomyBudgetsView,
+    allowed_external_effects: Vec<String>,
+    reserved_actions: Vec<String>,
+    active: bool,
+    content_hash: String,
+    created_at: String,
+}
+
+impl From<AutonomyCharter> for AutonomyCharterView {
+    fn from(charter: AutonomyCharter) -> Self {
+        Self {
+            schema_version: charter.schema_version,
+            project_id: charter.project_id,
+            revision: charter.revision,
+            scope_summary: charter.scope_summary,
+            excluded_paths: charter.excluded_paths,
+            budgets: AutonomyBudgetsView::from(&charter.budgets),
+            allowed_external_effects: charter.allowed_external_effects,
+            reserved_actions: charter.reserved_actions,
+            active: charter.active,
+            content_hash: charter.content_hash,
+            created_at: charter.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutonomyCharterInput {
+    #[serde(default)]
+    scope_summary: Option<String>,
+    #[serde(default)]
+    excluded_paths: Option<Vec<String>>,
+    #[serde(default)]
+    budgets: Option<AutonomyBudgets>,
+    #[serde(default)]
+    allowed_external_effects: Option<Vec<String>>,
+    #[serde(default)]
+    reserved_actions: Option<Vec<String>>,
+}
+
+async fn get_project_autonomy_charter(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(error) = app.db.project(&id).await {
+        return api_error(error);
+    }
+    match app.db.get_latest_active_autonomy_charter(&id).await {
+        Ok(Some(charter)) => Json(AutonomyCharterView::from(charter)).into_response(),
+        Ok(None) => api_error(Error::NotFound),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn save_project_autonomy_charter(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AutonomyCharterInput>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let project = match app.db.project(&id).await {
+        Ok(project) => project,
+        Err(error) => return api_error(error),
+    };
+    let excluded_paths = match input.excluded_paths {
+        Some(paths) => paths,
+        None => match app.db.get_project_excluded_paths(&id).await {
+            Ok(paths) => paths,
+            Err(error) => return api_error(error),
+        },
+    };
+    let scope_summary = input.scope_summary.unwrap_or_else(|| {
+        let name = project.name.trim();
+        if name.is_empty() {
+            DEFAULT_AUTONOMY_CHARTER_SCOPE_SUMMARY.into()
+        } else {
+            name.to_owned()
+        }
+    });
+    let revision = match app.db.get_latest_active_autonomy_charter(&id).await {
+        Ok(Some(current)) => match current.revision.checked_add(1) {
+            Some(next) => next,
+            None => {
+                return api_error(Error::Validation(
+                    "autonomy charter revision overflow".into(),
+                ));
+            }
+        },
+        Ok(None) => 1,
+        Err(error) => return api_error(error),
+    };
+    let budgets = input.budgets.unwrap_or(AutonomyBudgets {
+        max_cost_micros: 100_000_000,
+        max_wall_clock_secs: 86_400,
+        max_repair_cycles: 3,
+        max_tool_installs: 10,
+    });
+    let allowed_external_effects = input
+        .allowed_external_effects
+        .unwrap_or_else(|| vec!["open_pr".into()]);
+    let reserved_actions = input.reserved_actions.unwrap_or_else(|| {
+        vec![
+            "merge_protected_branch".into(),
+            "deployment".into(),
+            "data_deletion".into(),
+            "secret_access".into(),
+            "spend_over_budget".into(),
+        ]
+    });
+    let charter = AutonomyCharter {
+        schema_version: AUTONOMY_CHARTER_SCHEMA_VERSION,
+        project_id: id,
+        revision,
+        scope_summary,
+        excluded_paths,
+        budgets,
+        allowed_external_effects,
+        reserved_actions,
+        active: true,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        content_hash: String::new(),
+    }
+    .seal();
+    if let Err(error) = charter.validate() {
+        return api_error(Error::Validation(error.to_string()));
+    }
+    let (created_by, _) = authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    match app.db.save_autonomy_charter(&created_by, &charter).await {
+        Ok(saved) => (StatusCode::OK, Json(AutonomyCharterView::from(saved))).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeadQuestionView {
+    question_id: String,
+    kind: LeadQuestionKind,
+    prompt: String,
+    options: Vec<String>,
+    required: bool,
+    status: LeadQuestionStatus,
+    answer: Option<String>,
+}
+
+impl From<LeadQuestion> for LeadQuestionView {
+    fn from(question: LeadQuestion) -> Self {
+        Self {
+            question_id: question.question_id,
+            kind: question.kind,
+            prompt: question.prompt,
+            options: question.options,
+            required: question.required,
+            status: question.status,
+            answer: question.answer,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanSummaryView {
+    schema_version: u32,
+    request_id: Option<String>,
+    what: String,
+    changes: Vec<String>,
+    tools_to_install: Vec<String>,
+    verification_summary: String,
+    risk_summary: String,
+    external_effects: Vec<String>,
+    budget_summary: String,
+    questions: Vec<LeadQuestionView>,
+    digest: String,
+}
+
+impl From<PlanSummary> for PlanSummaryView {
+    fn from(summary: PlanSummary) -> Self {
+        Self {
+            schema_version: summary.schema_version,
+            request_id: summary.request_id,
+            what: summary.what,
+            changes: summary.changes,
+            tools_to_install: summary.tools_to_install,
+            verification_summary: summary.verification_summary,
+            risk_summary: summary.risk_summary,
+            external_effects: summary.external_effects,
+            budget_summary: summary.budget_summary,
+            questions: summary
+                .questions
+                .into_iter()
+                .map(LeadQuestionView::from)
+                .collect(),
+            digest: summary.digest,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanSummaryInput {
+    #[serde(default)]
+    what: Option<String>,
+    #[serde(default)]
+    changes: Option<Vec<String>>,
+    #[serde(default)]
+    tools_to_install: Option<Vec<String>>,
+    #[serde(default)]
+    verification_summary: Option<String>,
+    #[serde(default)]
+    risk_summary: Option<String>,
+    #[serde(default)]
+    external_effects: Option<Vec<String>>,
+    #[serde(default)]
+    budget_summary: Option<String>,
+    #[serde(default)]
+    questions: Option<Vec<LeadQuestion>>,
+}
+
+struct LeadRequestTarget {
+    lead_request_id: String,
+    project_id: String,
+    objective: String,
+    intake_request_id: Option<String>,
+}
+
+async fn resolve_lead_request_target(app: &App, id: &str) -> Result<LeadRequestTarget, Error> {
+    match app.db.intake_request(id).await {
+        Ok(record) => Ok(LeadRequestTarget {
+            lead_request_id: record.lead_request_id,
+            project_id: record.project_id,
+            objective: record.objective,
+            intake_request_id: Some(record.id),
+        }),
+        Err(Error::NotFound) => {
+            let lead = app.db.lead_request(id).await?;
+            Ok(LeadRequestTarget {
+                lead_request_id: lead.id,
+                project_id: lead.project_id,
+                objective: lead.objective,
+                intake_request_id: None,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn truncate_utf8(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
+async fn default_plan_summary_verification(app: &App, target: &LeadRequestTarget) -> String {
+    if let Ok(record) = app.db.lead_proposal(&target.lead_request_id).await
+        && let Ok(proposal) = serde_json::from_str::<LeadPlanProposal>(&record.proposal_json)
+    {
+        let checks = proposal.acceptance_criteria.len() + proposal.negative_cases.len();
+        if checks > 0 {
+            return format!("{checks} proposal checks defined");
+        }
+    }
+    if let Some(intake_id) = &target.intake_request_id
+        && let Ok(artifacts) = app.db.planning_artifacts(intake_id).await
+        && !artifacts.is_empty()
+    {
+        return format!("{} planning artifacts recorded", artifacts.len());
+    }
+    "pending".into()
+}
+
+async fn default_plan_summary_budget(app: &App, project_id: &str) -> String {
+    match app.db.get_latest_active_autonomy_charter(project_id).await {
+        Ok(Some(charter)) => format!(
+            "within charter revision {}: max_cost_micros={}, max_wall_clock_secs={}, max_repair_cycles={}, max_tool_installs={}",
+            charter.revision,
+            charter.budgets.max_cost_micros,
+            charter.budgets.max_wall_clock_secs,
+            charter.budgets.max_repair_cycles,
+            charter.budgets.max_tool_installs
+        ),
+        _ => "within charter".into(),
+    }
+}
+
+async fn save_plan_summary_next_revision(
+    app: &App,
+    lead_request_id: &str,
+    summary: &PlanSummary,
+) -> Result<PlanSummary, Error> {
+    for revision in 1..=MAX_PLAN_SUMMARY_REVISIONS {
+        match app
+            .db
+            .save_plan_summary(lead_request_id, revision, "RECORDED", summary)
+            .await
+        {
+            Ok(saved) => return Ok(saved),
+            Err(Error::Conflict(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(Error::Conflict("plan summary revision limit reached"))
+}
+
+async fn get_agentic_plan_summary(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let target = match resolve_lead_request_target(&app, &id).await {
+        Ok(target) => target,
+        Err(error) => return api_error(error),
+    };
+    match app
+        .db
+        .get_latest_plan_summary(&target.lead_request_id)
+        .await
+    {
+        Ok(Some(summary)) => Json(PlanSummaryView::from(summary)).into_response(),
+        Ok(None) => api_error(Error::NotFound),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn save_agentic_plan_summary(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<PlanSummaryInput>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let target = match resolve_lead_request_target(&app, &id).await {
+        Ok(target) => target,
+        Err(error) => return api_error(error),
+    };
+    let what = input
+        .what
+        .unwrap_or_else(|| truncate_utf8(&target.objective, 4_000));
+    let changes = input
+        .changes
+        .unwrap_or_else(|| vec![truncate_utf8(&target.objective, 1_000)]);
+    let tools_to_install = input.tools_to_install.unwrap_or_default();
+    let verification_summary = match input.verification_summary {
+        Some(value) => value,
+        None => default_plan_summary_verification(&app, &target).await,
+    };
+    let risk_summary = input
+        .risk_summary
+        .unwrap_or_else(|| "autonomous per project charter".into());
+    let external_effects = input
+        .external_effects
+        .unwrap_or_else(|| vec!["open_pr".into()]);
+    let budget_summary = match input.budget_summary {
+        Some(value) => value,
+        None => default_plan_summary_budget(&app, &target.project_id).await,
+    };
+    let summary = PlanSummary {
+        schema_version: PLAN_SUMMARY_SCHEMA_VERSION,
+        request_id: Some(target.lead_request_id.clone()),
+        what,
+        changes,
+        tools_to_install,
+        verification_summary,
+        risk_summary,
+        external_effects,
+        budget_summary,
+        questions: input.questions.unwrap_or_default(),
+        digest: String::new(),
+    }
+    .seal();
+    if let Err(error) = summary.validate() {
+        return api_error(Error::Validation(error.to_string()));
+    }
+    match save_plan_summary_next_revision(&app, &target.lead_request_id, &summary).await {
+        Ok(saved) => (StatusCode::OK, Json(PlanSummaryView::from(saved))).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn get_agentic_questions(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let target = match resolve_lead_request_target(&app, &id).await {
+        Ok(target) => target,
+        Err(error) => return api_error(error),
+    };
+    match app.db.list_lead_questions(&target.lead_request_id).await {
+        Ok(questions) => Json(
+            questions
+                .into_iter()
+                .map(LeadQuestionView::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+fn default_question_required() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeadQuestionInput {
+    prompt: String,
+    kind: String,
+    #[serde(default)]
+    options: Vec<String>,
+    #[serde(default = "default_question_required")]
+    required: bool,
+}
+
+async fn ask_agentic_question(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<LeadQuestionInput>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let target = match resolve_lead_request_target(&app, &id).await {
+        Ok(target) => target,
+        Err(error) => return api_error(error),
+    };
+    let kind = match input.kind.as_str() {
+        "CHOICE" => LeadQuestionKind::Choice,
+        "FREE_TEXT" => LeadQuestionKind::FreeText,
+        _ => {
+            return api_error(Error::Validation(
+                "lead question kind must be CHOICE or FREE_TEXT".into(),
+            ));
+        }
+    };
+    let question = LeadQuestion {
+        question_id: uuid::Uuid::new_v4().to_string(),
+        kind,
+        prompt: input.prompt,
+        options: input.options,
+        required: input.required,
+        answer: None,
+        status: LeadQuestionStatus::Asked,
+    };
+    if let Err(error) = question.validate() {
+        return api_error(Error::Validation(error.to_string()));
+    }
+    match app
+        .db
+        .save_lead_question(&target.lead_request_id, &question)
+        .await
+    {
+        Ok(saved) => (StatusCode::OK, Json(LeadQuestionView::from(saved))).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeadQuestionAnswerInput {
+    answer: String,
+}
+
+async fn answer_agentic_question(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath((id, question_id)): AxumPath<(String, String)>,
+    Json(input): Json<LeadQuestionAnswerInput>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let target = match resolve_lead_request_target(&app, &id).await {
+        Ok(target) => target,
+        Err(error) => return api_error(error),
+    };
+    let questions = match app.db.list_lead_questions(&target.lead_request_id).await {
+        Ok(questions) => questions,
+        Err(error) => return api_error(error),
+    };
+    if !questions
+        .iter()
+        .any(|question| question.question_id == question_id)
+    {
+        return api_error(Error::NotFound);
+    }
+    if input.answer.trim().is_empty() || input.answer.len() > MAX_QUESTION_ANSWER_LEN {
+        return api_error(Error::Validation(
+            "lead question answer is empty or too large".into(),
+        ));
+    }
+    match app
+        .db
+        .answer_lead_question(&question_id, &input.answer)
+        .await
+    {
+        Ok(answered) => (StatusCode::OK, Json(LeadQuestionView::from(answered))).into_response(),
         Err(error) => api_error(error),
     }
 }
@@ -48726,6 +49318,282 @@ mod tests {
         )
         .unwrap();
         assert_eq!(denied["code"], "AGENT_SUPERVISOR_ROUTE_NOT_EXECUTABLE");
+        let _ = std::fs::remove_file(path);
+    }
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn phase4_wave2_charter_plan_summary_and_question_routes() {
+        use tower::ServiceExt;
+
+        async fn call(
+            router: &Router,
+            method: &str,
+            uri: &str,
+            token: Option<&str>,
+            body: Option<&str>,
+        ) -> (StatusCode, Value) {
+            let mut builder = axum::http::Request::builder().method(method).uri(uri);
+            if let Some(token) = token {
+                builder = builder.header("authorization", format!("Bearer {token}"));
+            }
+            if body.is_some() {
+                builder = builder.header("content-type", "application/json");
+            }
+            let request = builder
+                .body(body.map_or_else(axum::body::Body::empty, |body| {
+                    axum::body::Body::from(body.to_owned())
+                }))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-phase4-wave2-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_wave12_fixtures("owner").await.unwrap();
+        let api = build_router(app.clone());
+        let office = build_office_access_router(app.clone(), None);
+        let project = "project-wp10-browser";
+        let request = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let other_request = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        let token = Some("operator-token");
+        let charter_uri = format!("/projects/{project}/autonomy-charter");
+        let summary_uri = format!("/agentic/requests/{request}/plan-summary");
+        let questions_uri = format!("/agentic/requests/{request}/questions");
+
+        for router in [&api, &office] {
+            for (method, uri, body) in [
+                ("GET", charter_uri.clone(), None),
+                ("POST", charter_uri.clone(), Some("{}")),
+                ("GET", summary_uri.clone(), None),
+                ("POST", summary_uri.clone(), Some("{}")),
+                ("GET", questions_uri.clone(), None),
+                (
+                    "POST",
+                    questions_uri.clone(),
+                    Some(r#"{"prompt":"Pick one","kind":"FREE_TEXT"}"#),
+                ),
+                (
+                    "POST",
+                    format!("{questions_uri}/missing/answer"),
+                    Some(r#"{"answer":"yes"}"#),
+                ),
+            ] {
+                let (status, _) = call(router, method, &uri, None, body).await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {uri} must require the operator credential"
+                );
+            }
+        }
+
+        let (status, charter) = call(
+            &api,
+            "POST",
+            &charter_uri,
+            token,
+            Some(
+                r#"{
+                    "scope_summary":"Implement Phase 4 Wave 2",
+                    "excluded_paths":["generated"],
+                    "budgets":{
+                        "max_cost_micros":5000000,
+                        "max_wall_clock_secs":600,
+                        "max_repair_cycles":2,
+                        "max_tool_installs":3
+                    },
+                    "allowed_external_effects":["open_pr"],
+                    "reserved_actions":["merge_protected_branch","deployment"]
+                }"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{charter}");
+        assert_eq!(charter["projectId"], project);
+        assert_eq!(charter["revision"], 1);
+        assert_eq!(charter["scopeSummary"], "Implement Phase 4 Wave 2");
+        assert_eq!(charter["excludedPaths"], serde_json::json!(["generated"]));
+        assert_eq!(charter["budgets"]["maxCostMicros"], 5_000_000);
+        assert_eq!(charter["budgets"]["maxWallClockSecs"], 600);
+        assert_eq!(charter["budgets"]["maxRepairCycles"], 2);
+        assert_eq!(charter["budgets"]["maxToolInstalls"], 3);
+        assert_eq!(
+            charter["allowedExternalEffects"],
+            serde_json::json!(["open_pr"])
+        );
+        assert_eq!(
+            charter["reservedActions"],
+            serde_json::json!(["merge_protected_branch", "deployment"])
+        );
+        assert_eq!(charter["active"], true);
+        assert_eq!(charter["contentHash"].as_str().map(str::len), Some(64));
+        assert!(charter["createdAt"].as_str().is_some());
+
+        let (status, latest) = call(&api, "GET", &charter_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(latest, charter);
+
+        let (status, second_charter) = call(&api, "POST", &charter_uri, token, Some("{}")).await;
+        assert_eq!(status, StatusCode::OK, "{second_charter}");
+        assert_eq!(second_charter["revision"], 2);
+        assert_eq!(second_charter["scopeSummary"], "WP10 browser fixture");
+        assert_eq!(second_charter["excludedPaths"], serde_json::json!([]));
+        assert_eq!(second_charter["budgets"]["maxCostMicros"], 100_000_000);
+        assert_eq!(second_charter["budgets"]["maxWallClockSecs"], 86_400);
+        assert_eq!(second_charter["budgets"]["maxRepairCycles"], 3);
+        assert_eq!(second_charter["budgets"]["maxToolInstalls"], 10);
+        assert_eq!(
+            second_charter["allowedExternalEffects"],
+            serde_json::json!(["open_pr"])
+        );
+        assert_eq!(
+            second_charter["reservedActions"],
+            serde_json::json!([
+                "merge_protected_branch",
+                "deployment",
+                "data_deletion",
+                "secret_access",
+                "spend_over_budget"
+            ])
+        );
+        let (status, office_charter) = call(&office, "GET", &charter_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(office_charter["revision"], 2);
+        assert_eq!(office_charter["active"], true);
+
+        let (status, _) = call(&api, "GET", &summary_uri, token, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, plan) = call(&api, "POST", &summary_uri, token, Some("{}")).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        let objective = "Confirm OpenCode Go Extra Usage once for this provider configuration";
+        assert_eq!(plan["schemaVersion"], PLAN_SUMMARY_SCHEMA_VERSION);
+        assert_eq!(plan["requestId"], format!("lead-{request}"));
+        assert_eq!(plan["what"], objective);
+        assert_eq!(plan["changes"], serde_json::json!([objective]));
+        assert_eq!(plan["toolsToInstall"], serde_json::json!([]));
+        assert_eq!(plan["verificationSummary"], "pending");
+        assert_eq!(plan["riskSummary"], "autonomous per project charter");
+        assert_eq!(plan["externalEffects"], serde_json::json!(["open_pr"]));
+        assert!(
+            plan["budgetSummary"]
+                .as_str()
+                .is_some_and(|value| value.contains("within charter revision 2"))
+        );
+        assert_eq!(plan["questions"], serde_json::json!([]));
+        assert_eq!(plan["digest"].as_str().map(str::len), Some(64));
+
+        let (status, latest_plan) = call(&api, "GET", &summary_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(latest_plan, plan);
+
+        let (status, updated_plan) = call(
+            &api,
+            "POST",
+            &summary_uri,
+            token,
+            Some(
+                r#"{
+                    "what":"Deliver Wave 2 APIs",
+                    "changes":["native/src/bin/core.rs"],
+                    "tools_to_install":[],
+                    "verification_summary":"fmt, tests and clippy",
+                    "risk_summary":"local API additions only",
+                    "external_effects":["open_pr"],
+                    "budget_summary":"within charter",
+                    "questions":[]
+                }"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated_plan}");
+        assert_eq!(updated_plan["what"], "Deliver Wave 2 APIs");
+        assert_eq!(
+            updated_plan["changes"],
+            serde_json::json!(["native/src/bin/core.rs"])
+        );
+        assert_eq!(updated_plan["verificationSummary"], "fmt, tests and clippy");
+        let (status, latest_plan) = call(&api, "GET", &summary_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(latest_plan, updated_plan);
+        let (status, _) = call(&api, "POST", &summary_uri, token, Some(r#"{"what":"   "}"#)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, office_plan) = call(&office, "GET", &summary_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(office_plan["what"], "Deliver Wave 2 APIs");
+
+        let (status, question) = call(
+            &api,
+            "POST",
+            &questions_uri,
+            token,
+            Some(
+                r#"{
+                    "prompt":"Which integration strategy?",
+                    "kind":"CHOICE",
+                    "options":["squash","merge"],
+                    "required":true
+                }"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{question}");
+        let question_id = question["questionId"].as_str().unwrap().to_owned();
+        assert_eq!(question["kind"], "CHOICE");
+        assert_eq!(question["options"], serde_json::json!(["squash", "merge"]));
+        assert_eq!(question["required"], true);
+        assert_eq!(question["status"], "ASKED");
+        assert!(question["answer"].is_null());
+
+        let (status, listed) = call(&api, "GET", &questions_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().map(Vec::len), Some(1));
+        assert_eq!(listed[0]["questionId"], question_id);
+        assert_eq!(listed[0]["prompt"], "Which integration strategy?");
+
+        let answer_uri = format!("{questions_uri}/{question_id}/answer");
+        let (status, _) = call(&api, "POST", &answer_uri, token, Some(r#"{"answer":"  "}"#)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(
+            &api,
+            "POST",
+            &format!("/agentic/requests/{other_request}/questions/{question_id}/answer"),
+            token,
+            Some(r#"{"answer":"squash"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, answered) = call(
+            &api,
+            "POST",
+            &answer_uri,
+            token,
+            Some(r#"{"answer":"squash"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        assert_eq!(answered["status"], "ANSWERED");
+        assert_eq!(answered["answer"], "squash");
+
+        let (status, listed) = call(&api, "GET", &questions_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed[0]["status"], "ANSWERED");
+        assert_eq!(listed[0]["answer"], "squash");
+        let (status, office_questions) = call(&office, "GET", &questions_uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(office_questions[0]["answer"], "squash");
+
+        app.db.close().await;
         let _ = std::fs::remove_file(path);
     }
 }
