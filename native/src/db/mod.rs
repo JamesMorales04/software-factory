@@ -393,6 +393,8 @@ pub const EVENTS_PAGE_MAX: usize = 500;
 
 pub const EVENT_KINDS: &[&str] = &[
     "action.classified",
+    "autonomy.charter_activated",
+    "autonomy.charter_saved",
     "autonomy.repair_enqueued",
     "autonomy.repair_not_enqueued",
     "action.created",
@@ -435,7 +437,10 @@ pub const EVENT_KINDS: &[&str] = &[
     "lead.assessment_recorded",
     "lead.plan_completed",
     "lead.plan_frozen",
+    "lead.plan_summary_saved",
     "lead.proposal_recorded",
+    "lead.question_answered",
+    "lead.question_asked",
     "lead.request_blocked",
     "lead.request_created",
     "lead.started",
@@ -466,7 +471,9 @@ pub const EVENT_KINDS: &[&str] = &[
     "project.base_advanced",
     "project.config_updated",
     "project.discovery_completed",
+    "project.excluded_paths_updated",
     "project.registered",
+    "project.sync_state_updated",
     "quality.acceptance_oracle_frozen",
     "quality.gate_decided",
     "quality.gate_reevaluated",
@@ -1298,6 +1305,7 @@ pub use wave12_fixture::TRACE_RETRY_REQUEST as WAVE12_TRACE_RETRY_REQUEST;
 mod quality;
 mod tool_gateway;
 mod upgrade_subscription_turn_cost;
+mod wave0_contracts;
 mod workers;
 pub use workers::AssignedProviderGrant;
 mod workflow;
