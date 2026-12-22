@@ -27,3 +27,9 @@ office/e2e-browser/node_modules
 
 # Mutation-testing output.
 mutants.out/
+
+# Local portable configuration contains secrets; only factory.example.json is tracked.
+/factory.local.json
+/factory.local.*.json
+/factory.config.local.json
+*.local.json

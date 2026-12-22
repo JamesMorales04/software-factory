@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "runtime": {
+    "officePort": 8893,
+    "defaultExecutionProfile": "default",
+    "environmentBuilder": {
+      "image": "localhost/software-factory-environment-builder:example",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "defaultPlatform": "x86_64-linux",
+      "platforms": ["x86_64-linux"],
+      "defaultNixpkgs": "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d"
+    },
+    "storage": {
+      "eventPageSize": 200,
+      "retentionDays": null,
+      "maxPayloadBytes": 1048576
+    },
+    "progress": {
+      "enabled": true,
+      "identicalFailureThreshold": 3,
+      "noDeltaThreshold": 4,
+      "action": "diagnose"
+    }
+  },
+  "access": {
+    "mode": "local",
+    "tailscale": {
+      "enabled": false,
+      "hostname": "factory-office",
+      "trustedOrigin": "https://factory-office.example-tailnet.ts.net",
+      "authKey": ""
+    },
+    "remoteAccessToken": ""
+  },
+  "providers": [
+    {
+      "id": "example-openai-compatible",
+      "adapter": "openai-chat-completions",
+      "displayName": "Example OpenAI-compatible endpoint",
+      "baseUrl": "https://api.example.invalid/v1",
+      "apiKey": "REPLACE_WITH_PROVIDER_TOKEN",
+      "authMode": "api_key",
+      "defaultModel": "example-model",
+      "models": ["example-model"],
+      "enabled": true,
+      "isDefault": true,
+      "pricing": {
+        "inputMicrosPerMillion": 0,
+        "outputMicrosPerMillion": 0
+      },
+      "funding": {
+        "kind": "billable",
+        "extraUsageDisabled": true
+      }
+    }
+  ],
+  "executionProfiles": [
+    {
+      "id": "default",
+      "name": "Default",
+      "description": "Example execution profile",
+      "roles": {
+        "lead": { "provider": "example-openai-compatible", "model": "example-model", "reasoning": "medium" },
+        "implementer": { "provider": "example-openai-compatible", "model": "example-model", "reasoning": "medium" },
+        "semanticReviewer": { "provider": "example-openai-compatible", "model": "example-model", "reasoning": "medium" }
+      },
+      "autoStart": {
+        "enabled": true,
+        "riskClasses": ["R0", "R1"]
+      }
+    }
+  ],
+  "agentRoles": [],
+  "projects": [
+    {
+      "name": "example-project",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/example/example-project.git",
+        "defaultBranch": "main"
+      },
+      "exclusions": ["node_modules", "dist", "target", "generated"],
+      "capabilities": ["repository-edit", "generic-toolchain"],
+      "qualityProfile": {
+        "requiredChecks": [
+          { "kind": "build", "required": true },
+          { "kind": "test", "required": true },
+          { "kind": "functional", "required": true },
+          { "kind": "negative", "required": true }
+        ]
+      },
+      "licensePolicy": {
+        "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        "denied": [],
+        "allowUnfree": false
+      },
+      "documentationBaseline": "none",
+      "platforms": ["x86_64-linux"],
+      "charter": {
+        "scopeSummary": "Example project autonomy charter",
+        "excludedPaths": [],
+        "allowedExternalEffects": [],
+        "reservedActions": ["push_main", "publish_package"],
+        "budgets": {
+          "maxCostMicros": null,
+          "maxWallClockSecs": null,
+          "maxRepairCycles": null,
+          "maxToolInstalls": null
+        }
+      },
+      "environment": {
+        "dynamicTools": {
+          "enabled": true,
+          "autoInstall": true,
+          "licensePolicy": "project",
+          "maxToolInstalls": null
+        }
+      }
+    }
+  ],
+  "tools": {
+    "acquisitionPolicy": {
+      "enabled": true,
+      "trustedSources": ["core", "workspace", "context7", "github-read", "playwright"],
+      "autoGrantClasses": ["READ", "WRITE", "EXECUTE_CHECKS"],
+      "ownerGrantClasses": ["NETWORK", "SECRETS", "EXTERNAL_SIDE_EFFECT"],
+      "maxGrantsPerAttempt": null,
+      "grantTtlSecs": 900
+    },
+    "catalogOverrides": [],
+    "mcpServers": []
+  },
+  "integrations": {
+    "github": {
+      "token": "REPLACE_WITH_GITHUB_TOKEN",
+      "defaultBranch": "main"
+    },
+    "tailscale": {
+      "enabled": false,
+      "hostname": "factory-office",
+      "trustedOrigin": "https://factory-office.example-tailnet.ts.net",
+      "authKey": ""
+    }
+  }
+}
