@@ -24,8 +24,9 @@ use axum::{
 };
 use factory_native::{
     execution::{
-        ApplyFilesRequest, BoundedOutput, BrokerVolumes, ExecuteWorkspace, ExecutionError,
-        MAX_EXECUTION_RUNTIME, ReconcileReport, RootlessPodmanVolumes, ToolRunRequest,
+        ApplyFilesRequest, BoundedOutput, BrokerVolumes, DeleteFileRequest, ExecuteWorkspace,
+        ExecutionError, GrepRequest, ListDirRequest, MAX_EXECUTION_RUNTIME, PatchFileRequest,
+        ReadFileRequest, ReconcileReport, RenameFileRequest, RootlessPodmanVolumes, ToolRunRequest,
         VolumeBackend, WorkspaceAllocation, WorkspaceManager, WriteFilesRequest,
     },
     runtime_broker::{
@@ -505,6 +506,12 @@ fn build_router<B: factory_native::execution::VolumeBackend + 'static>(app: Arc<
         .route("/v1/workspaces/{workspace_id}/execute", post(execute))
         .route("/v1/workspaces/{workspace_id}/apply", post(apply_files))
         .route("/v1/workspaces/{workspace_id}/write", post(write_files))
+        .route("/v1/workspaces/{workspace_id}/read", post(read_file))
+        .route("/v1/workspaces/{workspace_id}/list", post(list_dir))
+        .route("/v1/workspaces/{workspace_id}/grep", post(grep_files))
+        .route("/v1/workspaces/{workspace_id}/patch", post(patch_file))
+        .route("/v1/workspaces/{workspace_id}/delete", post(delete_file))
+        .route("/v1/workspaces/{workspace_id}/rename", post(rename_file))
         .route("/v1/workspaces/{workspace_id}/run", post(run_tool))
         .route(
             "/v1/workspaces/{workspace_id}/environment-check",
@@ -641,11 +648,12 @@ async fn apply_files<B: factory_native::execution::VolumeBackend>(
     let Some(grant) = operation_grant(&headers, &app, &handle, "apply", &digest) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if input.allowed_paths != grant.allowed_paths {
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut input = input;
     input.allowed_paths = grant.allowed_paths;
+    input.excluded_paths = grant.excluded_paths;
     match app
         .manager
         .apply_files(&workspace_id, handle.generation, &input)
@@ -674,17 +682,201 @@ async fn write_files<B: factory_native::execution::VolumeBackend>(
     let Some(grant) = operation_grant(&headers, &app, &handle, "write", &digest) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if input.allowed_paths != grant.allowed_paths {
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut input = input;
     input.allowed_paths = grant.allowed_paths;
+    input.excluded_paths = grant.excluded_paths;
     match app
         .manager
         .write_files(&workspace_id, handle.generation, &input)
         .await
     {
         Ok(handle) => (StatusCode::OK, Json(handle)).into_response(),
+        Err(error) => execution_error(error),
+    }
+}
+
+async fn read_file<B: factory_native::execution::VolumeBackend>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<String>,
+    Json(input): Json<ReadFileRequest>,
+) -> Response {
+    let Some(handle) = authorized_workspace(&headers, &app, &workspace_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "path": &input.path
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant) = operation_grant(&headers, &app, &handle, "read", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match app
+        .manager
+        .read_file(&workspace_id, handle.generation, &input)
+        .await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(error) => execution_error(error),
+    }
+}
+
+async fn list_dir<B: factory_native::execution::VolumeBackend>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<String>,
+    Json(input): Json<ListDirRequest>,
+) -> Response {
+    let Some(handle) = authorized_workspace(&headers, &app, &workspace_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "path": &input.path
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant) = operation_grant(&headers, &app, &handle, "list", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match app
+        .manager
+        .list_dir(&workspace_id, handle.generation, &input)
+        .await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(error) => execution_error(error),
+    }
+}
+
+async fn grep_files<B: factory_native::execution::VolumeBackend>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<String>,
+    Json(input): Json<GrepRequest>,
+) -> Response {
+    let Some(handle) = authorized_workspace(&headers, &app, &workspace_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "path": &input.path,
+        "query": &input.query
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant) = operation_grant(&headers, &app, &handle, "grep", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match app
+        .manager
+        .grep(&workspace_id, handle.generation, &input)
+        .await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(error) => execution_error(error),
+    }
+}
+
+async fn patch_file<B: factory_native::execution::VolumeBackend>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<String>,
+    Json(input): Json<PatchFileRequest>,
+) -> Response {
+    let Some(handle) = authorized_workspace(&headers, &app, &workspace_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "path": &input.path,
+        "edits": &input.edits
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant) = operation_grant(&headers, &app, &handle, "patch", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match app
+        .manager
+        .patch_file(&workspace_id, handle.generation, &input)
+        .await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(error) => execution_error(error),
+    }
+}
+
+async fn delete_file<B: factory_native::execution::VolumeBackend>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<String>,
+    Json(input): Json<DeleteFileRequest>,
+) -> Response {
+    let Some(handle) = authorized_workspace(&headers, &app, &workspace_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "path": &input.path
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant) = operation_grant(&headers, &app, &handle, "delete", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match app
+        .manager
+        .delete_file(&workspace_id, handle.generation, &input)
+        .await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(error) => execution_error(error),
+    }
+}
+
+async fn rename_file<B: factory_native::execution::VolumeBackend>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<String>,
+    Json(input): Json<RenameFileRequest>,
+) -> Response {
+    let Some(handle) = authorized_workspace(&headers, &app, &workspace_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "from": &input.from,
+        "to": &input.to
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant) = operation_grant(&headers, &app, &handle, "rename", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if input.allowed_paths != grant.allowed_paths || input.excluded_paths != grant.excluded_paths {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match app
+        .manager
+        .rename_file(&workspace_id, handle.generation, &input)
+        .await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(error) => execution_error(error),
     }
 }
@@ -1871,6 +2063,7 @@ mod tests {
             workspace_id: handle["workspaceId"].as_str().unwrap().into(),
             operation: operation.into(),
             allowed_paths: vec!["src".into()],
+            excluded_paths: Vec::new(),
             checks: vec![vec![
                 "/bin/sh".into(),
                 "-c".into(),
@@ -2675,6 +2868,7 @@ mod tests {
             workspace_id: workspace_id.into(),
             operation: "write".into(),
             allowed_paths: vec!["src".into()],
+            excluded_paths: Vec::new(),
             checks: vec![vec!["/bin/true".into()]],
             request_sha256: write_digest,
             nonce: uuid::Uuid::new_v4().to_string(),

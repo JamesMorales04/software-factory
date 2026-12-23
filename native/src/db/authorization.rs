@@ -682,17 +682,21 @@ pub(super) async fn authorize_campaign_in_tx(
         ));
     }
     if provider {
-        let allowed = ["write_file", "run_command", "gateway_call"];
+        let catalog = super::agent_tools::catalog_entries_in(transaction).await?;
         let mut seen = std::collections::BTreeSet::new();
-        if input
-            .allowed_tools
-            .iter()
-            .any(|tool| !allowed.contains(&tool.as_str()) || !seen.insert(tool))
-        {
-            return Err(Error::Forbidden(
-                "provider tools must be a unique subset of write_file, run_command and gateway_call"
-                    .into(),
-            ));
+        for tool_id in &input.allowed_tools {
+            if !seen.insert(tool_id.as_str()) {
+                return Err(Error::Forbidden(format!(
+                    "provider tools must be unique; duplicate {tool_id}"
+                )));
+            }
+            let definition = crate::tool_registry::resolve_tool_definition(tool_id, &catalog)
+                .map_err(|reason| Error::Forbidden(format!("provider tool invalid: {reason}")))?;
+            if !definition.enabled || !definition.kind.is_local_worker_tool() {
+                return Err(Error::Forbidden(format!(
+                    "provider tool {tool_id} is disabled or not a local Worker tool"
+                )));
+            }
         }
         if input.provider.is_empty()
             || input.model.is_empty()
@@ -1656,7 +1660,7 @@ mod tests {
         path_escape.authorized_paths = vec!["docs".into()];
         attempts.push(("paths", path_escape, "path"));
         let mut tool = authorization();
-        tool.allowed_tools = vec!["read_file".into()];
+        tool.allowed_tools = vec!["unknown_tool".into()];
         attempts.push(("tools", tool, "tool"));
         let mut operations = authorization();
         operations.operations.max_generation_tokens = NonZeroU32::new(16_384).unwrap();

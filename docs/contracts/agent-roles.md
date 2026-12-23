@@ -258,7 +258,10 @@ change a tool's authorization.
 
 Rules:
 
-- Read-only roles have no repository/artifact write tool.
+- Read-only roles have no repository/artifact write tool. A read-only tool pack
+  (`read_file`, `list_dir`, `grep`) is valid without `write_file`; mutating
+  workspace tools (`write_file`, `patch_file`, `delete_file`, `rename_file`)
+  require write scope and exact grants.
 - The Supervisor has no write tool and no tool that mutates campaign state.
   `finding-emit` writes only a finding/proposal record through Core; it cannot
   change a campaign, candidate, lease, route or Gate.
@@ -297,10 +300,13 @@ requested names; it is not a grant.
   change.
 - **Catalog.** `agent_tool_catalog_sources` and `agent_tool_catalog_entries`
   record registered Core/adapter/MCP sources, validated schemas, class,
-  read-only/side-effect flags, roles and default scope. Registration creates an
+  read-only/side-effect flags, roles, handler kind (`tool_kind`), scope
+  requirement (`scope_requirement`) and default scope. Registration creates an
   untrusted source; one audited Owner action trusts it. A tool from an
   unregistered or untrusted source never auto-grants, and the effective policy's
-  `trusted_sources` is a second gate.
+  `trusted_sources` is a second gate. Custom bounded tool ids are accepted when
+  the catalog declares a supported kind with the canonical validation contract;
+  unknown or disabled tools fail closed ([tool capabilities](tool-capabilities.md)).
 - **Grants.** Core alone issues `agent_tool_grants`, bound to Campaign,
   operation, role, session, attempt, WorkUnit, tool, source, class, scope and
   policy revision. They have a TTL, `ACTIVE/CONSUMED/EXPIRED/REVOKED` states,

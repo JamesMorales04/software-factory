@@ -141,6 +141,7 @@ pub struct OperationGrantClaims {
     pub workspace_id: String,
     pub operation: String,
     pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
     pub checks: Vec<Vec<String>>,
     pub request_sha256: String,
     pub nonce: String,
@@ -408,6 +409,7 @@ mod tests {
             workspace_id: "workspace-a".into(),
             operation: "write".into(),
             allowed_paths: vec!["src".into()],
+            excluded_paths: vec!["generated".into()],
             checks: vec![vec!["grep".into(), "-q".into(), "ok".into()]],
             request_sha256: "b".repeat(64),
             nonce: "nonce-a".into(),
@@ -421,6 +423,9 @@ mod tests {
         assert!(verify_operation(key, &grant, &changed, 1_000).is_err());
         let mut changed = claims.clone();
         changed.allowed_paths = vec!["README.md".into()];
+        assert!(verify_operation(key, &grant, &changed, 1_000).is_err());
+        let mut changed = claims.clone();
+        changed.excluded_paths = vec!["secrets".into()];
         assert!(verify_operation(key, &grant, &changed, 1_000).is_err());
         let mut changed = claims.clone();
         changed.operation = "finalize".into();

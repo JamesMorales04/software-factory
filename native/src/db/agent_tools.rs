@@ -218,13 +218,13 @@ async fn active_policy_view(
     })
 }
 
-async fn catalog_entries_in(
+pub(super) async fn catalog_entries_in(
     connection: &mut SqliteConnection,
 ) -> Result<Vec<AgentToolCatalogEntry>, Error> {
     let rows = sqlx::query::query(
-        "SELECT tool_id,source_id,capability_class,read_only,side_effects,schema_json,
-                schema_sha256,default_scope_json,roles_json,enabled,registered_by,
-                registered_at
+        "SELECT tool_id,source_id,capability_class,read_only,side_effects,tool_kind,
+                scope_requirement,schema_json,schema_sha256,default_scope_json,roles_json,
+                enabled,registered_by,registered_at
          FROM agent_tool_catalog_entries ORDER BY tool_id",
     )
     .fetch_all(&mut *connection)
@@ -255,6 +255,12 @@ fn catalog_entry_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<AgentToolCatal
         )?,
         roles: parse_json(row.try_get("roles_json")?, "agent tool catalog roles")?,
         enabled: row.try_get::<i64, _>("enabled")? != 0,
+        tool_kind: crate::tool_registry::ToolKind::parse(row.try_get("tool_kind")?)
+            .ok_or(Error::Conflict("agent tool catalog kind"))?,
+        scope_requirement: crate::tool_registry::ToolScopeRequirement::parse(
+            row.try_get("scope_requirement")?,
+        )
+        .ok_or(Error::Conflict("agent tool catalog scope requirement"))?,
         registered_by: row.try_get("registered_by")?,
         registered_at: row.try_get("registered_at")?,
     };
@@ -961,9 +967,9 @@ async fn entry_for_tool(
     tool_id: &str,
 ) -> Result<Option<AgentToolCatalogEntry>, Error> {
     let row = sqlx::query::query(
-        "SELECT tool_id,source_id,capability_class,read_only,side_effects,schema_json,
-                schema_sha256,default_scope_json,roles_json,enabled,registered_by,
-                registered_at
+        "SELECT tool_id,source_id,capability_class,read_only,side_effects,tool_kind,
+                scope_requirement,schema_json,schema_sha256,default_scope_json,roles_json,
+                enabled,registered_by,registered_at
          FROM agent_tool_catalog_entries WHERE tool_id=?1",
     )
     .bind(tool_id)
@@ -979,9 +985,9 @@ async fn candidate_entries(
     trusted: &BTreeSet<String>,
 ) -> Result<Vec<AgentToolCatalogEntry>, Error> {
     let rows = sqlx::query::query(
-        "SELECT tool_id,source_id,capability_class,read_only,side_effects,schema_json,
-                schema_sha256,default_scope_json,roles_json,enabled,registered_by,
-                registered_at
+        "SELECT tool_id,source_id,capability_class,read_only,side_effects,tool_kind,
+                scope_requirement,schema_json,schema_sha256,default_scope_json,roles_json,
+                enabled,registered_by,registered_at
          FROM agent_tool_catalog_entries
          WHERE capability_class=?1 AND enabled=1 ORDER BY tool_id",
     )
@@ -1385,6 +1391,8 @@ impl Database {
         capability_class: ToolCapabilityClass,
         read_only: bool,
         side_effects: bool,
+        tool_kind: crate::tool_registry::ToolKind,
+        scope_requirement: crate::tool_registry::ToolScopeRequirement,
         schema_json: Value,
         default_scope: ToolGrantScope,
         roles: &[String],
@@ -1430,16 +1438,18 @@ impl Database {
         }
         sqlx::query::query(
             "INSERT INTO agent_tool_catalog_entries
-             (tool_id,source_id,capability_class,read_only,side_effects,schema_json,
-              schema_sha256,default_scope_json,roles_json,enabled,registered_by,
-              registered_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+             (tool_id,source_id,capability_class,read_only,side_effects,tool_kind,
+              scope_requirement,schema_json,schema_sha256,default_scope_json,roles_json,
+              enabled,registered_by,registered_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         )
         .bind(tool_id)
         .bind(source_id)
         .bind(capability_class.as_str())
         .bind(i64::from(u8::from(read_only)))
         .bind(i64::from(u8::from(side_effects)))
+        .bind(tool_kind.as_str())
+        .bind(scope_requirement.as_str())
         .bind(encode(&schema_json, "agent tool catalog schema")?)
         .bind(&digest)
         .bind(encode(&default_scope, "agent tool catalog scope")?)
@@ -2771,22 +2781,42 @@ impl Database {
         } else {
             Vec::new()
         };
+        let catalog = self.agent_tool_catalog().await?;
+        let read_paths = crate::agent_tools::read_grant_paths(context.project_boundary)
+            .map_err(Error::AgentTool)?;
         let mut requested = context.requested_tools.to_vec();
         requested.sort_unstable();
         requested.dedup();
         for tool_id in &requested {
-            let requested_scope = match tool_id.as_str() {
-                "write_file" => ToolGrantScope {
-                    paths: unit_write_paths.clone(),
+            let entry = catalog.iter().find(|entry| entry.tool_id == *tool_id);
+            if let Some(entry) = entry
+                && entry.tool_kind.is_local_worker_tool()
+            {
+                crate::tool_registry::definition_from_catalog(entry).map_err(|reason| {
+                    Error::Forbidden(format!("AGENT_V3_TOOL_PACK_INVALID: {reason}"))
+                })?;
+            }
+            let requested_scope = match entry.map(|entry| entry.capability_class) {
+                Some(ToolCapabilityClass::ReadRepository) => ToolGrantScope {
+                    paths: read_paths.clone(),
                     lease_id: context.work_unit_id.map(str::to_owned),
                     ..ToolGrantScope::default()
                 },
-                "run_command" | "exec" => {
-                    let class = if tool_id == "exec" {
-                        ToolCapabilityClass::ExecuteArbitrary
+                Some(ToolCapabilityClass::WriteScoped) => ToolGrantScope {
+                    paths: if unit_write_paths.is_empty() {
+                        write_scoped_grant_paths(context.unit_paths, context.project_boundary)
+                            .map_err(Error::AgentTool)?
                     } else {
-                        ToolCapabilityClass::ExecuteFrozen
-                    };
+                        unit_write_paths.clone()
+                    },
+                    lease_id: context.work_unit_id.map(str::to_owned),
+                    ..ToolGrantScope::default()
+                },
+                Some(ToolCapabilityClass::ExecuteFrozen)
+                | Some(ToolCapabilityClass::ExecuteArbitrary) => {
+                    let class = entry
+                        .map(|entry| entry.capability_class)
+                        .unwrap_or(ToolCapabilityClass::ExecuteFrozen);
                     ToolGrantScope {
                         argv: if class == ToolCapabilityClass::ExecuteFrozen {
                             context.check_argv.to_vec()
@@ -2800,7 +2830,33 @@ impl Database {
                         ..ToolGrantScope::default()
                     }
                 }
-                _ => ToolGrantScope::default(),
+                _ => match tool_id.as_str() {
+                    "write_file" => ToolGrantScope {
+                        paths: unit_write_paths.clone(),
+                        lease_id: context.work_unit_id.map(str::to_owned),
+                        ..ToolGrantScope::default()
+                    },
+                    "run_command" | "exec" => {
+                        let class = if tool_id == "exec" {
+                            ToolCapabilityClass::ExecuteArbitrary
+                        } else {
+                            ToolCapabilityClass::ExecuteFrozen
+                        };
+                        ToolGrantScope {
+                            argv: if class == ToolCapabilityClass::ExecuteFrozen {
+                                context.check_argv.to_vec()
+                            } else {
+                                Vec::new()
+                            },
+                            lease_id: context
+                                .work_unit_id
+                                .map(str::to_owned)
+                                .or_else(|| Some(context.attempt_id.to_string())),
+                            ..ToolGrantScope::default()
+                        }
+                    }
+                    _ => ToolGrantScope::default(),
+                },
             };
             let input = AgentToolRequestInput {
                 campaign_id: context.campaign_id.to_string(),
@@ -2836,11 +2892,17 @@ impl Database {
         let trusted: BTreeSet<String> = view.policy.trusted_sources.iter().cloned().collect();
         let role = context.role;
         let compiled_grants = parsed;
-        let local_tools = ["write_file", "run_command", "exec"];
         let mut pack_allowed: Vec<String> = context
             .requested_tools
             .iter()
-            .filter(|tool| local_tools.contains(&tool.as_str()))
+            .filter(|tool| {
+                tool.as_str() != "gateway_call"
+                    && catalog.iter().any(|entry| {
+                        entry.tool_id == **tool
+                            && entry.enabled
+                            && entry.tool_kind.is_local_worker_tool()
+                    })
+            })
             .cloned()
             .collect();
         if !context.requested_gateway_tools.is_empty() {
@@ -3599,8 +3661,8 @@ mod tests {
             .agent_tool_grant_policy_view(&ToolPolicyScopeRef::Deployment)
             .await
             .unwrap();
-        assert_eq!(view.revision, 1);
-        assert_eq!(view.default_revision, 1);
+        assert_eq!(view.revision, 2);
+        assert_eq!(view.default_revision, 2);
         assert_eq!(view.policy.auto_grant_classes.len(), 6);
         assert_eq!(
             view.policy.owner_grant_classes,
@@ -3638,21 +3700,21 @@ mod tests {
         let view = db
             .update_agent_tool_grant_policy(
                 &ToolPolicyScopeRef::Deployment,
-                1,
+                2,
                 &policy,
                 "owner",
                 "tighter TTL",
             )
             .await
             .unwrap();
-        assert_eq!(view.revision, 2);
+        assert_eq!(view.revision, 3);
         assert_eq!(view.policy.grant_ttl_secs, 120);
         assert_eq!(view.source_manifest["grantTtlSecs"], "OWNER");
         assert_eq!(view.source_manifest["enabled"], "SEEDED_DEFAULT");
         let stale = db
             .update_agent_tool_grant_policy(
                 &ToolPolicyScopeRef::Deployment,
-                1,
+                2,
                 &policy,
                 "owner",
                 "stale",
@@ -3667,7 +3729,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(reset.revision, 3);
+        assert_eq!(reset.revision, 4);
         assert_eq!(reset.policy.grant_ttl_secs, 900);
         let audit = db
             .agent_tool_grant_policy_audit(&ToolPolicyScopeRef::Deployment)
@@ -3730,6 +3792,8 @@ mod tests {
             ToolCapabilityClass::NewMcpServer,
             true,
             false,
+            crate::tool_registry::ToolKind::McpTool,
+            crate::tool_registry::ToolScopeRequirement::None,
             serde_json::json!({"type":"object","additionalProperties":true}),
             ToolGrantScope::default(),
             &["implementer".to_string()],
@@ -3787,6 +3851,8 @@ mod tests {
             ToolCapabilityClass::Network,
             true,
             false,
+            crate::tool_registry::ToolKind::McpTool,
+            crate::tool_registry::ToolScopeRequirement::None,
             serde_json::json!({"type":"object","additionalProperties":true}),
             ToolGrantScope {
                 urls: vec!["https://example.com/".into()],
@@ -4757,7 +4823,21 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         assert!(assignment.tool_grant_required);
-        assert_eq!(assignment.allowed_tools, vec!["write_file", "run_command"]);
+        for tool in [
+            "read_file",
+            "list_dir",
+            "grep",
+            "write_file",
+            "patch_file",
+            "delete_file",
+            "rename_file",
+            "run_command",
+        ] {
+            assert!(
+                assignment.allowed_tools.contains(&tool.to_string()),
+                "derived workspace pack must include {tool}"
+            );
+        }
         assert!(assignment.gateway_tools.is_empty());
         assert!(
             !assignment
@@ -4766,7 +4846,7 @@ mod tests {
                 .any(|tool| tool == "gateway_call"),
             "a V3 pack with no gateway tool must not receive the whole catalog"
         );
-        assert_eq!(assignment.tool_grants.len(), 2);
+        assert_eq!(assignment.tool_grants.len(), 8);
         let write = assignment
             .tool_grants
             .iter()
@@ -5005,6 +5085,8 @@ mod tests {
             ToolCapabilityClass::Secrets,
             true,
             false,
+            crate::tool_registry::ToolKind::McpTool,
+            crate::tool_registry::ToolScopeRequirement::None,
             serde_json::json!({"type":"object","additionalProperties":true}),
             ToolGrantScope::default(),
             &["implementer".to_string()],
@@ -5158,6 +5240,8 @@ mod tests {
             ToolCapabilityClass::Network,
             true,
             false,
+            crate::tool_registry::ToolKind::McpTool,
+            crate::tool_registry::ToolScopeRequirement::None,
             serde_json::json!({"type":"object","additionalProperties":true}),
             ToolGrantScope {
                 urls: vec!["https://example.com".into()],
@@ -5177,6 +5261,8 @@ mod tests {
             ToolCapabilityClass::Network,
             true,
             false,
+            crate::tool_registry::ToolKind::McpTool,
+            crate::tool_registry::ToolScopeRequirement::None,
             serde_json::json!({"type":"object","additionalProperties":true}),
             ToolGrantScope {
                 urls: vec!["https://example.com".into()],
@@ -5347,6 +5433,8 @@ mod tests {
             ToolCapabilityClass::ExternalSideEffect,
             false,
             true,
+            crate::tool_registry::ToolKind::McpTool,
+            crate::tool_registry::ToolScopeRequirement::None,
             serde_json::json!({"type":"object","additionalProperties":true}),
             ToolGrantScope::default(),
             &["implementer".to_string()],

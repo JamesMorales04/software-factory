@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
+    io::Read as _,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -38,6 +39,13 @@ use crate::{
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_EXECUTION_RUNTIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+pub const MAX_WORKSPACE_READ_BYTES: usize = 64 * 1024;
+pub const MAX_WORKSPACE_FILE_BYTES: usize = 256 * 1024;
+const MAX_LIST_ENTRIES: usize = 500;
+const MAX_GREP_FILES: usize = 512;
+const MAX_GREP_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_GREP_MATCHES: usize = 50;
+const MAX_GREP_LINE_CHARS: usize = 300;
 const MAX_REPOSITORY_ROOTS: usize = 32;
 const MAX_STATE_RECORDS: usize = 4096;
 const STATE_PREFIX: &str = "workspace-";
@@ -170,6 +178,8 @@ pub struct AppliedFile {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApplyFilesRequest {
     pub allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub excluded_paths: Vec<String>,
     pub files: Vec<AppliedFile>,
 }
 
@@ -177,6 +187,8 @@ pub struct ApplyFilesRequest {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WriteFilesRequest {
     pub allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub excluded_paths: Vec<String>,
     pub files: Vec<AppliedFile>,
     #[serde(default = "default_true")]
     pub reset: bool,
@@ -184,6 +196,121 @@ pub struct WriteFilesRequest {
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReadFileRequest {
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadFileResult {
+    pub path: String,
+    pub content: String,
+    pub bytes: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ListDirRequest {
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDirEntry {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDirResult {
+    pub path: String,
+    pub entries: Vec<ListDirEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GrepRequest {
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub path: String,
+    pub query: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrepMatch {
+    pub path: String,
+    pub line: usize,
+    pub column: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrepResult {
+    pub query: String,
+    pub matches: Vec<GrepMatch>,
+    pub truncated: bool,
+    pub files_scanned: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PatchFileRequest {
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub path: String,
+    pub edits: Vec<crate::tool_registry::PatchEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchFileResult {
+    pub path: String,
+    pub bytes_written: usize,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeleteFileRequest {
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteFileResult {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RenameFileRequest {
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameFileResult {
+    pub from: String,
+    pub to: String,
+    pub content_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1281,7 +1408,7 @@ impl<B: VolumeBackend> WorkspaceManager<B> {
         input: &WriteFilesRequest,
     ) -> Result<WorkspaceHandle, ExecutionError> {
         validate_workspace_id(workspace_id)?;
-        validate_files(&input.allowed_paths, &input.files)?;
+        validate_files(&input.allowed_paths, &input.excluded_paths, &input.files)?;
         let _write = self.lock.lock().await;
         let mut record = self.find_by_id_fenced(workspace_id, generation)?;
         if self.cancelled.lock().unwrap().remove(workspace_id) {
@@ -1299,6 +1426,491 @@ impl<B: VolumeBackend> WorkspaceManager<B> {
         record.updated_at_ms = now_ms();
         self.write_record(&record)?;
         Ok(record.handle())
+    }
+
+    pub async fn read_file(
+        &self,
+        workspace_id: &str,
+        generation: i64,
+        input: &ReadFileRequest,
+    ) -> Result<ReadFileResult, ExecutionError> {
+        validate_workspace_id(workspace_id)?;
+        validate_scope_path(
+            &input.path,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            false,
+        )?;
+        let _write = self.lock.lock().await;
+        let record = self.find_by_id_fenced(workspace_id, generation)?;
+        if self.cancelled.lock().unwrap().remove(workspace_id) {
+            return Err(ExecutionError::Conflict);
+        }
+        if record.status != WorkspaceStatus::Allocated {
+            return Err(ExecutionError::Conflict);
+        }
+        let workspace = self.open_existing(&record)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        let root = workspace
+            .path()
+            .canonicalize()
+            .map_err(ExecutionError::Io)?;
+        let target = workspace_existing_file(&root, &input.path)?;
+        let metadata = fs::metadata(&target)?;
+        if !metadata.is_file() {
+            return Err(ExecutionError::Invalid(
+                "read path is not a regular file".into(),
+            ));
+        }
+        let file = fs::File::open(&target)?;
+        let mut buffer = Vec::new();
+        file.take((MAX_WORKSPACE_READ_BYTES + 1) as u64)
+            .read_to_end(&mut buffer)?;
+        let truncated = buffer.len() > MAX_WORKSPACE_READ_BYTES;
+        buffer.truncate(MAX_WORKSPACE_READ_BYTES);
+        if buffer.contains(&0) {
+            return Err(ExecutionError::Invalid(
+                "read target is binary, not UTF-8 text".into(),
+            ));
+        }
+        let content = String::from_utf8_lossy(&buffer).into_owned();
+        Ok(ReadFileResult {
+            path: input.path.clone(),
+            bytes: content.len(),
+            content,
+            truncated,
+        })
+    }
+
+    pub async fn list_dir(
+        &self,
+        workspace_id: &str,
+        generation: i64,
+        input: &ListDirRequest,
+    ) -> Result<ListDirResult, ExecutionError> {
+        validate_workspace_id(workspace_id)?;
+        validate_scope_path(
+            &input.path,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            true,
+        )?;
+        let _write = self.lock.lock().await;
+        let record = self.find_by_id_fenced(workspace_id, generation)?;
+        if self.cancelled.lock().unwrap().remove(workspace_id) {
+            return Err(ExecutionError::Conflict);
+        }
+        if record.status != WorkspaceStatus::Allocated {
+            return Err(ExecutionError::Conflict);
+        }
+        let workspace = self.open_existing(&record)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        let root = workspace
+            .path()
+            .canonicalize()
+            .map_err(ExecutionError::Io)?;
+        let target = if input.path == "." {
+            root.clone()
+        } else {
+            workspace_existing_directory(&root, &input.path)?
+        };
+        let mut raw = Vec::new();
+        for entry in fs::read_dir(&target)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.is_empty() || name == "." || name == ".." {
+                continue;
+            }
+            let absolute = entry.path();
+            let relative = absolute
+                .strip_prefix(&root)
+                .map_err(|_| ExecutionError::Invalid("path escapes the workspace".into()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !scope_allows_relative(&relative, &input.allowed_paths, &input.excluded_paths) {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&absolute)?;
+            let kind = if metadata.file_type().is_symlink() {
+                "symlink"
+            } else if metadata.is_dir() {
+                "directory"
+            } else if metadata.is_file() {
+                "file"
+            } else {
+                "other"
+            };
+            raw.push(ListDirEntry {
+                name,
+                kind: kind.into(),
+            });
+        }
+        raw.sort_by(|left, right| left.name.cmp(&right.name));
+        let truncated = raw.len() > MAX_LIST_ENTRIES;
+        raw.truncate(MAX_LIST_ENTRIES);
+        Ok(ListDirResult {
+            path: input.path.clone(),
+            entries: raw,
+            truncated,
+        })
+    }
+
+    pub async fn grep(
+        &self,
+        workspace_id: &str,
+        generation: i64,
+        input: &GrepRequest,
+    ) -> Result<GrepResult, ExecutionError> {
+        validate_workspace_id(workspace_id)?;
+        validate_scope_path(
+            &input.path,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            true,
+        )?;
+        let query = input.query.trim();
+        if query.is_empty() || query.len() > 200 {
+            return Err(ExecutionError::Invalid(
+                "grep query must be between 1 and 200 bytes".into(),
+            ));
+        }
+        let _write = self.lock.lock().await;
+        let record = self.find_by_id_fenced(workspace_id, generation)?;
+        if self.cancelled.lock().unwrap().remove(workspace_id) {
+            return Err(ExecutionError::Conflict);
+        }
+        if record.status != WorkspaceStatus::Allocated {
+            return Err(ExecutionError::Conflict);
+        }
+        let workspace = self.open_existing(&record)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        let root = workspace
+            .path()
+            .canonicalize()
+            .map_err(ExecutionError::Io)?;
+        let target = if input.path == "." {
+            root.clone()
+        } else {
+            workspace_existing(&root, &input.path)?
+        };
+        let metadata = fs::symlink_metadata(&target)?;
+        let mut files = Vec::new();
+        if metadata.is_file() {
+            files.push(target);
+        } else if metadata.is_dir() {
+            let mut stack = vec![target];
+            while let Some(directory) = stack.pop() {
+                if files.len() >= MAX_GREP_FILES {
+                    break;
+                }
+                let mut entries = fs::read_dir(&directory)?
+                    .filter_map(Result::ok)
+                    .collect::<Vec<_>>();
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries.into_iter().rev() {
+                    let absolute = entry.path();
+                    let relative = absolute
+                        .strip_prefix(&root)
+                        .map_err(|_| ExecutionError::Invalid("path escapes the workspace".into()))?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if !scope_allows_relative(
+                        &relative,
+                        &input.allowed_paths,
+                        &input.excluded_paths,
+                    ) {
+                        continue;
+                    }
+                    let metadata = match fs::symlink_metadata(&absolute) {
+                        Ok(metadata) => metadata,
+                        Err(_) => continue,
+                    };
+                    if metadata.file_type().is_symlink() {
+                        continue;
+                    }
+                    if metadata.is_dir() {
+                        stack.push(absolute);
+                    } else if metadata.is_file() {
+                        files.push(absolute);
+                    }
+                }
+            }
+        } else {
+            return Err(ExecutionError::Invalid(
+                "grep path is not a regular file or directory".into(),
+            ));
+        }
+        files.sort();
+        let mut matches = Vec::new();
+        let mut truncated = files.len() > MAX_GREP_FILES;
+        files.truncate(MAX_GREP_FILES);
+        let mut files_scanned = 0usize;
+        let mut total_bytes = 0usize;
+        'outer: for file in files {
+            if files_scanned >= MAX_GREP_FILES || total_bytes >= MAX_GREP_TOTAL_BYTES {
+                truncated = true;
+                break;
+            }
+            let metadata = match fs::metadata(&file) {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if metadata.len() > MAX_WORKSPACE_FILE_BYTES as u64 {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            if fs::File::open(&file)
+                .and_then(|file| {
+                    file.take((MAX_WORKSPACE_FILE_BYTES + 1) as u64)
+                        .read_to_end(&mut bytes)
+                })
+                .is_err()
+            {
+                continue;
+            }
+            if bytes.len() > MAX_WORKSPACE_FILE_BYTES
+                || bytes.contains(&0)
+                || total_bytes.saturating_add(bytes.len()) > MAX_GREP_TOTAL_BYTES
+            {
+                continue;
+            }
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            files_scanned = files_scanned.saturating_add(1);
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let relative = file
+                .strip_prefix(&root)
+                .map_err(|_| ExecutionError::Invalid("path escapes the workspace".into()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (line_index, line) in text.lines().enumerate() {
+                if let Some(column) = line.find(query) {
+                    matches.push(GrepMatch {
+                        path: relative.clone(),
+                        line: line_index + 1,
+                        column: char_column(line, column),
+                        text: line.chars().take(MAX_GREP_LINE_CHARS).collect(),
+                    });
+                    if matches.len() >= MAX_GREP_MATCHES {
+                        truncated = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        Ok(GrepResult {
+            query: query.to_owned(),
+            matches,
+            truncated,
+            files_scanned,
+        })
+    }
+
+    pub async fn patch_file(
+        &self,
+        workspace_id: &str,
+        generation: i64,
+        input: &PatchFileRequest,
+    ) -> Result<PatchFileResult, ExecutionError> {
+        validate_workspace_id(workspace_id)?;
+        validate_scope_path(
+            &input.path,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            false,
+        )?;
+        if input.edits.is_empty() || input.edits.len() > crate::tool_registry::MAX_PATCH_EDITS {
+            return Err(ExecutionError::Invalid(
+                "patch requires 1..=64 exact-match edits".into(),
+            ));
+        }
+        for edit in &input.edits {
+            if edit.old_text.is_empty()
+                || edit.old_text.len() > MAX_WORKSPACE_FILE_BYTES
+                || edit.new_text.len() > MAX_WORKSPACE_FILE_BYTES
+            {
+                return Err(ExecutionError::Invalid(
+                    "patch edit text is empty or exceeds the bound".into(),
+                ));
+            }
+        }
+        let _write = self.lock.lock().await;
+        let mut record = self.find_by_id_fenced(workspace_id, generation)?;
+        if self.cancelled.lock().unwrap().remove(workspace_id) {
+            return Err(ExecutionError::Conflict);
+        }
+        if record.status != WorkspaceStatus::Allocated {
+            return Err(ExecutionError::Conflict);
+        }
+        let workspace = self.open_existing(&record)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        let root = workspace
+            .path()
+            .canonicalize()
+            .map_err(ExecutionError::Io)?;
+        let target = workspace_existing_file(&root, &input.path)?;
+        let bytes = fs::read(&target)?;
+        if bytes.len() > MAX_WORKSPACE_FILE_BYTES {
+            return Err(ExecutionError::Invalid(
+                "patch target exceeds the per-file bound".into(),
+            ));
+        }
+        if bytes.contains(&0) {
+            return Err(ExecutionError::Invalid(
+                "patch target is binary, not UTF-8 text".into(),
+            ));
+        }
+        let mut content = String::from_utf8(bytes)
+            .map_err(|_| ExecutionError::Invalid("patch target is not valid UTF-8".into()))?;
+        let mut ranges = Vec::with_capacity(input.edits.len());
+        for edit in &input.edits {
+            let matches = content
+                .match_indices(&edit.old_text)
+                .map(|(start, matched)| (start, start + matched.len()))
+                .collect::<Vec<_>>();
+            if matches.is_empty() {
+                return Err(ExecutionError::Invalid(
+                    "patch hunk did not match the file content".into(),
+                ));
+            }
+            if matches.len() > 1 {
+                return Err(ExecutionError::Invalid(format!(
+                    "patch hunk is ambiguous ({} matches)",
+                    matches.len()
+                )));
+            }
+            ranges.push((matches[0].0, matches[0].1, edit));
+        }
+        ranges.sort_by_key(|(start, _, _)| *start);
+        for pair in ranges.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(ExecutionError::Invalid("patch hunks overlap".into()));
+            }
+        }
+        for (start, end, edit) in ranges.into_iter().rev() {
+            content.replace_range(start..end, &edit.new_text);
+        }
+        if content.len() > MAX_WORKSPACE_FILE_BYTES {
+            return Err(ExecutionError::Invalid(
+                "patched file exceeds the per-file bound".into(),
+            ));
+        }
+        write_workspace_file(&root, &target, &content)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        record.updated_at_ms = now_ms();
+        self.write_record(&record)?;
+        Ok(PatchFileResult {
+            path: input.path.clone(),
+            bytes_written: content.len(),
+            content_sha256: crate::hashing::sha256_hex(&content),
+        })
+    }
+
+    pub async fn delete_file(
+        &self,
+        workspace_id: &str,
+        generation: i64,
+        input: &DeleteFileRequest,
+    ) -> Result<DeleteFileResult, ExecutionError> {
+        validate_workspace_id(workspace_id)?;
+        validate_scope_path(
+            &input.path,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            false,
+        )?;
+        let _write = self.lock.lock().await;
+        let mut record = self.find_by_id_fenced(workspace_id, generation)?;
+        if self.cancelled.lock().unwrap().remove(workspace_id) {
+            return Err(ExecutionError::Conflict);
+        }
+        if record.status != WorkspaceStatus::Allocated {
+            return Err(ExecutionError::Conflict);
+        }
+        let workspace = self.open_existing(&record)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        let root = workspace
+            .path()
+            .canonicalize()
+            .map_err(ExecutionError::Io)?;
+        let target = workspace_existing_file(&root, &input.path)?;
+        fs::remove_file(&target)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        record.updated_at_ms = now_ms();
+        self.write_record(&record)?;
+        Ok(DeleteFileResult {
+            path: input.path.clone(),
+        })
+    }
+
+    pub async fn rename_file(
+        &self,
+        workspace_id: &str,
+        generation: i64,
+        input: &RenameFileRequest,
+    ) -> Result<RenameFileResult, ExecutionError> {
+        validate_workspace_id(workspace_id)?;
+        validate_scope_path(
+            &input.from,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            false,
+        )?;
+        validate_scope_path(
+            &input.to,
+            &input.allowed_paths,
+            &input.excluded_paths,
+            false,
+        )?;
+        if input.from == input.to {
+            return Err(ExecutionError::Invalid(
+                "rename source and destination are identical".into(),
+            ));
+        }
+        let _write = self.lock.lock().await;
+        let mut record = self.find_by_id_fenced(workspace_id, generation)?;
+        if self.cancelled.lock().unwrap().remove(workspace_id) {
+            return Err(ExecutionError::Conflict);
+        }
+        if record.status != WorkspaceStatus::Allocated {
+            return Err(ExecutionError::Conflict);
+        }
+        let workspace = self.open_existing(&record)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        let root = workspace
+            .path()
+            .canonicalize()
+            .map_err(ExecutionError::Io)?;
+        let source = workspace_existing_file(&root, &input.from)?;
+        let destination = root.join(&input.to);
+        let parent = destination
+            .parent()
+            .ok_or_else(|| ExecutionError::Invalid("rename destination has no parent".into()))?;
+        ensure_no_symlink_components(&root, parent)?;
+        fs::create_dir_all(parent)?;
+        ensure_no_symlink_components(&root, parent)?;
+        let canonical_parent = parent.canonicalize()?;
+        if !canonical_parent.starts_with(&root) {
+            return Err(ExecutionError::Invalid(
+                "rename destination escapes the workspace".into(),
+            ));
+        }
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(ExecutionError::Invalid(
+                "rename destination already exists".into(),
+            ));
+        }
+        let content_sha256 = workspace_file_sha256(&source)?;
+        fs::rename(&source, &destination)?;
+        workspace.verify_identity((record.worktree_device, record.worktree_inode))?;
+        record.updated_at_ms = now_ms();
+        self.write_record(&record)?;
+        Ok(RenameFileResult {
+            from: input.from.clone(),
+            to: input.to.clone(),
+            content_sha256,
+        })
     }
 
     /// Register one in-flight environment check and return its finalization
@@ -1834,7 +2446,7 @@ impl<B: VolumeBackend> WorkspaceManager<B> {
         input: &ApplyFilesRequest,
     ) -> Result<CandidateRevision, ExecutionError> {
         validate_workspace_id(workspace_id)?;
-        validate_files(&input.allowed_paths, &input.files)?;
+        validate_files(&input.allowed_paths, &input.excluded_paths, &input.files)?;
         let _write = self.lock.lock().await;
         let mut record = self.find_by_id_fenced(workspace_id, generation)?;
         if self.cancelled.lock().unwrap().remove(workspace_id) {
@@ -2399,10 +3011,152 @@ impl<B: VolumeBackend> WorkspaceManager<B> {
     }
 }
 
-fn validate_files(allowed_paths: &[String], files: &[AppliedFile]) -> Result<(), ExecutionError> {
+fn validate_scope_path(
+    path: &str,
+    allowed_paths: &[String],
+    excluded_paths: &[String],
+    allow_root: bool,
+) -> Result<(), ExecutionError> {
+    if allowed_paths.is_empty() {
+        return Err(ExecutionError::Invalid(
+            "workspace operation requires an explicit allowed-path scope".into(),
+        ));
+    }
+    if crate::project_policy::validate_excluded_paths(excluded_paths).is_err() {
+        return Err(ExecutionError::Invalid(
+            "workspace excluded-path scope is invalid".into(),
+        ));
+    }
+    if path == "." {
+        if allow_root && allowed_paths.iter().any(|allowed| allowed == ".") {
+            return Ok(());
+        }
+        return Err(ExecutionError::Invalid(
+            "path is outside the allowed scope".into(),
+        ));
+    }
+    if !crate::lead::is_safe_relative_path(path) {
+        return Err(ExecutionError::Invalid(
+            "path is not a safe relative repository path".into(),
+        ));
+    }
+    if !crate::workspace::path_covered(path, allowed_paths) {
+        return Err(ExecutionError::Invalid(
+            "path is outside the allowed scope".into(),
+        ));
+    }
+    if !crate::project_policy::path_write_allowed(path, excluded_paths) {
+        return Err(ExecutionError::Invalid(
+            "path is excluded by the project policy".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn scope_allows_relative(path: &str, allowed_paths: &[String], excluded_paths: &[String]) -> bool {
+    path != "."
+        && crate::lead::is_safe_relative_path(path)
+        && crate::workspace::path_covered(path, allowed_paths)
+        && crate::project_policy::path_write_allowed(path, excluded_paths)
+}
+
+fn workspace_existing(root: &Path, path: &str) -> Result<PathBuf, ExecutionError> {
+    if !crate::lead::is_safe_relative_path(path) {
+        return Err(ExecutionError::Invalid(
+            "path is not a safe relative repository path".into(),
+        ));
+    }
+    let target = root.join(path);
+    ensure_no_symlink_components(root, &target)?;
+    let canonical = target.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ExecutionError::Invalid("path does not exist in the workspace".into())
+        } else {
+            ExecutionError::Io(error)
+        }
+    })?;
+    if !canonical.starts_with(root) {
+        return Err(ExecutionError::Invalid("path escapes the workspace".into()));
+    }
+    let metadata = fs::symlink_metadata(&canonical)?;
+    if metadata.file_type().is_symlink() {
+        return Err(ExecutionError::Invalid(
+            "path contains a symlink component".into(),
+        ));
+    }
+    Ok(canonical)
+}
+
+fn workspace_existing_file(root: &Path, path: &str) -> Result<PathBuf, ExecutionError> {
+    let target = workspace_existing(root, path)?;
+    let metadata = fs::symlink_metadata(&target)?;
+    if !metadata.is_file() {
+        return Err(ExecutionError::Invalid("path is not a regular file".into()));
+    }
+    Ok(target)
+}
+
+fn workspace_existing_directory(root: &Path, path: &str) -> Result<PathBuf, ExecutionError> {
+    let target = workspace_existing(root, path)?;
+    let metadata = fs::symlink_metadata(&target)?;
+    if !metadata.is_dir() {
+        return Err(ExecutionError::Invalid("path is not a directory".into()));
+    }
+    Ok(target)
+}
+
+fn write_workspace_file(root: &Path, target: &Path, content: &str) -> Result<(), ExecutionError> {
+    if !target.starts_with(root) {
+        return Err(ExecutionError::Invalid(
+            "write target escapes the workspace".into(),
+        ));
+    }
+    ensure_no_symlink_components(root, target)?;
+    if let Ok(metadata) = fs::symlink_metadata(target)
+        && (metadata.file_type().is_symlink() || !metadata.is_file())
+    {
+        return Err(ExecutionError::Invalid(
+            "patch target is not a regular file".into(),
+        ));
+    }
+    fs::write(target, content)?;
+    Ok(())
+}
+
+fn workspace_file_sha256(path: &Path) -> Result<String, ExecutionError> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn char_column(line: &str, byte_index: usize) -> usize {
+    line.get(..byte_index)
+        .map(|prefix| prefix.chars().count() + 1)
+        .unwrap_or(1)
+}
+
+fn validate_files(
+    allowed_paths: &[String],
+    excluded_paths: &[String],
+    files: &[AppliedFile],
+) -> Result<(), ExecutionError> {
     if allowed_paths.is_empty() {
         return Err(ExecutionError::Invalid(
             "provider files require an explicit allowed-path scope".into(),
+        ));
+    }
+    if crate::project_policy::validate_excluded_paths(excluded_paths).is_err() {
+        return Err(ExecutionError::Invalid(
+            "provider excluded-path scope is invalid".into(),
         ));
     }
     if files.is_empty() || files.len() > 64 {
@@ -2414,6 +3168,7 @@ fn validate_files(allowed_paths: &[String], files: &[AppliedFile]) -> Result<(),
     for file in files {
         if !crate::workspace::is_safe_repository_path(&file.path)
             || !crate::workspace::path_covered(&file.path, allowed_paths)
+            || !crate::project_policy::path_write_allowed(&file.path, excluded_paths)
         {
             return Err(ExecutionError::Invalid(format!(
                 "provider file path {:?} is outside the allowed scope",
@@ -3926,6 +4681,7 @@ mod tests {
         fixture.manager.allocate(&next).await.unwrap();
         let write = WriteFilesRequest {
             allowed_paths: vec!["src".into()],
+            excluded_paths: Vec::new(),
             files: vec![AppliedFile {
                 path: "src/generation.txt".into(),
                 content: "old\n".into(),
@@ -4947,5 +5703,478 @@ mod tests {
         }
         drop(manager);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn workspace_read_list_grep_enforce_scope_exclusions_symlinks_and_bounds() {
+        let fixture = Fixture::new();
+        let base = fixture.base();
+        let handle = fixture
+            .manager
+            .allocate(&WorkspaceAllocation {
+                attempt_id: "read-sandbox".into(),
+                repository: fixture.repository.to_string_lossy().into_owned(),
+                base_commit: base,
+                generation: 1,
+                action_spec_sha256: "a".repeat(64),
+                attempt_grant: String::new(),
+            })
+            .await
+            .unwrap();
+        fixture
+            .manager
+            .write_files(
+                &handle.workspace_id,
+                handle.generation,
+                &WriteFilesRequest {
+                    allowed_paths: vec!["src".into()],
+                    excluded_paths: Vec::new(),
+                    files: vec![
+                        AppliedFile {
+                            path: "src/lib.rs".into(),
+                            content: "fn hello() {}\nneedle line\n".into(),
+                        },
+                        AppliedFile {
+                            path: "src/sub/data.txt".into(),
+                            content: "needle in sub\n".into(),
+                        },
+                        AppliedFile {
+                            path: "src/generated/out.rs".into(),
+                            content: "needle generated\n".into(),
+                        },
+                    ],
+                    reset: false,
+                },
+            )
+            .await
+            .unwrap();
+        let allowed = vec!["src".to_string()];
+        let excluded = vec!["src/generated".to_string()];
+        let read = |path: &str| ReadFileRequest {
+            allowed_paths: allowed.clone(),
+            excluded_paths: excluded.clone(),
+            path: path.into(),
+        };
+        let result = fixture
+            .manager
+            .read_file(&handle.workspace_id, handle.generation, &read("src/lib.rs"))
+            .await
+            .unwrap();
+        assert!(result.content.contains("needle line"));
+        assert!(!result.truncated);
+        for unsafe_path in [
+            "docs/guide.md",
+            "../escape",
+            "/etc/passwd",
+            "src/generated/out.rs",
+            "src/secrets/key.txt",
+        ] {
+            assert!(
+                fixture
+                    .manager
+                    .read_file(&handle.workspace_id, handle.generation, &read(unsafe_path))
+                    .await
+                    .is_err(),
+                "{unsafe_path} must be refused"
+            );
+        }
+
+        let list = |path: &str| ListDirRequest {
+            allowed_paths: allowed.clone(),
+            excluded_paths: excluded.clone(),
+            path: path.into(),
+        };
+        let listing = fixture
+            .manager
+            .list_dir(&handle.workspace_id, handle.generation, &list("src"))
+            .await
+            .unwrap();
+        let names = listing
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["lib.rs", "sub"]);
+        assert!(
+            fixture
+                .manager
+                .list_dir(&handle.workspace_id, handle.generation, &list("."))
+                .await
+                .is_err()
+        );
+
+        let grep = |path: &str, query: &str| GrepRequest {
+            allowed_paths: allowed.clone(),
+            excluded_paths: excluded.clone(),
+            path: path.into(),
+            query: query.into(),
+        };
+        let found = fixture
+            .manager
+            .grep(
+                &handle.workspace_id,
+                handle.generation,
+                &grep("src", "needle"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(found.files_scanned, 2);
+        assert_eq!(found.matches.len(), 2);
+        assert!(
+            found
+                .matches
+                .iter()
+                .all(|entry| entry.path.starts_with("src/"))
+        );
+        assert!(
+            fixture
+                .manager
+                .grep(&handle.workspace_id, handle.generation, &grep("src", ""))
+                .await
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .grep(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &grep("src/generated", "needle")
+                )
+                .await
+                .is_err()
+        );
+
+        let record = fixture
+            .manager
+            .load_record("read-sandbox")
+            .unwrap()
+            .unwrap();
+        let worktree = PathBuf::from(&record.worktree);
+        fs::write(fixture.root.join("outside.txt"), "needle outside\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            fixture.root.join("outside.txt"),
+            worktree.join("src/link.txt"),
+        )
+        .unwrap();
+        assert!(
+            fixture
+                .manager
+                .read_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &read("src/link.txt")
+                )
+                .await
+                .is_err()
+        );
+        let listing = fixture
+            .manager
+            .list_dir(&handle.workspace_id, handle.generation, &list("src"))
+            .await
+            .unwrap();
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == "link.txt" && entry.kind == "symlink")
+        );
+        let found = fixture
+            .manager
+            .grep(
+                &handle.workspace_id,
+                handle.generation,
+                &grep("src", "outside"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            found.matches.is_empty(),
+            "grep must never follow symlinks out"
+        );
+        let large = "x".repeat(MAX_WORKSPACE_READ_BYTES + 32);
+        fs::write(worktree.join("src/large.txt"), &large).unwrap();
+        let result = fixture
+            .manager
+            .read_file(
+                &handle.workspace_id,
+                handle.generation,
+                &read("src/large.txt"),
+            )
+            .await
+            .unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.bytes, MAX_WORKSPACE_READ_BYTES);
+    }
+
+    #[tokio::test]
+    async fn workspace_patch_delete_rename_are_bounded_and_feed_candidate_diff() {
+        let fixture = Fixture::new();
+        let base = fixture.base();
+        let handle = fixture
+            .manager
+            .allocate(&WorkspaceAllocation {
+                attempt_id: "mutate-sandbox".into(),
+                repository: fixture.repository.to_string_lossy().into_owned(),
+                base_commit: base.clone(),
+                generation: 1,
+                action_spec_sha256: "a".repeat(64),
+                attempt_grant: String::new(),
+            })
+            .await
+            .unwrap();
+        fixture
+            .manager
+            .write_files(
+                &handle.workspace_id,
+                handle.generation,
+                &WriteFilesRequest {
+                    allowed_paths: vec!["src".into()],
+                    excluded_paths: vec!["generated".into()],
+                    files: vec![
+                        AppliedFile {
+                            path: "src/lib.rs".into(),
+                            content: "alpha\nbeta\nbeta\n".into(),
+                        },
+                        AppliedFile {
+                            path: "src/other.txt".into(),
+                            content: "delete me\n".into(),
+                        },
+                        AppliedFile {
+                            path: "src/sub/nested.txt".into(),
+                            content: "nested\n".into(),
+                        },
+                    ],
+                    reset: false,
+                },
+            )
+            .await
+            .unwrap();
+        let patch = |path: &str, edits: Vec<crate::tool_registry::PatchEdit>| PatchFileRequest {
+            allowed_paths: vec!["src".into()],
+            excluded_paths: vec!["generated".into()],
+            path: path.into(),
+            edits,
+        };
+        let applied = fixture
+            .manager
+            .patch_file(
+                &handle.workspace_id,
+                handle.generation,
+                &patch(
+                    "src/lib.rs",
+                    vec![crate::tool_registry::PatchEdit {
+                        old_text: "alpha".into(),
+                        new_text: "ALPHA".into(),
+                    }],
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(applied.bytes_written, "ALPHA\nbeta\nbeta\n".len());
+        assert_eq!(
+            fixture
+                .manager
+                .read_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &ReadFileRequest {
+                        allowed_paths: vec!["src".into()],
+                        excluded_paths: vec!["generated".into()],
+                        path: "src/lib.rs".into(),
+                    }
+                )
+                .await
+                .unwrap()
+                .content,
+            "ALPHA\nbeta\nbeta\n"
+        );
+        assert!(
+            fixture
+                .manager
+                .patch_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &patch(
+                        "src/lib.rs",
+                        vec![crate::tool_registry::PatchEdit {
+                            old_text: "beta".into(),
+                            new_text: "BETA".into(),
+                        }],
+                    ),
+                )
+                .await
+                .is_err(),
+            "ambiguous hunks must be refused"
+        );
+        assert!(
+            fixture
+                .manager
+                .patch_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &patch(
+                        "src/lib.rs",
+                        vec![crate::tool_registry::PatchEdit {
+                            old_text: "missing".into(),
+                            new_text: "x".into(),
+                        }],
+                    ),
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .patch_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &patch(
+                        "src/lib.rs",
+                        vec![
+                            crate::tool_registry::PatchEdit {
+                                old_text: "ALPHA".into(),
+                                new_text: "one".into(),
+                            },
+                            crate::tool_registry::PatchEdit {
+                                old_text: "ALPHA".into(),
+                                new_text: "two".into(),
+                            },
+                        ],
+                    ),
+                )
+                .await
+                .is_err(),
+            "duplicate overlapping hunks must be refused"
+        );
+        assert!(
+            fixture
+                .manager
+                .patch_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &patch(
+                        "docs/outside.md",
+                        vec![crate::tool_registry::PatchEdit {
+                            old_text: "x".into(),
+                            new_text: "y".into(),
+                        }],
+                    ),
+                )
+                .await
+                .is_err()
+        );
+
+        let delete = |path: &str| DeleteFileRequest {
+            allowed_paths: vec!["src".into()],
+            excluded_paths: vec!["generated".into()],
+            path: path.into(),
+        };
+        fixture
+            .manager
+            .delete_file(
+                &handle.workspace_id,
+                handle.generation,
+                &delete("src/other.txt"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .manager
+                .delete_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &delete("src/other.txt")
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .delete_file(&handle.workspace_id, handle.generation, &delete("src/sub"))
+                .await
+                .is_err(),
+            "delete must not recursively remove a directory"
+        );
+
+        let rename = |from: &str, to: &str| RenameFileRequest {
+            allowed_paths: vec!["src".into()],
+            excluded_paths: vec!["generated".into()],
+            from: from.into(),
+            to: to.into(),
+        };
+        fixture
+            .manager
+            .rename_file(
+                &handle.workspace_id,
+                handle.generation,
+                &rename("src/lib.rs", "src/moved.rs"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .manager
+                .read_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &ReadFileRequest {
+                        allowed_paths: vec!["src".into()],
+                        excluded_paths: vec!["generated".into()],
+                        path: "src/moved.rs".into(),
+                    }
+                )
+                .await
+                .unwrap()
+                .content
+                .starts_with("ALPHA")
+        );
+        assert!(
+            fixture
+                .manager
+                .rename_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &rename("src/moved.rs", "src/moved.rs")
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .rename_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &rename("src/moved.rs", "docs/out.md")
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .rename_file(
+                    &handle.workspace_id,
+                    handle.generation,
+                    &rename("src/moved.rs", "src/secrets/key.txt")
+                )
+                .await
+                .is_err()
+        );
+        let candidate = fixture
+            .manager
+            .finalize_workspace(&handle.workspace_id, handle.generation)
+            .await
+            .unwrap();
+        let changed =
+            crate::workspace::changed_paths(&fixture.repository, &base, &candidate.commit_sha)
+                .unwrap();
+        assert!(changed.contains(&"src/moved.rs".to_string()));
+        assert!(!changed.contains(&"src/other.txt".to_string()));
     }
 }

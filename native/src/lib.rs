@@ -92,6 +92,7 @@ pub mod subscription_admission;
 pub mod telemetry;
 mod toml_config;
 pub mod tool_gateway;
+pub mod tool_registry;
 pub mod trace;
 pub mod verification_contract;
 pub mod workflow;

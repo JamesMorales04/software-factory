@@ -21,7 +21,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W0 | ADR-0051, local-config contract, tracker, `core-engineering` skill, hardcode inventory, migration reservations | MERGED (PR #117) | `main` | skeleton | 6/6 CI checks passed |
 | W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | MERGED (PR #118) | `main` | providers, executionProfiles, access, tailscale, exceptions | 6/6 CI checks green on `713558e8`; includes pricing baseline, automatic semantic triage, METERED provider turns and environment telemetry fixes; full intake-full browser journey PASS locally |
 | W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | REVIEW | `phase4/core-w2-policy-taxonomy` / PR #119 | projects policy fields | Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS; PR/CI pending |
-| W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | PLANNED | — | tools | — |
+| W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | REVIEW | `phase4/core-w3-tools-read-sandbox` | tools | Data-driven tool registry/catalog (`tool_kind`, `scope_requirement`) + read-only/workspace packs; read/list/grep/patch/delete/rename Supervisor ops with allowed/excluded/symlink/bounds enforcement; prompts/schemas/codex dynamic tools data-driven; migration `0117_tool_registry.sql`; focused lib/supervisor/worker tests pass (see W3 notes) |
 | W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | PLANNED | — | dependencies, knowledge | — |
 | W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | PLANNED | — | environment.dynamicTools | — |
 | W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | PLANNED | — | runtime, storage, progress, limits optional | — |
@@ -89,6 +89,29 @@ legacy compatibility is not required.
   explicit `METERED` campaign inference mode and drops retired local-auth
   tables.
 
+## W3 implementation notes
+
+- Tools are validated data in `native/src/tool_registry.rs` (`ToolDefinition`
+  kind/effect/capability/schema/scope/enabled, `read-only` and
+  `workspace-write` packs, custom bounded catalog ids). Migration
+  `0117_tool_registry.sql` persists catalog `tool_kind`/`scope_requirement`,
+  seeds `list_dir`, `grep`, `patch_file`, `delete_file` and `rename_file`, and
+  raises the deployment grant technical ceiling to 32 so an ordinary workspace
+  pack plus MCP tools fits on one attempt.
+- Core freezes resolved `toolDefinitions` into the Assignment; V3 derived packs
+  include ordinary read/write/patch/delete/rename/run tools, and read-only packs
+  omit `write_file` without failing. Worker/Supervisor enforce frozen
+  allowed/excluded/hard-excluded paths, reject absolute/traversal/symlink
+  escapes, bound read/write/list/grep/patch output and accept a no-write final
+  for read-only packs.
+- Workspace mutations `patch_file` (1..=64 unique exact-match edits, reject
+  missing/ambiguous/overlapping hunks atomically), `delete_file` and
+  `rename_file` update the Attempt worktree, invalidate prior check receipts
+  and feed the normal candidate diff/check pipeline.
+- Provider OpenCode/Codex prompts and tool schemas are generated from the
+  frozen definitions; no `FIRST response MUST be write_file` requirement exists
+  for read-only packs. See `docs/contracts/tool-capabilities.md`.
+
 ## Open reconciliation items (W0 findings)
 
 - Decide/reconcile ADR-0034 historical V1/V2 read-only evidence against
@@ -97,7 +120,8 @@ legacy compatibility is not required.
 - Review ADR-0050 agent-tool policy fields `max_replans_before_escalation` and
   `max_grants_per_attempt` against the Owner's no-productivity-limits decision.
   They are tool-policy safety/optional budgets, not Core task caps; make them
-  explicit optional configuration and visible where applicable.
+  explicit optional configuration and visible where applicable. W3 raised the
+  seeded grant technical ceiling to 32 for ordinary workspace tools.
 - Reconcile `docs/product/office-configuration.md` and other docs describing
   enrollment/sessions/cookies/master-key encryption with W1/W7 behavior; update
   as part of the wave that removes those flows (ADR-0051 supersedes partially).

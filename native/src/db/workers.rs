@@ -43,71 +43,16 @@ fn validate_assignment_provider_route(
 fn validate_v3_assignment_tools(
     spec: &ActionSpec,
     pack: &crate::db::AgentV3ToolPack,
+    catalog: &[crate::agent_tools::AgentToolCatalogEntry],
 ) -> Result<(), Error> {
-    if pack.allowed_tools.is_empty() {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a writer assignment requires at least one tool".into(),
-        ));
-    }
-    if !pack.allowed_tools.iter().any(|tool| tool == "write_file") {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a V3 tool pack requires write_file".into(),
-        ));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    if pack.allowed_tools.iter().any(|tool| {
-        !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
-            || !seen.insert(tool.as_str())
-    }) {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: unsupported or duplicate Worker tool".into(),
-        ));
-    }
-    if pack.allowed_tools.iter().any(|tool| tool == "write_file") && spec.allowed_paths.is_empty() {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: write_file is outside the frozen ActionSpec".into(),
-        ));
-    }
-    if pack.allowed_tools.iter().any(|tool| tool == "run_command") && spec.checks.is_empty() {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: run_command has no frozen check".into(),
-        ));
-    }
-    if pack.allowed_tools.iter().any(|tool| tool == "gateway_call") && pack.gateway_tools.is_empty()
-    {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: gateway_call has no centralized MCP tool".into(),
-        ));
-    }
-    if !pack.gateway_tools.is_empty()
-        && !pack.allowed_tools.iter().any(|tool| tool == "gateway_call")
-    {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: gateway tools require gateway_call".into(),
-        ));
-    }
-    if pack
-        .gateway_tools
-        .iter()
-        .any(|tool| tool.id.trim().is_empty() || tool.server.trim().is_empty() || !tool.read_only)
-    {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a gateway tool must be read-only and identified".into(),
-        ));
-    }
-    if pack.skills.iter().any(|skill| {
-        skill.id.trim().is_empty()
-            || skill.instructions.trim().is_empty()
-            || skill
-                .tools
-                .iter()
-                .any(|tool| !pack.allowed_tools.iter().any(|allowed| allowed == tool))
-    }) {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a skill is invalid or requires an unauthorized tool"
-                .into(),
-        ));
-    }
+    let _ = crate::tool_registry::validate_tool_pack(
+        &pack.allowed_tools,
+        spec,
+        &pack.gateway_tools,
+        &pack.skills,
+        catalog,
+    )
+    .map_err(Error::Forbidden)?;
     Ok(())
 }
 
@@ -700,7 +645,8 @@ impl Database {
             None
         };
         let prepared_tools = if let Some(pack) = &v3_tool_pack {
-            validate_v3_assignment_tools(&spec, pack)?;
+            let catalog = self.agent_tool_catalog().await?;
+            validate_v3_assignment_tools(&spec, pack, &catalog)?;
             let unit_row: Option<(String,)> = sqlx::query_as::query_as(
                 "SELECT paths_json FROM agent_campaign_work_units WHERE attempt_id=?1",
             )
@@ -787,6 +733,36 @@ impl Database {
                 false,
             ),
         };
+        let tool_catalog = self.agent_tool_catalog().await?;
+        let mut tool_definitions = Vec::with_capacity(allowed_tools.len());
+        for tool_id in &allowed_tools {
+            let definition = if tool_id == "gateway_call" {
+                crate::tool_registry::builtin_definition(tool_id)
+            } else if let Some(entry) = tool_catalog.iter().find(|entry| entry.tool_id == *tool_id)
+            {
+                Some(
+                    crate::tool_registry::definition_from_catalog(entry).map_err(|reason| {
+                        Error::Forbidden(format!("AGENT_TOOL_DEFINITION_INVALID: {reason}"))
+                    })?,
+                )
+            } else {
+                crate::tool_registry::builtin_definition(tool_id)
+            };
+            let definition = definition.ok_or_else(|| {
+                Error::Forbidden(format!(
+                    "AGENT_TOOL_DEFINITION_UNKNOWN: tool {tool_id} is not declared by the Core registry"
+                ))
+            })?;
+            if !definition.enabled || !definition.kind.is_local_worker_tool() {
+                return Err(Error::Forbidden(format!(
+                    "AGENT_TOOL_DEFINITION_INVALID: tool {tool_id} is disabled or not executable"
+                )));
+            }
+            definition.validate().map_err(|reason| {
+                Error::Forbidden(format!("AGENT_TOOL_DEFINITION_INVALID: {reason}"))
+            })?;
+            tool_definitions.push(definition);
+        }
         Ok(WorkerAssignment {
             lease: lease.clone(),
             campaign_id,
@@ -805,6 +781,7 @@ impl Database {
             delegation_id,
             execution_policy: Some(execution_policy),
             allowed_tools,
+            tool_definitions,
             gateway_tools,
             tool_grants,
             tool_grant_required,
@@ -971,7 +948,18 @@ impl Database {
     ) -> Result<WorkspaceOperationAuthorization, Error> {
         if !matches!(
             operation,
-            "write" | "run" | "finalize" | "apply" | "execute" | "dependencies"
+            "write"
+                | "read"
+                | "list"
+                | "grep"
+                | "patch"
+                | "delete"
+                | "rename"
+                | "run"
+                | "finalize"
+                | "apply"
+                | "execute"
+                | "dependencies"
         ) {
             return Err(Error::Invalid("workspace operation"));
         }
@@ -1020,7 +1008,17 @@ impl Database {
         }
         if matches!(
             operation,
-            "write" | "run" | "finalize" | "apply" | "dependencies"
+            "write"
+                | "read"
+                | "list"
+                | "grep"
+                | "patch"
+                | "delete"
+                | "rename"
+                | "run"
+                | "finalize"
+                | "apply"
+                | "dependencies"
         ) {
             let provider_state: Option<(String,)> = sqlx::query_as::query_as(
                 "SELECT state FROM provider_sessions WHERE attempt_id=?1 AND generation=?2",
@@ -1048,6 +1046,7 @@ impl Database {
             worker_id: worker_id.into(),
             generation,
             allowed_paths: spec.allowed_paths,
+            excluded_paths: spec.excluded_paths,
             checks,
         })
     }
