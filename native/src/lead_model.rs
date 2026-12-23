@@ -5,6 +5,10 @@
 //! evidence references, WorkGraph, scope, route and budget before persistence.
 //! Model output never grants authority.
 
+use crate::agent_assets::{BundleOptions, PromptBundle, compose_bundle};
+use crate::agent_runtime::{ROLE_DEFINITION_REVISION, RoleExecutionMetadata};
+use crate::execution_policy::ModelCallExecutionMetadata;
+use crate::output_contracts;
 use crate::planning::license_decision::{
     InventoryEvidenceBundle, LicenseDecisionReview, VERSIONED_SOURCE_EVIDENCE_JSON,
     identity_facts_receipt_digest,
@@ -16,8 +20,13 @@ use crate::{
         StandingDelegationV2,
     },
     model_gateway::{ModelCallRequest, ModelGateway, ModelGatewayError},
-    model_output::decode_lead_assessment,
 };
+
+/// Action request sent as the user message next to the Core-composed system
+/// bundle. Role identity, authority, procedure and the exact output schema live
+/// only in the bundle assembled from code-owned assets and the output-contract
+/// registry.
+const ACTION_USER_PROMPT: &str = "Execute the Core-frozen role action and return exactly one structured output matching the bundle output schema.";
 
 pub struct AssessmentRequest<'a> {
     pub request_id: &'a str,
@@ -27,166 +36,408 @@ pub struct AssessmentRequest<'a> {
     pub objective: &'a str,
     pub grant: &'a StandingDelegationV2,
     pub now: chrono::DateTime<chrono::Utc>,
-    /// True when Core detected no committed project stack. The prompt then
-    /// requires a concrete environment proposal instead of a hidden
-    /// language/toolchain default.
+    /// True when Core detected no committed project stack. The triage context
+    /// carries this fact so Core can request a concrete environment proposal
+    /// through the canonical Planner action instead of a hidden default.
     pub greenfield: bool,
 }
 
-fn assessment_prompt(request: &AssessmentRequest<'_>) -> Result<String, LeadError> {
-    let schema =
-        serde_json::to_string(&crate::model_output::lead_assessment_schema()).map_err(|error| {
-            LeadError::Assessment(format!("cannot encode assessment schema: {error}"))
-        })?;
-    let mut acceptance_criteria = Vec::new();
-    let mut negative_cases = Vec::new();
-    for check in &request.action_spec.checks {
-        if check.kind == crate::lead::CheckKind::Negative {
-            negative_cases.push(check.clone());
-        } else {
-            acceptance_criteria.push(check.clone());
+/// Compose one canonical role bundle and bind it to the exact registered output
+/// contract. Both the system prompt and appended schema come from code-owned
+/// assets and `output_contracts`; no caller supplies free role text. Core
+/// follow-up wiring can call this for a canonical session action instead of
+/// rebuilding a role prompt.
+pub fn compose_action_bundle(
+    role: &str,
+    action: &str,
+    context: serde_json::Value,
+) -> Result<PromptBundle, LeadError> {
+    let contract = output_contracts::contract(role, action).ok_or_else(|| {
+        LeadError::Assessment(format!("no registered output contract for {role}/{action}"))
+    })?;
+    let schema_json = contract
+        .schema_text()
+        .map_err(|error| LeadError::Assessment(format!("{}: {error}", error.code())))?;
+    let context_json = serde_json::to_string(&context)
+        .map_err(|error| LeadError::Assessment(format!("cannot encode frozen context: {error}")))?;
+    let bundle = compose_bundle(
+        role,
+        action,
+        &BundleOptions {
+            context_json,
+            schema_id: contract.schema_id.to_owned(),
+            schema_json,
+            schema_sha256: contract.schema_sha256.clone(),
+            ..BundleOptions::default()
+        },
+    )
+    .map_err(|error| LeadError::Assessment(format!("{}: {error}", error.code())))?;
+    bundle
+        .verify_frozen()
+        .map_err(|error| LeadError::Assessment(format!("{}: {error}", error.code())))?;
+    if bundle.schema_id != contract.schema_id || bundle.schema_sha256 != contract.schema_sha256 {
+        return Err(LeadError::Assessment(format!(
+            "the composed bundle schema does not match the {role}/{action} contract"
+        )));
+    }
+    Ok(bundle)
+}
+
+/// Build the metadata persisted with the model call from the frozen bundle and
+/// the role execution metadata contract. Core follow-up wiring must pass this
+/// metadata with the matching frozen session/bundle call.
+pub fn model_call_execution_metadata(bundle: &PromptBundle) -> ModelCallExecutionMetadata {
+    let metadata = RoleExecutionMetadata {
+        role_definition_revision: ROLE_DEFINITION_REVISION,
+        route_revision: 1,
+        prompt_bundle_revision: bundle.revision.clone(),
+        prompt_bundle_sha256: bundle.bundle_sha256.clone(),
+        skill_revisions: bundle
+            .skill_revisions
+            .iter()
+            .map(|skill| format!("{}@{}", skill.skill_id, skill.revision_id))
+            .collect(),
+        skill_hashes: bundle
+            .skill_revisions
+            .iter()
+            .map(|skill| skill.content_sha256.clone())
+            .collect(),
+        schema_id: bundle.schema_id.clone(),
+        schema_sha256: bundle.schema_sha256.clone(),
+        reviewer_mode: None,
+        reviewer_specialization: None,
+    };
+    metadata.model_call_metadata()
+}
+
+/// Strictly decode one canonical model output through the central registry.
+/// Callers never decode an ad-hoc role schema or mutate state before this
+/// returns `Ok`.
+pub fn decode_canonical_output<T: serde::de::DeserializeOwned>(
+    role: &str,
+    action: &str,
+    raw: &[u8],
+) -> Result<T, LeadError> {
+    output_contracts::decode_typed::<T>(role, action, raw)
+        .map_err(|error| LeadError::Assessment(format!("{}: {error}", error.code())))
+}
+
+fn map_gateway_error(error: ModelGatewayError) -> LeadError {
+    match error {
+        ModelGatewayError::Ambiguous(_)
+        | ModelGatewayError::Upstream(_)
+        | ModelGatewayError::Usage(_) => LeadError::TransientAssessment(error.to_string()),
+        ModelGatewayError::Database(
+            crate::db::Error::Forbidden(_) | crate::db::Error::Conflict(_),
+        ) => LeadError::TransientAssessment(error.to_string()),
+        other => LeadError::Assessment(other.to_string()),
+    }
+}
+
+fn bounded_notes(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut notes = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let bounded = trimmed
+            .chars()
+            .take(crate::lead::MAX_NOTE_CHARS)
+            .collect::<String>();
+        let bounded = bounded.trim_end().to_owned();
+        if !bounded.is_empty() {
+            notes.push(bounded);
+            if notes.len() >= crate::lead::MAX_ASSUMPTIONS {
+                break;
+            }
         }
     }
-    let checks_are_frozen = !request.action_spec.checks.is_empty();
-    let timeout_secs = request.grant.max_timeout_secs;
-    let example = serde_json::json!({
-        "schemaRevision": 1,
+    notes
+}
+
+fn assessment_context(request: &AssessmentRequest<'_>) -> Result<serde_json::Value, LeadError> {
+    let action_spec = serde_json::to_value(request.action_spec)
+        .map_err(|error| LeadError::Assessment(format!("cannot encode ActionSpec: {error}")))?;
+    Ok(serde_json::json!({
+        "role": "triage",
+        "action": "assess",
+        "requestId": request.request_id,
         "projectId": request.project.project_id,
         "actionId": request.action.id,
-        "requestId": request.request_id,
-        "evidenceRefs": ["repository-files"],
-        "intent": "change",
-        "complexity": "small",
-        "effortEstimate": {
-            "status": "estimated",
-            "unit": "person-hours",
-            "minPersonHours": 1,
-            "maxPersonHours": 3,
-            "assumptions": ["Bounded single-module repair and test update."],
-            "unknownReason": ""
-        },
-        "knowledgeGaps": [],
-        "changeImpact": [],
-        "validationNeeds": ["Run the frozen ActionSpec checks."],
-        "assumptions": [],
-        "uncertainty": [],
-        "suggestedNextAction": "Freeze the plan and let the Planner decompose the objective.",
-        "proposal": {
-            "projectId": request.project.project_id,
-            "actionId": request.action.id,
-            "baseRevision": request.project.base_commit,
-            "projectConfigHash": request.project.config_hash,
-            "objective": request.objective,
-            "class": "feature",
-            "assumptions": [],
-            "risks": [],
-            "acceptanceCriteria": acceptance_criteria,
-            "negativeCases": negative_cases,
-            "qualityProfile": request.project.quality_profile,
-            "riskClass": "R0",
-            "budget": {"timeoutSecs": timeout_secs},
-            "route": request.grant.route,
-            "maxParallel": 1,
-            "workUnits": []
+        "objective": request.objective,
+        "greenfield": request.greenfield,
+        "baseCommit": request.project.base_commit,
+        "projectConfigHash": request.project.config_hash,
+        "allowedPaths": request.project.allowed_paths,
+        "excludedPaths": request.project.excluded_paths,
+        "capabilities": request.project.capabilities,
+        "qualityProfile": request.project.quality_profile,
+        "allowedEvidenceRefs": ["repository-files"],
+        "objectiveClasses": request.grant.objective_classes,
+        "riskClasses": request.grant.risk_classes,
+        "route": request.grant.route,
+        "maxTimeoutSecs": request.grant.max_timeout_secs,
+        "maxParallel": request.grant.max_parallel,
+        "actionSpec": action_spec,
+    }))
+}
+
+fn fail_closed_check(
+    kind: crate::lead::CheckKind,
+    existing: &std::collections::BTreeSet<String>,
+) -> crate::lead::SpecCheck {
+    let base = format!("fail-closed-{}", format!("{kind:?}").to_ascii_lowercase());
+    let mut id = base.clone();
+    let mut suffix = 1_u32;
+    while existing.contains(&id) {
+        id = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    let negative = kind == crate::lead::CheckKind::Negative;
+    crate::lead::SpecCheck {
+        id,
+        kind,
+        description: "Fail-closed placeholder: the canonical triage action does not supply executable checks; Core must derive commands from the frozen environment before execution.".into(),
+        command: vec!["false".into()],
+        expect_exit: if negative { 1 } else { 0 },
+        timeout_secs: 60,
+        environment_plan_id: None,
+        environment_spec_sha256: None,
+    }
+}
+
+fn triage_checks(
+    request: &AssessmentRequest<'_>,
+) -> (Vec<crate::lead::SpecCheck>, Vec<crate::lead::SpecCheck>) {
+    let mut acceptance = Vec::new();
+    let mut negative = Vec::new();
+    for check in &request.action_spec.checks {
+        if check.kind == crate::lead::CheckKind::Negative {
+            negative.push(check.clone());
+        } else {
+            acceptance.push(check.clone());
         }
-    });
-    let non_change_example = serde_json::json!({
-        "schemaRevision": 1,
-        "projectId": request.project.project_id,
-        "actionId": request.action.id,
-        "requestId": request.request_id,
-        "evidenceRefs": ["repository-files"],
-        "intent": "informational",
-        "complexity": "small",
-        "effortEstimate": {
-            "status": "not_requested",
-            "unit": "",
-            "minPersonHours": 0,
-            "maxPersonHours": 0,
-            "assumptions": [],
-            "unknownReason": ""
-        },
-        "knowledgeGaps": [],
-        "changeImpact": [],
-        "validationNeeds": [],
-        "assumptions": [],
-        "uncertainty": [],
-        "suggestedNextAction": crate::lead::SUGGESTED_NEXT_ACTION_NO_ACTION
-    });
-    let required_kinds = request
-        .project
-        .quality_profile
-        .required_check_kinds()
+    }
+    let mut present: std::collections::BTreeSet<crate::lead::CheckKind> = acceptance
         .iter()
-        .map(|kind| format!("{kind:?}").to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let checks_instruction = if checks_are_frozen {
-        "copy the acceptanceCriteria and negativeCases from the ActionSpec exactly;".to_string()
-    } else {
-        format!(
-            "the ActionSpec has no pre-frozen checks. The active quality profile requires at least one check of every kind: {required_kinds}. Propose those checks with real, non-shell argv commands. Put non-negative checks in acceptanceCriteria and negative checks in negativeCases; negative checks must expect a nonzero exit;"
-        )
+        .chain(negative.iter())
+        .map(|check| check.kind)
+        .collect();
+    let mut ids: std::collections::BTreeSet<String> = acceptance
+        .iter()
+        .chain(negative.iter())
+        .map(|check| check.id.clone())
+        .collect();
+    for kind in request.project.quality_profile.required_check_kinds() {
+        if !present.contains(kind) {
+            let check = fail_closed_check(*kind, &ids);
+            ids.insert(check.id.clone());
+            present.insert(*kind);
+            if *kind == crate::lead::CheckKind::Negative {
+                negative.push(check);
+            } else {
+                acceptance.push(check);
+            }
+        }
+    }
+    (acceptance, negative)
+}
+
+fn assessment_from_triage(
+    request: &AssessmentRequest<'_>,
+    model: &crate::agentic::AgenticTriageModel,
+    input: &AssessmentInput,
+) -> Result<(LeadAssessment, Option<LeadPlanProposal>), LeadError> {
+    use crate::agentic::RequestKind;
+    use crate::lead::{
+        Complexity, EffortEstimate, EffortStatus, Intent, ObjectiveClass, RiskClass,
+        SUGGESTED_NEXT_ACTION_NO_ACTION, SUGGESTED_NEXT_ACTION_REVIEW, SpecBudget,
     };
-    let environment_instruction = if request.greenfield {
-        "This is a greenfield request, so proposal.environmentProposal is REQUIRED and must not be null or empty. Derive a concrete stack and environment from the objective: an exact pinned nixpkgs revision (or omit nixpkgs to use the builder's documented default), toolchains with exact versions, nixpkgs packages with exact versions and SPDX license identifiers, and build/test/lint/format/typecheck/run commands as argv vectors. There is no language default in this prompt or in Core, so do not copy a language from an example. Every check executable must be provided by the proposed packages; if you cannot name one, record the missing package as an explicit blocker instead of assuming cargo, rustc, python3, node or npm."
-    } else {
-        "For an existing project, prefer the committed toolchain and commands. proposal.environmentProposal may be null; if you supply one it is untrusted, must be exact and may not assume an executable the project does not provide."
+
+    let intent = match model.request_kind {
+        RequestKind::Informational => Intent::Informational,
+        RequestKind::Audit => Intent::Audit,
+        RequestKind::Change | RequestKind::Repair => Intent::Change,
     };
-    Ok(format!(
-        "You are the bounded Intelligent Lead. Return ONLY one JSON object that validates against the \
-JSON Schema below. Do not add prose, markdown, comments or unknown fields. \
-The example below is a valid CHANGE-intent shape for this request; copy the top-level identities, \
-route, qualityProfile, paths and capabilities exactly, and use your own judgment for intent, \
-complexity, risks, assumptions, uncertainty and the effort estimate. The example's `proposal` and \
-`workUnits` apply ONLY to a change intent; if you classify the intent as informational or audit, \
-use the second example shape instead: omit the `proposal` field entirely and never copy the \
-change example's proposal or WorkUnits. Classify a \
-question or a read-only assessment as informational or audit; never propose executable WorkUnits for \
-those intents. For informational or \
-audit without an explicit estimate request, effortEstimate.status must be not_requested with empty \
-unit, bounds, assumptions and unknownReason. Every intent must include a non-empty \
-suggestedNextAction of at most {note_chars} characters: for a change intent, state a concrete bounded \
-next step; for informational or audit without change, use exactly {no_action:?}. \
-{checks_instruction} A change request must carry \
-a real estimated or unknown effort estimate. For status=estimated, unit must be \"person-hours\", \
-0 <= minPersonHours <= maxPersonHours, maxPersonHours >= 1, assumptions must be non-empty, and \
-unknownReason must be empty. Objective: {objective}\nProject: {project_id}. Action: \
-{action_id}. Request: {request_id}. Allowed evidence refs: [\"repository-files\"]. Outer allowed paths (choose the smallest needed subset): \
-{paths:?}. Outer capabilities (choose the smallest needed subset): {capabilities:?}. Route: {route:?}. ActionSpec: {spec}. Model output is \
-advisory; Core validates and freezes it. Hard constraints: schemaRevision=1; echo projectId, actionId \
-and requestId exactly; evidenceRefs must be [\"repository-files\"]; proposal.projectId, actionId, \
-baseRevision, projectConfigHash and objective must match the provided context exactly. Copy \
-proposal.objective byte-for-byte from the frozen Objective, including its final punctuation and any \
-trailing period: do not append, trim, normalize, paraphrase or reformat it. proposal.class \
-must be one of {classes:?}; proposal.qualityProfile must be {quality:?}; riskClass must be \"R0\"; \
-{environment_instruction} The verifier executes checks in the frozen project environment, not a \
-global language image. Do not assume cargo, rustc, python3, node, npm or any other executable exists \
-unless the environment proposal or committed conventions provide it. \
-budget.timeoutSecs={timeout_secs}; route must be {route:?}; maxParallel=1; \
-for a change intent, `proposal` is required and workUnits must be an EMPTY array: the bounded \
-Core Planner owns decomposition, so do not invent implementation units, ids or per-unit paths. \
-Check ids must be unique. For informational or audit, omit \
-`proposal` entirely.\n\nJSON Schema:\n{schema}\n\nValid CHANGE-intent example shape (with proposal):\n{example}\n\nValid non-change (informational or audit) example shape WITHOUT proposal:\n{non_change_example}",
-        checks_instruction = checks_instruction,
-        environment_instruction = environment_instruction,
-        objective = request.objective,
-        classes = request.grant.objective_classes,
-        quality = request.project.quality_profile,
-        project_id = request.project.project_id,
-        action_id = request.action.id,
-        request_id = request.request_id,
-        paths = request.project.allowed_paths,
-        capabilities = request.project.capabilities,
-        route = request.grant.route,
-        spec = serde_json::to_string(request.action_spec).unwrap_or_default(),
-        timeout_secs = timeout_secs,
-        schema = schema,
-        example = example,
-        non_change_example = non_change_example,
-        note_chars = crate::lead::MAX_NOTE_CHARS,
-        no_action = crate::lead::SUGGESTED_NEXT_ACTION_NO_ACTION,
-    ))
+    let complexity = if model.expected_work_units.unwrap_or(0) > 4 {
+        Complexity::Large
+    } else if model.expected_work_units.unwrap_or(0) > 1
+        || model.cross_module
+        || model.architecture_uncertainty
+    {
+        Complexity::Medium
+    } else {
+        Complexity::Small
+    };
+    let effort_estimate = if intent == Intent::Change {
+        if model.ambiguous || !model.unknowns.is_empty() {
+            let unknown_reason = bounded_notes(model.unknowns.clone())
+                .into_iter()
+                .next()
+                .or_else(|| {
+                    (!model.ambiguous).then(|| {
+                        "The canonical triage action reports unresolved unknowns.".to_owned()
+                    })
+                })
+                .unwrap_or_else(|| {
+                    "The canonical triage action reports an ambiguous request.".to_owned()
+                });
+            EffortEstimate {
+                status: EffortStatus::Unknown,
+                unit: String::new(),
+                min_person_hours: 0,
+                max_person_hours: 0,
+                assumptions: Vec::new(),
+                unknown_reason,
+            }
+        } else {
+            let units = model.expected_work_units.unwrap_or(1).max(1);
+            let max_person_hours = units
+                .saturating_mul(4)
+                .clamp(2, crate::lead::MAX_EFFORT_PERSON_HOURS);
+            EffortEstimate {
+                status: EffortStatus::Estimated,
+                unit: "person-hours".into(),
+                min_person_hours: 1,
+                max_person_hours,
+                assumptions: vec![
+                    "Deterministic effort bounds derived from the canonical triage output; Planner owns decomposition.".into(),
+                ],
+                unknown_reason: String::new(),
+            }
+        }
+    } else {
+        EffortEstimate {
+            status: EffortStatus::NotRequested,
+            unit: String::new(),
+            min_person_hours: 0,
+            max_person_hours: 0,
+            assumptions: Vec::new(),
+            unknown_reason: String::new(),
+        }
+    };
+
+    let proposal = if intent == Intent::Change {
+        let (acceptance_criteria, negative_cases) = triage_checks(request);
+        let class =
+            if model.request_kind == RequestKind::Repair
+                && request
+                    .grant
+                    .objective_classes
+                    .contains(&ObjectiveClass::Maintenance)
+            {
+                ObjectiveClass::Maintenance
+            } else if request
+                .grant
+                .objective_classes
+                .contains(&ObjectiveClass::Feature)
+            {
+                ObjectiveClass::Feature
+            } else {
+                *request.grant.objective_classes.first().ok_or_else(|| {
+                    LeadError::Delegation("delegation has no objective class".into())
+                })?
+            };
+        let risk_class = *request
+            .grant
+            .risk_classes
+            .iter()
+            .min()
+            .ok_or_else(|| LeadError::Delegation("delegation has no risk class".into()))?;
+        let risk_class = if request.grant.risk_classes.contains(&RiskClass::R0) {
+            RiskClass::R0
+        } else {
+            risk_class
+        };
+        let proposal = LeadPlanProposal {
+            project_id: request.project.project_id.clone(),
+            action_id: request.action.id.clone(),
+            base_revision: request.project.base_commit.clone(),
+            project_config_hash: request.project.config_hash.clone(),
+            objective: request.objective.to_owned(),
+            class,
+            assumptions: bounded_notes(model.stack.conventions.clone()),
+            risks: bounded_notes(model.unknowns.clone()),
+            acceptance_criteria,
+            negative_cases,
+            quality_profile: request.project.quality_profile,
+            risk_class,
+            budget: SpecBudget {
+                max_attempts: 1,
+                timeout_secs: request.grant.max_timeout_secs,
+            },
+            route: request.grant.route.clone(),
+            max_repair_cycles: 0,
+            max_wall_clock_secs: 0,
+            max_parallel: 1,
+            max_sessions: 1,
+            work_units: Vec::new(),
+            environment_proposal: None,
+        };
+        proposal.validate_v2(
+            request.grant,
+            &request.project.binding(),
+            request.action,
+            request.now,
+        )?;
+        Some(proposal)
+    } else {
+        None
+    };
+
+    let unknowns = bounded_notes(model.unknowns.clone());
+    let assessment = LeadAssessment {
+        schema_revision: 1,
+        project_id: request.project.project_id.clone(),
+        action_id: request.action.id.clone(),
+        request_id: request.request_id.to_owned(),
+        evidence_refs: vec!["repository-files".into()],
+        intent,
+        complexity,
+        effort_estimate,
+        knowledge_gaps: unknowns.clone(),
+        change_impact: bounded_notes(
+            model
+                .files
+                .iter()
+                .cloned()
+                .chain(model.domains.iter().cloned()),
+        ),
+        validation_needs: if intent == Intent::Change {
+            vec!["Run the frozen ActionSpec checks.".into()]
+        } else {
+            Vec::new()
+        },
+        assumptions: bounded_notes(model.stack.conventions.clone()),
+        uncertainty: unknowns,
+        suggested_next_action: if intent == Intent::Change {
+            SUGGESTED_NEXT_ACTION_REVIEW.to_owned()
+        } else {
+            SUGGESTED_NEXT_ACTION_NO_ACTION.to_owned()
+        },
+        proposal: proposal.clone(),
+    };
+    assessment.validate(input)?;
+    Ok((assessment, proposal))
+}
+
+trait AssessmentDispatch {
+    async fn dispatch(
+        &self,
+        database: &Database,
+        request: ModelCallRequest<'_>,
+    ) -> Result<crate::db::ModelCallResult, ModelGatewayError>;
+}
+
+impl AssessmentDispatch for ModelGateway {
+    async fn dispatch(
+        &self,
+        database: &Database,
+        request: ModelCallRequest<'_>,
+    ) -> Result<crate::db::ModelCallResult, ModelGatewayError> {
+        self.call(database, request).await
+    }
 }
 
 pub async fn assess(
@@ -194,16 +445,19 @@ pub async fn assess(
     database: &Database,
     request: AssessmentRequest<'_>,
 ) -> Result<(LeadAssessment, Option<LeadPlanProposal>), LeadError> {
-    let input = AssessmentInput {
-        project_id: request.project.project_id.clone(),
-        action_id: request.action.id.clone(),
-        request_id: request.request_id.into(),
-        objective: request.objective.into(),
-        allowed_evidence_refs: std::collections::BTreeSet::from(["repository-files".into()]),
-    };
-    let prompt = assessment_prompt(&request)?;
+    assess_with(gateway, database, request).await
+}
+
+async fn assess_with<G: AssessmentDispatch>(
+    gateway: &G,
+    database: &Database,
+    request: AssessmentRequest<'_>,
+) -> Result<(LeadAssessment, Option<LeadPlanProposal>), LeadError> {
+    let context = assessment_context(&request)?;
+    let bundle = compose_action_bundle("triage", "assess", context)?;
+    let metadata = model_call_execution_metadata(&bundle);
     let result = gateway
-        .call(
+        .dispatch(
             database,
             ModelCallRequest {
                 role: ModelCallRole::Lead,
@@ -212,36 +466,24 @@ pub async fn assess(
                 objective_id: request.request_id,
                 scope_id: &request.grant.id,
                 purpose: "lead_assessment",
-                system_prompt: "Return strict JSON only. Model output is advisory and grants no authority.",
-                user_prompt: &prompt,
+                system_prompt: &bundle.system_prompt,
+                user_prompt: ACTION_USER_PROMPT,
                 max_output_tokens: 0,
-                execution_metadata: Default::default(),
+                execution_metadata: metadata,
             },
         )
         .await
-        .map_err(|error| match error {
-            ModelGatewayError::Ambiguous(_)
-            | ModelGatewayError::Upstream(_)
-            | ModelGatewayError::Usage(_) => {
-                LeadError::TransientAssessment(error.to_string())
-            }
-            ModelGatewayError::Database(
-                crate::db::Error::Forbidden(_) | crate::db::Error::Conflict(_),
-            ) => LeadError::TransientAssessment(error.to_string()),
-            other => LeadError::Assessment(other.to_string()),
-        })?;
-    let assessment = decode_lead_assessment(result.content.as_bytes(), &input)
-        .map_err(|error| LeadError::Assessment(error.to_string()))?;
-    let proposal = assessment.proposal.clone();
-    if let Some(proposal) = &proposal {
-        proposal.validate_v2(
-            request.grant,
-            &request.project.binding(),
-            request.action,
-            request.now,
-        )?;
-    }
-    Ok((assessment, proposal))
+        .map_err(map_gateway_error)?;
+    let model: crate::agentic::AgenticTriageModel =
+        decode_canonical_output("triage", "assess", result.content.as_bytes())?;
+    let input = AssessmentInput {
+        project_id: request.project.project_id.clone(),
+        action_id: request.action.id.clone(),
+        request_id: request.request_id.into(),
+        objective: request.objective.into(),
+        allowed_evidence_refs: std::collections::BTreeSet::from(["repository-files".into()]),
+    };
+    assessment_from_triage(&request, &model, &input)
 }
 
 pub struct EnvironmentReviewRequest<'a> {
@@ -253,28 +495,31 @@ pub struct EnvironmentReviewRequest<'a> {
     pub now: chrono::DateTime<chrono::Utc>,
 }
 
-fn environment_review_prompt(plan_json: &str, schema: &str) -> String {
-    format!(
-        "You are the bounded Intelligent Lead. Review exactly one frozen Candidate EnvironmentPlan \
-and return ONLY one JSON object that validates against the JSON Schema below. Do not add prose, \
-markdown, comments or unknown fields. Approve only when the conventions evidence, pinned nixpkgs, \
-licences (allowUnfree must remain false), resources, network policy and builder identity are \
-sufficient for execution. Any unknown or denied licence, missing pin, conflicting convention, \
-unsafe sandbox/network policy or unresolved blocker requires CHANGES_REQUESTED or REJECT. You may \
-not approve an unfree package without an exact owner override and you may not waive a Core \
-validation. Echo requestId, actionId, planSha256, planRevision and riskClass exactly. Rationale \
-must be 8..4000 characters. Constraints are bounded follow-up conditions for the Planner; they do \
-not grant authority. The EnvironmentPlan JSON and JSON Schema follow.\n\nEnvironmentPlan:\n{}\
-\n\nJSON Schema:\n{}",
-        plan_json.chars().take(300_000).collect::<String>(),
-        schema
-    )
+fn environment_review_context(
+    request: &EnvironmentReviewRequest<'_>,
+) -> Result<serde_json::Value, LeadError> {
+    let plan = serde_json::to_value(request.plan).map_err(|error| {
+        LeadError::Assessment(format!("cannot encode environment plan: {error}"))
+    })?;
+    Ok(serde_json::json!({
+        "role": "planner",
+        "action": "environment-review",
+        "requestId": request.request_id,
+        "objectiveId": request.objective_id,
+        "projectId": request.project.project_id,
+        "principalId": request.grant.principal_id,
+        "planSha256": request.plan.plan_sha256,
+        "planRevision": request.plan.revision,
+        "riskClass": request.plan.risk_class,
+        "plan": plan,
+    }))
 }
 
-/// Ask the frozen Lead route to review one exact EnvironmentPlan. The model
-/// output is schema-validated and must echo the plan identity and risk; Core
-/// still validates the plan, licenses and freeze. The returned model-call
-/// result is the provenance recorded with the Lead decision.
+/// Ask the frozen Planner route to review one exact EnvironmentPlan through the
+/// canonical `planner/environment-review` bundle and `factory.environment_review.v1`
+/// contract. The model output is schema-validated and must echo the plan
+/// identity and risk; Core still validates the plan, licenses and freeze. The
+/// returned model-call result is the provenance recorded with the decision.
 pub async fn review_environment(
     gateway: &ModelGateway,
     database: &Database,
@@ -286,14 +531,9 @@ pub async fn review_environment(
     ),
     LeadError,
 > {
-    let schema = serde_json::to_string(&crate::model_output::environment_lead_review_schema())
-        .map_err(|error| {
-            LeadError::Assessment(format!("cannot encode environment review schema: {error}"))
-        })?;
-    let plan_json = serde_json::to_string(request.plan).map_err(|error| {
-        LeadError::Assessment(format!("cannot encode environment plan: {error}"))
-    })?;
-    let prompt = environment_review_prompt(&plan_json, &schema);
+    let context = environment_review_context(&request)?;
+    let bundle = compose_action_bundle("planner", "environment-review", context)?;
+    let metadata = model_call_execution_metadata(&bundle);
     let result = gateway
         .call(
             database,
@@ -304,27 +544,16 @@ pub async fn review_environment(
                 objective_id: request.objective_id,
                 scope_id: &request.grant.id,
                 purpose: "lead_environment_review",
-                system_prompt:
-                    "Return strict JSON only. A Lead review is a recorded planning decision, not execution authority.",
-                user_prompt: &prompt,
+                system_prompt: &bundle.system_prompt,
+                user_prompt: ACTION_USER_PROMPT,
                 max_output_tokens: 0,
-                execution_metadata: Default::default(),
+                execution_metadata: metadata,
             },
         )
         .await
-        .map_err(|error| match error {
-            ModelGatewayError::Ambiguous(_)
-            | ModelGatewayError::Upstream(_)
-            | ModelGatewayError::Usage(_) => {
-                LeadError::TransientAssessment(error.to_string())
-            }
-            ModelGatewayError::Database(
-                crate::db::Error::Forbidden(_) | crate::db::Error::Conflict(_),
-            ) => LeadError::TransientAssessment(error.to_string()),
-            other => LeadError::Assessment(other.to_string()),
-        })?;
-    let review = crate::model_output::decode_environment_lead_review(result.content.as_bytes())
-        .map_err(|error| LeadError::Assessment(error.to_string()))?;
+        .map_err(map_gateway_error)?;
+    let review: crate::planning::environment::EnvironmentLeadReviewModel =
+        decode_canonical_output("planner", "environment-review", result.content.as_bytes())?;
     review
         .validate_for(request.plan, request.now)
         .map_err(|error| LeadError::Assessment(error.message))?;
@@ -345,11 +574,10 @@ pub struct LicenseEvidenceReviewRequest<'a> {
     pub now: chrono::DateTime<chrono::Utc>,
 }
 
-fn license_evidence_review_prompt(
+fn license_evidence_review_context(
     request: &LicenseEvidenceReviewRequest<'_>,
-    schema: &str,
-) -> Result<String, LeadError> {
-    let plan_json = serde_json::to_string(request.plan).map_err(|error| {
+) -> Result<serde_json::Value, LeadError> {
+    let plan = serde_json::to_value(request.plan).map_err(|error| {
         LeadError::Assessment(format!("cannot encode environment plan: {error}"))
     })?;
     let inventory = serde_json::to_value(request.inventory).map_err(|error| {
@@ -359,7 +587,9 @@ fn license_evidence_review_prompt(
         .map_err(|error| {
             LeadError::Assessment(format!("cannot decode source evidence: {error}"))
         })?;
-    let context = serde_json::json!({
+    Ok(serde_json::json!({
+        "role": "librarian",
+        "action": "source-license-review",
         "requestId": request.request_id,
         "objectiveId": request.objective_id,
         "projectId": request.project.project_id,
@@ -368,6 +598,7 @@ fn license_evidence_review_prompt(
         "planRevision": request.plan.revision,
         "planStatus": request.plan.status,
         "specSha256": request.spec.map(|spec| spec.spec_sha256.clone()),
+        "plan": plan,
         "inventoryEvidence": inventory,
         "evidenceBundleSha256": crate::planning::license_decision::canonical_json_sha256(
             &serde_json::json!({"entries": request.inventory.entries})
@@ -390,42 +621,7 @@ fn license_evidence_review_prompt(
             "profileSha256": crate::planning::license_policy::default_profile_sha256(),
             "bindingSha256": crate::planning::license_policy::default_binding_sha256(),
         },
-    });
-    let context = serde_json::to_string_pretty(&context)
-        .map_err(|error| LeadError::Assessment(format!("cannot encode review context: {error}")))?;
-    Ok(format!(
-        "You are the bounded Intelligent Lead reviewing the exact licence identity evidence for one environment stage. Return ONLY one JSON object that validates against the JSON Schema below; no prose, markdown, comments or unknown fields. You have no authority: Core verifies every field, the exact output/source facts, the signed source proof, the plan/inventory stage, the Owner delegation, the Lead actor and the current catalogue/profile/policy. Do not invent an identity, licence, text, digest, source path, obligation, delegation field or plan/spec hash. ACCEPT only when the reviewed expression is the exact identity licensing fact, the selected branch is a complete AST selection (AND keeps all conjuncts, OR chooses one alternative, WITH keeps base plus exception), every selected atom has an exact licence text and licensing fact, documentation has exact outputSha256 and licenseTextPath/licence/text digest, obligations are exact for software and documentation, and the commercial/no-mandatory-fee reading is supported by the authenticated text. GFDL/classified-UNKNOWN documentation needs the active delegation and must be recorded, never ignored. A prior copyleft DENY may be reconciled only by exact trusted text, exact obligations and the commercial/no-fee predicate; source-available/BUSL, NC and paid licences stay denied. Do not emit requestSha256 or responseSha256: Core fills them. Echo the exact pin/name/version/output/source fields from the context. Use softwareTexts with one exact {{path,license,sha256}} per selected atom; for a single atom softwareTextSha256 may carry the legacy digest. Documentation entries require outputSha256, licenseTextPath, licenseTextSha256 and exact obligations. The Lead is the semantic reader of the authenticated text; Core applies the deterministic limits. If evidence is incomplete, return NEEDS_EVIDENCE; if policy requires denial, return DENY.
-
-Review context:
-{}
-
-EnvironmentPlan (exact):
-{}
-
-JSON Schema:
-{}",
-        context,
-        plan_json.chars().take(300_000).collect::<String>(),
-        schema
-    ))
-}
-
-fn license_evidence_review_call<'a>(
-    request: &LicenseEvidenceReviewRequest<'a>,
-    user_prompt: &'a str,
-) -> ModelCallRequest<'a> {
-    ModelCallRequest {
-        role: ModelCallRole::Lead,
-        principal_id: &request.grant.principal_id,
-        project_id: &request.project.project_id,
-        objective_id: request.objective_id,
-        scope_id: &request.grant.id,
-        purpose: "license_evidence_review",
-        system_prompt: "Return strict JSON only. The licence review is evidence, never authority; Core verifies and persists.",
-        user_prompt,
-        max_output_tokens: 0,
-        execution_metadata: Default::default(),
-    }
+    }))
 }
 
 /// Canonical identity of the exact licence-review request, without dispatching
@@ -435,12 +631,22 @@ pub fn license_evidence_review_request_sha256(
     gateway: &ModelGateway,
     request: &LicenseEvidenceReviewRequest<'_>,
 ) -> Result<String, LeadError> {
-    let schema = serde_json::to_string(&crate::model_output::license_evidence_review_schema())
-        .map_err(|error| {
-            LeadError::Assessment(format!("cannot encode licence review schema: {error}"))
-        })?;
-    let prompt = license_evidence_review_prompt(request, &schema)?;
-    Ok(gateway.request_sha256(&license_evidence_review_call(request, &prompt)))
+    let context = license_evidence_review_context(request)?;
+    let bundle = compose_action_bundle("librarian", "source-license-review", context)?;
+    let metadata = model_call_execution_metadata(&bundle);
+    let call = ModelCallRequest {
+        role: ModelCallRole::Lead,
+        principal_id: &request.grant.principal_id,
+        project_id: &request.project.project_id,
+        objective_id: request.objective_id,
+        scope_id: &request.grant.id,
+        purpose: "license_evidence_review",
+        system_prompt: &bundle.system_prompt,
+        user_prompt: ACTION_USER_PROMPT,
+        max_output_tokens: 0,
+        execution_metadata: metadata,
+    };
+    Ok(gateway.request_sha256(&call))
 }
 
 /// Narrow dispatch seam for the licence review producer. Production always
@@ -597,25 +803,32 @@ async fn review_license_evidence_with<G: LicenseReviewDispatch>(
             "the source proof is not a shared-asset identity under the plan pin".into(),
         ));
     }
-    let schema = serde_json::to_string(&crate::model_output::license_evidence_review_schema())
-        .map_err(|error| {
-            LeadError::Assessment(format!("cannot encode licence review schema: {error}"))
-        })?;
-    let prompt = license_evidence_review_prompt(&request, &schema)?;
+    let context = license_evidence_review_context(&request)?;
+    let bundle = compose_action_bundle("librarian", "source-license-review", context)?;
+    let metadata = model_call_execution_metadata(&bundle);
     let result = gateway
-        .dispatch(database, license_evidence_review_call(&request, &prompt))
+        .dispatch(
+            database,
+            ModelCallRequest {
+                role: ModelCallRole::Lead,
+                principal_id: &request.grant.principal_id,
+                project_id: &request.project.project_id,
+                objective_id: request.objective_id,
+                scope_id: &request.grant.id,
+                purpose: "license_evidence_review",
+                system_prompt: &bundle.system_prompt,
+                user_prompt: ACTION_USER_PROMPT,
+                max_output_tokens: 0,
+                execution_metadata: metadata,
+            },
+        )
         .await
-        .map_err(|error| match error {
-            ModelGatewayError::Ambiguous(_)
-            | ModelGatewayError::Upstream(_)
-            | ModelGatewayError::Usage(_) => LeadError::TransientAssessment(error.to_string()),
-            ModelGatewayError::Database(
-                crate::db::Error::Forbidden(_) | crate::db::Error::Conflict(_),
-            ) => LeadError::TransientAssessment(error.to_string()),
-            other => LeadError::Assessment(other.to_string()),
-        })?;
-    let review = crate::model_output::decode_license_evidence_review(result.content.as_bytes())
-        .map_err(|error| LeadError::Assessment(error.to_string()))?;
+        .map_err(map_gateway_error)?;
+    let review: LicenseDecisionReview = decode_canonical_output(
+        "librarian",
+        "source-license-review",
+        result.content.as_bytes(),
+    )?;
     Ok((review, result))
 }
 
@@ -625,8 +838,8 @@ mod tests {
     use crate::db::ActionSpec;
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
     use crate::lead::{
-        ActionBinding, ActionStatus, AssessmentInput, Capability, CheckKind, ObjectiveClass,
-        ProjectConfig, ProviderRoute, QualityProfile, RiskClass, SpecCheck, StandingDelegationV2,
+        ActionBinding, ActionStatus, Capability, CheckKind, ObjectiveClass, ProjectConfig,
+        ProviderRoute, QualityProfile, RiskClass, SpecCheck, StandingDelegationV2,
     };
 
     fn request_stub() -> (
@@ -684,7 +897,7 @@ mod tests {
             environment_builder_image_digest: None,
             environment_required: false,
         };
-        let grant = StandingDelegationV2 {
+        let mut grant = StandingDelegationV2 {
             id: "grant-1".into(),
             principal_id: "owner-1".into(),
             audit_id: "audit-1".into(),
@@ -721,128 +934,360 @@ mod tests {
             expires_at: chrono::Utc::now() + chrono::Duration::days(1),
             revoked_at: None,
         };
+        grant.content_hash = grant.compute_content_hash();
         (project, action, spec, grant)
     }
 
-    fn assessment_prompt_for_test() -> String {
+    fn valid_triage_json() -> serde_json::Value {
+        serde_json::json!({
+            "requestKind": "CHANGE",
+            "route": "DIRECT",
+            "assurance": "STANDARD",
+            "stack": {
+                "languages": ["rust"],
+                "frameworks": [],
+                "runtimes": [],
+                "packageManagers": ["cargo"],
+                "buildTools": ["cargo"],
+                "data": [],
+                "testFrameworks": [],
+                "browser": [],
+                "infra": [],
+                "securitySensitive": [],
+                "conventions": ["cargo workspace"],
+                "evidenceRefs": ["Cargo.toml"],
+                "confidence": "low",
+                "unknowns": []
+            },
+            "files": ["src/lib.rs"],
+            "domains": [],
+            "risk": "low",
+            "expectedWorkUnits": 1,
+            "ambiguous": false,
+            "architectureUncertainty": false,
+            "crossModule": false,
+            "publicContract": false,
+            "dataOrSchema": false,
+            "securityBoundary": false,
+            "skillNeeds": [],
+            "unknowns": []
+        })
+    }
+
+    #[derive(Default)]
+    struct CapturedAssessmentCall {
+        purpose: String,
+        system_prompt: String,
+        user_prompt: String,
+        max_output_tokens: u64,
+        execution_metadata: ModelCallExecutionMetadata,
+    }
+
+    struct FakeAssessmentGateway {
+        calls: std::sync::atomic::AtomicUsize,
+        content: std::sync::Mutex<String>,
+        captured: std::sync::Mutex<Vec<CapturedAssessmentCall>>,
+    }
+
+    impl FakeAssessmentGateway {
+        fn new(content: serde_json::Value) -> Self {
+            Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                content: std::sync::Mutex::new(content.to_string()),
+                captured: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl AssessmentDispatch for FakeAssessmentGateway {
+        async fn dispatch(
+            &self,
+            _database: &Database,
+            request: ModelCallRequest<'_>,
+        ) -> Result<crate::db::ModelCallResult, ModelGatewayError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(request.role, ModelCallRole::Lead);
+            assert_eq!(request.purpose, "lead_assessment");
+            self.captured
+                .lock()
+                .expect("assessment capture lock")
+                .push(CapturedAssessmentCall {
+                    purpose: request.purpose.into(),
+                    system_prompt: request.system_prompt.into(),
+                    user_prompt: request.user_prompt.into(),
+                    max_output_tokens: request.max_output_tokens,
+                    execution_metadata: request.execution_metadata.clone(),
+                });
+            Ok(crate::db::ModelCallResult {
+                reservation_id: "reservation-test".into(),
+                role: ModelCallRole::Lead,
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                request_sha256: "a".repeat(64),
+                content: self.content.lock().expect("content lock").clone(),
+                input_tokens: 1,
+                output_tokens: 1,
+                total_tokens: 2,
+                cost_micros: 0,
+                usage_known: true,
+            })
+        }
+    }
+
+    async fn temp_database() -> (std::path::PathBuf, Database) {
+        let path = std::env::temp_dir().join(format!(
+            "factory-lead-model-{}-{}.sqlite",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let database = Database::open(&path).await.expect("fixture database");
+        (path, database)
+    }
+
+    #[test]
+    fn lead_model_has_no_free_role_prompt_builders() {
+        let source = include_str!("lead_model.rs");
+        for forbidden in [
+            concat!("You are the bounded ", "Intelligent Lead"),
+            concat!("Return strict JSON ", "only"),
+            concat!("Review exactly one frozen ", "Candidate EnvironmentPlan"),
+            concat!("reviewing the exact licence ", "identity evidence"),
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "free role prompt text remains: {forbidden}"
+            );
+        }
+        for required in [
+            "compose_bundle(",
+            "output_contracts::contract",
+            "output_contracts::decode_typed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing canonical seam {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_bundles_match_registered_contracts() {
+        for (role, action, asset_marker) in [
+            ("triage", "assess", "prompts/triage/actions/assess.md"),
+            (
+                "planner",
+                "environment-review",
+                "prompts/planner/actions/environment-review.md",
+            ),
+            (
+                "librarian",
+                "source-license-review",
+                "prompts/librarian/actions/source-license-review.md",
+            ),
+        ] {
+            let contract = output_contracts::contract(role, action).expect("registered contract");
+            let bundle = compose_action_bundle(role, action, serde_json::json!({"fixture": true}))
+                .expect("canonical bundle");
+            assert_eq!(bundle.role, role);
+            assert_eq!(bundle.action, action);
+            assert_eq!(bundle.schema_id, contract.schema_id);
+            assert_eq!(bundle.schema_sha256, contract.schema_sha256);
+            assert_eq!(
+                bundle.component_hashes.get("output_schema"),
+                Some(&contract.schema_sha256)
+            );
+            assert!(bundle.verify_frozen().is_ok());
+            assert!(
+                bundle
+                    .system_prompt
+                    .contains(&format!("factory-asset: {asset_marker}")),
+                "bundle missing canonical action asset {asset_marker}"
+            );
+            assert!(
+                bundle
+                    .system_prompt
+                    .contains("\"additionalProperties\":false")
+            );
+            assert!(
+                !bundle
+                    .system_prompt
+                    .contains(concat!("You are the bounded ", "Intelligent Lead")),
+                "bundle still carries a free lead prompt"
+            );
+        }
+    }
+
+    #[test]
+    fn model_call_metadata_comes_from_bundle_and_contract() {
+        let contract = output_contracts::contract("planner", "environment-review").unwrap();
+        let bundle = compose_action_bundle(
+            "planner",
+            "environment-review",
+            serde_json::json!({"fixture": true}),
+        )
+        .unwrap();
+        let metadata = model_call_execution_metadata(&bundle);
+        assert_eq!(metadata.role_definition_revision, ROLE_DEFINITION_REVISION);
+        assert_eq!(metadata.route_revision, 1);
+        assert_eq!(metadata.prompt_bundle_revision, bundle.revision);
+        assert_eq!(metadata.prompt_bundle_sha256, bundle.bundle_sha256);
+        assert_eq!(metadata.schema_id, contract.schema_id);
+        assert_eq!(metadata.schema_sha256, contract.schema_sha256);
+        assert_eq!(metadata.reviewer_mode, "");
+        assert_eq!(metadata.reviewer_specialization, "");
+        assert!(!metadata.skill_revisions_json.is_empty() && metadata.skill_revisions_json != "[]");
+        assert!(metadata.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn assess_uses_triage_contract_and_maps_to_the_core_projection() {
+        let (path, database) = temp_database().await;
         let (project, action, spec, grant) = request_stub();
-        let request = AssessmentRequest {
+        let gateway = FakeAssessmentGateway::new(valid_triage_json());
+        let (assessment, proposal) = assess_with(
+            &gateway,
+            &database,
+            AssessmentRequest {
+                request_id: "request-1",
+                project: &project,
+                action: &action,
+                action_spec: &spec,
+                objective: "Implement the feature.",
+                grant: &grant,
+                now: chrono::Utc::now(),
+                greenfield: false,
+            },
+        )
+        .await
+        .expect("canonical triage output maps to the legacy assessment projection");
+        assert_eq!(assessment.intent, crate::lead::Intent::Change);
+        assert!(proposal.is_some());
+        let proposal = proposal.unwrap();
+        assert!(proposal.work_units.is_empty());
+        assert!(
+            proposal
+                .acceptance_criteria
+                .iter()
+                .chain(proposal.negative_cases.iter())
+                .any(|check| check.kind == CheckKind::Negative),
+            "the projection must keep at least one negative check"
+        );
+        assert_eq!(gateway.calls(), 1);
+        let captured = gateway.captured.lock().unwrap();
+        let captured = &captured[0];
+        assert_eq!(captured.purpose, "lead_assessment");
+        assert_eq!(captured.max_output_tokens, 0, "budget stays unlimited");
+        assert_eq!(
+            captured.execution_metadata.schema_id,
+            "factory.triage_decision.v1"
+        );
+        assert_eq!(
+            captured.execution_metadata.schema_sha256,
+            output_contracts::contract("triage", "assess")
+                .unwrap()
+                .schema_sha256
+        );
+        assert!(
+            !captured.execution_metadata.prompt_bundle_sha256.is_empty()
+                && !captured.execution_metadata.schema_sha256.is_empty()
+        );
+        assert!(
+            captured
+                .system_prompt
+                .contains("factory-asset: prompts/triage/actions/assess.md")
+        );
+        assert!(
+            !captured
+                .system_prompt
+                .contains(concat!("You are the bounded ", "Intelligent Lead"))
+        );
+        assert!(captured.user_prompt.contains("Core-frozen role action"));
+        assert!(
+            database
+                .model_calls_for_scope(&grant.id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a fake dispatch must not mutate durable model-call state"
+        );
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn invalid_assessment_output_is_rejected_without_state_mutation() {
+        let (path, database) = temp_database().await;
+        let (project, action, spec, grant) = request_stub();
+        let gateway = FakeAssessmentGateway::new(serde_json::json!({"unexpected": true}));
+        let error = assess_with(
+            &gateway,
+            &database,
+            AssessmentRequest {
+                request_id: "request-1",
+                project: &project,
+                action: &action,
+                action_spec: &spec,
+                objective: "Implement the feature.",
+                grant: &grant,
+                now: chrono::Utc::now(),
+                greenfield: false,
+            },
+        )
+        .await
+        .expect_err("an unregistered shape must be rejected");
+        assert!(
+            error.to_string().contains("AGENT_OUTPUT_INVALID"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(gateway.calls(), 1);
+        assert!(
+            database
+                .model_calls_for_scope(&grant.id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "invalid output must not mutate durable state"
+        );
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn environment_review_bundle_carries_exact_plan_identity() {
+        let (project, _, _, grant) = request_stub();
+        let plan: crate::planning::environment::EnvironmentPlan = serde_json::from_str(
+            include_str!("planning/license_decision/fixtures/retained-plan.json"),
+        )
+        .expect("retained plan fixture");
+        let request = EnvironmentReviewRequest {
             request_id: "request-1",
+            objective_id: "objective-1",
             project: &project,
-            action: &action,
-            action_spec: &spec,
-            objective: "Review the repository without changing it.",
+            plan: &plan,
             grant: &grant,
             now: chrono::Utc::now(),
-            greenfield: false,
         };
-        assessment_prompt(&request).unwrap()
-    }
-
-    #[test]
-    fn prompt_requires_byte_for_byte_objective_copying() {
-        let prompt = assessment_prompt_for_test();
+        let context = environment_review_context(&request).unwrap();
+        assert_eq!(context["role"], "planner");
+        assert_eq!(context["action"], "environment-review");
+        assert_eq!(context["planSha256"], plan.plan_sha256);
+        assert_eq!(context["planRevision"], plan.revision);
+        let bundle = compose_action_bundle("planner", "environment-review", context).unwrap();
+        assert!(bundle.system_prompt.contains(&plan.plan_sha256));
         assert!(
-            prompt.contains("Copy proposal.objective byte-for-byte"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("including its final punctuation"),
-            "{prompt}"
+            bundle
+                .system_prompt
+                .contains("factory-asset: prompts/planner/actions/environment-review.md")
         );
         assert!(
-            prompt.contains("do not append, trim, normalize, paraphrase or reformat"),
-            "{prompt}"
+            !bundle
+                .system_prompt
+                .contains(concat!("You are the bounded ", "Intelligent Lead"))
         );
-        assert!(
-            prompt.contains("Objective: Review the repository without changing it.\nProject:"),
-            "the prompt must not append a second period to the objective"
-        );
-        assert!(
-            !prompt.contains("Review the repository without changing it.."),
-            "{prompt}"
-        );
-    }
-
-    #[test]
-    fn prompt_does_not_require_a_lead_work_unit() {
-        let prompt = assessment_prompt_for_test();
-        assert!(
-            !prompt.contains("workUnits must contain exactly one implementation unit"),
-            "the Lead is still required to author a WorkUnit"
-        );
-        assert!(!prompt.contains("dispatch unit-1"), "{prompt}");
-        assert!(
-            prompt.contains("workUnits must be an EMPTY array"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("for a change intent, `proposal` is required"),
-            "{prompt}"
-        );
-        assert!(prompt.contains("For informational or audit, omit `proposal` entirely."));
-        assert!(
-            prompt.contains(
-                "Valid non-change (informational or audit) example shape WITHOUT proposal"
-            )
-        );
-    }
-
-    #[test]
-    fn prompt_examples_parse_through_the_real_decoder() {
-        let prompt = assessment_prompt_for_test();
-        let change = prompt
-            .split("Valid CHANGE-intent example shape (with proposal):\n")
-            .nth(1)
-            .and_then(|rest| rest.split("\n\nValid non-change").next())
-            .expect("change example");
-        let non_change = prompt
-            .split("Valid non-change (informational or audit) example shape WITHOUT proposal:\n")
-            .nth(1)
-            .expect("non-change example");
-        let change: serde_json::Value = serde_json::from_str(change).unwrap();
-        let non_change: serde_json::Value = serde_json::from_str(non_change).unwrap();
-        assert!(change.get("proposal").is_some());
-        assert_eq!(
-            change["proposal"]["workUnits"],
-            serde_json::json!([]),
-            "the change example must not author executable units"
-        );
-        assert!(non_change.get("proposal").is_none());
-        let input = AssessmentInput {
-            project_id: "project-1".into(),
-            action_id: "action-1".into(),
-            request_id: "request-1".into(),
-            objective: "Review the repository without changing it.".into(),
-            allowed_evidence_refs: std::collections::BTreeSet::from([
-                "repository-files".to_string()
-            ]),
-        };
-        crate::model_output::decode_lead_assessment(
-            &serde_json::to_vec(&non_change).unwrap(),
-            &input,
-        )
-        .expect("non-change example must pass schema and domain validation");
-        crate::model_output::decode_lead_assessment(&serde_json::to_vec(&change).unwrap(), &input)
-            .expect("change example must pass schema and domain validation");
-    }
-
-    #[test]
-    fn environment_review_prompt_carries_plan_identities_in_the_user_prompt() {
-        let plan = r#"{"requestId":"request-1","actionId":"action-1","planSha256":"abc","revision":2,"riskClass":"R0"}"#;
-        let prompt = environment_review_prompt(plan, "{}");
-        assert!(prompt.contains("Review exactly one frozen Candidate EnvironmentPlan"));
-        for marker in [
-            "\"requestId\":\"request-1\"",
-            "\"actionId\":\"action-1\"",
-            "\"planSha256\":\"abc\"",
-            "\"revision\":2",
-            "\"riskClass\":\"R0\"",
-        ] {
-            assert!(prompt.contains(marker), "missing {marker}");
-        }
-        assert!(prompt.contains("EnvironmentPlan:\n"));
-        assert!(prompt.contains("\n\nJSON Schema:\n"));
     }
 
     mod license_review {
@@ -1145,7 +1590,10 @@ mod tests {
         struct Captured {
             purpose: String,
             scope_id: String,
-            prompt: String,
+            system_prompt: String,
+            user_prompt: String,
+            max_output_tokens: u64,
+            execution_metadata: ModelCallExecutionMetadata,
         }
 
         #[derive(Default)]
@@ -1181,13 +1629,21 @@ mod tests {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(request.role, ModelCallRole::Lead);
                 assert_eq!(request.purpose, "license_evidence_review");
+                assert_eq!(request.max_output_tokens, 0);
+                assert_eq!(
+                    request.execution_metadata.schema_id,
+                    "factory.license_evidence_review.v1"
+                );
                 self.captured
                     .lock()
                     .expect("fake gateway capture lock")
                     .push(Captured {
                         purpose: request.purpose.into(),
                         scope_id: request.scope_id.into(),
-                        prompt: request.user_prompt.into(),
+                        system_prompt: request.system_prompt.into(),
+                        user_prompt: request.user_prompt.into(),
+                        max_output_tokens: request.max_output_tokens,
+                        execution_metadata: request.execution_metadata.clone(),
                     });
                 let content = self
                     .content
@@ -1537,14 +1993,45 @@ mod tests {
             assert_eq!(captured[0].purpose, "license_evidence_review");
             assert_eq!(captured[0].scope_id, "grant-1");
             assert_eq!(
-                captured[0].prompt, captured[1].prompt,
+                captured[0].system_prompt, captured[1].system_prompt,
                 "the producer must build one deterministic request from one evidence set"
             );
-            assert!(captured[0].prompt.contains(&fixture.plan.plan_sha256));
-            assert!(captured[0].prompt.contains(&fixture.stored.plan_sha256));
+            assert_eq!(captured[0].user_prompt, captured[1].user_prompt);
+            assert_eq!(captured[0].max_output_tokens, 0, "budget stays unlimited");
+            assert_eq!(
+                captured[0].execution_metadata.schema_id,
+                "factory.license_evidence_review.v1"
+            );
+            assert_eq!(
+                captured[0].execution_metadata.schema_sha256,
+                output_contracts::contract("librarian", "source-license-review")
+                    .unwrap()
+                    .schema_sha256
+            );
+            assert!(
+                !captured[0]
+                    .execution_metadata
+                    .prompt_bundle_sha256
+                    .is_empty()
+            );
             assert!(
                 captured[0]
-                    .prompt
+                    .system_prompt
+                    .contains("factory-asset: prompts/librarian/actions/source-license-review.md")
+            );
+            assert!(
+                captured[0]
+                    .system_prompt
+                    .contains(&fixture.plan.plan_sha256)
+            );
+            assert!(
+                captured[0]
+                    .system_prompt
+                    .contains(&fixture.stored.plan_sha256)
+            );
+            assert!(
+                captured[0]
+                    .system_prompt
                     .contains(&fixture.source.canonical_sha256())
             );
         }
@@ -1563,7 +2050,7 @@ mod tests {
             assert_eq!(gateway.calls(), 1);
             assert!(
                 gateway.captured()[0]
-                    .prompt
+                    .system_prompt
                     .contains(&spec.spec.spec_sha256)
             );
         }
@@ -1577,8 +2064,16 @@ mod tests {
             let error = review_license_evidence_with(&gateway, &database, fixture.request(None))
                 .await
                 .expect_err("an untyped payload is not a review");
-            assert!(error.to_string().contains("invalid assessment"));
+            assert!(error.to_string().contains("AGENT_OUTPUT_INVALID"));
             assert_eq!(gateway.calls(), 1);
+            assert!(
+                database
+                    .model_calls_for_scope(&fixture.grant.id)
+                    .await
+                    .expect("scope read")
+                    .is_empty(),
+                "invalid output must not mutate durable state"
+            );
         }
     }
 }

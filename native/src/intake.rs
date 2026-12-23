@@ -471,6 +471,61 @@ mod tests {
     }
 
     #[test]
+    fn canonical_profile_and_routes_keep_only_operation_bounds() {
+        let value = serde_json::to_value(profile()).unwrap();
+        let object = value.as_object().expect("profile object");
+        for canonical in [
+            "name",
+            "description",
+            "category",
+            "operations",
+            "progress",
+            "autoStart",
+            "reviewPolicy",
+        ] {
+            assert!(
+                object.contains_key(canonical),
+                "missing canonical key {canonical}"
+            );
+        }
+        for forbidden in [
+            "roles",
+            concat!("semantic", "Reviewer"),
+            concat!("semantic", "_reviewer"),
+            "budget",
+            "maxAttemptsPerRequest",
+            "maxSessionsPerRequest",
+            "maxTurnsPerRequest",
+            "maxWallClockSecsPerRequest",
+        ] {
+            assert!(
+                object.get(forbidden).is_none(),
+                "{forbidden} must remain absent from the policy-only profile"
+            );
+        }
+        let terms = serde_json::to_value(execution_policy_terms(&profile())).unwrap();
+        let terms = terms.as_object().expect("terms object");
+        for forbidden in [
+            "budget",
+            "roles",
+            concat!("semantic", "Reviewer"),
+            "maxCumulativeSessions",
+            "maxCumulativeAttempts",
+            "maxCostMicrosPerRequest",
+        ] {
+            assert!(
+                terms.get(forbidden).is_none(),
+                "{forbidden} must remain absent from execution policy terms"
+            );
+        }
+        assert!(
+            serde_json::to_value(IntakeAuthorizationState::available()).unwrap()["reason"]
+                == serde_json::Value::Null,
+            "an available authorization has no blocking reason"
+        );
+    }
+
+    #[test]
     fn non_r0_plan_is_not_operator_startable() {
         let mut proposal = proposal();
         proposal.risk_class = RiskClass::R1;
