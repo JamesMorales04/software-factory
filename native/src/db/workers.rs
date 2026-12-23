@@ -4,6 +4,20 @@ use crate::secure_compare::constant_time_eq;
 use chrono::Utc;
 use uuid::Uuid;
 
+/// Worker-reported skill outcome bound to the exact pinned revisions of one
+/// Attempt. Core derives the revision/hash list from durable session pins; the
+/// Worker only supplies the bounded outcome and evidence.
+#[derive(Debug, Clone)]
+pub struct WorkerSkillOutcome<'a> {
+    pub attempt_id: &'a str,
+    pub worker_id: &'a str,
+    pub generation: i64,
+    pub outcome: &'a str,
+    pub verified: bool,
+    pub idempotency_key: &'a str,
+    pub evidence: &'a str,
+}
+
 /// Exact provider-tool grant and repository identity resolved for a live
 /// Worker lease. Core uses it before a mediated tool call so a Worker cannot
 /// widen its Campaign authorization or read another project's GitHub data.
@@ -14,6 +28,42 @@ pub struct AssignedProviderGrant {
     pub source_url: String,
     pub remote_origin: String,
     pub campaign_id: String,
+}
+
+fn worker_skill_session_id(attempt_id: &str) -> String {
+    crate::worker_protocol::worker_skill_session_id(attempt_id)
+}
+
+fn skill_error(error: crate::worker_protocol::WorkerProtocolError) -> Error {
+    Error::Forbidden(error.to_string())
+}
+
+fn skill_asset_error(detail: impl Into<String>) -> Error {
+    Error::Forbidden(format!(
+        "{}: {}",
+        crate::worker_protocol::WorkerProtocolError::Asset(String::new()).code(),
+        detail.into()
+    ))
+}
+
+fn skill_frozen_error(detail: impl Into<String>) -> Error {
+    Error::Forbidden(format!(
+        "{}: {}",
+        crate::worker_protocol::WorkerProtocolError::BundleFrozen(String::new()).code(),
+        detail.into()
+    ))
+}
+
+fn canonical_assignment_skill(
+    revision: &crate::skill_registry::SkillRevision,
+) -> crate::db::AssignmentSkill {
+    crate::db::AssignmentSkill {
+        revision_id: revision.revision_id.clone(),
+        skill_id: revision.skill_id.clone(),
+        name: revision.name.clone(),
+        content: revision.content.clone(),
+        content_sha256: revision.content_sha256.clone(),
+    }
 }
 
 fn validate_assignment_provider_route(
@@ -437,6 +487,206 @@ impl Database {
         }
     }
 
+    async fn campaign_intake_request_id(&self, campaign_id: &str) -> Result<Option<String>, Error> {
+        let row: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT id FROM intake_requests WHERE campaign_id=?1
+             ORDER BY created_at ASC,id ASC LIMIT 1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(id,)| id))
+    }
+
+    /// Resolve the exact revision-bound domain skills for one Worker
+    /// assignment, pin them to the per-Attempt skill session, and return the
+    /// canonical advisory skills plus the asset-loader inputs. Any missing,
+    /// corrupt, revoked or unpinnable revision fails closed.
+    async fn resolve_worker_assignment_skills(
+        &self,
+        campaign_id: &str,
+        project_id: &str,
+        attempt_id: &str,
+        role: &str,
+        v3_pack_skills: Option<&[AssignmentSkill]>,
+    ) -> Result<
+        (
+            Vec<AssignmentSkill>,
+            Vec<crate::agent_assets::DomainSkillInput>,
+        ),
+        Error,
+    > {
+        let session_id = worker_skill_session_id(attempt_id);
+        let now = Utc::now().to_rfc3339();
+        let mut requested: Vec<(String, Option<String>)> = Vec::new();
+        let from_pack = v3_pack_skills.is_some();
+        if let Some(pack_skills) = v3_pack_skills {
+            let campaign_request = self.campaign_intake_request_id(campaign_id).await?;
+            for skill in pack_skills {
+                if skill.revision_id.trim().is_empty()
+                    || skill.skill_id.trim().is_empty()
+                    || skill.name.trim().is_empty()
+                    || skill.content.trim().is_empty()
+                    || skill.content_sha256.len() != 64
+                    || super::sha256_hex(skill.content.as_bytes()) != skill.content_sha256
+                {
+                    return Err(skill_asset_error(
+                        "V3 tool pack contains an invalid or unhashed domain skill",
+                    ));
+                }
+                let revision = self.skill_revision(&skill.revision_id).await.map_err(|_| {
+                    skill_asset_error(format!(
+                        "V3 tool pack skill revision {} is not in the registry",
+                        skill.revision_id
+                    ))
+                })?;
+                revision.verify_integrity().map_err(|error| {
+                    skill_asset_error(format!(
+                        "V3 tool pack skill revision {} is corrupt: {error}",
+                        skill.revision_id
+                    ))
+                })?;
+                if revision.skill_id != skill.skill_id
+                    || revision.content != skill.content
+                    || revision.content_sha256 != skill.content_sha256
+                {
+                    return Err(skill_asset_error(format!(
+                        "V3 tool pack skill {}@{} does not match the immutable registry revision",
+                        skill.skill_id, skill.revision_id
+                    )));
+                }
+                if let Some(revision_project) = revision.project_id.as_deref()
+                    && revision_project != project_id
+                {
+                    return Err(skill_asset_error(format!(
+                        "V3 tool pack skill {} belongs to another project",
+                        skill.skill_id
+                    )));
+                }
+                if revision.status != crate::skill_registry::SkillStatus::Active
+                    || revision.is_expired(&now)
+                    || revision.is_stale(&now)
+                    || !revision.license_reviewed()
+                {
+                    return Err(skill_asset_error(format!(
+                        "V3 tool pack skill {}@{} is not active, fresh and licensed",
+                        skill.skill_id, revision.revision_id
+                    )));
+                }
+                let request_id = campaign_request
+                    .clone()
+                    .or_else(|| revision.request_id.clone())
+                    .ok_or_else(|| {
+                        skill_asset_error(format!(
+                            "skill {}@{} has no intake request for usage binding",
+                            skill.skill_id, revision.revision_id
+                        ))
+                    })?;
+                requested.push((revision.revision_id.clone(), Some(request_id)));
+            }
+        } else {
+            let rows = sqlx::query::query(
+                "SELECT p.revision_id,p.request_id
+                 FROM skill_session_pins p
+                 JOIN intake_requests ir ON ir.id=p.request_id
+                 WHERE ir.campaign_id=?1 AND p.role='implementer'
+                 ORDER BY p.pinned_at ASC,p.revision_id ASC",
+            )
+            .bind(campaign_id)
+            .fetch_all(&self.pool)
+            .await?;
+            use sqlx::row::Row;
+            for row in rows {
+                let revision_id: String = row.try_get("revision_id")?;
+                let request_id: Option<String> = row.try_get("request_id")?;
+                if !requested
+                    .iter()
+                    .any(|(existing, _)| existing == &revision_id)
+                {
+                    requested.push((revision_id, request_id));
+                }
+            }
+        }
+
+        let mut skills = Vec::with_capacity(requested.len());
+        let mut domain_inputs = Vec::with_capacity(requested.len());
+        let mut seen_skill_ids = std::collections::BTreeSet::new();
+        for (revision_id, request_id) in requested {
+            let revision = match self.skill_revision(&revision_id).await {
+                Ok(revision) => revision,
+                Err(error) if !from_pack && matches!(error, Error::NotFound) => continue,
+                Err(error) => {
+                    return Err(skill_asset_error(format!(
+                        "skill revision {revision_id} is unavailable: {error}"
+                    )));
+                }
+            };
+            revision.verify_integrity().map_err(|error| {
+                skill_asset_error(format!("skill revision {revision_id} is corrupt: {error}"))
+            })?;
+            if let Some(revision_project) = revision.project_id.as_deref()
+                && revision_project != project_id
+            {
+                return Err(skill_asset_error(format!(
+                    "skill revision {revision_id} belongs to another project"
+                )));
+            }
+            if revision.status != crate::skill_registry::SkillStatus::Active
+                || revision.is_expired(&now)
+                || revision.is_stale(&now)
+                || !revision.license_reviewed()
+            {
+                if from_pack {
+                    return Err(skill_asset_error(format!(
+                        "skill revision {revision_id} is not active, fresh and licensed"
+                    )));
+                }
+                continue;
+            }
+            if !seen_skill_ids.insert(revision.skill_id.clone()) {
+                return Err(skill_asset_error(format!(
+                    "duplicate domain skill selection for {}",
+                    revision.skill_id
+                )));
+            }
+            let request_id = request_id
+                .or_else(|| revision.request_id.clone())
+                .or(self.campaign_intake_request_id(campaign_id).await?)
+                .ok_or_else(|| {
+                    skill_asset_error(format!(
+                        "skill revision {revision_id} has no intake request for usage binding"
+                    ))
+                })?;
+            match self
+                .pin_skill_revision(&super::NewSkillSessionPin {
+                    session_id: &session_id,
+                    revision_id: &revision.revision_id,
+                    project_id,
+                    request_id: Some(&request_id),
+                    role,
+                })
+                .await
+            {
+                Ok(_) => {}
+                Err(Error::Conflict(_)) => {
+                    return Err(skill_frozen_error(format!(
+                        "skill session {session_id} is already pinned to a different revision for {}",
+                        revision.skill_id
+                    )));
+                }
+                Err(error) => {
+                    return Err(skill_asset_error(format!(
+                        "skill revision {} could not be pinned: {error}",
+                        revision.revision_id
+                    )));
+                }
+            }
+            domain_inputs.push(revision.domain_skill_input());
+            skills.push(canonical_assignment_skill(&revision));
+        }
+        Ok((skills, domain_inputs))
+    }
+
     async fn load_assignment(
         &self,
         lease: &WorkerLease,
@@ -448,7 +698,7 @@ impl Database {
         let row = sqlx::query::query(
             "SELECT COALESCE(aps.action_id,c.action_id) AS action_id,
                     r.campaign_id,COALESCE(lt.unit_id,aw.unit_id,li.integration_id,c.id) AS work_item_id,
-                    p.repository,
+                    p.repository,p.id AS project_id,
                     COALESCE(aps.spec_json,s.spec_json) AS spec_json,
                     COALESCE(aps.spec_sha256,s.spec_sha256) AS spec_sha256,
                     COALESCE(aps.base_commit,p.base_commit) AS base_commit,
@@ -506,6 +756,7 @@ impl Database {
                 .unwrap_or(0)
         };
         let repository: String = row.try_get("repository")?;
+        let project_id: String = row.try_get("project_id")?;
         let spec_json: String = row.try_get("spec_json")?;
         let spec_sha256: String = row.try_get("spec_sha256")?;
         let kind: String = row.try_get("kind")?;
@@ -699,12 +950,34 @@ impl Database {
                 message: "the Campaign has no exact frozen environment execution binding".into(),
             });
         }
-        let skills = self.adopted_skills_for_campaign(&campaign_id).await?;
+        let repair_packet: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT packet_id FROM agent_repair_packets
+             WHERE campaign_id=?1 AND work_unit_id=?2 AND state IN ('OPEN','BOUND')
+             ORDER BY created_at DESC,packet_id DESC LIMIT 1",
+        )
+        .bind(&campaign_id)
+        .bind(&work_item_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (worker_role, worker_action) = if repair_packet.is_some() {
+            ("repairer", "repair")
+        } else {
+            ("implementer", "implement")
+        };
         let v3_tool_pack = if has_subscription_policy {
             Some(self.agent_v3_tool_pack(&campaign_id, "implementer").await?)
         } else {
             None
         };
+        let (skills, domain_skills) = self
+            .resolve_worker_assignment_skills(
+                &campaign_id,
+                &project_id,
+                attempt_id,
+                worker_role,
+                v3_tool_pack.as_ref().map(|pack| pack.skills.as_slice()),
+            )
+            .await?;
         let prepared_tools = if let Some(pack) = &v3_tool_pack {
             validate_v3_assignment_tools(&spec, pack)?;
             let unit_row: Option<(String,)> = sqlx::query_as::query_as(
@@ -793,6 +1066,88 @@ impl Database {
                 false,
             ),
         };
+        let provider_tools = allowed_tools
+            .iter()
+            .filter(|tool| tool.as_str() != "gateway_call" || !gateway_tools.is_empty())
+            .cloned()
+            .collect::<Vec<_>>();
+        let context_json = serde_json::to_string(&serde_json::json!({
+            "campaignId": &campaign_id,
+            "workItemId": &work_item_id,
+            "attemptId": attempt_id,
+            "projectId": &project_id,
+            "kind": &kind,
+            "objective": &spec.objective,
+            "objectiveSha256": &spec.objective_sha256,
+            "baseCommit": &spec.base_commit,
+            "allowedPaths": &spec.allowed_paths,
+            "excludedPaths": &spec.excluded_paths,
+            "frozenChecks": spec.checks.iter().map(|check| serde_json::json!({
+                "id": check.id,
+                "kind": check.kind,
+                "description": check.description,
+                "command": check.command,
+                "expectExit": check.expect_exit,
+                "timeoutSecs": check.timeout_secs,
+            })).collect::<Vec<_>>(),
+            "providerTools": &provider_tools,
+            "gatewayTools": gateway_tools.iter().map(|tool| serde_json::json!({
+                "id": tool.id,
+                "server": tool.server,
+                "readOnly": tool.read_only,
+                "hint": tool.hint,
+            })).collect::<Vec<_>>(),
+            "skills": skills.iter().map(|skill| serde_json::json!({
+                "skillId": skill.skill_id,
+                "revisionId": skill.revision_id,
+                "name": skill.name,
+                "contentSha256": skill.content_sha256,
+                "advisory": true,
+            })).collect::<Vec<_>>(),
+            "repairPacketId": repair_packet.as_ref().map(|(packet_id,)| packet_id),
+        }))
+        .map_err(|_| Error::Invalid("worker bundle context encoding"))?;
+        let route_revision: u32 = match sqlx::query_as::query_as::<_, (i64,)>(
+            "SELECT route_revision FROM agent_sessions
+             WHERE campaign_id=?1 AND role=?2
+             ORDER BY created_at DESC,session_id DESC LIMIT 1",
+        )
+        .bind(&campaign_id)
+        .bind(worker_role)
+        .fetch_optional(&self.pool)
+        .await?
+        .and_then(|(revision,)| u32::try_from(revision).ok())
+        .filter(|revision| *revision > 0)
+        {
+            Some(revision) => revision,
+            None => {
+                let max_revision: i64 = sqlx::query_scalar::query_scalar(
+                    "SELECT COALESCE(MAX(revision),0) FROM agent_role_route_revisions
+                     WHERE role=?1",
+                )
+                .bind(worker_role)
+                .fetch_one(&self.pool)
+                .await?;
+                u32::try_from(max_revision)
+                    .ok()
+                    .filter(|revision| *revision > 0)
+                    .unwrap_or(1)
+            }
+        };
+        let prompt_bundle = crate::worker_protocol::compose_worker_bundle(
+            worker_role,
+            worker_action,
+            &crate::agent_assets::BundleOptions {
+                repo_operations: true,
+                reviewer_specialization: None,
+                domain_skills,
+                context_json,
+                ..crate::agent_assets::BundleOptions::default()
+            },
+            crate::agent_runtime::ROLE_DEFINITION_REVISION,
+            route_revision,
+        )
+        .map_err(skill_error)?;
         Ok(WorkerAssignment {
             lease: lease.clone(),
             campaign_id,
@@ -816,10 +1171,8 @@ impl Database {
             tool_grant_required,
             agent_session_id,
             attempt_grant: String::new(),
-            skills: v3_tool_pack
-                .as_ref()
-                .map(|pack| pack.skills.clone())
-                .unwrap_or(skills),
+            skills,
+            prompt_bundle,
             environment,
             environment_execution,
         })
@@ -1109,6 +1462,132 @@ impl Database {
         })
     }
 
+    async fn clear_worker_skill_idempotency(&self, key: &str) {
+        let _write = self.write_lock.lock().await;
+        let _ = sqlx::query::query("DELETE FROM idempotency WHERE key=?1")
+            .bind(key)
+            .execute(&self.pool)
+            .await;
+    }
+
+    /// Record one Worker skill outcome against every exact revision pinned for
+    /// the Attempt session. Core derives revisions/hashes from durable pins;
+    /// the Worker only supplies the bounded outcome and evidence. Replays for
+    /// the same idempotency key are no-ops.
+    pub async fn record_worker_skill_outcome(
+        &self,
+        input: &WorkerSkillOutcome<'_>,
+    ) -> Result<u32, Error> {
+        if input.attempt_id.trim().is_empty()
+            || input.worker_id.trim().is_empty()
+            || input.generation <= 0
+            || !matches!(input.outcome, "SUCCESS" | "FAILURE")
+            || input.idempotency_key.trim().is_empty()
+            || input.idempotency_key.len() > 256
+            || input.evidence.trim().is_empty()
+            || input.evidence.len() > 2_000
+            || (input.verified && input.outcome != "SUCCESS")
+        {
+            return Err(Error::Invalid("worker skill outcome"));
+        }
+        let lease: Option<(String, i64)> = sqlx::query_as::query_as(
+            "SELECT worker_id,generation FROM worker_leases WHERE attempt_id=?1",
+        )
+        .bind(input.attempt_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((owner, generation)) = lease else {
+            return Err(Error::Invalid("worker skill outcome has no lease"));
+        };
+        if owner != input.worker_id || generation != input.generation {
+            return Err(Error::Invalid("stale worker skill outcome lease"));
+        }
+        let session_id = worker_skill_session_id(input.attempt_id);
+        let pins: Vec<(String, String, Option<String>, String)> = sqlx::query_as::query_as(
+            "SELECT revision_id,content_sha256,request_id,role
+             FROM skill_session_pins WHERE session_id=?1
+             ORDER BY revision_id ASC",
+        )
+        .bind(&session_id)
+        .fetch_all(&self.pool)
+        .await?;
+        if pins.is_empty() {
+            return Ok(0);
+        }
+        let request_digest = sha256_hex(
+            serde_json::to_string(&(
+                input.attempt_id,
+                input.worker_id,
+                input.generation,
+                input.outcome,
+                input.verified,
+                input.idempotency_key,
+                input.evidence,
+            ))
+            .map_err(|_| Error::Invalid("worker skill outcome encoding"))?
+            .as_bytes(),
+        );
+        let key = format!(
+            "worker-skill-outcome:{}:{}",
+            input.attempt_id, input.idempotency_key
+        );
+        {
+            let _write = self.write_lock.lock().await;
+            let mut transaction = self.pool.begin().await?;
+            if replay(
+                &mut transaction,
+                &key,
+                "record_worker_skill_outcome",
+                &request_digest,
+            )
+            .await?
+            .is_some()
+            {
+                transaction.commit().await?;
+                return Ok(0);
+            }
+            sqlx::query::query("INSERT INTO idempotency VALUES (?1,?2,?3,?4)")
+                .bind(&key)
+                .bind("record_worker_skill_outcome")
+                .bind(&request_digest)
+                .bind(input.attempt_id)
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+        }
+        let mut recorded = 0_u32;
+        for (revision_id, _pinned_sha256, request_id, role) in pins {
+            let Some(request_id) = request_id else {
+                self.clear_worker_skill_idempotency(&key).await;
+                return Err(skill_asset_error(format!(
+                    "pinned skill revision {revision_id} has no intake request for usage binding"
+                )));
+            };
+            match self
+                .record_skill_use(&super::NewSkillUse {
+                    revision_id: &revision_id,
+                    request_id: &request_id,
+                    session_id: Some(&session_id),
+                    role: &role,
+                    outcome: input.outcome,
+                    verified: input.verified && input.outcome == "SUCCESS",
+                    evidence: input.evidence,
+                })
+                .await
+            {
+                Ok(_) => recorded = recorded.saturating_add(1),
+                Err(error) => {
+                    self.clear_worker_skill_idempotency(&key).await;
+                    return Err(match error {
+                        Error::Conflict(detail) => Error::Conflict(detail),
+                        other => other,
+                    });
+                }
+            }
+        }
+        Ok(recorded)
+    }
+
     pub async fn report_terminal(&self, report: &WorkerReport, now_ms: i64) -> Result<(), Error> {
         if report.worker_id.trim().is_empty()
             || report.receipt_id.trim().is_empty()
@@ -1140,6 +1619,8 @@ impl Database {
         if let Some((saved_digest, saved_attempt)) = receipt {
             if saved_digest == digest && saved_attempt == report.attempt_id {
                 transaction.commit().await?;
+                drop(_write);
+                self.record_terminal_skill_failure(report).await?;
                 return Ok(());
             }
             return Err(Error::Invalid("receipt id reused with different report"));
@@ -1253,14 +1734,45 @@ impl Database {
         )
         .await?;
         transaction.commit().await?;
+        drop(_write);
+        self.record_terminal_skill_failure(report).await?;
+        Ok(())
+    }
+
+    async fn record_terminal_skill_failure(&self, report: &WorkerReport) -> Result<(), Error> {
+        let evidence: String = format!(
+            "worker terminal {} receipt {} result {}: {}",
+            report.terminal_status,
+            report.receipt_id,
+            report.result_sha256,
+            report.reason.chars().take(1_600).collect::<String>()
+        )
+        .chars()
+        .take(2_000)
+        .collect();
+        self.record_worker_skill_outcome(&WorkerSkillOutcome {
+            attempt_id: &report.attempt_id,
+            worker_id: &report.worker_id,
+            generation: report.generation,
+            outcome: "FAILURE",
+            verified: false,
+            idempotency_key: &report.receipt_id,
+            evidence: &evidence,
+        })
+        .await?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_assignment_provider_route;
+    use super::{WorkerSkillOutcome, validate_assignment_provider_route};
     use crate::db::Error;
+    use crate::db::{AgentV3ToolPackWrite, AssignmentSkill, Database, WorkerReport};
+    use crate::output_contracts::{SkillCompatibility, SkillContentSections};
+    use crate::skill_registry::{SkillRevision, SkillRevisionSource, SkillScope, SkillStatus};
+    use chrono::Utc;
+    use uuid::Uuid;
 
     #[test]
     fn fixture_assignments_do_not_require_provider_route_identity() {
@@ -1302,5 +1814,257 @@ mod tests {
             ),
             Err(Error::Forbidden(message)) if message == "provider assignment has no authorized route"
         ));
+    }
+
+    #[test]
+    fn worker_report_json_remains_serde_compatible() {
+        let legacy = serde_json::json!({
+            "attempt_id": "attempt-1",
+            "worker_id": "worker-1",
+            "generation": 1,
+            "receipt_id": "receipt-1",
+            "result_sha256": "a".repeat(64),
+            "terminal_status": "FAILED"
+        });
+        let report: WorkerReport = serde_json::from_value(legacy).unwrap();
+        assert_eq!(report.reason, "");
+        assert_eq!(report.attempt_id, "attempt-1");
+        let serialized = serde_json::to_value(&report).unwrap();
+        assert!(serialized.get("reason").is_none());
+        assert_eq!(serialized["terminal_status"], "FAILED");
+    }
+
+    #[tokio::test]
+    async fn assignment_freezes_bundle_pins_skill_and_records_exact_use() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-worker-skill-bundle-{}.sqlite",
+            Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_v3_bridge_fixture_frozen().await.unwrap();
+        let now = Utc::now().to_rfc3339();
+        let review_after = (Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+        {
+            let mut connection = db.pool.acquire().await.unwrap();
+            sqlx::query::query("PRAGMA foreign_keys=OFF")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query::query(
+                "INSERT INTO intake_requests
+                 (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
+                  profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
+                  submission_json,submission_hash,idempotency_key,created_at,updated_at)
+                 VALUES ('request-worker-skill','project-1','objective','REVIEW_PLAN',
+                         'profile','profile-revision',1,'hash','profile','action','delegation',
+                         'lead','campaign-v3-e2e','{}','hash','intake-worker-skill',?1,?1)",
+            )
+            .bind(&now)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+        let content = "Advisory guidance that never grants tools, paths or scope.".to_string();
+        let revision = SkillRevision {
+            revision_id: "worker-skill-rev-1".into(),
+            skill_id: "worker-advisory".into(),
+            name: "Worker advisory".into(),
+            description: "Advisory domain skill for Worker assignment tests.".into(),
+            status: SkillStatus::Active,
+            scope: SkillScope::Project,
+            project_id: Some("project-1".into()),
+            request_id: Some("request-worker-skill".into()),
+            capability: "rust".into(),
+            content: content.clone(),
+            content_sha256: super::sha256_hex(content.as_bytes()),
+            sections: SkillContentSections {
+                purpose: "Advisory guidance only.".into(),
+                best_practices: vec!["Follow the frozen Core contract.".into()],
+                anti_patterns: vec![],
+                security_notes: vec![],
+                deprecations: vec![],
+                verification: vec!["cargo test".into()],
+            },
+            source_refs: vec![],
+            provenance: "OFFICIAL_DOCUMENTATION".into(),
+            license: "MIT".into(),
+            compatibility: SkillCompatibility {
+                languages: vec!["rust".into()],
+                frameworks: vec![],
+                versions: vec!["1.90".into()],
+            },
+            review_after,
+            created_at: now.clone(),
+            supersedes_revision_id: None,
+            owner_approved_by: None,
+            license_reviewed_at: Some(now.clone()),
+            license_reviewed_by: Some("owner".into()),
+            last_reviewed_at: None,
+            expires_at: None,
+            source_kind: SkillRevisionSource::Proposal,
+            legacy_id: None,
+        };
+        let saved = db.save_skill_revision(&revision).await.unwrap();
+        let skill = AssignmentSkill {
+            revision_id: saved.revision_id.clone(),
+            skill_id: saved.skill_id.clone(),
+            name: saved.name.clone(),
+            content: saved.content.clone(),
+            content_sha256: saved.content_sha256.clone(),
+        };
+        db.record_agent_v3_tool_pack(AgentV3ToolPackWrite {
+            campaign_id: "campaign-v3-e2e",
+            role: "implementer",
+            allowed_tools: &["write_file".into(), "run_command".into()],
+            gateway_tools: &[],
+            skills: std::slice::from_ref(&skill),
+            source: "OWNER_CONFIGURED",
+            actor: "owner",
+        })
+        .await
+        .unwrap();
+        db.materialize_agent_work_graph("campaign-v3-e2e", "owner")
+            .await
+            .unwrap();
+        let assignment = db
+            .claim_assignment("skill-worker", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("fixture assignment");
+        assert_eq!(assignment.prompt_bundle.role, "implementer");
+        assert_eq!(assignment.prompt_bundle.action, "implement");
+        assert_eq!(
+            assignment.prompt_bundle.schema_id,
+            crate::worker_protocol::WORKER_OUTPUT_SCHEMA_ID
+        );
+        assert_eq!(
+            assignment.prompt_bundle.protocol_version,
+            crate::worker_protocol::PROTOCOL_VERSION
+        );
+        crate::worker_protocol::verify_worker_bundle(&assignment.prompt_bundle).unwrap();
+        crate::worker_protocol::validate_worker_skills(
+            &assignment.skills,
+            &assignment.prompt_bundle,
+        )
+        .unwrap();
+        assert_eq!(assignment.skills.len(), 1);
+        assert_eq!(assignment.skills[0].revision_id, saved.revision_id);
+        assert_eq!(assignment.skills[0].content_sha256, saved.content_sha256);
+        assert!(
+            assignment
+                .prompt_bundle
+                .system_prompt
+                .contains("worker-skill-rev-1")
+        );
+        let session_id =
+            crate::worker_protocol::worker_skill_session_id(&assignment.lease.attempt_id);
+        let pins = db.session_skill_pins(&session_id).await.unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].revision_id, saved.revision_id);
+        assert_eq!(pins[0].content_sha256, saved.content_sha256);
+        assert_eq!(pins[0].role, "implementer");
+
+        let recorded = db
+            .record_worker_skill_outcome(&WorkerSkillOutcome {
+                attempt_id: &assignment.lease.attempt_id,
+                worker_id: &assignment.lease.worker_id,
+                generation: assignment.lease.generation,
+                outcome: "SUCCESS",
+                verified: true,
+                idempotency_key: "candidate:test",
+                evidence: "candidate confirmed by Core",
+            })
+            .await
+            .unwrap();
+        assert_eq!(recorded, 1);
+        let uses = db.skill_uses(&saved.revision_id).await.unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0].revision_id, saved.revision_id);
+        assert_eq!(uses[0].content_sha256, saved.content_sha256);
+        assert_eq!(uses[0].session_id.as_deref(), Some(session_id.as_str()));
+        assert_eq!(uses[0].request_id, "request-worker-skill");
+        assert_eq!(uses[0].outcome, "SUCCESS");
+        assert!(uses[0].verified);
+
+        let replay = db
+            .record_worker_skill_outcome(&WorkerSkillOutcome {
+                attempt_id: &assignment.lease.attempt_id,
+                worker_id: &assignment.lease.worker_id,
+                generation: assignment.lease.generation,
+                outcome: "SUCCESS",
+                verified: true,
+                idempotency_key: "candidate:test",
+                evidence: "candidate confirmed by Core",
+            })
+            .await
+            .unwrap();
+        assert_eq!(replay, 0);
+        assert_eq!(db.skill_uses(&saved.revision_id).await.unwrap().len(), 1);
+
+        let failed = db
+            .record_worker_skill_outcome(&WorkerSkillOutcome {
+                attempt_id: &assignment.lease.attempt_id,
+                worker_id: &assignment.lease.worker_id,
+                generation: assignment.lease.generation,
+                outcome: "FAILURE",
+                verified: false,
+                idempotency_key: "receipt:failed",
+                evidence: "worker terminal FAILED receipt failed",
+            })
+            .await
+            .unwrap();
+        assert_eq!(failed, 1);
+        let uses = db.skill_uses(&saved.revision_id).await.unwrap();
+        assert_eq!(uses.len(), 2);
+        let failure = uses
+            .iter()
+            .find(|use_record| use_record.outcome == "FAILURE")
+            .expect("failure use");
+        assert!(!failure.verified);
+        assert_eq!(failure.revision_id, saved.revision_id);
+        assert_eq!(failure.content_sha256, saved.content_sha256);
+
+        assert!(matches!(
+            db.record_worker_skill_outcome(&WorkerSkillOutcome {
+                attempt_id: &assignment.lease.attempt_id,
+                worker_id: &assignment.lease.worker_id,
+                generation: assignment.lease.generation,
+                outcome: "FAILURE",
+                verified: true,
+                idempotency_key: "receipt:invalid",
+                evidence: "invalid",
+            })
+            .await,
+            Err(Error::Invalid(_))
+        ));
+
+        let terminal = WorkerReport {
+            attempt_id: assignment.lease.attempt_id.clone(),
+            worker_id: assignment.lease.worker_id.clone(),
+            generation: assignment.lease.generation,
+            receipt_id: "terminal-receipt-1".into(),
+            result_sha256: "c".repeat(64),
+            terminal_status: "FAILED".into(),
+            reason: "frozen check failed".into(),
+        };
+        db.report_terminal(&terminal, Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        let uses = db.skill_uses(&saved.revision_id).await.unwrap();
+        assert_eq!(uses.len(), 3);
+        assert!(uses.iter().any(|use_record| {
+            use_record.outcome == "FAILURE"
+                && !use_record.verified
+                && use_record.evidence.contains("terminal-receipt-1")
+                && use_record.content_sha256 == saved.content_sha256
+        }));
+        // Terminal report replay is idempotent for the skill outcome too.
+        db.report_terminal(&terminal, Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        assert_eq!(db.skill_uses(&saved.revision_id).await.unwrap().len(), 3);
+
+        db.close().await;
+        let _ = std::fs::remove_file(path);
     }
 }

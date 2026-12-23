@@ -95,6 +95,7 @@ mod toml_config;
 pub mod tool_gateway;
 pub mod trace;
 pub mod verification_contract;
+pub mod worker_protocol;
 pub mod workflow;
 pub mod workspace;
 pub mod workspace_archive;

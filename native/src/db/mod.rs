@@ -279,8 +279,8 @@ pub struct Attempt {
     pub created_at: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssignmentSkill {
     pub revision_id: String,
     pub skill_id: String,
@@ -289,6 +289,36 @@ pub struct AssignmentSkill {
     /// scope, budget or commands.
     pub content: String,
     pub content_sha256: String,
+}
+
+/// Frozen Core prompt bundle delivered with one Worker assignment.
+///
+/// Core composes it from the code-owned asset loader and the central output
+/// contract registry. The Worker consumes this exact frozen bundle and never
+/// composes role prompts or selects a different provider/model route.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkerPromptBundle {
+    pub role: String,
+    pub action: String,
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub bundle_revision: String,
+    pub bundle_sha256: String,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    /// Exact output schema JSON frozen from the central output registry.
+    pub output_schema_json: String,
+    /// Frozen role system prompt composed by Core (role prompt + frozen
+    /// context + exact output schema).
+    pub system_prompt: String,
+    /// Frozen assignment context embedded in the system prompt as untrusted
+    /// data.
+    pub context_json: String,
+    pub component_hashes: std::collections::BTreeMap<String, String>,
+    pub skill_revisions: Vec<crate::agent_assets::FrozenSkillRevision>,
+    pub protocol_version: String,
+    pub protocol_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -340,6 +370,9 @@ pub struct WorkerAssignment {
     /// records at claim time; they cannot widen tools or authority.
     #[serde(default)]
     pub skills: Vec<AssignmentSkill>,
+    /// Frozen Core prompt bundle for this assignment. Required: the Worker
+    /// fails closed when it is missing or corrupt.
+    pub prompt_bundle: WorkerPromptBundle,
     /// Exact frozen environment bound to the Campaign. `None` means a legacy
     /// unbound Campaign; the Worker refuses environment-aware checks rather
     /// than substituting a language image.
@@ -1329,7 +1362,7 @@ mod tool_gateway;
 mod upgrade_subscription_turn_cost;
 mod wave0_contracts;
 mod workers;
-pub use workers::AssignedProviderGrant;
+pub use workers::{AssignedProviderGrant, WorkerSkillOutcome};
 mod workflow;
 pub use tool_gateway::ToolGatewayCallRecord;
 

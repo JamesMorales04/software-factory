@@ -12142,7 +12142,27 @@ async fn worker_candidate(
         .record_candidate(&input, chrono::Utc::now().timestamp_millis())
         .await
     {
-        Ok(candidate) => (StatusCode::CREATED, Json(candidate)).into_response(),
+        Ok(candidate) => {
+            if let Err(error) = app
+                .db
+                .record_worker_skill_outcome(&factory_native::db::WorkerSkillOutcome {
+                    attempt_id: &input.attempt_id,
+                    worker_id: &input.worker_id,
+                    generation: input.generation,
+                    outcome: "SUCCESS",
+                    verified: true,
+                    idempotency_key: &format!("candidate:{}", candidate.id),
+                    evidence: &format!(
+                        "candidate {} commit {} confirmed by Core",
+                        candidate.id, candidate.commit_sha
+                    ),
+                })
+                .await
+            {
+                return api_error(error);
+            }
+            (StatusCode::CREATED, Json(candidate)).into_response()
+        }
         Err(error) => api_error(error),
     }
 }
