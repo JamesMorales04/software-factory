@@ -1603,7 +1603,7 @@ fn api_router(app: Arc<App>) -> Router {
         .route("/access/status", get(access_status))
         .route("/quality/pending", get(pending_quality))
         .route(
-            "/funding/subscription/{provider}",
+            "/funding/providers/{provider}",
             get(subscription_funding_readiness),
         )
         .route("/settings/providers", get(provider_settings_list))
@@ -2975,35 +2975,58 @@ async fn subscription_funding_readiness(
     match factory_native::funding_status::project(&provider, facts.as_ref()) {
         Some(status) => Json(status).into_response(),
         None => {
-            let Some(settings) = settings.as_ref() else {
+            let connection = match settings.as_ref() {
+                Some(settings) => match settings.provider_connection() {
+                    Ok(connection) => connection,
+                    Err(error) => return api_error(error),
+                },
+                None => match app.db.provider_registry().await {
+                    Ok(registry) => match registry.connection(&provider).cloned() {
+                        Some(connection) => connection,
+                        None => {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"error":"provider is not a configured funding route"})),
+                            )
+                                .into_response();
+                        }
+                    },
+                    Err(error) => return api_error(error),
+                },
+            };
+            if connection.funding.subscription || !connection.funding.billable {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(json!({"error":"provider is not a configured funding route"})),
                 )
                     .into_response();
-            };
-            let connection = match settings.provider_connection() {
-                Ok(connection) if !connection.funding.subscription => connection,
-                Ok(_) => {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({"error":"provider is not a configured funding route"})),
-                    )
-                        .into_response();
-                }
-                Err(error) => return api_error(error),
-            };
+            }
+            let configured = settings
+                .as_ref()
+                .is_some_and(|settings| !settings.credential_ciphertext.is_empty());
+            let enabled = settings
+                .as_ref()
+                .map(|settings| settings.enabled)
+                .unwrap_or(connection.enabled);
+            let model = settings
+                .as_ref()
+                .map(|settings| settings.model.clone())
+                .unwrap_or(connection.default_model.clone());
+            let settings_revision = settings
+                .as_ref()
+                .map(|settings| settings.revision)
+                .unwrap_or(0);
             Json(json!({
                 "scope": "UNSCOPED_PROVIDER_STATUS",
                 "requestScoped": false,
                 "provider": provider,
                 "kind": "BILLABLE_METERED",
                 "adapter": connection.adapter,
-                "configured": !settings.credential_ciphertext.is_empty(),
-                "enabled": settings.enabled,
-                "model": settings.model,
-                "settingsRevision": settings.revision,
-                "authenticationClass": settings.auth_mode.to_ascii_uppercase(),
+                "configured": configured,
+                "enabled": enabled,
+                "model": model,
+                "settingsRevision": settings_revision,
+                "authenticationClass": connection.auth_mode.to_ascii_uppercase(),
                 "coreVerifiable": false,
                 "admissible": false,
                 "entitlement": "NOT_RECORDED",
@@ -26669,7 +26692,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
-                    .uri("/funding/subscription/opencode-go")
+                    .uri("/funding/providers/opencode-go")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -26703,7 +26726,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
-                    .uri("/funding/subscription/opencode")
+                    .uri("/funding/providers/unknown-provider")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),

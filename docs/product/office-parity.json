@@ -120,7 +120,7 @@
         "POST /agentic/requests/{id}/environment/recompile",
         "POST /agentic/requests/{id}/plan/recompile",
         "GET /intake/requests/{id}/funding-readiness",
-        "GET /funding/subscription/{provider}"
+        "GET /funding/providers/{provider}"
       ],
       "user_actions": [
         "register a Project",
