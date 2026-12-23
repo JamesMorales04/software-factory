@@ -2789,12 +2789,12 @@ impl Database {
         requested.dedup();
         for tool_id in &requested {
             let entry = catalog.iter().find(|entry| entry.tool_id == *tool_id);
-            if let Some(entry) = entry {
-                if entry.tool_kind.is_local_worker_tool() {
-                    crate::tool_registry::definition_from_catalog(entry).map_err(|reason| {
-                        Error::Forbidden(format!("AGENT_V3_TOOL_PACK_INVALID: {reason}"))
-                    })?;
-                }
+            if let Some(entry) = entry
+                && entry.tool_kind.is_local_worker_tool()
+            {
+                crate::tool_registry::definition_from_catalog(entry).map_err(|reason| {
+                    Error::Forbidden(format!("AGENT_V3_TOOL_PACK_INVALID: {reason}"))
+                })?;
             }
             let requested_scope = match entry.map(|entry| entry.capability_class) {
                 Some(ToolCapabilityClass::ReadRepository) => ToolGrantScope {

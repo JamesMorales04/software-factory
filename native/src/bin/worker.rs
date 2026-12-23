@@ -3711,6 +3711,7 @@ fn validate_tool_call(
     Ok(call)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_workspace_tool_call(
     context: &ProviderContext<'_>,
     handle: &WorkspaceHandle,
@@ -4473,7 +4474,7 @@ async fn run_provider_tool_loop(
                     edits,
                     from,
                     to,
-                    arguments,
+                    arguments: *arguments,
                 };
                 let call = match validate_tool_call(context, definition, &input) {
                     Ok(call) => call,
@@ -5704,7 +5705,7 @@ async fn run_codex_tool_loop(
                         edits,
                         from,
                         to,
-                        arguments,
+                        arguments: *arguments,
                     };
                     let (success, result) = execute_codex_tool(
                         context,
@@ -10099,7 +10100,7 @@ mod tests {
             id: tool_name.into(),
             ..patch
         };
-        let upstream = super::codex_upstream_tools(&[custom.clone()]);
+        let upstream = super::codex_upstream_tools(std::slice::from_ref(&custom));
         assert_eq!(upstream[0]["name"], serde_json::json!(tool_name));
         assert_eq!(
             upstream[0]["parameters"], custom.argument_schema,

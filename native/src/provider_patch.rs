@@ -73,7 +73,7 @@ pub enum ProviderAction {
         #[serde(default)]
         to: String,
         #[serde(default)]
-        arguments: Value,
+        arguments: Box<Value>,
     },
     Final {
         #[serde(default)]
@@ -345,7 +345,7 @@ mod tests {
                 edits: Vec::new(),
                 from: String::new(),
                 to: String::new(),
-                arguments: Value::Null,
+                arguments: Box::new(Value::Null),
             }
         );
         let final_action =
