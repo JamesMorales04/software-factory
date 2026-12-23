@@ -697,7 +697,7 @@ struct IssueIntakePolicyRequest {
     profile_hash: String,
     project_config_hash: String,
     allowed_paths: Vec<String>,
-    capabilities: Vec<factory_native::lead::Capability>,
+    capabilities: Vec<String>,
     max_issues: u32,
     max_concurrent: u32,
     expires_at: String,
@@ -4721,24 +4721,20 @@ async fn configure_project(
                 .into_response();
         }
     };
-    let mut capabilities = if discovery.suggested_capabilities.is_empty() {
-        vec![
-            factory_native::lead::Capability::RepositoryEdit,
-            factory_native::lead::Capability::GenericToolchain,
-        ]
-    } else {
-        discovery.suggested_capabilities.clone()
-    };
-    if !capabilities.contains(&factory_native::lead::Capability::RepositoryEdit) {
-        capabilities.insert(0, factory_native::lead::Capability::RepositoryEdit);
+    let mut capabilities = config.capabilities.clone();
+    for capability in &discovery.suggested_capabilities {
+        if !capabilities.contains(capability) {
+            capabilities.push(capability.clone());
+        }
     }
-    let quality_profile = if capabilities.contains(&factory_native::lead::Capability::Browser) {
-        factory_native::lead::QualityProfile::NodeBrowser
-    } else if capabilities.contains(&factory_native::lead::Capability::NodeToolchain) {
-        factory_native::lead::QualityProfile::NodeBasic
+    capabilities.sort();
+    let quality_profile = if config.quality_profile.is_empty() {
+        factory_native::project_import::suggested_quality_policy(&capabilities)
     } else {
-        factory_native::lead::QualityProfile::Generic
+        config.quality_profile.clone()
     };
+    let license_policy = config.license_policy.clone();
+    let allowed_paths = config.allowed_paths.clone();
     let excluded_paths = config.excluded_paths.clone();
     let updated = match app
         .db
@@ -4746,10 +4742,11 @@ async fn configure_project(
             &id,
             &NewProjectConfig {
                 expected_revision: config.revision,
-                allowed_paths: vec![".".into()],
+                allowed_paths,
                 excluded_paths: excluded_paths.clone(),
                 capabilities: capabilities.clone(),
-                quality_profile,
+                quality_profile: quality_profile.clone(),
+                license_policy,
                 active: true,
             },
         )
@@ -4766,20 +4763,16 @@ async fn configure_project(
     } else {
         project.name.trim().to_owned()
     };
-    let capability_labels = capabilities
-        .iter()
-        .map(|capability| {
-            serde_json::to_value(capability)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .unwrap_or_else(|| format!("{capability:?}"))
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let quality_label = serde_json::to_value(quality_profile)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| format!("{quality_profile:?}"));
+    let capability_labels = if capabilities.is_empty() {
+        "no capabilities".to_owned()
+    } else {
+        capabilities.join(", ")
+    };
+    let quality_label = format!(
+        "quality kinds [{}] and tags [{}]",
+        quality_profile.required_kinds.join(", "),
+        quality_profile.required_tags.join(", ")
+    );
     let exclusions = if excluded_paths.is_empty() {
         "none".to_owned()
     } else {
@@ -5777,13 +5770,14 @@ async fn project_summary(State(app): State<Arc<App>>, AxumPath(id): AxumPath<Str
         },
         "config": {
             "revision": config.revision,
-            "config_hash": config.config_hash,
-            "allowed_paths": config.allowed_paths,
-            "excluded_paths": config.excluded_paths,
+            "configHash": config.config_hash,
+            "allowedPaths": config.allowed_paths,
+            "excludedPaths": config.excluded_paths,
             "capabilities": config.capabilities,
-            "quality_profile": config.quality_profile,
+            "qualityProfile": config.quality_profile,
+            "licensePolicy": config.license_policy,
             "active": config.active,
-            "updated_at": config.updated_at,
+            "updatedAt": config.updated_at,
         },
         "campaigns": {
             "active": active_campaigns,
@@ -7566,7 +7560,7 @@ async fn freeze_action_acceptance_oracle(
         input.request_id.as_deref(),
         &action.spec.base_commit,
         &action.spec.objective_sha256,
-        config.quality_profile,
+        config.quality_profile.clone(),
         factory_native::acceptance_oracle::OracleSource::Owner,
         input.checks,
         &chrono::Utc::now().to_rfc3339(),
@@ -9640,9 +9634,9 @@ async fn create_automatic_repair_request(
             "autonomy repair is not authorized".into(),
         )));
     }
-    if !matches!(repair.risk_class.as_str(), "R0" | "R1") {
+    if !factory_native::lead::is_risk_class_token(&repair.risk_class) {
         return Err(api_error(Error::Forbidden(
-            "autonomy repair is limited to R0 and R1".into(),
+            "autonomy repair requires a configured risk class".into(),
         )));
     }
     let candidate = app
@@ -12607,6 +12601,7 @@ async fn intake_policy_scope(
             "allowedPaths": config.allowed_paths,
             "capabilities": config.capabilities,
             "qualityProfile": config.quality_profile,
+            "licensePolicy": config.license_policy,
         })
     });
     let profile = match execution_profile_id {
@@ -14074,6 +14069,7 @@ fn blocked_environment_plan(
     revision: u32,
     risk_class: &str,
     conventions: &factory_native::planning::environment::ProjectConventions,
+    license_policy: &factory_native::planning::license_policy::LicensePolicySnapshot,
     blocker: factory_native::planning::environment::EnvironmentBlocker,
     builder: factory_native::planning::environment::EnvironmentBuilderDescriptor,
 ) -> factory_native::planning::environment::EnvironmentPlan {
@@ -14111,7 +14107,7 @@ fn blocked_environment_plan(
         },
         resources: ResourceLimits::default(),
         network: NetworkPolicy::default(),
-        license_inventory: LicenseInventory::default(),
+        license_inventory: LicenseInventory::new(license_policy.clone()),
         license_inventory_sha256: String::new(),
         builder,
         resolution: None,
@@ -14146,6 +14142,9 @@ async fn compile_environment_for_request(
         discover_project_conventions,
     };
     let repository = std::path::PathBuf::from(&config.repository);
+    let license_policy = factory_native::planning::license_policy::LicensePolicySnapshot::from(
+        &config.license_policy,
+    );
     let risk_class = risk_class.to_owned();
     let now = chrono::Utc::now();
     let conventions = match discover_project_conventions(
@@ -14162,6 +14161,7 @@ async fn compile_environment_for_request(
                 revision,
                 &risk_class,
                 &conventions,
+                &license_policy,
                 EnvironmentBlocker {
                     code: error.code,
                     message: error.message,
@@ -14181,6 +14181,7 @@ async fn compile_environment_for_request(
             revision,
             &risk_class,
             &conventions,
+            &license_policy,
             EnvironmentBlocker {
                 code: error.code,
                 message: error.message,
@@ -14210,6 +14211,7 @@ async fn compile_environment_for_request(
                         revision,
                         &risk_class,
                         &conventions,
+                        &license_policy,
                         EnvironmentBlocker {
                             code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentPlanInvalid,
                             message: format!(
@@ -14232,6 +14234,7 @@ async fn compile_environment_for_request(
                 revision,
                 &risk_class,
                 &conventions,
+                &license_policy,
                 EnvironmentBlocker {
                     code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentPlanInvalid,
                     message: format!("the stored intake submission is malformed: {error}"),
@@ -14295,6 +14298,7 @@ async fn compile_environment_for_request(
         risk_class: &risk_class,
         conventions: &conventions,
         requirements: &requirements,
+        license_policy: &license_policy,
         builder: app.environment_builder().descriptor(),
         now,
     }) {
@@ -14319,6 +14323,7 @@ async fn compile_environment_for_request(
                             revision,
                             &risk_class,
                             &conventions,
+                            &license_policy,
                             blocker,
                             app.environment_builder().descriptor(),
                         );
@@ -14345,6 +14350,7 @@ async fn compile_environment_for_request(
                 revision,
                 &risk_class,
                 &conventions,
+                &license_policy,
                 EnvironmentBlocker {
                     code: error.code,
                     message: error.message,
@@ -15120,6 +15126,7 @@ async fn freeze_reviewed_environment(
                     inventory_sha256: &plan.license_inventory_sha256,
                     evidence_bundle_sha256: &evidence_bundle_sha256,
                     base_commit: &plan.base_commit,
+                    license_policy: &plan.license_inventory.license_policy,
                     delegation_revoked,
                     identity_facts: &identity_facts,
                     now: chrono::Utc::now(),
@@ -16710,6 +16717,7 @@ JSON Schema:
             "allowedPaths": config.allowed_paths,
             "capabilities": config.capabilities,
             "qualityProfile": config.quality_profile,
+            "licensePolicy": config.license_policy,
         },
         "stack": context.stack,
         "existingProposal": context.proposal.as_ref().map(|proposal| serde_json::json!({
@@ -19275,6 +19283,7 @@ JSON Schema:
             "allowedPaths": config.allowed_paths,
             "capabilities": config.capabilities,
             "qualityProfile": config.quality_profile,
+            "licensePolicy": config.license_policy,
         })),
         "existingProposal": context.proposal.as_ref().map(|proposal| serde_json::json!({
             "acceptanceCriteria": proposal.acceptance_criteria,
@@ -20666,9 +20675,9 @@ async fn record_license_decision(
         }
     };
     let binding = PolicyBinding::from_plan_inventory_evidence(
-        factory_native::planning::license_policy::default_catalog_sha256(),
-        factory_native::planning::license_policy::default_profile_sha256(),
-        factory_native::planning::license_policy::default_binding_sha256(),
+        plan.plan.license_inventory.catalog_sha256.as_str(),
+        plan.plan.license_inventory.policy_sha256.as_str(),
+        plan.plan.license_inventory.binding_sha256(),
         &plan,
         &evidence_bundle,
         candidate,
@@ -20955,9 +20964,9 @@ async fn get_license_evidence_review(
         Err(_) => return stale("LICENSE_CANDIDATE_INVALID", Some(&plan.plan_sha256)),
     };
     let _binding = match PolicyBinding::from_plan_inventory_evidence(
-        factory_native::planning::license_policy::default_catalog_sha256(),
-        factory_native::planning::license_policy::default_profile_sha256(),
-        factory_native::planning::license_policy::default_binding_sha256(),
+        plan.plan.license_inventory.catalog_sha256.as_str(),
+        plan.plan.license_inventory.policy_sha256.as_str(),
+        plan.plan.license_inventory.binding_sha256(),
         &plan,
         &evidence_bundle,
         candidate,
@@ -21203,9 +21212,9 @@ async fn request_license_evidence_review(
         }
     };
     let binding = PolicyBinding::from_plan_inventory_evidence(
-        factory_native::planning::license_policy::default_catalog_sha256(),
-        factory_native::planning::license_policy::default_profile_sha256(),
-        factory_native::planning::license_policy::default_binding_sha256(),
+        plan.plan.license_inventory.catalog_sha256.as_str(),
+        plan.plan.license_inventory.policy_sha256.as_str(),
+        plan.plan.license_inventory.binding_sha256(),
         &plan,
         &evidence_bundle,
         candidate,
@@ -21653,6 +21662,7 @@ async fn assess_agentic_request(
             "allowedPaths": config.allowed_paths,
             "capabilities": config.capabilities,
             "qualityProfile": config.quality_profile,
+            "licensePolicy": config.license_policy,
         })),
         "deterministicStack": stack,
         "lead": lead.as_ref().map(|lead| serde_json::json!({
@@ -27173,8 +27183,8 @@ mod tests {
             objective_classes: vec![factory_native::lead::ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
             capabilities: vec![
-                factory_native::lead::Capability::RepositoryEdit,
-                factory_native::lead::Capability::GenericToolchain,
+                "repository-edit".to_string(),
+                "generic-toolchain".to_string(),
             ],
             risk_classes: vec![
                 factory_native::lead::RiskClass::R0,
@@ -27731,7 +27741,7 @@ mod tests {
                 "allowedPaths": ["src"],
                 "excludedPaths": ["generated"],
                 "capabilities": ["repository-edit"],
-                "qualityProfile": "generic",
+                "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
                 "active": true,
             })),
         )
@@ -27751,10 +27761,17 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{configured}");
         assert_eq!(configured["project"]["id"], project.id);
         assert_eq!(configured["config"]["revision"], 3);
-        assert_eq!(configured["config"]["allowedPaths"], json!(["."]));
+        assert_eq!(configured["config"]["allowedPaths"], json!(["src"]));
         assert_eq!(configured["config"]["excludedPaths"], json!(["generated"]));
         assert_ne!(configured["config"]["configHash"], previous_hash);
-        assert_eq!(configured["config"]["qualityProfile"], "node-browser");
+        assert_eq!(
+            configured["config"]["qualityProfile"]["requiredKinds"],
+            json!(["build", "test", "functional", "negative"])
+        );
+        assert_eq!(
+            configured["config"]["qualityProfile"]["requiredTags"],
+            json!([])
+        );
         assert_eq!(configured["config"]["active"], true);
         let capabilities = configured["config"]["capabilities"]
             .as_array()
@@ -27768,7 +27785,7 @@ mod tests {
         assert_eq!(configured["discovery"]["baseCommit"], project.base_commit);
         let summary = configured["summary"].as_str().unwrap();
         assert!(summary.starts_with("Configured Widgets with "));
-        assert!(summary.contains("node-browser"));
+        assert!(summary.contains("quality kinds [build, test, functional, negative] and tags []"));
         assert!(summary.contains("exclusions: generated"));
 
         let (status, discovery) = send(
@@ -27898,8 +27915,8 @@ mod tests {
             objective_classes: vec![factory_native::lead::ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
             capabilities: vec![
-                factory_native::lead::Capability::RepositoryEdit,
-                factory_native::lead::Capability::GenericToolchain,
+                "repository-edit".to_string(),
+                "generic-toolchain".to_string(),
             ],
             risk_classes: vec![factory_native::lead::RiskClass::R0],
             autonomous_start: false,
@@ -31057,11 +31074,12 @@ mod tests {
     }
 
     fn approval_checks() -> Vec<factory_native::lead::SpecCheck> {
-        use factory_native::lead::{CheckKind, SpecCheck};
+        use factory_native::lead::SpecCheck;
         vec![
             SpecCheck {
                 id: "format".into(),
-                kind: CheckKind::Format,
+                kind: "format".to_string(),
+                tags: Vec::new(),
                 description: "format".into(),
                 command: vec!["cargo".into(), "fmt".into(), "--check".into()],
                 expect_exit: 0,
@@ -31071,7 +31089,8 @@ mod tests {
             },
             SpecCheck {
                 id: "build".into(),
-                kind: CheckKind::Build,
+                kind: "build".to_string(),
+                tags: Vec::new(),
                 description: "build".into(),
                 command: vec!["cargo".into(), "build".into()],
                 expect_exit: 0,
@@ -31081,7 +31100,8 @@ mod tests {
             },
             SpecCheck {
                 id: "test".into(),
-                kind: CheckKind::Test,
+                kind: "test".to_string(),
+                tags: Vec::new(),
                 description: "test".into(),
                 command: vec!["cargo".into(), "test".into()],
                 expect_exit: 0,
@@ -31091,7 +31111,8 @@ mod tests {
             },
             SpecCheck {
                 id: "functional".into(),
-                kind: CheckKind::Functional,
+                kind: "functional".to_string(),
+                tags: Vec::new(),
                 description: "functional".into(),
                 command: vec!["cargo".into(), "run".into()],
                 expect_exit: 0,
@@ -31101,7 +31122,8 @@ mod tests {
             },
             SpecCheck {
                 id: "negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".to_string(),
+                tags: Vec::new(),
                 description: "negative".into(),
                 command: vec!["cargo".into(), "run".into(), "--bad".into()],
                 expect_exit: 1,
@@ -31292,10 +31314,19 @@ mod tests {
                     allowed_paths: vec!["src".into()],
                     excluded_paths: Vec::new(),
                     capabilities: vec![
-                        factory_native::lead::Capability::RepositoryEdit,
-                        factory_native::lead::Capability::GenericToolchain,
+                        "repository-edit".to_string(),
+                        "generic-toolchain".to_string(),
                     ],
-                    quality_profile: factory_native::lead::QualityProfile::Generic,
+                    quality_profile: factory_native::lead::QualityPolicy {
+                        required_kinds: vec![
+                            "build".into(),
+                            "test".into(),
+                            "functional".into(),
+                            "negative".into(),
+                        ],
+                        required_tags: Vec::new(),
+                    },
+                    license_policy: factory_native::lead::LicensePolicy::default(),
                     active: true,
                 },
             )
@@ -31311,8 +31342,8 @@ mod tests {
             objective_classes: vec![factory_native::lead::ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
             capabilities: vec![
-                factory_native::lead::Capability::RepositoryEdit,
-                factory_native::lead::Capability::GenericToolchain,
+                "repository-edit".to_string(),
+                "generic-toolchain".to_string(),
             ],
             risk_classes: vec![factory_native::lead::RiskClass::R0],
             autonomous_start: false,
@@ -31794,7 +31825,10 @@ mod tests {
             existing_environment: ExistingEnvironmentKind::None,
         };
         conventions.conventions_sha256 = conventions.compute_sha256();
-        let mut inventory = LicenseInventory::default();
+        let license_policy = factory_native::planning::license_policy::LicensePolicySnapshot::from(
+            &factory_native::lead::LicensePolicy::default(),
+        );
+        let mut inventory = LicenseInventory::new(license_policy);
         inventory.refresh_hashes(&binding.plan_id);
         let builder = EnvironmentBuilderDescriptor {
             image: binding.builder_image.clone(),
@@ -31897,6 +31931,9 @@ mod tests {
             flake_lock_sha256: "a".repeat(64),
             devenv_lock_sha256: String::new(),
             license_inventory_sha256: plan.license_inventory.inventory_sha256.clone(),
+            license_policy: plan.license_inventory.license_policy.clone(),
+            license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+            license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
             sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
             builder_image: plan.builder.image.clone(),
             builder_image_digest: plan.builder.digest.clone(),
@@ -31949,9 +31986,7 @@ mod tests {
             AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
             ReasoningEffort,
         };
-        use factory_native::lead::{
-            ActionBinding, AssessmentInput, Capability, CheckKind, QualityProfile, SpecCheck,
-        };
+        use factory_native::lead::{ActionBinding, AssessmentInput, QualityPolicy, SpecCheck};
         use tower::ServiceExt;
 
         fn operations() -> OperationLimits {
@@ -32005,7 +32040,8 @@ mod tests {
             vec![
                 SpecCheck {
                     id: "build".into(),
-                    kind: CheckKind::Build,
+                    kind: "build".to_string(),
+                    tags: Vec::new(),
                     description: "build".into(),
                     command: vec!["cargo".into(), "build".into()],
                     expect_exit: 0,
@@ -32015,7 +32051,8 @@ mod tests {
                 },
                 SpecCheck {
                     id: "test".into(),
-                    kind: CheckKind::Test,
+                    kind: "test".to_string(),
+                    tags: Vec::new(),
                     description: "test".into(),
                     command: vec!["cargo".into(), "test".into()],
                     expect_exit: 0,
@@ -32025,7 +32062,8 @@ mod tests {
                 },
                 SpecCheck {
                     id: "functional".into(),
-                    kind: CheckKind::Functional,
+                    kind: "functional".to_string(),
+                    tags: Vec::new(),
                     description: "functional".into(),
                     command: vec!["cargo".into(), "test".into(), "intake".into()],
                     expect_exit: 0,
@@ -32035,7 +32073,8 @@ mod tests {
                 },
                 SpecCheck {
                     id: "negative".into(),
-                    kind: CheckKind::Negative,
+                    kind: "negative".to_string(),
+                    tags: Vec::new(),
                     description: "negative".into(),
                     command: vec!["cargo".into(), "test".into(), "--bad".into()],
                     expect_exit: 1,
@@ -32167,8 +32206,17 @@ mod tests {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
                         excluded_paths: Vec::new(),
-                        capabilities: vec![Capability::RepositoryEdit],
-                        quality_profile: QualityProfile::Generic,
+                        capabilities: vec!["repository-edit".to_string()],
+                        quality_profile: QualityPolicy {
+                            required_kinds: vec![
+                                "build".into(),
+                                "test".into(),
+                                "functional".into(),
+                                "negative".into(),
+                            ],
+                            required_tags: Vec::new(),
+                        },
+                        license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                     },
                 )
@@ -34535,6 +34583,10 @@ mod tests {
                 },
                 ..EnvironmentRequirements::default()
             };
+            let license_policy =
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &config.license_policy,
+                );
             let plan = compile_environment_plan(CompileEnvironmentInput {
                 plan_id: "prepare-frozen-plan".into(),
                 project_id: &record.project_id,
@@ -34545,6 +34597,7 @@ mod tests {
                 risk_class: "R0",
                 conventions: &conventions,
                 requirements: &requirements,
+                license_policy: &license_policy,
                 builder: app.environment_builder().descriptor(),
                 now: chrono::Utc::now(),
             })
@@ -35958,6 +36011,9 @@ mod tests {
                 1,
                 "R0",
                 &conventions,
+                &factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &config.license_policy,
+                ),
                 factory_native::planning::environment::EnvironmentBlocker {
                     code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
                     message: "the fixture builder is unavailable".into(),
@@ -36526,6 +36582,9 @@ mod tests {
                 revision,
                 "R0",
                 &conventions,
+                &factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &config.license_policy,
+                ),
                 factory_native::planning::environment::EnvironmentBlocker {
                     code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
                     message: "the fixture builder is unavailable".into(),
@@ -42142,7 +42201,7 @@ mod tests {
         #[cfg(feature = "test-support")]
         async fn project_config_with_capabilities(
             fixture: &Fixture,
-            capabilities: Vec<factory_native::lead::Capability>,
+            capabilities: Vec<String>,
         ) -> factory_native::lead::ProjectConfig {
             let config = fixture
                 .app
@@ -42161,6 +42220,7 @@ mod tests {
                         excluded_paths: config.excluded_paths,
                         capabilities,
                         quality_profile: config.quality_profile,
+                        license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                     },
                 )
@@ -42194,8 +42254,8 @@ mod tests {
             let config = project_config_with_capabilities(
                 &fixture,
                 vec![
-                    factory_native::lead::Capability::RepositoryEdit,
-                    factory_native::lead::Capability::GenericToolchain,
+                    "repository-edit".to_string(),
+                    "generic-toolchain".to_string(),
                 ],
             )
             .await;
@@ -42363,8 +42423,8 @@ mod tests {
             let config = project_config_with_capabilities(
                 &fixture,
                 vec![
-                    factory_native::lead::Capability::RepositoryEdit,
-                    factory_native::lead::Capability::GenericToolchain,
+                    "repository-edit".to_string(),
+                    "generic-toolchain".to_string(),
                 ],
             )
             .await;
@@ -42426,8 +42486,8 @@ mod tests {
             let config = project_config_with_capabilities(
                 &fixture,
                 vec![
-                    factory_native::lead::Capability::RepositoryEdit,
-                    factory_native::lead::Capability::GenericToolchain,
+                    "repository-edit".to_string(),
+                    "generic-toolchain".to_string(),
                 ],
             )
             .await;
@@ -42484,8 +42544,8 @@ mod tests {
             let config = project_config_with_capabilities(
                 &fixture,
                 vec![
-                    factory_native::lead::Capability::RepositoryEdit,
-                    factory_native::lead::Capability::GenericToolchain,
+                    "repository-edit".to_string(),
+                    "generic-toolchain".to_string(),
                 ],
             )
             .await;
@@ -42811,7 +42871,7 @@ mod tests {
                             version: "5.2".into(),
                             version_state:
                                 factory_native::planning::environment::LicenseVersionState::Known,
-                            license: "GPL-3.0-or-later".into(),
+                            license: "MIT".into(),
                             unfree: false,
                             source_origin: None,
                         }],
@@ -42982,7 +43042,7 @@ mod tests {
                             version: "5.2".into(),
                             version_state:
                                 factory_native::planning::environment::LicenseVersionState::Known,
-                            license: "GPL-3.0-or-later".into(),
+                            license: "MIT".into(),
                             unfree: false,
                             source_origin: None,
                         }],
@@ -43414,8 +43474,17 @@ mod tests {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
                         excluded_paths: Vec::new(),
-                        capabilities: vec![factory_native::lead::Capability::RepositoryEdit],
-                        quality_profile: factory_native::lead::QualityProfile::Generic,
+                        capabilities: vec!["repository-edit".to_string()],
+                        quality_profile: factory_native::lead::QualityPolicy {
+                            required_kinds: vec![
+                                "build".into(),
+                                "test".into(),
+                                "functional".into(),
+                                "negative".into(),
+                            ],
+                            required_tags: Vec::new(),
+                        },
+                        license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                     },
                 )
@@ -43567,8 +43636,17 @@ mod tests {
                         expected_revision: 1,
                         allowed_paths: vec!["src".into()],
                         excluded_paths: Vec::new(),
-                        capabilities: vec![factory_native::lead::Capability::RepositoryEdit],
-                        quality_profile: factory_native::lead::QualityProfile::Generic,
+                        capabilities: vec!["repository-edit".to_string()],
+                        quality_profile: factory_native::lead::QualityPolicy {
+                            required_kinds: vec![
+                                "build".into(),
+                                "test".into(),
+                                "functional".into(),
+                                "negative".into(),
+                            ],
+                            required_tags: Vec::new(),
+                        },
+                        license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                     },
                 )
@@ -43693,10 +43771,19 @@ mod tests {
                         allowed_paths: vec!["src".into()],
                         excluded_paths: Vec::new(),
                         capabilities: vec![
-                            factory_native::lead::Capability::RepositoryEdit,
-                            factory_native::lead::Capability::GenericToolchain,
+                            "repository-edit".to_string(),
+                            "generic-toolchain".to_string(),
                         ],
-                        quality_profile: factory_native::lead::QualityProfile::Generic,
+                        quality_profile: factory_native::lead::QualityPolicy {
+                            required_kinds: vec![
+                                "build".into(),
+                                "test".into(),
+                                "functional".into(),
+                                "negative".into(),
+                            ],
+                            required_tags: Vec::new(),
+                        },
+                        license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                     },
                 )
@@ -43945,10 +44032,19 @@ mod tests {
                         allowed_paths: vec!["src".into()],
                         excluded_paths: Vec::new(),
                         capabilities: vec![
-                            factory_native::lead::Capability::RepositoryEdit,
-                            factory_native::lead::Capability::GenericToolchain,
+                            "repository-edit".to_string(),
+                            "generic-toolchain".to_string(),
                         ],
-                        quality_profile: factory_native::lead::QualityProfile::Generic,
+                        quality_profile: factory_native::lead::QualityPolicy {
+                            required_kinds: vec![
+                                "build".into(),
+                                "test".into(),
+                                "functional".into(),
+                                "negative".into(),
+                            ],
+                            required_tags: Vec::new(),
+                        },
+                        license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                     },
                 )
@@ -44229,6 +44325,10 @@ mod tests {
                 },
                 ..EnvironmentRequirements::default()
             };
+            let license_policy =
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &fixture.config.license_policy,
+                );
             let plan = compile_environment_plan(CompileEnvironmentInput {
                 plan_id: "generated-plan".into(),
                 project_id: &fixture.project_id,
@@ -44239,6 +44339,7 @@ mod tests {
                 risk_class: "R0",
                 conventions: &conventions,
                 requirements: &requirements,
+                license_policy: &license_policy,
                 builder: fixture.app.environment_builder().descriptor(),
                 now: chrono::Utc::now(),
             })
@@ -44760,6 +44861,157 @@ mod tests {
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
             let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[tokio::test]
+        async fn environment_compile_uses_current_project_policy_and_preserves_frozen_snapshot() {
+            use factory_native::lead::LicensePolicy;
+            use factory_native::planning::environment::EnvironmentPlanStatus;
+
+            let fixture = setup().await;
+            let (status, _) = enable_policy(&fixture).await;
+            assert!(matches!(status, StatusCode::CREATED | StatusCode::OK));
+            let (repository, base) = empty_git_repository();
+            let project = fixture
+                .app
+                .db
+                .register_project(&repository, "environment-project-policy")
+                .await
+                .unwrap();
+            let quality_profile = factory_native::lead::QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            };
+            let policy_a = LicensePolicy {
+                allowed: vec!["MIT".into()],
+                denied: Vec::new(),
+                allow_unfree: false,
+            };
+            let config = fixture
+                .app
+                .db
+                .update_project_config(
+                    &project.id,
+                    &NewProjectConfig {
+                        expected_revision: 1,
+                        allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
+                        capabilities: vec!["repository-edit".to_string()],
+                        quality_profile: quality_profile.clone(),
+                        license_policy: policy_a.clone(),
+                        active: true,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(config.base_commit, base);
+            let (policy_status, _) = enable_policy_for_project(
+                &fixture,
+                &project.id,
+                &config.config_hash,
+                "environment-project-policy-a",
+            )
+            .await;
+            assert!(
+                matches!(policy_status, StatusCode::CREATED | StatusCode::OK),
+                "{policy_status}"
+            );
+            let (status, intake) = send(
+                &fixture.router,
+                "POST",
+                "/intake/requests",
+                Some(json!({
+                    "project_id": project.id,
+                    "objective": "Use a GPL package.",
+                    "execution_profile_id": fixture.profile.id,
+                    "idempotency_key": "environment-project-policy-request",
+                    "environment_constraints": {
+                        "packages": [{
+                            "name": "readline",
+                            "version": "8.2",
+                            "license": "GPL-3.0-or-later",
+                            "source": "nixpkgs",
+                            "attr": "readline",
+                            "sha256": "",
+                            "unfree": false,
+                            "attribution": "GNU Readline"
+                        }]
+                    }
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{intake}");
+            let intake_id = intake["id"].as_str().unwrap().to_string();
+            let record = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            let config_a = fixture
+                .app
+                .db
+                .project_config(&record.project_id)
+                .await
+                .unwrap();
+            let plan_a =
+                compile_environment_for_request(&fixture.app, &record, &config_a, 1, "R0", None)
+                    .await
+                    .unwrap();
+            assert_eq!(plan_a.status, EnvironmentPlanStatus::Blocked);
+            assert_eq!(
+                plan_a.license_inventory.license_policy,
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(&policy_a)
+            );
+            let old_plan_sha = plan_a.plan_sha256.clone();
+            let old_policy_sha = plan_a.license_inventory.policy_sha256.clone();
+
+            let policy_b = LicensePolicy {
+                allowed: vec!["GPL-3.0-or-later".into(), "MIT".into()],
+                denied: Vec::new(),
+                allow_unfree: true,
+            };
+            let config_b = fixture
+                .app
+                .db
+                .update_project_config(
+                    &project.id,
+                    &NewProjectConfig {
+                        expected_revision: config_a.revision,
+                        allowed_paths: config_a.allowed_paths.clone(),
+                        excluded_paths: config_a.excluded_paths.clone(),
+                        capabilities: config_a.capabilities.clone(),
+                        quality_profile: quality_profile.clone(),
+                        license_policy: policy_b.clone(),
+                        active: true,
+                    },
+                )
+                .await
+                .unwrap();
+            fixture
+                .app
+                .set_environment_builder(std::sync::Arc::new(FakeEnvironmentBuilder));
+            let plan_b =
+                compile_environment_for_request(&fixture.app, &record, &config_b, 2, "R0", None)
+                    .await
+                    .unwrap();
+            assert_eq!(plan_b.status, EnvironmentPlanStatus::CoreValidated);
+            assert_eq!(
+                plan_b.license_inventory.license_policy,
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(&policy_b)
+            );
+            assert_ne!(plan_b.license_inventory.policy_sha256, old_policy_sha);
+            assert_ne!(plan_b.plan_sha256, old_plan_sha);
+            assert_eq!(
+                plan_a.license_inventory.license_policy,
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(&policy_a)
+            );
+            assert_eq!(plan_a.plan_sha256, old_plan_sha);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+            let _ = std::fs::remove_dir_all(repository);
         }
 
         #[tokio::test]

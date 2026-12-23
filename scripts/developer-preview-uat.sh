@@ -92,7 +92,7 @@ def api(method, path, body=None):
         return json.load(response)
 project = api("POST", "/projects", {"repository": root + "/projects/demo", "idempotency_key": "preview-project"})
 pid = project["id"]
-api("PUT", f"/projects/{pid}/config", {"expectedRevision": 1, "allowedPaths": ["factory-fixture-change.txt"], "capabilities": ["repository-edit", "generic-toolchain"], "qualityProfile": "generic", "active": True})
+api("PUT", f"/projects/{pid}/config", {"expectedRevision": 1, "allowedPaths": ["factory-fixture-change.txt"], "capabilities": ["repository-edit", "generic-toolchain"], "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []}, "licensePolicy": {"allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"], "denied": [], "allowUnfree": False}, "active": True})
 action = api("POST", "/actions", {
     "project_id": pid, "objective": "developer preview fixture", "provider": "opencode-go", "model": "deepseek-v4.1-flash",
     "idempotency_key": "preview-action", "allowed_paths": ["factory-fixture-change.txt"],

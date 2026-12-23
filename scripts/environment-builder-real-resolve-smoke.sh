@@ -97,7 +97,9 @@ plan = {
     "licenseInventory": {
         "schemaVersion": 1,
         "policyRevision": "nix-devenv-license-v1",
-        "allowUnfree": False,
+        "catalogSha256": "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49",
+        "policySha256": "725a9208ac901a7f5b4f51e9671174be456033a296daea59a578dec2f41bac54",
+        "licensePolicy": {"allowed": ["Apache-2.0", "BSD-3-Clause", "MIT"], "denied": [], "allowUnfree": False},
         "entries": [],
         "overrides": [],
         "blockers": [],

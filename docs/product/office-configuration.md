@@ -88,10 +88,15 @@ Register HTTP(S) Git URLs; Core imports them into managed storage. Office shows
 the managed repository, base commit, identity digest, config revision/hash.
 Configure:
 
-- allowed repository paths;
-- capabilities (`repository-edit`, `generic-toolchain`, `node-toolchain`,
-  `browser`);
-- generic/node-basic/node-browser quality profile;
+- allowed repository paths and exclusions (allow-all minus exclusions; empty
+  allowedPaths normalizes to the whole repository);
+- optional capability tokens (`repository-edit`, `generic-toolchain`,
+  `node-toolchain`, `browser` are examples, not a closed set);
+- quality profile object `{ requiredKinds, requiredTags }` of open check-kind
+  and check-tag tokens;
+- project license policy `{ allowed, denied, allowUnfree }` inherited and frozen
+  into environment plans/specs (defaults: MIT, Apache-2.0, BSD-3-Clause; no
+  unfree packages);
 - active state.
 
 Arbitrary host folders are not mounted.

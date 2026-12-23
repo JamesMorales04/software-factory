@@ -23,7 +23,7 @@ use crate::issue_intake::{
     queue_item_id_for_batch_item, validate_policy_terms,
 };
 use crate::issues::{IssueRole, NewIssueLinkSpec};
-use crate::lead::{Capability, ProjectConfig, RiskClass, StandingDelegationV2};
+use crate::lead::{ProjectConfig, RiskClass, StandingDelegationV2};
 
 use super::delegations::{create_standing_delegation_v2_in_tx, load_delegation_v2};
 use super::execution_profiles::load_current_content;
@@ -57,7 +57,7 @@ pub struct NewIssueIntakePolicy<'a> {
     pub profile_hash: &'a str,
     pub project_config_hash: &'a str,
     pub allowed_paths: &'a [String],
-    pub capabilities: &'a [Capability],
+    pub capabilities: &'a [String],
     pub max_issues: u32,
     pub max_concurrent: u32,
     pub max_cost_micros_per_issue: u64,
@@ -92,7 +92,7 @@ pub struct NewIssueIntakePolicyV2<'a> {
     pub profile_hash: &'a str,
     pub project_config_hash: &'a str,
     pub allowed_paths: &'a [String],
-    pub capabilities: &'a [Capability],
+    pub capabilities: &'a [String],
     pub max_issues: u32,
     pub max_concurrent: u32,
     pub max_cost_micros_per_issue: u64,
@@ -280,7 +280,7 @@ impl Database {
         author_associations.dedup();
         let allowed_paths = normalize_paths(input.allowed_paths);
         let mut capabilities = input.capabilities.to_vec();
-        capabilities.sort_by_key(|capability| format!("{capability:?}"));
+        capabilities.sort();
         capabilities.dedup();
         let digest = policy_request_digest(
             &input,
@@ -2204,7 +2204,7 @@ fn policy_request_digest(
     author_ids: &[i64],
     author_associations: &[String],
     allowed_paths: &[String],
-    capabilities: &[Capability],
+    capabilities: &[String],
     schema_version: u32,
 ) -> String {
     let mut payload = serde_json::json!({

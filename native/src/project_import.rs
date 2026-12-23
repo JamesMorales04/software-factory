@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 
-use crate::lead::{Capability, CheckKind, SpecCheck, validate_mixed_checks};
+use crate::lead::{QualityPolicy, SpecCheck, validate_mixed_checks};
 
 const MAX_URL_BYTES: usize = 2048;
 const CLONE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -776,7 +776,7 @@ pub struct DiscoveredToolchain {
     pub label: String,
     pub manifests: Vec<String>,
     pub evidence: Vec<String>,
-    pub suggested_capability: Option<Capability>,
+    pub suggested_capability: Option<String>,
     pub suggested_checks: Vec<SpecCheck>,
 }
 
@@ -785,13 +785,30 @@ pub struct DiscoveredToolchain {
 pub struct ProjectDiscovery {
     pub base_commit: String,
     pub toolchains: Vec<DiscoveredToolchain>,
-    pub suggested_capabilities: Vec<Capability>,
+    pub suggested_capabilities: Vec<String>,
     pub suggested_checks: Vec<SpecCheck>,
     pub scanned_manifests: Vec<String>,
     pub truncated: bool,
     pub skipped_entries: usize,
     pub provenance: String,
     pub scanned_at: String,
+}
+
+/// Discovery-owned quality preset data. Core never validates against these
+/// names or presets; the returned object is ordinary configurable policy.
+pub fn suggested_quality_policy(capabilities: &[String]) -> QualityPolicy {
+    let has = |token: &str| capabilities.iter().any(|capability| capability == token);
+    let required_kinds = if has("browser") {
+        vec!["format", "test", "functional", "negative", "browser"]
+    } else if has("node-toolchain") {
+        vec!["format", "test", "functional", "negative"]
+    } else {
+        vec!["build", "test", "functional", "negative"]
+    };
+    QualityPolicy {
+        required_kinds: required_kinds.into_iter().map(str::to_owned).collect(),
+        required_tags: Vec::new(),
+    }
 }
 
 /// Scan bounded known manifests at `base_commit` from the Git object store.
@@ -881,10 +898,10 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             "PHP (Composer)",
             &contents,
             &["composer.json"],
-            Some(Capability::GenericToolchain),
+            Some("generic-toolchain".into()),
             vec![check(
                 "php-composer-validate",
-                CheckKind::Build,
+                "build",
                 "Validate composer.json without publishing metadata",
                 &["composer", "validate", "--no-check-publish"],
             )],
@@ -899,10 +916,10 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             "Elixir (Mix)",
             &contents,
             &["mix.exs"],
-            Some(Capability::GenericToolchain),
+            Some("generic-toolchain".into()),
             vec![check(
                 "elixir-mix-test",
-                CheckKind::Test,
+                "test",
                 "Run the Mix test suite",
                 &["mix", "test"],
             )],
@@ -920,10 +937,10 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             },
             &contents,
             &["pubspec.yaml"],
-            Some(Capability::GenericToolchain),
+            Some("generic-toolchain".into()),
             vec![check(
                 if flutter { "flutter-test" } else { "dart-test" },
-                CheckKind::Test,
+                "test",
                 "Run the Dart test suite",
                 if flutter {
                     &["flutter", "test"]
@@ -939,10 +956,10 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             "Swift Package Manager",
             &contents,
             &["Package.swift"],
-            Some(Capability::GenericToolchain),
+            Some("generic-toolchain".into()),
             vec![check(
                 "swift-test",
-                CheckKind::Test,
+                "test",
                 "Run the Swift package tests",
                 &["swift", "test"],
             )],
@@ -954,7 +971,7 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             "CMake",
             &contents,
             &["CMakeLists.txt"],
-            Some(Capability::GenericToolchain),
+            Some("generic-toolchain".into()),
             Vec::new(),
         ));
     }
@@ -974,19 +991,31 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             label: "Browser automation".into(),
             manifests: browser_manifest_paths(&contents),
             evidence: vec!["browser test configuration or dependency detected".into()],
-            suggested_capability: Some(Capability::Browser),
+            suggested_capability: Some("browser".into()),
             suggested_checks: browser_checks(&contents),
         });
     }
 
     let mut capabilities = BTreeSet::new();
-    capabilities.insert(Capability::RepositoryEdit);
+    capabilities.insert("repository-edit".to_owned());
     for toolchain in &toolchains {
-        if let Some(capability) = toolchain.suggested_capability {
-            capabilities.insert(capability);
+        if let Some(capability) = &toolchain.suggested_capability {
+            capabilities.insert(capability.clone());
         }
     }
-    let suggested_capabilities = capabilities.into_iter().collect::<Vec<_>>();
+    const SUGGESTED_CAPABILITY_ORDER: &[&str] = &[
+        "repository-edit",
+        "node-toolchain",
+        "generic-toolchain",
+        "browser",
+    ];
+    let mut suggested_capabilities = capabilities.into_iter().collect::<Vec<_>>();
+    suggested_capabilities.sort_by_key(|capability| {
+        SUGGESTED_CAPABILITY_ORDER
+            .iter()
+            .position(|known| known == capability)
+            .unwrap_or(SUGGESTED_CAPABILITY_ORDER.len())
+    });
     let mut suggested_checks = Vec::new();
     for toolchain in &toolchains {
         for check in &toolchain.suggested_checks {
@@ -1213,10 +1242,11 @@ fn is_manifest_path(path: &str) -> bool {
         || lower.ends_with(".sln")
 }
 
-fn check(id: &str, kind: CheckKind, description: &str, command: &[&str]) -> SpecCheck {
+fn check(id: &str, kind: &str, description: &str, command: &[&str]) -> SpecCheck {
     SpecCheck {
         id: id.into(),
-        kind,
+        kind: kind.into(),
+        tags: Vec::new(),
         description: description.into(),
         command: command.iter().map(|value| (*value).to_owned()).collect(),
         expect_exit: 0,
@@ -1258,7 +1288,7 @@ fn manifest_toolchain(
     label: &str,
     contents: &BTreeMap<String, String>,
     manifest_names: &[&str],
-    capability: Option<Capability>,
+    capability: Option<String>,
     checks: Vec<SpecCheck>,
 ) -> DiscoveredToolchain {
     DiscoveredToolchain {
@@ -1285,23 +1315,23 @@ fn rust_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain {
         label: "Rust (Cargo)".into(),
         manifests,
         evidence,
-        suggested_capability: Some(Capability::GenericToolchain),
+        suggested_capability: Some("generic-toolchain".into()),
         suggested_checks: vec![
             check(
                 "rust-format",
-                CheckKind::Format,
+                "format",
                 "Check Rust formatting without rewriting files",
                 &["cargo", "fmt", "--all", "--", "--check"],
             ),
             check(
                 "rust-clippy",
-                CheckKind::Lint,
+                "lint",
                 "Run Clippy with warnings denied",
                 &["cargo", "clippy", "--all-targets", "--", "-D", "warnings"],
             ),
             check(
                 "rust-test",
-                CheckKind::Test,
+                "test",
                 "Run the Cargo test suite",
                 &["cargo", "test", "--all-targets"],
             ),
@@ -1336,7 +1366,7 @@ fn node_toolchain(
     if scripts.is_some_and(|value| value.contains_key("format:check")) {
         checks.push(check(
             "node-format",
-            CheckKind::Format,
+            "format",
             "Run the repository's non-mutating format check script",
             &[run[0], run[1], "format:check"],
         ));
@@ -1344,7 +1374,7 @@ fn node_toolchain(
     if scripts.is_some_and(|value| value.contains_key("lint")) {
         checks.push(check(
             "node-lint",
-            CheckKind::Lint,
+            "lint",
             "Run the repository's lint script",
             &[run[0], run[1], "lint"],
         ));
@@ -1352,7 +1382,7 @@ fn node_toolchain(
     if scripts.is_some_and(|value| value.contains_key("test")) {
         checks.push(check(
             "node-test",
-            CheckKind::Test,
+            "test",
             "Run the repository's test script",
             &[run[0], run[1], "test"],
         ));
@@ -1360,7 +1390,7 @@ fn node_toolchain(
     if scripts.is_some_and(|value| value.contains_key("build")) {
         checks.push(check(
             "node-build",
-            CheckKind::Build,
+            "build",
             "Run the repository's build script",
             &[run[0], run[1], "build"],
         ));
@@ -1388,7 +1418,7 @@ fn node_toolchain(
         label: "Node.js".into(),
         manifests,
         evidence,
-        suggested_capability: Some(Capability::NodeToolchain),
+        suggested_capability: Some("node-toolchain".into()),
         suggested_checks: checks,
     }
 }
@@ -1399,23 +1429,23 @@ fn go_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain {
         label: "Go modules".into(),
         manifests: manifest_paths(contents, &["go.mod", "go.sum"]),
         evidence: vec!["go.mod detected".into()],
-        suggested_capability: Some(Capability::GenericToolchain),
+        suggested_capability: Some("generic-toolchain".into()),
         suggested_checks: vec![
             check(
                 "go-vet",
-                CheckKind::Lint,
+                "lint",
                 "Run Go static analysis on all packages",
                 &["go", "vet", "./..."],
             ),
             check(
                 "go-test",
-                CheckKind::Test,
+                "test",
                 "Run the project's Go unit tests",
                 &["go", "test", "./..."],
             ),
             check(
                 "go-build",
-                CheckKind::Build,
+                "build",
                 "Build the discovered Go packages",
                 &["go", "build", "./..."],
             ),
@@ -1445,7 +1475,7 @@ fn python_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain 
         evidence.push("pytest configuration or dependency detected".into());
         checks.push(check(
             "python-pytest",
-            CheckKind::Test,
+            "test",
             "Run the pytest suite quietly",
             &["python", "-m", "pytest", "-q"],
         ));
@@ -1454,7 +1484,7 @@ fn python_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain 
         evidence.push("Ruff configuration or dependency detected".into());
         checks.push(check(
             "python-ruff",
-            CheckKind::Lint,
+            "lint",
             "Run Ruff checks",
             &["ruff", "check", "."],
         ));
@@ -1463,7 +1493,7 @@ fn python_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain 
         evidence.push("Black configuration or dependency detected".into());
         checks.push(check(
             "python-black",
-            CheckKind::Format,
+            "format",
             "Check Black formatting without rewriting files",
             &["black", "--check", "."],
         ));
@@ -1472,7 +1502,7 @@ fn python_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain 
         evidence.push("mypy configuration or dependency detected".into());
         checks.push(check(
             "python-mypy",
-            CheckKind::Lint,
+            "lint",
             "Run the mypy type checks",
             &["mypy", "."],
         ));
@@ -1485,7 +1515,7 @@ fn python_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain 
         label: "Python".into(),
         manifests,
         evidence,
-        suggested_capability: Some(Capability::GenericToolchain),
+        suggested_capability: Some("generic-toolchain".into()),
         suggested_checks: checks,
     }
 }
@@ -1507,17 +1537,17 @@ fn dotnet_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain 
             .cloned()
             .collect(),
         evidence: vec![".NET project or solution manifest detected".into()],
-        suggested_capability: Some(Capability::GenericToolchain),
+        suggested_capability: Some("generic-toolchain".into()),
         suggested_checks: vec![
             check(
                 "dotnet-build",
-                CheckKind::Build,
+                "build",
                 "Build the .NET solution or project",
                 &["dotnet", "build"],
             ),
             check(
                 "dotnet-test",
-                CheckKind::Test,
+                "test",
                 "Run the .NET test projects",
                 &["dotnet", "test"],
             ),
@@ -1534,13 +1564,13 @@ fn java_toolchain(kind: &str, contents: &BTreeMap<String, String>) -> Discovered
             vec![
                 check(
                     "maven-test",
-                    CheckKind::Test,
+                    "test",
                     "Run the Maven test phase",
                     &["mvn", "-q", "test"],
                 ),
                 check(
                     "maven-package",
-                    CheckKind::Build,
+                    "build",
                     "Package without running tests",
                     &["mvn", "-q", "-DskipTests", "package"],
                 ),
@@ -1554,13 +1584,13 @@ fn java_toolchain(kind: &str, contents: &BTreeMap<String, String>) -> Discovered
             vec![
                 check(
                     "gradle-test",
-                    CheckKind::Test,
+                    "test",
                     "Run the Gradle test task",
                     &["./gradlew", "test"],
                 ),
                 check(
                     "gradle-build",
-                    CheckKind::Build,
+                    "build",
                     "Run the Gradle build task",
                     &["./gradlew", "build"],
                 ),
@@ -1572,7 +1602,7 @@ fn java_toolchain(kind: &str, contents: &BTreeMap<String, String>) -> Discovered
         label: label.into(),
         manifests,
         evidence: vec![format!("{label} build manifest detected")],
-        suggested_capability: Some(Capability::GenericToolchain),
+        suggested_capability: Some("generic-toolchain".into()),
         suggested_checks: checks,
     }
 }
@@ -1587,7 +1617,7 @@ fn ruby_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain {
         evidence.push("RSpec dependency detected".into());
         checks.push(check(
             "ruby-rspec",
-            CheckKind::Test,
+            "test",
             "Run the RSpec suite",
             &["bundle", "exec", "rspec"],
         ));
@@ -1596,7 +1626,7 @@ fn ruby_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain {
         evidence.push("Rakefile detected".into());
         checks.push(check(
             "ruby-rake-test",
-            CheckKind::Test,
+            "test",
             "Run the default Rake test task",
             &["bundle", "exec", "rake", "test"],
         ));
@@ -1606,7 +1636,7 @@ fn ruby_toolchain(contents: &BTreeMap<String, String>) -> DiscoveredToolchain {
         label: "Ruby (Bundler)".into(),
         manifests: manifest_paths(contents, &["Gemfile", "Gemfile.lock"]),
         evidence,
-        suggested_capability: Some(Capability::GenericToolchain),
+        suggested_capability: Some("generic-toolchain".into()),
         suggested_checks: checks,
     }
 }
@@ -1676,14 +1706,14 @@ fn browser_checks(contents: &BTreeMap<String, String>) -> Vec<SpecCheck> {
     if has_playwright {
         vec![check(
             "browser-playwright",
-            CheckKind::Browser,
+            "browser",
             "Run the Playwright browser suite after confirming the worker image",
             &["npx", "--no-install", "playwright", "test"],
         )]
     } else {
         vec![check(
             "browser-cypress",
-            CheckKind::Browser,
+            "browser",
             "Run the Cypress browser suite after confirming the worker image",
             &["npx", "--no-install", "cypress", "run"],
         )]
@@ -1955,23 +1985,19 @@ mod tests {
         assert!(
             discovery
                 .suggested_capabilities
-                .contains(&Capability::RepositoryEdit)
+                .contains(&"repository-edit".into())
         );
         assert!(
             discovery
                 .suggested_capabilities
-                .contains(&Capability::GenericToolchain)
+                .contains(&"generic-toolchain".into())
         );
         assert!(
             discovery
                 .suggested_capabilities
-                .contains(&Capability::NodeToolchain)
+                .contains(&"node-toolchain".into())
         );
-        assert!(
-            !discovery
-                .suggested_capabilities
-                .contains(&Capability::Browser)
-        );
+        assert!(!discovery.suggested_capabilities.contains(&"browser".into()));
         assert!(discovery.suggested_checks.iter().any(|check| {
             check.id == "rust-test" && check.command == ["cargo", "test", "--all-targets"]
         }));
@@ -2018,10 +2044,29 @@ mod tests {
         assert!(discovery.toolchains.is_empty());
         assert_eq!(
             discovery.suggested_capabilities,
-            vec![Capability::RepositoryEdit]
+            vec!["repository-edit".to_string()]
         );
         assert!(discovery.suggested_checks.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn suggested_quality_policy_is_discovery_data() {
+        let browser = suggested_quality_policy(&[
+            "repository-edit".into(),
+            "node-toolchain".into(),
+            "browser".into(),
+        ]);
+        assert_eq!(
+            browser.required_kinds,
+            vec!["format", "test", "functional", "negative", "browser"]
+        );
+        assert!(browser.required_tags.is_empty());
+        let generic = suggested_quality_policy(&["custom-toolchain".into()]);
+        assert_eq!(
+            generic.required_kinds,
+            vec!["build", "test", "functional", "negative"]
+        );
     }
 
     #[test]

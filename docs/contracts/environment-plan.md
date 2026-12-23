@@ -31,7 +31,7 @@ service or unfree license by itself.
 | `EnvironmentPlanReview` | random 32-hex `reviewId` | Lead planning decision bound to one plan revision |
 | `EnvironmentSpec` | random 32-hex `specId` + `specSha256` | Immutable frozen executable environment |
 | `EnvironmentBuildReceipt` | random 32-hex `receiptId` | One build/evaluation attempt for one spec hash |
-| `LicenseInventory` | `(specSha256, inventorySha256)` | SBOM, license expressions, attribution and owner overrides |
+| `LicenseInventory` | `(specSha256, inventorySha256)` | Frozen project `licensePolicy` snapshot (`policySha256`), shared catalogue identity (`catalogSha256`), SBOM, license expressions, attribution and owner overrides |
 | `EnvironmentBlocker` | stable code + bounded detail | Fail-closed result; no partial execution |
 
 All hashes are lowercase SHA-256 over canonical JSON or canonical file bytes as
@@ -269,6 +269,9 @@ Rules:
   "flakeLockSha256": "…",
   "devenvLockSha256": "…",
   "licenseInventorySha256": "…",
+  "licensePolicy": {"allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"], "denied": [], "allowUnfree": false},
+  "licensePolicySha256": "…",
+  "licenseCatalogSha256": "…",
   "sbomSha256": "…",
   "resourcePolicy": {"…": "…"},
   "networkPolicy": {"build": "NONE", "fetch": "BROKER"},
@@ -321,51 +324,62 @@ not license the packages.
 
 ### 7.3 Context verdict and shared catalogue
 
-The closure licence catalogue is **one data asset**, not a per-language list.
-Core and the environment builder consume the same file; its identity is the
-canonical hash of its sorted identifiers plus the declared catalogue revision,
-and that identity is bound into the environment plan, the licence inventory and
-the build receipt.
+The closure licence catalogue is **one data asset**, not a per-language list or
+a global policy profile. Core and the environment builder consume the same
+`license_catalog.json`; its `catalogSha256` identity is bound into the plan
+inventory, the frozen spec and the build receipt. The catalogue classifies known
+identifiers (family, state, obligations, provenance, aliases); classification
+is not acceptance.
 
-- **Per-context verdict.** A licence decision is made in a context: the
-  *selected package* set keeps the stricter package allowance, while the
-  *closure* set admits the additional closure-wide identifiers. A closure-wide
-  admission is never a selected-package grant and never changes `deny`, `unfree`
-  or sandbox policy.
-- **Unknown and denied stay owner-governed.** Unknown, missing or contradictory
-  expressions still fail closed with `ENVIRONMENT_LICENSE_UNKNOWN`; denied
-  identifiers still fail with `ENVIRONMENT_LICENSE_DENIED`; unfree packages
-  still need the exact per-package owner override described in §7.2. A catalogue
-  entry is data, not an authorization.
-- **Transition data.** Existing recorded verdicts remain readable as transition
-  data while the context evaluator is rolled out; they are not re-interpreted as
-  new-family defaults.
-- **No default for new families.** Admitting a new licence family or a new
-  substrate requires the explicit owner matrix; the contract defines no implicit
-  default, and no personal profile is active merely because the evaluator exists.
-- **Audit surface.** The environment projection exposes the policy revision and
-  the inventory hash, so an operator can verify which catalogue produced a
-  verdict. This is audit metadata; it does not authorize execution.
+- **Project policy is the only policy authority.** `ProjectConfig.licensePolicy`
+  is `{ "allowed": string[], "denied": string[], "allowUnfree": boolean }`
+  with defaults allowed `["MIT", "Apache-2.0", "BSD-3-Clause"]`, denied `[]`
+  and `allowUnfree = false`. There is no global `license_profile.json` or
+  model-authored licence policy. Planning inherits the normalized snapshot into
+  `LicenseInventory.licensePolicy`; freezing copies the exact snapshot and its
+  `policySha256` into the `EnvironmentSpec`.
+- **Deterministic context verdict.** The evaluator parses SPDX expressions in
+  the selected, closure, build and dev/test contexts. A denied identifier
+  prevails over allowed and over compound expressions; unknown, missing or
+  contradictory expressions fail closed with `ENVIRONMENT_LICENSE_UNKNOWN`.
+  The runtime-distributed context is reported as not evaluated and never
+  implies an allowance.
+- **Unfree packages stay explicit.** `plan.nix.allowUnfree` remains `false`.
+  An unfree package is admitted only when the frozen project policy has
+  `allowUnfree = true` and an exact authenticated owner override exists for that
+  package/version/license/plan; otherwise it fails with
+  `ENVIRONMENT_LICENSE_DENIED` or `ENVIRONMENT_LICENSE_BLOCKED`.
+- **Builder snapshot validation.** The builder validates the exact frozen
+  `licensePolicy`, `policySha256` and `catalogSha256` on the plan inventory and
+  `licensePolicy`, `licensePolicySha256` and `licenseCatalogSha256` on the spec,
+  and refuses any missing, tampered or mismatched snapshot with
+  `ENVIRONMENT_HASH_MISMATCH` or `ENVIRONMENT_SPEC_INVALID` before evaluating
+  packages or closure entries.
+- **Audit surface.** The environment projection exposes the policy revision,
+  policy snapshot, policy digest and catalogue hash, so an operator can verify
+  which policy and catalogue produced a verdict. This is audit metadata; it does
+  not authorize execution.
 
-### 7.4 Profile identity and replay refusal
+### 7.4 Policy identity and replay refusal
 
-The licence profile is data with its own identity. The profile hash covers at
-least the evaluation `mode`, the `familiesConfigured` flag, the denied
-identifiers and the per-context allowances, so a profile that changes behaviour
-cannot keep the same identity.
+`LicensePolicySnapshot.policySha256` is the canonical digest of the normalized
+`allowed`, `denied` and `allowUnfree` values. Changing any of them changes the
+identity and prevents replay of an incompatible frozen inventory or spec.
 
-- **Current-policy comparison.** A frozen inventory records the catalogue hash
-  and the profile hash it was produced with. Core compares both against the
-  policy currently in force; an inventory bound to a different catalogue or
-  profile is refused instead of being replayed as if it were current.
+- **Exact snapshot binding.** A frozen inventory and spec must carry the same
+  policy snapshot and hashes. The spec's `licensePolicySha256` and
+  `licenseCatalogSha256` must equal the inventory's `policySha256` and
+  `catalogSha256`; a mismatch or a recomputed digest is refused instead of being
+  replayed as current.
 - **Deny precedence.** A denied identifier denies the whole expression even when
   it appears inside a compound expression; evaluating atoms must not weaken an
   explicit deny.
-- **Evidence copies.** Any copied or projected inventory keeps the catalogue and
-  profile hashes; a copy that drops them is not evidence of the same policy.
-- **Contexts not evaluated.** A context that is not evaluated (for example a
-  distributed runtime context) is reported as not evaluated. It does not imply a
-  default allowance and does not authorize a new family.
+- **Evidence copies.** Any copied or projected inventory keeps the frozen
+  policy snapshot and both catalogue and policy hashes; a copy that drops them
+  is not evidence of the same policy.
+- **No implicit fallback.** Missing policy data never falls back to a built-in
+  profile or per-language default. New planning revisions read the Project's
+  current policy; existing frozen evidence keeps its own immutable snapshot.
 
 ### 7.5 Exact source origins and unversioned substrate identities
 

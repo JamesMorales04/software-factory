@@ -9,7 +9,7 @@ use crate::execution_profile::{
     ExecutionRoleRoute, ReasoningEffort,
 };
 use crate::github::{GitHubIssue, GitHubLabel};
-use crate::lead::{Capability, QualityProfile};
+use crate::lead::QualityPolicy;
 
 fn temp_path(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{}.sqlite", uuid::Uuid::new_v4()))
@@ -119,8 +119,17 @@ async fn fixture(project: &str, repo: &str, repo_id: i64, auto_start: bool) -> F
                 expected_revision: 1,
                 allowed_paths: vec!["src".into()],
                 excluded_paths: Vec::new(),
-                capabilities: vec![Capability::RepositoryEdit],
-                quality_profile: QualityProfile::Generic,
+                capabilities: vec!["repository-edit".to_string()],
+                quality_profile: QualityPolicy {
+                    required_kinds: vec![
+                        "build".into(),
+                        "test".into(),
+                        "functional".into(),
+                        "negative".into(),
+                    ],
+                    required_tags: Vec::new(),
+                },
+                license_policy: crate::lead::LicensePolicy::default(),
                 active: true,
             },
         )
@@ -247,8 +256,8 @@ fn policy_input(fixture: &Fixture) -> NewIssueIntakePolicy<'static> {
     let reason: &'static str = "acknowledge governed issue intake";
     let key: &'static str = "issue-policy-1";
     let paths: &'static [String] = Box::leak(vec!["src".to_string()].into_boxed_slice());
-    let capabilities: &'static [Capability] =
-        Box::leak(vec![Capability::RepositoryEdit].into_boxed_slice());
+    let capabilities: &'static [String] =
+        Box::leak(vec!["repository-edit".to_string()].into_boxed_slice());
     let required: &'static [String] = Box::leak(vec!["factory:r0".to_string()].into_boxed_slice());
     let excluded: &'static [String] =
         Box::leak(vec!["factory:blocked".to_string()].into_boxed_slice());

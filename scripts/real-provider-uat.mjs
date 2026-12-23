@@ -1363,7 +1363,7 @@ function safePlan(projection, gate) {
     route: proposal.route ?? { provider: gate.provider, model: gate.model, mode: "build" },
     budget: proposal.budget ?? null,
     budget_semantics: "MODEL_PLAN_OBSERVATION_NOT_A_SPEND_AUTHORIZATION",
-    quality_profile: proposal.quality_profile ?? null,
+    quality_profile: proposal.qualityProfile ?? null,
     assumptions: proposal.assumptions ?? [],
     risks: proposal.risks ?? [],
     acceptance_criteria: proposal.acceptance_criteria ?? [],
@@ -1441,7 +1441,15 @@ async function assess(client, gate) {
       expectedRevision: configBefore.payload.revision,
       allowedPaths: ["src", "tests"],
       capabilities: ["repository-edit", "generic-toolchain"],
-      qualityProfile: "generic",
+      qualityProfile: {
+        requiredKinds: ["build", "test", "functional", "negative"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        denied: [],
+        allowUnfree: false,
+      },
       active: true,
     });
     const projectConfig = configUpdated.payload;

@@ -8,9 +8,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 ## Current status
 
 - Program owner/orchestrator: main session
-- Current wave: `W1 — Provider registry, local/Tailscale access, single autonomous mode`
-- Current branch: `phase4/core-w1-provider-access` (stacked on W0)
-- Last update: W0 merged (PR #117); W1 implementation complete locally (provider registry/adapters, local direct access, single AUTONOMOUS intake, optional budgets, METERED billable funding) and ready for commit/PR; final full workspace/CI verification in progress.
+- Current wave: `W2 — Project policy, verification and license taxonomy`
+- Current branch: `phase4/core-w2-policy-taxonomy` (PR #119, stacked on W1)
+- Last update: W0 merged (PR #117); W1 merged (PR #118); W2 implementation locally complete and PR #119 CI running.
 - Legacy compatibility: explicitly not required
 - Priority: functional product first; non-blocking security hardening deferred
 
@@ -19,8 +19,8 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | Wave | Scope | Status | Branch/PR | Config fields | Evidence / residual |
 |---|---|---|---|---|---|
 | W0 | ADR-0051, local-config contract, tracker, `core-engineering` skill, hardcode inventory, migration reservations | MERGED (PR #117) | `main` | skeleton | 6/6 CI checks passed |
-| W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | REVIEW | `phase4/core-w1-provider-access` | providers, executionProfiles, access, tailscale, exceptions | Core bin 171/171 pass; Office 588 pass + typecheck/lint/typed/knip/build; factory-cli 54+9; compose-init 2; Python E2E 304; Node E2E 48; clippy/fmt/migrate/hygiene/parity/architecture PASS; PR/CI pending |
-| W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | PLANNED | — | projects policy fields | — |
+| W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | MERGED (PR #118) | `main` | providers, executionProfiles, access, tailscale, exceptions | 6/6 CI checks green on `713558e8`; includes pricing baseline, automatic semantic triage, METERED provider turns and environment telemetry fixes; full intake-full browser journey PASS locally |
+| W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | REVIEW | `phase4/core-w2-policy-taxonomy` / PR #119 | projects policy fields | Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS; PR/CI pending |
 | W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | PLANNED | — | tools | — |
 | W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | PLANNED | — | dependencies, knowledge | — |
 | W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | PLANNED | — | environment.dynamicTools | — |
@@ -36,8 +36,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W1 | `0115_provider_registry_and_autonomy_exceptions.sql` | Provider connections/adapters, provider-agnostic receipts, autonomy exceptions, METERED campaign mode, retired auth tables |
 | W2 | `0116_project_policy_config.sql` | Project policy/quality/check/license config tokens/tables |
 | W3 | `0117_tool_registry.sql` | Tool registry/packs if persisted |
-| W5 | `0118_environment_revisions.sql` | Mutable environment head + revisions/activation |
-| W7 | `0119_config_state_cleanup.sql` | Auth/enrollment/session cleanup and config import bookkeeping if needed |
+| W4 | `0118_dependency_knowledge_config.sql` | Project dependency/knowledge adapter and acquisition config if persisted |
+| W5 | `0119_environment_revisions.sql` | Mutable environment head + revisions/activation |
+| W7 | `0120_config_state_cleanup.sql` | Auth/enrollment/session cleanup and config import bookkeeping if needed |
 
 Numbers are reserved by the orchestrator. No subagent may create a migration
 without confirmation; destructive/clean schema changes are acceptable because
@@ -119,3 +120,5 @@ legacy compatibility is not required.
 | 2026-12-22 | W1 | deploy-compose-cli | Removed operator token/enrollment from Compose/init/factory/factory-cli/deploy entrypoint; adapter defaults `openai-chat-completions`/`codex-app-server`; factory-cli 63 tests + compose-init 2 pass; Tailscale overlay unchanged/preserved | `phase4/core-w1-provider-access` | no real stack run |
 | 2026-12-22 | W1 | office-w1 + e2e scripts | Office direct access/AccessStatus/single autonomous flow/provider-agnostic UI; scripts/xtask/office e2e harness updated for no enrollment/operator token; Office 588 tests + build/lint/knip PASS; Python E2E 304 + Node 48 + xtask 71 PASS | `phase4/core-w1-provider-access` | real Compose/browser NOT_TESTED |
 | 2026-12-22 | W1 | orchestrator | Verification pass: fixed fixture drift from adapter ids/autonomous profile requirements/metered funding, removed Core env default provider/model, added METERED campaign mode + regression, governance/hygiene/migrate/clippy/fmt PASS | `phase4/core-w1-provider-access` | full workspace CI pending |
+| 2026-12-23 | W1 | orchestrator | PR #118 merged to `main` (`85833c4c`); all 6 required checks green; duplicate push/edit workflow runs cleaned up and flaky Settings locale assertion stabilized in W2 | `main` / `phase4/core-w2-policy-taxonomy` | W1 closed; W2 PR #119 rebased on merge commit |
+| 2026-12-23 | W2 | orchestrator + subagents | W2 policy taxonomy, project license policy snapshots/builder validation, Office/docs/fixtures updates; local validation complete; PR #119 CI running | `phase4/core-w2-policy-taxonomy` | full rootless Podman/Tailscale/live-provider not tested |

@@ -81,12 +81,22 @@ role refactor is tracked separately in `docs/implementation/core-program-tracker
 
 - `name`, `source` (`kind: git`, `url`, `defaultBranch`, optional `baseCommit`),
   optional `repository`.
-- `exclusions[]` (allow-all minus exclusions), optional hard-exclusion
-  exceptions with audit rationale.
-- `capabilities[]` (tokens; optional/derived), `qualityProfile`
-  (`requiredChecks`/`requiredKinds`/tags), `licensePolicy`
-  (`allowed[]`, `denied[]`, `allowUnfree`), `documentationBaseline`
-  (`none`/preset/custom), `platforms[]`.
+- `allowedPaths[]` (optional outer scope; empty or `["."]` means allow-all:
+  the whole repository minus exclusions and hard-excluded secret/credential
+  paths. Still only the outer boundary; the Planner selects each work unit's
+  exact paths) and `exclusions[]` (allow-all minus exclusions), optional
+  hard-exclusion exceptions with audit rationale.
+- `capabilities[]` (optional open tokens; Core validates bounded identifier
+  tokens but does not require a closed set or require the Owner to fill them).
+- `qualityProfile` object `{ "requiredKinds": string[], "requiredTags": string[] }`
+  (open check-kind and check-tag tokens; no preset string or closed enum.
+  `negative` is a convention: a check is negative when its kind is `negative`
+  or it carries the `negative` tag).
+- `licensePolicy` object
+  `{ "allowed": string[], "denied": string[], "allowUnfree": boolean }`
+  (default allowed `MIT`, `Apache-2.0`, `BSD-3-Clause`; denied identifiers are
+  validated and take precedence).
+- `documentationBaseline` (`none`/preset/custom), `platforms[]`.
 - `charter`: `scopeSummary`, `excludedPaths`, `allowedExternalEffects`,
   `reservedActions`, `budgets` with `null` = unlimited, optionally visible in UI.
 - `environment.dynamicTools`: `enabled`, `autoInstall`, `licensePolicy`,

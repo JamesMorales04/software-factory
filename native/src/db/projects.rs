@@ -487,9 +487,9 @@ impl Database {
         rationale: &str,
         key: &str,
     ) -> Result<Action, Error> {
-        if risk_class != "R0" {
+        if !matches!(risk_class, "R0" | "R1" | "R2" | "R3") {
             return Err(Error::Forbidden(
-                "only R0 fixture actions can be classified in this slice".into(),
+                "action risk class must be a configured risk class".into(),
             ));
         }
         if actor.trim().is_empty() || rationale.trim().is_empty() || key.trim().is_empty() {

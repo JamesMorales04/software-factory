@@ -464,22 +464,33 @@ pub fn license_inventory_copy(plan: &Value) -> Result<Value, EnvironmentError> {
                 "the plan license inventory has no catalogue hash",
             )
         })?;
-    let profile_sha = inventory
-        .get("profileSha256")
+    let policy_sha = inventory
+        .get("policySha256")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             builder_error(
                 EnvironmentBlockerCode::EnvironmentLicenseUnknown,
-                "the plan license inventory has no profile hash",
+                "the plan license inventory has no policy hash",
             )
         })?;
+    let license_policy = inventory.get("licensePolicy").cloned().ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentLicenseUnknown,
+            "the plan license inventory has no frozen license policy",
+        )
+    })?;
+    let allow_unfree = license_policy
+        .get("allowUnfree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(json!({
         "schemaVersion": inventory.get("schemaVersion").and_then(Value::as_u64).unwrap_or(u64::from(SCHEMA_VERSION)),
         "policyRevision": inventory.get("policyRevision").and_then(Value::as_str).unwrap_or(LICENSE_POLICY_REVISION),
         "catalogSha256": catalog_sha,
-        "profileSha256": profile_sha,
-        "allowUnfree": false,
+        "policySha256": policy_sha,
+        "licensePolicy": license_policy,
+        "allowUnfree": allow_unfree,
         "entries": inventory.get("entries").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
         "overrides": inventory.get("overrides").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
         "blockers": inventory.get("blockers").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
@@ -659,7 +670,12 @@ mod tests {
                 "schemaVersion": 1,
                 "policyRevision": LICENSE_POLICY_REVISION,
                 "catalogSha256": "a".repeat(64),
-                "profileSha256": "b".repeat(64),
+                "policySha256": "b".repeat(64),
+                "licensePolicy": {
+                    "allowed": ["MIT"],
+                    "denied": [],
+                    "allowUnfree": false
+                },
                 "entries": [],
                 "overrides": [],
                 "blockers": [],
@@ -670,5 +686,6 @@ mod tests {
         let inventory = license_inventory_copy(&plan).unwrap();
         assert_eq!(inventory["allowUnfree"], json!(false));
         assert_eq!(inventory["catalogSha256"], json!("a".repeat(64)));
+        assert_eq!(inventory["licensePolicy"]["allowed"], json!(["MIT"]));
     }
 }

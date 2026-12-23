@@ -7,13 +7,13 @@
 use std::collections::BTreeMap;
 
 use crate::agentic::StackProfile;
-use crate::lead::{CheckKind, SpecCheck};
+use crate::lead::SpecCheck;
 use crate::planning::environment::CommandRequirement;
 use crate::planning::{DefinitionOfDone, DocumentationPlan, PlanningLane, ReviewerPlan};
 
 fn check(
     id: &str,
-    kind: CheckKind,
+    kind: String,
     description: &str,
     command: &[&str],
     timeout_secs: u32,
@@ -23,6 +23,7 @@ fn check(
         kind,
         description: description.into(),
         command: command.iter().map(|value| (*value).to_string()).collect(),
+        tags: Vec::new(),
         expect_exit: 0,
         timeout_secs,
         environment_plan_id: None,
@@ -30,38 +31,38 @@ fn check(
     }
 }
 
-fn command_kind(key: &str) -> Option<(CheckKind, &'static str)> {
+fn command_kind(key: &str) -> Option<(String, &'static str)> {
     match key {
         "build" => Some((
-            CheckKind::Build,
+            "build".to_string(),
             "Build the project using the environment build command.",
         )),
         "lint" => Some((
-            CheckKind::Lint,
+            "lint".to_string(),
             "Lint the project using the environment lint command.",
         )),
         "format" => Some((
-            CheckKind::Format,
+            "format".to_string(),
             "Check formatting using the environment format command.",
         )),
         "typecheck" => Some((
-            CheckKind::Lint,
+            "lint".to_string(),
             "Typecheck the project using the environment typecheck command.",
         )),
         "test" => Some((
-            CheckKind::Test,
+            "test".to_string(),
             "Run the project test suite using the environment test command.",
         )),
         "functional" => Some((
-            CheckKind::Functional,
+            "functional".to_string(),
             "Verify functional behavior using the environment functional command.",
         )),
         "negative" => Some((
-            CheckKind::Negative,
+            "negative".to_string(),
             "Verify negative behavior using the environment negative command.",
         )),
         "run" => Some((
-            CheckKind::Functional,
+            "functional".to_string(),
             "Run the project using the environment run command.",
         )),
         _ => None,
@@ -70,7 +71,7 @@ fn command_kind(key: &str) -> Option<(CheckKind, &'static str)> {
 
 fn environment_command_check(
     key: &str,
-    kind: CheckKind,
+    kind: String,
     description: &str,
     requirement: &CommandRequirement,
 ) -> SpecCheck {
@@ -79,6 +80,7 @@ fn environment_command_check(
         kind,
         description: description.into(),
         command: requirement.argv.clone(),
+        tags: Vec::new(),
         expect_exit: requirement.expect_exit,
         timeout_secs: if requirement.timeout_secs == 0 {
             60
@@ -114,7 +116,7 @@ fn append_documentation_and_agents_checks(
             .collect::<Vec<_>>();
         project_checks.push(check(
             &format!("doc-{}-{}", index + 1, slug.trim_matches('-')),
-            CheckKind::Functional,
+            "functional".to_string(),
             &format!(
                 "Required documentation is a regular non-empty file with a heading: {}",
                 item.path
@@ -126,7 +128,7 @@ fn append_documentation_and_agents_checks(
     if matches!(lane, PlanningLane::Delegated | PlanningLane::FormalSpec) {
         project_checks.push(check(
             "agents-contract",
-            CheckKind::Functional,
+            "functional".to_string(),
             "Verify the repository agent contract exists.",
             &["test", "-s", "AGENTS.md"],
             60,
@@ -166,10 +168,10 @@ pub fn build_definition_of_done_with_commands(
             // functional evidence.
             continue;
         }
-        match kind {
-            CheckKind::Test => has_test = true,
-            CheckKind::Functional => has_functional = true,
-            CheckKind::Negative => has_negative = true,
+        match kind.as_str() {
+            "test" => has_test = true,
+            "functional" => has_functional = true,
+            "negative" => has_negative = true,
             _ => {}
         }
         project_checks.push(environment_command_check(
@@ -180,10 +182,10 @@ pub fn build_definition_of_done_with_commands(
         ));
     }
     for env_check in env_checks {
-        match env_check.kind {
-            CheckKind::Test => has_test = true,
-            CheckKind::Functional => has_functional = true,
-            CheckKind::Negative => has_negative = true,
+        match env_check.kind.as_str() {
+            "test" => has_test = true,
+            "functional" => has_functional = true,
+            "negative" => has_negative = true,
             _ => {}
         }
         project_checks.push(env_check.clone());
@@ -220,21 +222,21 @@ fn legacy_placeholder_checks() -> Vec<SpecCheck> {
     vec![
         check(
             "project-test",
-            CheckKind::Test,
+            "test".to_string(),
             "Fail-closed placeholder: no environment test command was supplied.",
             &["false"],
             60,
         ),
         check(
             "project-functional",
-            CheckKind::Functional,
+            "functional".to_string(),
             "Fail-closed placeholder: no environment functional command was supplied.",
             &["false"],
             60,
         ),
         check(
             "project-negative",
-            CheckKind::Negative,
+            "negative".to_string(),
             "Fail-closed placeholder: no environment negative command was supplied.",
             &["false"],
             60,
@@ -338,13 +340,13 @@ mod tests {
         dod.validate().unwrap();
         assert!(dod.all_findings_block);
         for (key, kind) in [
-            ("build", CheckKind::Build),
-            ("format", CheckKind::Format),
-            ("functional", CheckKind::Functional),
-            ("lint", CheckKind::Lint),
-            ("negative", CheckKind::Negative),
-            ("test", CheckKind::Test),
-            ("typecheck", CheckKind::Lint),
+            ("build", "build".to_string()),
+            ("format", "format".to_string()),
+            ("functional", "functional".to_string()),
+            ("lint", "lint".to_string()),
+            ("negative", "negative".to_string()),
+            ("test", "test".to_string()),
+            ("typecheck", "lint".to_string()),
         ] {
             let check = dod
                 .project_checks
@@ -433,7 +435,7 @@ mod tests {
         assert!(
             dod.project_checks
                 .iter()
-                .any(|check| check.kind == CheckKind::Functional)
+                .any(|check| check.kind == "functional")
         );
     }
 
@@ -493,7 +495,8 @@ mod tests {
         let env_checks = vec![
             SpecCheck {
                 id: "oracle-functional".into(),
-                kind: CheckKind::Functional,
+                kind: "functional".to_string(),
+                tags: Vec::new(),
                 description: "Independent functional oracle.".into(),
                 command: vec!["mix".into(), "run".into()],
                 expect_exit: 0,
@@ -503,7 +506,8 @@ mod tests {
             },
             SpecCheck {
                 id: "oracle-negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".to_string(),
+                tags: Vec::new(),
                 description: "Independent negative oracle.".into(),
                 command: vec!["mix".into(), "run".into(), "--bad".into()],
                 expect_exit: 1,

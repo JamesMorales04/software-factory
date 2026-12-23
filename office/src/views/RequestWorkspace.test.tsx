@@ -110,7 +110,10 @@ const proposal: LeadPlanProposalView = {
   risks: ["Large report payloads"],
   acceptanceCriteria: [check],
   negativeCases: [],
-  qualityProfile: "generic",
+  qualityProfile: {
+    requiredKinds: ["build", "test", "functional", "negative"],
+    requiredTags: [],
+  },
   riskClass: "R0",
   budget: { maxAttempts: 2, timeoutSecs: 300 },
   route: {

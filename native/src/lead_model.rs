@@ -41,7 +41,7 @@ fn assessment_prompt(request: &AssessmentRequest<'_>) -> Result<String, LeadErro
     let mut acceptance_criteria = Vec::new();
     let mut negative_cases = Vec::new();
     for check in &request.action_spec.checks {
-        if check.kind == crate::lead::CheckKind::Negative {
+        if crate::lead::is_negative_check(check) {
             negative_cases.push(check.clone());
         } else {
             acceptance_criteria.push(check.clone());
@@ -83,7 +83,7 @@ fn assessment_prompt(request: &AssessmentRequest<'_>) -> Result<String, LeadErro
             "acceptanceCriteria": acceptance_criteria,
             "negativeCases": negative_cases,
             "qualityProfile": request.project.quality_profile,
-            "riskClass": "R0",
+            "riskClass": request.grant.risk_classes.first().map(|risk| format!("{risk:?}")).unwrap_or_default(),
             "budget": {"timeoutSecs": timeout_secs},
             "route": request.grant.route,
             "maxParallel": 1,
@@ -113,19 +113,13 @@ fn assessment_prompt(request: &AssessmentRequest<'_>) -> Result<String, LeadErro
         "uncertainty": [],
         "suggestedNextAction": crate::lead::SUGGESTED_NEXT_ACTION_NO_ACTION
     });
-    let required_kinds = request
-        .project
-        .quality_profile
-        .required_check_kinds()
-        .iter()
-        .map(|kind| format!("{kind:?}").to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let required_kinds = request.project.quality_profile.required_kinds.join(", ");
+    let required_tags = request.project.quality_profile.required_tags.join(", ");
     let checks_instruction = if checks_are_frozen {
         "copy the acceptanceCriteria and negativeCases from the ActionSpec exactly;".to_string()
     } else {
         format!(
-            "the ActionSpec has no pre-frozen checks. The active quality profile requires at least one check of every kind: {required_kinds}. Propose those checks with real, non-shell argv commands. Put non-negative checks in acceptanceCriteria and negative checks in negativeCases; negative checks must expect a nonzero exit;"
+            "the ActionSpec has no pre-frozen checks. The active quality policy requires at least one check of every kind: {required_kinds}, and tags: {required_tags}. Propose those checks with real, non-shell argv commands. Put non-negative checks in acceptanceCriteria and negative checks in negativeCases; negative checks must expect a nonzero exit;"
         )
     };
     let environment_instruction = if request.greenfield {
@@ -159,7 +153,7 @@ and requestId exactly; evidenceRefs must be [\"repository-files\"]; proposal.pro
 baseRevision, projectConfigHash and objective must match the provided context exactly. Copy \
 proposal.objective byte-for-byte from the frozen Objective, including its final punctuation and any \
 trailing period: do not append, trim, normalize, paraphrase or reformat it. proposal.class \
-must be one of {classes:?}; proposal.qualityProfile must be {quality:?}; riskClass must be \"R0\"; \
+must be one of {classes:?}; proposal.qualityProfile must be {quality}; riskClass must be one of {risk_classes:?}; \
 {environment_instruction} The verifier executes checks in the frozen project environment, not a \
 global language image. Do not assume cargo, rustc, python3, node, npm or any other executable exists \
 unless the environment proposal or committed conventions provide it. \
@@ -172,7 +166,8 @@ Check ids must be unique. For informational or audit, omit \
         environment_instruction = environment_instruction,
         objective = request.objective,
         classes = request.grant.objective_classes,
-        quality = request.project.quality_profile,
+        quality = serde_json::to_string(&request.project.quality_profile).unwrap_or_default(),
+        risk_classes = request.grant.risk_classes,
         project_id = request.project.project_id,
         action_id = request.action.id,
         request_id = request.request_id,
@@ -384,15 +379,16 @@ fn license_evidence_review_prompt(
             "deadline": request.delegation.deadline,
         },
         "policy": {
-            "catalogSha256": crate::planning::license_policy::default_catalog_sha256(),
-            "profileSha256": crate::planning::license_policy::default_profile_sha256(),
-            "bindingSha256": crate::planning::license_policy::default_binding_sha256(),
+            "catalogSha256": request.plan.plan.license_inventory.catalog_sha256,
+            "policySha256": request.plan.plan.license_inventory.policy_sha256,
+            "bindingSha256": request.plan.plan.license_inventory.binding_sha256(),
+            "licensePolicy": request.plan.plan.license_inventory.license_policy,
         },
     });
     let context = serde_json::to_string_pretty(&context)
         .map_err(|error| LeadError::Assessment(format!("cannot encode review context: {error}")))?;
     Ok(format!(
-        "You are the bounded Intelligent Lead reviewing the exact licence identity evidence for one environment stage. Return ONLY one JSON object that validates against the JSON Schema below; no prose, markdown, comments or unknown fields. You have no authority: Core verifies every field, the exact output/source facts, the signed source proof, the plan/inventory stage, the Owner delegation, the Lead actor and the current catalogue/profile/policy. Do not invent an identity, licence, text, digest, source path, obligation, delegation field or plan/spec hash. ACCEPT only when the reviewed expression is the exact identity licensing fact, the selected branch is a complete AST selection (AND keeps all conjuncts, OR chooses one alternative, WITH keeps base plus exception), every selected atom has an exact licence text and licensing fact, documentation has exact outputSha256 and licenseTextPath/licence/text digest, obligations are exact for software and documentation, and the commercial/no-mandatory-fee reading is supported by the authenticated text. GFDL/classified-UNKNOWN documentation needs the active delegation and must be recorded, never ignored. A prior copyleft DENY may be reconciled only by exact trusted text, exact obligations and the commercial/no-fee predicate; source-available/BUSL, NC and paid licences stay denied. Do not emit requestSha256 or responseSha256: Core fills them. Echo the exact pin/name/version/output/source fields from the context. Use softwareTexts with one exact {{path,license,sha256}} per selected atom; for a single atom softwareTextSha256 may carry the legacy digest. Documentation entries require outputSha256, licenseTextPath, licenseTextSha256 and exact obligations. The Lead is the semantic reader of the authenticated text; Core applies the deterministic limits. If evidence is incomplete, return NEEDS_EVIDENCE; if policy requires denial, return DENY.
+        "You are the bounded Intelligent Lead reviewing the exact licence identity evidence for one environment stage. Return ONLY one JSON object that validates against the JSON Schema below; no prose, markdown, comments or unknown fields. You have no authority: Core verifies every field, the exact output/source facts, the signed source proof, the plan/inventory stage, the Owner delegation, the Lead actor and the frozen catalogue/project-policy. Do not invent an identity, licence, text, digest, source path, obligation, delegation field or plan/spec hash. ACCEPT only when the reviewed expression is the exact identity licensing fact, the selected branch is a complete AST selection (AND keeps all conjuncts, OR chooses one alternative, WITH keeps base plus exception), every selected atom has an exact licence text and licensing fact, documentation has exact outputSha256 and licenseTextPath/licence/text digest, obligations are exact for software and documentation, and the commercial/no-mandatory-fee reading is supported by the authenticated text. GFDL/classified-UNKNOWN documentation needs the active delegation and must be recorded, never ignored. A prior copyleft DENY may be reconciled only by exact trusted text, exact obligations and the commercial/no-fee predicate; source-available/BUSL, NC and paid licences stay denied. Do not emit requestSha256 or responseSha256: Core fills them. Echo the exact pin/name/version/output/source fields from the context. Use softwareTexts with one exact {{path,license,sha256}} per selected atom; for a single atom softwareTextSha256 may carry the legacy digest. Documentation entries require outputSha256, licenseTextPath, licenseTextSha256 and exact obligations. The Lead is the semantic reader of the authenticated text; Core applies the deterministic limits. If evidence is incomplete, return NEEDS_EVIDENCE; if policy requires denial, return DENY.
 
 Review context:
 {}
@@ -513,10 +509,14 @@ async fn review_license_evidence_with<G: LicenseReviewDispatch>(
         crate::planning::environment::EnvironmentPlanStatus::CoreValidated
             | crate::planning::environment::EnvironmentPlanStatus::LeadApproved
             | crate::planning::environment::EnvironmentPlanStatus::Frozen
-    ) || request.plan.plan.license_inventory.catalog_sha256
-        != crate::planning::license_policy::default_catalog_sha256()
-        || request.plan.plan.license_inventory.profile_sha256
-            != crate::planning::license_policy::default_profile_sha256()
+    ) || request
+        .plan
+        .plan
+        .license_inventory
+        .validate_policy()
+        .is_err()
+        || request.plan.plan.license_inventory.catalog_sha256
+            != crate::planning::license_policy::default_catalog_sha256()
     {
         return Err(LeadError::Assessment(
             "the plan is stale or outside the current licence policy".into(),
@@ -527,6 +527,10 @@ async fn review_license_evidence_with<G: LicenseReviewDispatch>(
             || spec.spec_sha256 != spec.spec.spec_sha256
             || spec.spec.plan_sha256 != request.plan.plan_sha256
             || spec.spec.license_inventory_sha256 != request.plan.plan.license_inventory_sha256
+            || spec.spec.license_policy != request.plan.plan.license_inventory.license_policy
+            || spec.spec.license_policy_sha256 != request.plan.plan.license_inventory.policy_sha256
+            || spec.spec.license_catalog_sha256
+                != request.plan.plan.license_inventory.catalog_sha256
             || spec.spec.base_commit != request.plan.plan.base_commit)
     {
         return Err(LeadError::Assessment(
@@ -622,9 +626,21 @@ mod tests {
     use crate::db::ActionSpec;
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
     use crate::lead::{
-        ActionBinding, ActionStatus, AssessmentInput, Capability, CheckKind, ObjectiveClass,
-        ProjectConfig, ProviderRoute, QualityProfile, RiskClass, SpecCheck, StandingDelegationV2,
+        ActionBinding, ActionStatus, AssessmentInput, ObjectiveClass, ProjectConfig, ProviderRoute,
+        QualityPolicy, RiskClass, SpecCheck, StandingDelegationV2,
     };
+
+    fn generic_quality() -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        }
+    }
 
     fn request_stub() -> (
         ProjectConfig,
@@ -640,8 +656,9 @@ mod tests {
             base_commit: "b".repeat(40),
             allowed_paths: vec!["src".into()],
             excluded_paths: Vec::new(),
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
-            quality_profile: QualityProfile::Generic,
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
+            quality_profile: generic_quality(),
+            license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             updated_at: "2026-11-16T00:00:00Z".into(),
         };
@@ -663,7 +680,8 @@ mod tests {
             excluded_paths: Vec::new(),
             checks: vec![SpecCheck {
                 id: "format".into(),
-                kind: CheckKind::Format,
+                kind: "format".into(),
+                tags: Vec::new(),
                 description: "format".into(),
                 command: vec!["cargo".into(), "fmt".into(), "--check".into()],
                 expect_exit: 0,
@@ -690,7 +708,7 @@ mod tests {
             content_hash: "d".repeat(64),
             objective_classes: vec![ObjectiveClass::Feature, ObjectiveClass::Maintenance],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
             risk_classes: vec![RiskClass::R0],
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),
@@ -885,8 +903,7 @@ mod tests {
             .expect("the retained plan fixture is valid");
             plan.license_inventory.catalog_sha256 =
                 crate::planning::license_policy::default_catalog_sha256().into();
-            plan.license_inventory.profile_sha256 =
-                crate::planning::license_policy::default_profile_sha256().into();
+            plan.license_inventory.policy_sha256 = plan.license_inventory.license_policy.sha256();
             plan.license_inventory.inventory_sha256 =
                 plan.license_inventory.compute_sha256(&plan.plan_id);
             plan.license_inventory_sha256 = plan.license_inventory.inventory_sha256.clone();
@@ -928,6 +945,9 @@ mod tests {
                 flake_lock_sha256: String::new(),
                 devenv_lock_sha256: String::new(),
                 license_inventory_sha256: plan.license_inventory_sha256.clone(),
+                license_policy: plan.license_inventory.license_policy.clone(),
+                license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+                license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
                 sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
                 builder_image: plan.builder.image.clone(),
                 builder_image_digest: plan.builder.digest.clone(),

@@ -8767,6 +8767,23 @@ exit 1
                 "policyRevision": "nix-devenv-environment-v1",
                 "status": "READY"
             },
+            "licenseInventory": {
+                "schemaVersion": 1,
+                "policyRevision": "nix-devenv-license-v1",
+                "catalogSha256": "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49",
+                "policySha256": "725a9208ac901a7f5b4f51e9671174be456033a296daea59a578dec2f41bac54",
+                "licensePolicy": {
+                    "allowed": ["Apache-2.0", "BSD-3-Clause", "MIT"],
+                    "denied": [],
+                    "allowUnfree": false
+                },
+                "entries": [],
+                "overrides": [],
+                "blockers": [],
+                "inventorySha256": "f".repeat(64),
+                "sbomSha256": "1".repeat(64)
+            },
+            "licenseInventorySha256": "f".repeat(64),
             "planSha256": TEST_PLAN_SHA,
             "createdAt": "2026-11-10T00:00:00Z"
         })
@@ -8791,6 +8808,9 @@ exit 1
             "flakeLockSha256": "e".repeat(64),
             "devenvLockSha256": "",
             "licenseInventorySha256": "f".repeat(64),
+            "licensePolicy": plan["licenseInventory"]["licensePolicy"],
+            "licensePolicySha256": "725a9208ac901a7f5b4f51e9671174be456033a296daea59a578dec2f41bac54",
+            "licenseCatalogSha256": "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49",
             "sbomSha256": "1".repeat(64),
             "builderImage": TEST_BUILDER_IMAGE,
             "builderImageDigest": TEST_BUILDER_DIGEST,
@@ -8890,7 +8910,10 @@ exit 1
         conventions.conventions_sha256 = conventions.compute_sha256();
         let conventions_sha256 = conventions.conventions_sha256.clone();
         let content = "{\n  outputs = { self }: { default = builtins.currentSystem; };\n}\n";
-        let mut inventory = LicenseInventory::default();
+        let license_policy = factory_native::planning::license_policy::LicensePolicySnapshot::from(
+            &factory_native::lead::LicensePolicy::default(),
+        );
+        let mut inventory = LicenseInventory::new(license_policy);
         inventory.refresh_hashes(plan_id);
         let mut plan = EnvironmentPlan {
             schema_version: 1,
@@ -8970,6 +8993,9 @@ exit 1
             flake_lock_sha256: "e".repeat(64),
             devenv_lock_sha256: String::new(),
             license_inventory_sha256: plan.license_inventory_sha256.clone(),
+            license_policy: plan.license_inventory.license_policy.clone(),
+            license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+            license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
             sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
             builder_image: TEST_BUILDER_IMAGE.into(),
             builder_image_digest: TEST_BUILDER_DIGEST.into(),

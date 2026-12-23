@@ -1,6 +1,6 @@
 use super::{Database, Error, record_event};
 use crate::acceptance_oracle::{AcceptanceOracle, OracleSource};
-use crate::lead::{QualityProfile, SpecCheck};
+use crate::lead::{QualityPolicy, SpecCheck};
 use sqlx::Row;
 use sqlx_sqlite::SqliteConnection;
 
@@ -17,11 +17,8 @@ impl Database {
             .map_err(|error| Error::Validation(error.to_string()))?;
         let checks_json = serde_json::to_string(&oracle.checks)
             .map_err(|_| Error::Invalid("acceptance oracle checks encoding"))?;
-        let profile_json = serde_json::to_value(oracle.quality_profile)
-            .map_err(|_| Error::Invalid("acceptance oracle quality profile encoding"))?
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let profile_json = serde_json::to_string(&oracle.quality_profile)
+            .map_err(|_| Error::Invalid("acceptance oracle quality policy encoding"))?;
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         if let Some(existing) =
@@ -38,7 +35,7 @@ impl Database {
         sqlx::query::query(
             "INSERT INTO acceptance_oracles
              (oracle_id,schema_version,action_id,project_id,campaign_id,request_id,base_commit,
-              request_sha256,quality_profile,source,checks_json,digest,created_at)
+              request_sha256,quality_policy_json,source,checks_json,digest,created_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
         )
         .bind(&oracle.oracle_id)
@@ -89,7 +86,7 @@ pub(super) async fn load_acceptance_oracle(
 ) -> Result<Option<AcceptanceOracle>, Error> {
     let row = sqlx::query::query(
         "SELECT oracle_id,schema_version,action_id,project_id,campaign_id,request_id,base_commit,
-                request_sha256,quality_profile,source,checks_json,digest,created_at
+                request_sha256,quality_policy_json,source,checks_json,digest,created_at
          FROM acceptance_oracles WHERE action_id=?1 AND base_commit=?2",
     )
     .bind(action_id)
@@ -100,10 +97,9 @@ pub(super) async fn load_acceptance_oracle(
         return Ok(None);
     };
     let schema_version: i64 = row.try_get("schema_version")?;
-    let profile_raw: String = row.try_get("quality_profile")?;
-    let quality_profile: QualityProfile =
-        serde_json::from_value(serde_json::Value::String(profile_raw))
-            .map_err(|_| Error::Invalid("stored acceptance oracle quality profile"))?;
+    let profile_raw: String = row.try_get("quality_policy_json")?;
+    let quality_profile: QualityPolicy = serde_json::from_str(&profile_raw)
+        .map_err(|_| Error::Invalid("stored acceptance oracle quality policy"))?;
     let source_raw: String = row.try_get("source")?;
     let source = match source_raw.as_str() {
         "OWNER" => OracleSource::Owner,
@@ -139,7 +135,19 @@ pub(super) async fn load_acceptance_oracle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lead::{CheckKind, SpecCheck};
+    use crate::lead::SpecCheck;
+
+    fn generic_quality() -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        }
+    }
     use chrono::Utc;
 
     async fn test_database() -> (Database, std::path::PathBuf) {
@@ -169,10 +177,11 @@ mod tests {
         (db, path)
     }
 
-    fn check(id: &str, kind: CheckKind, command: &[&str], expect_exit: i32) -> SpecCheck {
+    fn check(id: &str, kind: &str, command: &[&str], expect_exit: i32) -> SpecCheck {
         SpecCheck {
             id: id.into(),
-            kind,
+            kind: kind.into(),
+            tags: Vec::new(),
             description: format!("{id} check"),
             command: command.iter().map(|value| (*value).to_owned()).collect(),
             expect_exit,
@@ -190,23 +199,18 @@ mod tests {
             None,
             &"a".repeat(40),
             &"b".repeat(64),
-            QualityProfile::Generic,
+            generic_quality(),
             OracleSource::Owner,
             vec![
-                check("build", CheckKind::Build, &["cargo", "build"], 0),
-                check("test", CheckKind::Test, &["cargo", "test"], 0),
+                check("build", "build", &["cargo", "build"], 0),
+                check("test", "test", &["cargo", "test"], 0),
                 check(
                     "functional",
-                    CheckKind::Functional,
+                    "functional",
                     &["cargo", "test", "acceptance"],
                     0,
                 ),
-                check(
-                    "negative",
-                    CheckKind::Negative,
-                    &["cargo", "test", "rejects"],
-                    1,
-                ),
+                check("negative", "negative", &["cargo", "test", "rejects"], 1),
             ],
             "2026-12-21T00:00:00Z",
         )
@@ -238,7 +242,7 @@ mod tests {
             None,
             &"a".repeat(40),
             &"b".repeat(64),
-            QualityProfile::Generic,
+            generic_quality(),
             OracleSource::Owner,
             checks,
             "2026-12-21T00:00:00Z",

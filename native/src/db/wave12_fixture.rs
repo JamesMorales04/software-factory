@@ -187,8 +187,17 @@ impl Database {
             base_commit: base_commit.clone(),
             allowed_paths: vec!["src".into()],
             excluded_paths: Vec::new(),
-            capabilities: vec![crate::lead::Capability::RepositoryEdit],
-            quality_profile: crate::lead::QualityProfile::Generic,
+            capabilities: vec!["repository-edit".to_string()],
+            quality_profile: crate::lead::QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
+            license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             updated_at: now.into(),
         }
@@ -206,16 +215,31 @@ impl Database {
         .bind(now)
         .execute(&self.pool)
         .await?;
+        let quality_policy_json = serde_json::to_string(&crate::lead::QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        })
+        .unwrap_or_else(|_| "{}".into());
+        let license_policy_json = serde_json::to_string(&crate::lead::LicensePolicy::default())
+            .unwrap_or_else(|_| "{}".into());
         sqlx::query::query(
             "INSERT OR IGNORE INTO project_configs
              (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-              capabilities_json,quality_profile,active,updated_at)
-             VALUES (?1,1,?2,?3,?4,'[\"src\"]','[\"repository-edit\"]','generic',1,?5)",
+              excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
+              active,updated_at)
+             VALUES (?1,1,?2,?3,?4,'[\"src\"]','[]','[\"repository-edit\"]',?5,?6,1,?7)",
         )
         .bind(PROJECT_ID)
         .bind(&config_hash)
         .bind(REPOSITORY)
         .bind(&base_commit)
+        .bind(&quality_policy_json)
+        .bind(&license_policy_json)
         .bind(now)
         .execute(&self.pool)
         .await?;
@@ -414,7 +438,7 @@ impl Database {
             content_hash: String::new(),
             objective_classes: vec![crate::lead::ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![crate::lead::Capability::RepositoryEdit],
+            capabilities: vec!["repository-edit".to_string()],
             risk_classes: vec![crate::lead::RiskClass::R0, crate::lead::RiskClass::R1],
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),
@@ -1254,15 +1278,24 @@ fn wave12_project_config(now: &str) -> crate::lead::ProjectConfig {
         base_commit: "a".repeat(40),
         allowed_paths: vec!["src".into()],
         excluded_paths: Vec::new(),
-        capabilities: vec![crate::lead::Capability::RepositoryEdit],
-        quality_profile: crate::lead::QualityProfile::Generic,
+        capabilities: vec!["repository-edit".to_string()],
+        quality_profile: crate::lead::QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        },
+        license_policy: crate::lead::LicensePolicy::default(),
         active: true,
         updated_at: now.into(),
     }
 }
 
 fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
-    use crate::lead::{CheckKind, SpecCheck};
+    use crate::lead::SpecCheck;
     crate::db::ActionSpec {
         schema_version: 1,
         project_id: PROJECT_ID.into(),
@@ -1277,7 +1310,8 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
         checks: vec![
             SpecCheck {
                 id: "wave12-format".into(),
-                kind: CheckKind::Format,
+                kind: "format".to_string(),
+                tags: Vec::new(),
                 description: "Wave12 fixture format".into(),
                 command: vec!["true".into()],
                 expect_exit: 0,
@@ -1287,7 +1321,8 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
             },
             SpecCheck {
                 id: "wave12-lint".into(),
-                kind: CheckKind::Lint,
+                kind: "lint".to_string(),
+                tags: Vec::new(),
                 description: "Wave12 fixture lint".into(),
                 command: vec!["true".into()],
                 expect_exit: 0,
@@ -1297,7 +1332,8 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
             },
             SpecCheck {
                 id: "wave12-build".into(),
-                kind: CheckKind::Build,
+                kind: "build".to_string(),
+                tags: Vec::new(),
                 description: "Wave12 fixture build".into(),
                 command: vec!["true".into()],
                 expect_exit: 0,
@@ -1307,7 +1343,8 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
             },
             SpecCheck {
                 id: "wave12-functional".into(),
-                kind: CheckKind::Functional,
+                kind: "functional".to_string(),
+                tags: Vec::new(),
                 description: "Wave12 fixture functional".into(),
                 command: vec!["true".into()],
                 expect_exit: 0,
@@ -1317,7 +1354,8 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
             },
             SpecCheck {
                 id: "wave12-test".into(),
-                kind: CheckKind::Test,
+                kind: "test".to_string(),
+                tags: Vec::new(),
                 description: "Wave12 fixture test".into(),
                 command: vec!["true".into()],
                 expect_exit: 0,
@@ -1327,7 +1365,8 @@ fn wave12_action_spec(objective: &str) -> crate::db::ActionSpec {
             },
             SpecCheck {
                 id: "wave12-negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".to_string(),
+                tags: Vec::new(),
                 description: "Wave12 fixture negative".into(),
                 command: vec!["false".into()],
                 expect_exit: 1,

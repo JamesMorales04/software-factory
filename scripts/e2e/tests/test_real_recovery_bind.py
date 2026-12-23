@@ -87,6 +87,21 @@ class PlanTests(unittest.TestCase):
             project["config"]["capabilities"],
             ["repository-edit", "generic-toolchain"],
         )
+        self.assertEqual(
+            project["config"]["qualityProfile"],
+            {
+                "requiredKinds": ["build", "test", "functional", "negative"],
+                "requiredTags": [],
+            },
+        )
+        self.assertEqual(
+            project["config"]["licensePolicy"],
+            {
+                "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+                "denied": [],
+                "allowUnfree": False,
+            },
+        )
         profile = plan["steps"][1]["request"]["body"]
         self.assertEqual(profile["category"], "BALANCED")
         self.assertEqual(
@@ -284,7 +299,15 @@ class ConfigTests(unittest.TestCase):
                 "active": True,
                 "allowedPaths": ["src"],
                 "capabilities": ["repository-edit", "generic-toolchain"],
-                "qualityProfile": "generic",
+                "qualityProfile": {
+                    "requiredKinds": ["build", "test", "functional", "negative"],
+                    "requiredTags": [],
+                },
+                "licensePolicy": {
+                    "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+                    "denied": [],
+                    "allowUnfree": False,
+                },
             })
         )
 
@@ -294,9 +317,40 @@ class ConfigTests(unittest.TestCase):
                 "active": True,
                 "allowedPaths": ["src"],
                 "capabilities": ["repository-edit"],
-                "qualityProfile": "generic",
+                "qualityProfile": {
+                    "requiredKinds": ["build", "test", "functional", "negative"],
+                    "requiredTags": [],
+                },
+                "licensePolicy": {
+                    "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+                    "denied": [],
+                    "allowUnfree": False,
+                },
             })
         )
+
+    def test_a_foreign_quality_or_license_policy_is_rejected(self):
+        base = {
+            "active": True,
+            "allowedPaths": ["src"],
+            "capabilities": ["repository-edit", "generic-toolchain"],
+            "qualityProfile": {
+                "requiredKinds": ["build", "test", "functional", "negative"],
+                "requiredTags": [],
+            },
+            "licensePolicy": {
+                "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+                "denied": [],
+                "allowUnfree": False,
+            },
+        }
+        foreign_quality = {**base, "qualityProfile": {"requiredKinds": ["build"], "requiredTags": []}}
+        self.assertFalse(binding.config_is_bound(foreign_quality))
+        foreign_license = {
+            **base,
+            "licensePolicy": {"allowed": ["MIT"], "denied": [], "allowUnfree": False},
+        }
+        self.assertFalse(binding.config_is_bound(foreign_license))
 
 
 if __name__ == "__main__":

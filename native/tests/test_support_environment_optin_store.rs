@@ -55,7 +55,10 @@ fn frozen_pair(
     plan_id: &str,
 ) -> (EnvironmentPlan, EnvironmentSpec) {
     let conventions = conventions(project_id, base_commit);
-    let mut inventory = LicenseInventory::default();
+    let license_policy = factory_native::planning::license_policy::LicensePolicySnapshot::from(
+        &factory_native::lead::LicensePolicy::default(),
+    );
+    let mut inventory = LicenseInventory::new(license_policy);
     inventory.refresh_hashes(plan_id);
     let builder = EnvironmentBuilderDescriptor {
         image: "fixture/environment-builder".into(),
@@ -129,6 +132,9 @@ fn frozen_pair(
         flake_lock_sha256: "a".repeat(64),
         devenv_lock_sha256: String::new(),
         license_inventory_sha256: plan.license_inventory.inventory_sha256.clone(),
+        license_policy: plan.license_inventory.license_policy.clone(),
+        license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+        license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
         sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
         builder_image: plan.builder.image.clone(),
         builder_image_digest: plan.builder.digest.clone(),

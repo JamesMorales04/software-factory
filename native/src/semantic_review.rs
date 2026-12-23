@@ -365,7 +365,7 @@ pub fn build_review_bundle(
     let mut acceptance_checks = Vec::new();
     let mut negative_checks = Vec::new();
     for check in request.checks {
-        if check.kind == crate::lead::CheckKind::Negative {
+        if crate::lead::is_negative_check(check) {
             negative_checks.push(check.clone());
         } else {
             acceptance_checks.push(check.clone());

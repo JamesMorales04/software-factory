@@ -97,13 +97,21 @@ const summary: ProjectSummary = {
   },
   config: {
     revision: 1,
-    config_hash: "b".repeat(64),
-    allowed_paths: ["."],
-    excluded_paths: ["generated"],
+    configHash: "b".repeat(64),
+    allowedPaths: ["."],
+    excludedPaths: ["generated"],
     capabilities: ["repository-edit"],
-    quality_profile: "generic",
+    qualityProfile: {
+      requiredKinds: ["build", "test", "functional", "negative"],
+      requiredTags: [],
+    },
+    licensePolicy: {
+      allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+      denied: [],
+      allowUnfree: false,
+    },
     active: true,
-    updated_at: "2026-10-28T09:00:00Z",
+    updatedAt: "2026-10-28T09:00:00Z",
   },
   campaigns: {
     active: [
@@ -264,6 +272,13 @@ describe("ProjectDetail", () => {
     expect(screen.getByText("Pending decisions: 1")).toBeTruthy();
     expect(screen.getByText("Campaign awaiting authorization")).toBeTruthy();
     expect(screen.getByText("Toolchain discovery")).toBeTruthy();
+    expect(
+      screen.getByText("Required kinds: build, test, functional, negative"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Allowed: MIT, Apache-2.0, BSD-3-Clause"),
+    ).toBeTruthy();
+    expect(screen.getByText("Unfree packages denied")).toBeTruthy();
     const technical = screen.getByText("Technical details").closest("details");
     expect(technical).not.toBeNull();
     expect(technical?.textContent).toContain("/projects/project-abc");
@@ -352,7 +367,7 @@ describe("ProjectDetail", () => {
     ).toBeTruthy();
   });
 
-  it("saves only exclusions while keeping the Lead-derived contract", async () => {
+  it("saves exclusions while preserving the configured project policy", async () => {
     mocks.updateProjectConfig.mockResolvedValue({
       projectId: "project-1",
       revision: 2,
@@ -362,7 +377,15 @@ describe("ProjectDetail", () => {
       allowedPaths: ["."],
       excludedPaths: ["generated", "docs/private.md"],
       capabilities: ["repository-edit"],
-      qualityProfile: "generic",
+      qualityProfile: {
+        requiredKinds: ["build", "test", "functional", "negative"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        denied: [],
+        allowUnfree: false,
+      },
       active: true,
       updatedAt: "2026-10-28T12:00:00Z",
     });
@@ -375,18 +398,127 @@ describe("ProjectDetail", () => {
     expect(excluded.value).toBe("generated");
     await user.clear(excluded);
     await user.type(excluded, "generated, docs/private.md");
-    await user.click(screen.getByRole("button", { name: "Save exclusions" }));
+    await user.click(
+      screen.getByRole("button", { name: "Save configuration" }),
+    );
     await waitFor(() =>
       expect(mocks.updateProjectConfig).toHaveBeenCalledWith("project-1", {
         expectedRevision: 1,
         allowedPaths: ["."],
         excludedPaths: ["generated", "docs/private.md"],
         capabilities: ["repository-edit"],
-        qualityProfile: "generic",
+        qualityProfile: {
+          requiredKinds: ["build", "test", "functional", "negative"],
+          requiredTags: [],
+        },
+        licensePolicy: {
+          allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+          denied: [],
+          allowUnfree: false,
+        },
         active: true,
       }),
     );
-    expect(await screen.findByText("Exclusions saved.")).toBeTruthy();
+    expect(
+      await screen.findByText("Project configuration saved."),
+    ).toBeTruthy();
+  });
+
+  it("edits open capability, quality, license and allow-all tokens", async () => {
+    mocks.updateProjectConfig.mockResolvedValue({
+      projectId: "project-1",
+      revision: 2,
+      configHash: "e".repeat(64),
+      repository: "/projects/project-abc",
+      baseCommit: summary.project.base_commit,
+      allowedPaths: ["."],
+      excludedPaths: ["dist"],
+      capabilities: ["repository-edit", "browser:playwright"],
+      qualityProfile: {
+        requiredKinds: ["build", "test", "negative"],
+        requiredTags: ["regression", "e2e"],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0"],
+        denied: ["GPL-3.0-only"],
+        allowUnfree: true,
+      },
+      active: false,
+      updatedAt: "2026-10-28T12:05:00Z",
+    });
+    const user = userEvent.setup();
+    renderDetail();
+
+    const allowed = (await screen.findByLabelText(
+      "Allowed paths",
+    )) as HTMLInputElement;
+    expect(allowed.value).toBe(".");
+    const capabilities = screen.getByLabelText(
+      "Capabilities",
+    ) as HTMLInputElement;
+    const kinds = screen.getByLabelText(
+      "Required check kinds",
+    ) as HTMLInputElement;
+    const tags = screen.getByLabelText(
+      "Required check tags",
+    ) as HTMLInputElement;
+    const licenseAllowed = screen.getByLabelText(
+      "Allowed licenses",
+    ) as HTMLInputElement;
+    const licenseDenied = screen.getByLabelText(
+      "Denied licenses",
+    ) as HTMLInputElement;
+    const unfree = screen.getByLabelText(
+      "Allow unfree packages",
+    ) as HTMLInputElement;
+    const active = screen.getByLabelText(
+      "Project configuration active",
+    ) as HTMLInputElement;
+
+    await user.clear(allowed);
+    const excluded = screen.getByLabelText(
+      "Excluded paths",
+    ) as HTMLInputElement;
+    await user.clear(excluded);
+    await user.type(excluded, "dist");
+    await user.clear(capabilities);
+    await user.type(capabilities, "repository-edit, browser:playwright");
+    await user.clear(kinds);
+    await user.type(kinds, "build, test, negative");
+    await user.type(tags, "regression, e2e");
+    await user.clear(licenseAllowed);
+    await user.type(licenseAllowed, "MIT, Apache-2.0");
+    await user.type(licenseDenied, "GPL-3.0-only");
+    await user.click(unfree);
+    await user.click(active);
+    await user.click(
+      screen.getByRole("button", { name: "Save configuration" }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.updateProjectConfig).toHaveBeenCalledWith("project-1", {
+        expectedRevision: 1,
+        allowedPaths: [],
+        excludedPaths: ["dist"],
+        capabilities: ["repository-edit", "browser:playwright"],
+        qualityProfile: {
+          requiredKinds: ["build", "test", "negative"],
+          requiredTags: ["regression", "e2e"],
+        },
+        licensePolicy: {
+          allowed: ["MIT", "Apache-2.0"],
+          denied: ["GPL-3.0-only"],
+          allowUnfree: true,
+        },
+        active: false,
+      }),
+    );
+    expect(
+      await screen.findByText("Project configuration saved."),
+    ).toBeTruthy();
+    expect(screen.getByText("Required tags: regression, e2e")).toBeTruthy();
+    expect(screen.getByText("Denied: GPL-3.0-only")).toBeTruthy();
+    expect(screen.getByText("Unfree packages allowed")).toBeTruthy();
   });
 
   it("renders a recovery action when the summary cannot be loaded", async () => {

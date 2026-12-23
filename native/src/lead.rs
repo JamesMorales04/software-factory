@@ -92,70 +92,159 @@ pub enum RiskClass {
     R3,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum Capability {
-    RepositoryEdit,
-    NodeToolchain,
-    GenericToolchain,
-    Browser,
+pub const MAX_TAXONOMY_TOKEN_CHARS: usize = 100;
+pub const MAX_TAXONOMY_ITEMS: usize = 256;
+
+/// Taxonomy tokens (capabilities, check kinds and check tags) are open data.
+/// They are validated as bounded lowercase identifiers, never matched against
+/// a closed enum or allowlist.
+pub fn is_taxonomy_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_TAXONOMY_TOKEN_CHARS
+        && !value.chars().any(char::is_whitespace)
+        && !value.chars().any(char::is_control)
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/' | b'@' | b'+')
+        })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum QualityProfile {
-    NodeBasic,
-    NodeBrowser,
-    Generic,
+/// Risk classes use their configured token spelling (for example `R0`..`R3`)
+/// rather than the lowercase taxonomy slug grammar.
+pub fn is_risk_class_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && !value.chars().any(char::is_whitespace)
+        && !value.chars().any(char::is_control)
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
-impl QualityProfile {
-    pub fn required_check_kinds(self) -> &'static [CheckKind] {
-        match self {
-            Self::NodeBasic => &[
-                CheckKind::Format,
-                CheckKind::Test,
-                CheckKind::Functional,
-                CheckKind::Negative,
-            ],
-            Self::NodeBrowser => &[
-                CheckKind::Format,
-                CheckKind::Test,
-                CheckKind::Functional,
-                CheckKind::Negative,
-                CheckKind::Browser,
-            ],
-            Self::Generic => &[
-                CheckKind::Build,
-                CheckKind::Test,
-                CheckKind::Functional,
-                CheckKind::Negative,
-            ],
+pub fn validate_taxonomy_tokens(name: &str, values: &[String]) -> Result<(), LeadError> {
+    if values.len() > MAX_TAXONOMY_ITEMS {
+        return Err(LeadError::Field(format!(
+            "{name} holds more than {MAX_TAXONOMY_ITEMS} tokens"
+        )));
+    }
+    for value in values {
+        if !is_taxonomy_token(value) {
+            return Err(LeadError::Field(format!(
+                "{name} contains invalid token {value:?}"
+            )));
+        }
+    }
+    unique_values(name, values)
+}
+
+/// Configurable project quality policy. Presets are data owned by discovery or
+/// clients; Core validates only the configured kind/tag requirements.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct QualityPolicy {
+    #[serde(default)]
+    pub required_kinds: Vec<String>,
+    #[serde(default)]
+    pub required_tags: Vec<String>,
+}
+
+impl QualityPolicy {
+    pub fn validate(&self) -> Result<(), LeadError> {
+        validate_taxonomy_tokens("qualityProfile.requiredKinds", &self.required_kinds)?;
+        validate_taxonomy_tokens("qualityProfile.requiredTags", &self.required_tags)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.required_kinds.is_empty() && self.required_tags.is_empty()
+    }
+}
+
+pub const DEFAULT_ALLOWED_LICENSES: &[&str] = &["MIT", "Apache-2.0", "BSD-3-Clause"];
+
+/// Configurable per-project license policy. W2 stores and freezes the contract;
+/// environment license evaluation consumes it in a later wave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LicensePolicy {
+    #[serde(default = "default_allowed_licenses")]
+    pub allowed: Vec<String>,
+    #[serde(default)]
+    pub denied: Vec<String>,
+    #[serde(default)]
+    pub allow_unfree: bool,
+}
+
+fn default_allowed_licenses() -> Vec<String> {
+    DEFAULT_ALLOWED_LICENSES
+        .iter()
+        .map(|license| (*license).to_owned())
+        .collect()
+}
+
+impl Default for LicensePolicy {
+    fn default() -> Self {
+        Self {
+            allowed: default_allowed_licenses(),
+            denied: Vec::new(),
+            allow_unfree: false,
         }
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum CheckKind {
-    Format,
-    Lint,
-    Build,
-    Test,
-    Functional,
-    Negative,
-    Browser,
+impl LicensePolicy {
+    pub fn validate(&self) -> Result<(), LeadError> {
+        validate_license_ids("licensePolicy.allowed", &self.allowed)?;
+        validate_license_ids("licensePolicy.denied", &self.denied)
+    }
+}
+
+fn validate_license_ids(name: &str, values: &[String]) -> Result<(), LeadError> {
+    if values.len() > MAX_TAXONOMY_ITEMS {
+        return Err(LeadError::Field(format!(
+            "{name} holds more than {MAX_TAXONOMY_ITEMS} licenses"
+        )));
+    }
+    for value in values {
+        if value.is_empty()
+            || value.len() > MAX_TAXONOMY_TOKEN_CHARS
+            || value.chars().any(char::is_whitespace)
+            || value.chars().any(char::is_control)
+            || !value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'+' | b'_')
+            })
+        {
+            return Err(LeadError::Field(format!(
+                "{name} contains invalid license identifier {value:?}"
+            )));
+        }
+    }
+    unique_values(name, values)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpecCheck {
     pub id: String,
-    pub kind: CheckKind,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub description: String,
     pub command: Vec<String>,
     #[serde(default)]
@@ -216,7 +305,7 @@ pub struct StandingDelegation {
     pub content_hash: String,
     pub objective_classes: Vec<ObjectiveClass>,
     pub allowed_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
+    pub capabilities: Vec<String>,
     pub risk_classes: Vec<RiskClass>,
     pub autonomous_start: bool,
     pub autonomous_risk_classes: Vec<RiskClass>,
@@ -245,7 +334,7 @@ struct DelegationContent<'a> {
     revision: u32,
     objective_classes: &'a [ObjectiveClass],
     allowed_paths: &'a [String],
-    capabilities: &'a [Capability],
+    capabilities: &'a [String],
     risk_classes: &'a [RiskClass],
     autonomous_start: bool,
     autonomous_risk_classes: &'a [RiskClass],
@@ -331,7 +420,7 @@ impl StandingDelegation {
         }
         unique_values("objectiveClasses", &self.objective_classes)?;
         unique_values("riskClasses", &self.risk_classes)?;
-        unique_values("capabilities", &self.capabilities)?;
+        validate_taxonomy_tokens("capabilities", &self.capabilities)?;
         unique_values("autonomousRiskClasses", &self.autonomous_risk_classes)?;
         validate_paths("delegation allowedPaths", &self.allowed_paths)?;
         for risk in &self.autonomous_risk_classes {
@@ -396,7 +485,7 @@ pub struct StandingDelegationV2 {
     pub content_hash: String,
     pub objective_classes: Vec<ObjectiveClass>,
     pub allowed_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
+    pub capabilities: Vec<String>,
     pub risk_classes: Vec<RiskClass>,
     pub autonomous_start: bool,
     pub autonomous_risk_classes: Vec<RiskClass>,
@@ -422,7 +511,7 @@ struct DelegationContentV2<'a> {
     revision: u32,
     objective_classes: &'a [ObjectiveClass],
     allowed_paths: &'a [String],
-    capabilities: &'a [Capability],
+    capabilities: &'a [String],
     risk_classes: &'a [RiskClass],
     autonomous_start: bool,
     autonomous_risk_classes: &'a [RiskClass],
@@ -496,7 +585,7 @@ impl StandingDelegationV2 {
         }
         unique_values("objectiveClasses", &self.objective_classes)?;
         unique_values("riskClasses", &self.risk_classes)?;
-        unique_values("capabilities", &self.capabilities)?;
+        validate_taxonomy_tokens("capabilities", &self.capabilities)?;
         unique_values("autonomousRiskClasses", &self.autonomous_risk_classes)?;
         validate_paths("delegation allowedPaths", &self.allowed_paths)?;
         for risk in &self.autonomous_risk_classes {
@@ -569,11 +658,17 @@ pub struct ProjectConfig {
     pub config_hash: String,
     pub repository: String,
     pub base_commit: String,
+    /// Optional outer scope restriction. An empty list means the whole
+    /// repository except hard exclusions and `excluded_paths`.
     pub allowed_paths: Vec<String>,
     #[serde(default)]
     pub excluded_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
-    pub quality_profile: QualityProfile,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub quality_profile: QualityPolicy,
+    #[serde(default)]
+    pub license_policy: LicensePolicy,
     pub active: bool,
     pub updated_at: String,
 }
@@ -587,8 +682,9 @@ struct ProjectConfigContent<'a> {
     base_commit: &'a str,
     allowed_paths: &'a [String],
     excluded_paths: &'a [String],
-    capabilities: &'a [Capability],
-    quality_profile: QualityProfile,
+    capabilities: &'a [String],
+    quality_profile: &'a QualityPolicy,
+    license_policy: &'a LicensePolicy,
     active: bool,
 }
 
@@ -602,7 +698,8 @@ impl ProjectConfig {
             allowed_paths: &self.allowed_paths,
             excluded_paths: &self.excluded_paths,
             capabilities: &self.capabilities,
-            quality_profile: self.quality_profile,
+            quality_profile: &self.quality_profile,
+            license_policy: &self.license_policy,
             active: self.active,
         };
         let raw = serde_json::to_vec(&content).expect("project config is serializable");
@@ -616,7 +713,8 @@ impl ProjectConfig {
             config_hash: self.config_hash.clone(),
             allowed_paths: self.allowed_paths.clone(),
             capabilities: self.capabilities.clone(),
-            quality_profile: self.quality_profile,
+            quality_profile: self.quality_profile.clone(),
+            license_policy: self.license_policy.clone(),
         }
     }
 }
@@ -628,8 +726,9 @@ pub struct ProjectBinding {
     pub active: bool,
     pub config_hash: String,
     pub allowed_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
-    pub quality_profile: QualityProfile,
+    pub capabilities: Vec<String>,
+    pub quality_profile: QualityPolicy,
+    pub license_policy: LicensePolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,7 +770,8 @@ pub struct LeadWorkUnit {
     #[serde(default)]
     pub depends_on: Vec<String>,
     pub allowed_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub acceptance_criteria: Vec<SpecCheck>,
     #[serde(default)]
@@ -699,7 +799,7 @@ pub struct LeadPlanProposal {
     pub risks: Vec<String>,
     pub acceptance_criteria: Vec<SpecCheck>,
     pub negative_cases: Vec<SpecCheck>,
-    pub quality_profile: QualityProfile,
+    pub quality_profile: QualityPolicy,
     pub risk_class: RiskClass,
     pub budget: SpecBudget,
     pub route: ProviderRoute,
@@ -787,7 +887,7 @@ impl LeadPlanProposal {
     }
 
     /// Effective transitive scope for integration or fan-in units.
-    pub fn unit_scope(&self, unit_id: &str) -> Option<(Vec<String>, Vec<Capability>)> {
+    pub fn unit_scope(&self, unit_id: &str) -> Option<(Vec<String>, Vec<String>)> {
         let by_id: HashMap<&str, &LeadWorkUnit> = self
             .work_units
             .iter()
@@ -803,7 +903,7 @@ impl LeadPlanProposal {
             }
             let unit = by_id.get(id)?;
             paths.extend(unit.allowed_paths.iter().cloned());
-            capabilities.extend(unit.capabilities.iter().copied());
+            capabilities.extend(unit.capabilities.iter().cloned());
             stack.extend(unit.depends_on.iter().map(String::as_str));
         }
         Some((
@@ -875,6 +975,8 @@ impl LeadPlanProposal {
         }
         validate_notes("assumptions", &self.assumptions)?;
         validate_notes("risks", &self.risks)?;
+        self.quality_profile.validate()?;
+        project.quality_profile.validate()?;
         if self.quality_profile != project.quality_profile {
             return Err(LeadError::Proposal(
                 "proposal quality profile differs from the registered project".into(),
@@ -887,11 +989,11 @@ impl LeadPlanProposal {
                 "at least one acceptance criterion and one negative case are required".into(),
             ));
         }
-        require_check_kinds(
+        require_check_requirements(
             self.acceptance_criteria
                 .iter()
                 .chain(self.negative_cases.iter()),
-            self.quality_profile.required_check_kinds(),
+            &self.quality_profile,
         )?;
         if !grant.risk_classes.contains(&self.risk_class) {
             return Err(LeadError::Proposal(
@@ -1020,6 +1122,8 @@ impl LeadPlanProposal {
         }
         validate_notes("assumptions", &self.assumptions)?;
         validate_notes("risks", &self.risks)?;
+        self.quality_profile.validate()?;
+        project.quality_profile.validate()?;
         if self.quality_profile != project.quality_profile {
             return Err(LeadError::Proposal(
                 "proposal quality profile differs from the registered project".into(),
@@ -1032,11 +1136,11 @@ impl LeadPlanProposal {
                 "at least one acceptance criterion and one negative case are required".into(),
             ));
         }
-        require_check_kinds(
+        require_check_requirements(
             self.acceptance_criteria
                 .iter()
                 .chain(self.negative_cases.iter()),
-            self.quality_profile.required_check_kinds(),
+            &self.quality_profile,
         )?;
         if !grant.risk_classes.contains(&self.risk_class) {
             return Err(LeadError::Proposal(
@@ -1092,7 +1196,7 @@ impl LeadPlanProposal {
     fn validate_work_units_against(
         &self,
         grant_paths: &[String],
-        grant_capabilities: &[Capability],
+        grant_capabilities: &[String],
         project: &ProjectBinding,
     ) -> Result<(), LeadError> {
         let mut by_id: HashMap<&str, &LeadWorkUnit> = HashMap::new();
@@ -1132,7 +1236,7 @@ impl LeadPlanProposal {
                 &format!("WorkUnit {} allowedPaths", unit.id),
                 &unit.allowed_paths,
             )?;
-            unique_values("capabilities", &unit.capabilities)?;
+            validate_taxonomy_tokens("work unit capabilities", &unit.capabilities)?;
             if !unit
                 .allowed_paths
                 .iter()
@@ -1163,10 +1267,11 @@ impl LeadPlanProposal {
                     unit.id
                 )));
             }
-            if !unit
-                .capabilities
-                .iter()
-                .all(|capability| project.capabilities.contains(capability))
+            if !project.capabilities.is_empty()
+                && !unit
+                    .capabilities
+                    .iter()
+                    .all(|capability| project.capabilities.contains(capability))
             {
                 return Err(LeadError::WorkGraph(format!(
                     "WorkUnit {} capabilities exceed the project grant",
@@ -1572,13 +1677,13 @@ pub fn fixture_lead_assessment(
     let acceptance_criteria: Vec<SpecCheck> = action_spec
         .checks
         .iter()
-        .filter(|check| !matches!(check.kind, CheckKind::Negative))
+        .filter(|check| !is_negative_check(check))
         .cloned()
         .collect();
     let negative_cases: Vec<SpecCheck> = action_spec
         .checks
         .iter()
-        .filter(|check| matches!(check.kind, CheckKind::Negative))
+        .filter(|check| is_negative_check(check))
         .cloned()
         .collect();
     if acceptance_criteria.is_empty() || negative_cases.is_empty() {
@@ -1588,10 +1693,9 @@ pub fn fixture_lead_assessment(
     }
     let risk_class = grant
         .risk_classes
-        .iter()
+        .first()
         .copied()
-        .find(|risk| matches!(risk, RiskClass::R0 | RiskClass::R1))
-        .ok_or_else(|| LeadError::Delegation("delegation has no R0/R1 risk class".into()))?;
+        .ok_or_else(|| LeadError::Delegation("delegation has no risk class".into()))?;
     let proposal = LeadPlanProposal {
         project_id: project_config.project_id.clone(),
         action_id: action.id.clone(),
@@ -1603,7 +1707,7 @@ pub fn fixture_lead_assessment(
         risks: vec!["Fixture output is not semantic-quality evidence.".into()],
         acceptance_criteria,
         negative_cases,
-        quality_profile: project_config.quality_profile,
+        quality_profile: project_config.quality_profile.clone(),
         risk_class,
         budget: SpecBudget {
             max_attempts: 1,
@@ -1819,6 +1923,13 @@ fn validate_notes(name: &str, values: &[String]) -> Result<(), LeadError> {
     Ok(())
 }
 
+/// Negative semantics is an explicit token/tag convention, not a closed kind.
+/// A check is negative when its kind is `negative` or it carries the
+/// `negative` tag. Custom kinds remain valid.
+pub fn is_negative_check(check: &SpecCheck) -> bool {
+    check.kind == "negative" || check.tags.iter().any(|tag| tag == "negative")
+}
+
 fn validate_checks(checks: &[SpecCheck], negative: bool) -> Result<(), LeadError> {
     if checks.len() > 32 {
         return Err(LeadError::WorkGraph(
@@ -1832,6 +1943,18 @@ fn validate_checks(checks: &[SpecCheck], negative: bool) -> Result<(), LeadError
                 "check ids must be unique and bounded".into(),
             ));
         }
+        if !is_taxonomy_token(&check.kind) {
+            return Err(LeadError::WorkGraph(format!(
+                "check kind {:?} must be a bounded taxonomy token",
+                check.kind
+            )));
+        }
+        if check.tags.len() > 16 {
+            return Err(LeadError::WorkGraph(
+                "a check may declare at most 16 tags".into(),
+            ));
+        }
+        validate_taxonomy_tokens("check tags", &check.tags)?;
         if check.description.trim().is_empty() || check.description.chars().count() > 500 {
             return Err(LeadError::WorkGraph(
                 "check description is required and bounded".into(),
@@ -1856,9 +1979,9 @@ fn validate_checks(checks: &[SpecCheck], negative: bool) -> Result<(), LeadError
             ));
         }
         if negative {
-            if check.kind != CheckKind::Negative {
+            if !is_negative_check(check) {
                 return Err(LeadError::WorkGraph(
-                    "negative cases use only the negative check kind".into(),
+                    "negative cases require the negative kind or tag".into(),
                 ));
             }
             if check.expect_exit == 0 {
@@ -1866,9 +1989,9 @@ fn validate_checks(checks: &[SpecCheck], negative: bool) -> Result<(), LeadError
                     "negative checks must expect a nonzero exit".into(),
                 ));
             }
-        } else if check.kind == CheckKind::Negative {
+        } else if is_negative_check(check) {
             return Err(LeadError::WorkGraph(
-                "negative check kind belongs in negativeCases".into(),
+                "negative check belongs in negativeCases".into(),
             ));
         }
     }
@@ -1892,9 +2015,8 @@ pub fn validate_mixed_checks(checks: &[SpecCheck]) -> Result<(), LeadError> {
             ));
         }
     }
-    let (negative, positive): (Vec<&SpecCheck>, Vec<&SpecCheck>) = checks
-        .iter()
-        .partition(|check| check.kind == CheckKind::Negative);
+    let (negative, positive): (Vec<&SpecCheck>, Vec<&SpecCheck>) =
+        checks.iter().partition(|check| is_negative_check(check));
     let positive: Vec<SpecCheck> = positive.into_iter().cloned().collect();
     let negative: Vec<SpecCheck> = negative.into_iter().cloned().collect();
     validate_checks(&positive, false)?;
@@ -1902,15 +2024,27 @@ pub fn validate_mixed_checks(checks: &[SpecCheck]) -> Result<(), LeadError> {
     Ok(())
 }
 
-fn require_check_kinds<'a>(
+fn require_check_requirements<'a>(
     checks: impl Iterator<Item = &'a SpecCheck>,
-    required: &[CheckKind],
+    policy: &QualityPolicy,
 ) -> Result<(), LeadError> {
-    let present: BTreeSet<CheckKind> = checks.map(|check| check.kind).collect();
-    for kind in required {
-        if !present.contains(kind) {
+    let checks: Vec<&SpecCheck> = checks.collect();
+    let present_kinds: BTreeSet<&str> = checks.iter().map(|check| check.kind.as_str()).collect();
+    for kind in &policy.required_kinds {
+        if !present_kinds.contains(kind.as_str()) {
             return Err(LeadError::WorkGraph(format!(
-                "quality profile requires a {kind:?} check"
+                "quality policy requires a {kind} check"
+            )));
+        }
+    }
+    let present_tags: BTreeSet<&str> = checks
+        .iter()
+        .flat_map(|check| check.tags.iter().map(String::as_str))
+        .collect();
+    for tag in &policy.required_tags {
+        if !present_tags.contains(tag.as_str()) {
+            return Err(LeadError::WorkGraph(format!(
+                "quality policy requires a check tagged {tag}"
             )));
         }
     }
@@ -1998,7 +2132,7 @@ pub(crate) fn path_within(path: &str, granted: &str) -> bool {
 }
 
 fn covered_by(path: &str, granted: &[String]) -> bool {
-    granted.iter().any(|candidate| path_within(path, candidate))
+    granted.is_empty() || granted.iter().any(|candidate| path_within(path, candidate))
 }
 
 fn paths_overlap(left: &str, right: &str) -> bool {
@@ -2049,6 +2183,18 @@ fn sha256_hex(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn generic_quality() -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        }
+    }
 
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-10-23T12:00:00Z")
@@ -2138,8 +2284,9 @@ mod tests {
             active: true,
             config_hash: "a".repeat(64),
             allowed_paths: vec!["src".into(), "docs".into()],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
-            quality_profile: QualityProfile::Generic,
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
+            quality_profile: generic_quality(),
+            license_policy: LicensePolicy::default(),
         }
     }
 
@@ -2161,7 +2308,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature, ObjectiveClass::Maintenance],
             allowed_paths: vec!["src".into(), "docs".into()],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
             risk_classes: vec![RiskClass::R0, RiskClass::R1, RiskClass::R2],
             autonomous_start: true,
             autonomous_risk_classes: vec![RiskClass::R0],
@@ -2216,7 +2363,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature, ObjectiveClass::Maintenance],
             allowed_paths: vec!["src".into(), "docs".into()],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
             risk_classes: vec![RiskClass::R0, RiskClass::R1, RiskClass::R2],
             autonomous_start: true,
             autonomous_risk_classes: vec![RiskClass::R0],
@@ -2240,7 +2387,8 @@ mod tests {
         let acceptance = vec![
             SpecCheck {
                 id: "format".into(),
-                kind: CheckKind::Format,
+                kind: "format".into(),
+                tags: Vec::new(),
                 description: "format".into(),
                 command: vec!["cargo".into(), "fmt".into(), "--check".into()],
                 expect_exit: 0,
@@ -2250,7 +2398,8 @@ mod tests {
             },
             SpecCheck {
                 id: "build".into(),
-                kind: CheckKind::Build,
+                kind: "build".into(),
+                tags: Vec::new(),
                 description: "build".into(),
                 command: vec!["cargo".into(), "build".into()],
                 expect_exit: 0,
@@ -2260,7 +2409,8 @@ mod tests {
             },
             SpecCheck {
                 id: "test".into(),
-                kind: CheckKind::Test,
+                kind: "test".into(),
+                tags: Vec::new(),
                 description: "test".into(),
                 command: vec!["cargo".into(), "test".into()],
                 expect_exit: 0,
@@ -2270,7 +2420,8 @@ mod tests {
             },
             SpecCheck {
                 id: "functional".into(),
-                kind: CheckKind::Functional,
+                kind: "functional".into(),
+                tags: Vec::new(),
                 description: "functional".into(),
                 command: vec!["cargo".into(), "run".into()],
                 expect_exit: 0,
@@ -2281,7 +2432,8 @@ mod tests {
         ];
         let negative = vec![SpecCheck {
             id: "negative".into(),
-            kind: CheckKind::Negative,
+            kind: "negative".into(),
+            tags: Vec::new(),
             description: "invalid input rejected".into(),
             command: vec!["cargo".into(), "run".into(), "--invalid".into()],
             expect_exit: 1,
@@ -2299,7 +2451,7 @@ mod tests {
             description: format!("Implement {id}"),
             depends_on: Vec::new(),
             allowed_paths: vec![format!("src/{id}")],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
             acceptance_criteria: Vec::new(),
             negative_cases: Vec::new(),
         }
@@ -2318,7 +2470,7 @@ mod tests {
             risks: vec!["Review scope.".into()],
             acceptance_criteria,
             negative_cases,
-            quality_profile: QualityProfile::Generic,
+            quality_profile: generic_quality(),
             risk_class: RiskClass::R1,
             budget: SpecBudget {
                 max_attempts: 2,
@@ -2487,7 +2639,7 @@ mod tests {
             "capability expansion",
             proposal(vec![{
                 let mut api = unit("api");
-                api.capabilities.push(Capability::Browser);
+                api.capabilities.push("browser".into());
                 api
             }]),
         ));
@@ -2526,7 +2678,7 @@ mod tests {
         let mut missing_kind = proposal(vec![unit("api")]);
         missing_kind
             .acceptance_criteria
-            .retain(|check| check.kind != CheckKind::Build);
+            .retain(|check| check.kind != "build");
         assert!(
             missing_kind
                 .validate(&grant(), &project(), &action(), now())
@@ -2857,6 +3009,87 @@ mod tests {
     }
 
     #[test]
+    fn custom_check_kinds_tags_and_capabilities_are_open_data() {
+        let quality = QualityPolicy {
+            required_kinds: vec!["smoke".into()],
+            required_tags: vec!["security".into()],
+        };
+        let mut project = project();
+        project.quality_profile = quality.clone();
+        let mut acceptance_criteria = checks().0;
+        acceptance_criteria.push(SpecCheck {
+            id: "smoke".into(),
+            kind: "smoke".into(),
+            tags: vec!["security".into()],
+            description: "custom smoke check".into(),
+            command: vec!["true".into()],
+            expect_exit: 0,
+            timeout_secs: 30,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        });
+        let mut value = proposal(vec![unit("api")]);
+        value.quality_profile = quality;
+        value.acceptance_criteria = acceptance_criteria;
+        value
+            .validate(&grant(), &project, &action(), now())
+            .expect("custom kind and tag satisfy configured policy");
+
+        let mut missing_tag = value.clone();
+        missing_tag
+            .acceptance_criteria
+            .retain(|check| check.kind != "smoke");
+        let error = missing_tag
+            .validate(&grant(), &project, &action(), now())
+            .unwrap_err();
+        assert!(error.to_string().contains("smoke"), "{error}");
+
+        let mut escaped = value;
+        escaped.acceptance_criteria[0].kind = "smoke kind".into();
+        assert!(
+            escaped
+                .validate(&grant(), &project, &action(), now())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn empty_project_capabilities_do_not_narrow_work_units() {
+        let mut project = project();
+        project.capabilities.clear();
+        let value = proposal(vec![unit("api")]);
+        value
+            .validate(&grant(), &project, &action(), now())
+            .expect("empty project capabilities are optional");
+    }
+
+    #[test]
+    fn negative_tag_convention_accepts_custom_kinds() {
+        let quality = QualityPolicy {
+            required_kinds: vec!["custom-rejection".into()],
+            required_tags: vec!["negative".into()],
+        };
+        let mut project = project();
+        project.quality_profile = quality.clone();
+        let mut value = proposal(vec![unit("api")]);
+        value.quality_profile = quality;
+        value.negative_cases = vec![SpecCheck {
+            id: "custom-negative".into(),
+            kind: "custom-rejection".into(),
+            tags: vec!["negative".into()],
+            description: "custom kind tagged negative".into(),
+            command: vec!["false".into()],
+            expect_exit: 1,
+            timeout_secs: 30,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        }];
+        value
+            .validate(&grant(), &project, &action(), now())
+            .expect("custom kind/tag negative convention");
+    }
+
+    #[test]
     fn fixture_assessment_builds_a_valid_deterministic_plan() {
         let mut config = ProjectConfig {
             project_id: "project-1".into(),
@@ -2866,8 +3099,9 @@ mod tests {
             base_commit: "a".repeat(40),
             allowed_paths: vec!["src".into()],
             excluded_paths: Vec::new(),
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
-            quality_profile: QualityProfile::Generic,
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
+            quality_profile: generic_quality(),
+            license_policy: LicensePolicy::default(),
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
         };

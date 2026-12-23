@@ -14,7 +14,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::agentic::StackProfile;
-use crate::lead::Capability;
 use crate::planning::environment::EnvironmentProposal;
 use crate::planning::route::UserPlanningConstraints;
 use crate::planning::{
@@ -40,7 +39,7 @@ pub struct StackSelectionOption {
     pub summary: String,
     /// Project capability required to execute the selected stack. This is an
     /// authorization fact from the deterministic catalog, never a model grant.
-    pub required_capability: Capability,
+    pub required_capability: String,
 }
 
 /// Typed, untrusted stack-selection model output. `optionId` is the exact
@@ -75,7 +74,7 @@ pub enum StackSelectionError {
     #[error("the environment proposal does not cover the selected stack: {0}")]
     EnvironmentMismatch(String),
     #[error("the selected stack requires an unauthorized project capability: {0:?}")]
-    Unauthorized(Capability),
+    Unauthorized(String),
 }
 
 fn validate_stack_identifier(label: &str, value: &str) -> Result<(), StackSelectionError> {
@@ -194,7 +193,7 @@ fn proposal_covers_selected_stack(
 pub fn resolve_model_stack_selection(
     options: &[StackSelectionOption],
     selection: &StackSelectionModel,
-    project_capabilities: &[Capability],
+    project_capabilities: &[String],
 ) -> Result<StackSelectionOption, StackSelectionError> {
     let language = selection.language.trim();
     let framework = selection.framework.trim();
@@ -260,7 +259,7 @@ pub fn resolve_model_stack_selection(
                 language: language.to_owned(),
                 framework: framework.to_owned(),
                 summary: format!("Model-selected {language} stack using {framework}."),
-                required_capability: Capability::GenericToolchain,
+                required_capability: "generic-toolchain".to_string(),
             }
         }
     };
@@ -341,7 +340,7 @@ pub fn selection_options(objective: &str) -> Vec<StackSelectionOption> {
             language: "typescript".into(),
             framework: "react".into(),
             summary: "TypeScript, React and Vite for a browser application.".into(),
-            required_capability: Capability::NodeToolchain,
+            required_capability: "node-toolchain".to_string(),
         });
     }
     if cli {
@@ -350,7 +349,7 @@ pub fn selection_options(objective: &str) -> Vec<StackSelectionOption> {
             language: "rust".into(),
             framework: "clap".into(),
             summary: "Rust with clap for a small, portable command-line tool.".into(),
-            required_capability: Capability::GenericToolchain,
+            required_capability: "generic-toolchain".to_string(),
         });
     }
     options.push(StackSelectionOption {
@@ -358,14 +357,14 @@ pub fn selection_options(objective: &str) -> Vec<StackSelectionOption> {
         language: "rust".into(),
         framework: "axum".into(),
         summary: "Rust, axum and SQLx for a typed local service.".into(),
-        required_capability: Capability::GenericToolchain,
+        required_capability: "generic-toolchain".to_string(),
     });
     options.push(StackSelectionOption {
         id: "python-service".into(),
         language: "python".into(),
         framework: "fastapi".into(),
         summary: "Python and FastAPI for a compact service.".into(),
-        required_capability: Capability::GenericToolchain,
+        required_capability: "generic-toolchain".to_string(),
     });
     options
 }
@@ -775,7 +774,7 @@ mod tests {
             environment_proposal: EnvironmentProposal::default(),
         };
         assert!(matches!(
-            resolve_model_stack_selection(&options, &missing, &[Capability::GenericToolchain]),
+            resolve_model_stack_selection(&options, &missing, &["generic-toolchain".to_string()]),
             Err(StackSelectionError::EnvironmentRequired(_))
         ));
 
@@ -789,7 +788,7 @@ mod tests {
             environment_proposal: no_commands,
         };
         assert!(matches!(
-            resolve_model_stack_selection(&options, &selection, &[Capability::GenericToolchain]),
+            resolve_model_stack_selection(&options, &selection, &["generic-toolchain".to_string()]),
             Err(StackSelectionError::EnvironmentRequired(_))
         ));
     }
@@ -887,7 +886,7 @@ mod tests {
             environment_proposal: python_proposal(),
         };
         assert_eq!(
-            resolve_model_stack_selection(&options, &python, &[Capability::GenericToolchain])
+            resolve_model_stack_selection(&options, &python, &["generic-toolchain".to_string()])
                 .unwrap()
                 .id,
             "python-service"
@@ -901,7 +900,7 @@ mod tests {
             environment_proposal: rust_proposal(),
         };
         assert_eq!(
-            resolve_model_stack_selection(&options, &rust, &[Capability::GenericToolchain])
+            resolve_model_stack_selection(&options, &rust, &["generic-toolchain".to_string()])
                 .unwrap()
                 .id,
             "rust-service"
@@ -915,7 +914,7 @@ mod tests {
             environment_proposal: rust_proposal(),
         };
         assert!(matches!(
-            resolve_model_stack_selection(&options, &mismatch, &[Capability::GenericToolchain]),
+            resolve_model_stack_selection(&options, &mismatch, &["generic-toolchain".to_string()]),
             Err(StackSelectionError::EnvironmentMismatch(_))
         ));
 
@@ -951,7 +950,7 @@ mod tests {
             resolve_model_stack_selection(
                 &options,
                 &prefixed_selection,
-                &[Capability::GenericToolchain]
+                &["generic-toolchain".to_string()]
             ),
             Err(StackSelectionError::EnvironmentMismatch(_))
         ));
@@ -989,7 +988,7 @@ mod tests {
             resolve_model_stack_selection(
                 &web_options,
                 &echo_npm_selection,
-                &[Capability::NodeToolchain]
+                &["node-toolchain".to_string()]
             ),
             Err(StackSelectionError::EnvironmentMismatch(_))
         ));
@@ -1002,9 +1001,13 @@ mod tests {
             environment_proposal: typescript_proposal(),
         };
         assert_eq!(
-            resolve_model_stack_selection(&web_options, &typescript, &[Capability::NodeToolchain])
-                .unwrap()
-                .id,
+            resolve_model_stack_selection(
+                &web_options,
+                &typescript,
+                &["node-toolchain".to_string()]
+            )
+            .unwrap()
+            .id,
             "typescript-react"
         );
     }
@@ -1020,7 +1023,7 @@ mod tests {
             environment_proposal: python_proposal(),
         };
         let selected =
-            resolve_model_stack_selection(&options, &selection, &[Capability::GenericToolchain])
+            resolve_model_stack_selection(&options, &selection, &["generic-toolchain".to_string()])
                 .unwrap();
         assert_eq!(selected.id, "python-service");
 
@@ -1032,7 +1035,7 @@ mod tests {
             environment_proposal: python_proposal(),
         };
         assert!(matches!(
-            resolve_model_stack_selection(&options, &unknown, &[Capability::GenericToolchain]),
+            resolve_model_stack_selection(&options, &unknown, &["generic-toolchain".to_string()]),
             Err(StackSelectionError::Invalid(_))
         ));
 
@@ -1044,9 +1047,13 @@ mod tests {
             environment_proposal: python_proposal(),
         };
         assert_eq!(
-            resolve_model_stack_selection(&options, &unauthorized, &[Capability::RepositoryEdit])
-                .unwrap_err(),
-            StackSelectionError::Unauthorized(Capability::GenericToolchain)
+            resolve_model_stack_selection(
+                &options,
+                &unauthorized,
+                &["repository-edit".to_string()]
+            )
+            .unwrap_err(),
+            StackSelectionError::Unauthorized("generic-toolchain".to_string())
         );
 
         let mismatched = StackSelectionModel {
@@ -1057,7 +1064,11 @@ mod tests {
             environment_proposal: python_proposal(),
         };
         assert!(matches!(
-            resolve_model_stack_selection(&options, &mismatched, &[Capability::GenericToolchain]),
+            resolve_model_stack_selection(
+                &options,
+                &mismatched,
+                &["generic-toolchain".to_string()]
+            ),
             Err(StackSelectionError::Invalid(_))
         ));
     }
@@ -1100,12 +1111,12 @@ mod tests {
             rationale: "a".repeat(MAX_SELECTION_RATIONALE_CHARS),
             environment_proposal: python_proposal(),
         };
-        resolve_model_stack_selection(&options, &selection, &[Capability::GenericToolchain])
+        resolve_model_stack_selection(&options, &selection, &["generic-toolchain".to_string()])
             .expect("a 500-character rationale is valid");
 
         selection.rationale.push('a');
         assert!(matches!(
-            resolve_model_stack_selection(&options, &selection, &[Capability::GenericToolchain]),
+            resolve_model_stack_selection(&options, &selection, &["generic-toolchain".to_string()]),
             Err(StackSelectionError::Invalid(_))
         ));
     }

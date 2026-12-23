@@ -700,6 +700,7 @@ export const es: Catalog = {
   "request.plan.objective": "Objetivo",
   "request.plan.classRisk": "Clase / riesgo",
   "request.plan.qualityProfile": "Perfil de calidad",
+  "request.plan.qualityProfileValue": "Tipos: {kinds} · Etiquetas: {tags}",
   "request.plan.route": "Ruta",
   "request.plan.bounds": "Límites de ejecución",
   "request.plan.checks": "Comprobaciones",
@@ -2151,34 +2152,48 @@ export const es: Catalog = {
     "Falló la configuración automática del proyecto.",
   "projects.detail.excludedPaths": "Rutas excluidas",
   "projects.detail.excludedPathsHelp":
-    "Todas las rutas del repositorio son editables por defecto. Añade rutas o globs que el Lead no deba modificar; las rutas sensibles siempre quedan excluidas.",
+    "Rutas o globs excluidos de escrituras. Las rutas sensibles y de credenciales siempre quedan excluidas.",
   "projects.detail.excludedPathsPlaceholder":
     "generated, docs/private.md, *.snap",
-  "projects.detail.savePolicy": "Guardar exclusiones",
-  "projects.detail.policySaved": "Exclusiones guardadas.",
-  "projects.detail.policyError": "No se pudieron guardar las exclusiones.",
-  "projects.detail.capabilitiesReadOnly":
-    "El Lead las elige automáticamente al configurar; cámbialas hablando con el Lead.",
-  "projects.detail.qualityProfileReadOnly":
-    "Contrato de verificación derivado automáticamente; no se elige a mano.",
-  "projects.config.title": "Configuración del proyecto — {id}",
-  "projects.config.revision": "Revisión {revision}",
-  "projects.config.base": "base",
-  "projects.config.hash": "hash",
-  "projects.config.allowedPaths":
-    "Boundary del repositorio (límite exterior, separado por comas)",
-  "projects.config.allowedPathsPlaceholder": ".",
-  "projects.config.allowedPathsHelp":
-    "`.` significa la raíz del repositorio desechable. Es sólo el límite exterior: el Planner decide las rutas exactas de cada unidad del WorkGraph y Office las muestra en modo lectura en la Campaña. No enumeres archivos aquí.",
-  "projects.config.allowedPathsDefaultNote":
-    "Un campo vacío usa `.` (el boundary de la raíz del repositorio) al guardar.",
-  "projects.config.capabilities": "Capacidades",
-  "projects.config.qualityProfile": "Perfil de calidad",
-  "projects.config.active": "Activo",
-  "projects.config.save": "Guardar configuración del proyecto",
-  "projects.config.saving": "Guardando…",
-  "projects.config.notice":
-    "Configuración del proyecto revisión {revision} guardada ({hash}).",
+  "projects.detail.configTitle": "Configuración del proyecto",
+  "projects.detail.configDescription":
+    "Rutas, tokens abiertos de capacidades, política de calidad y política de licencias gestionados por Core. Guardar crea una nueva revisión de configuración.",
+  "projects.detail.savePolicy": "Guardar configuración",
+  "projects.detail.savingPolicy": "Guardando…",
+  "projects.detail.policySaved": "Configuración del proyecto guardada.",
+  "projects.detail.policyError":
+    "No se pudo guardar la configuración del proyecto.",
+  "projects.detail.capabilities": "Capacidades",
+  "projects.detail.capabilitiesPlaceholder":
+    "repository-edit, generic-toolchain",
+  "projects.detail.capabilitiesHelp":
+    "Tokens de capacidades abiertos opcionales, separados por comas. Core valida cada token sin una lista cerrada.",
+  "projects.detail.qualityProfile": "Perfil de calidad",
+  "projects.detail.qualityKinds": "Tipos de comprobación requeridos",
+  "projects.detail.qualityKindsPlaceholder":
+    "build, test, functional, negative",
+  "projects.detail.qualityTags": "Etiquetas de comprobación requeridas",
+  "projects.detail.qualityTagsPlaceholder": "e2e, regression",
+  "projects.detail.qualityProfileHelp":
+    "Tokens abiertos de tipo y etiqueta requeridos en las comprobaciones. `negative` puede ser un tipo o una etiqueta; no se impone una lista de presets.",
+  "projects.detail.licensePolicy": "Política de licencias",
+  "projects.detail.licenseAllowed": "Licencias permitidas",
+  "projects.detail.licenseAllowedPlaceholder": "MIT, Apache-2.0, BSD-3-Clause",
+  "projects.detail.licenseDenied": "Licencias denegadas",
+  "projects.detail.licenseDeniedPlaceholder": "GPL-3.0-only, AGPL-3.0-only",
+  "projects.detail.licenseAllowUnfree": "Permitir paquetes unfree",
+  "projects.detail.licenseHelp":
+    "Identificadores de licencia separados por comas. Las licencias denegadas prevalecen sobre las permitidas.",
+  "projects.detail.configActive": "Configuración del proyecto activa",
+  "projects.detail.activeHelp":
+    "Las configuraciones inactivas fallan cerradas antes de la ejecución.",
+  "projects.detail.summaryNone": "Ninguno/a",
+  "projects.detail.summaryKinds": "Tipos requeridos: {value}",
+  "projects.detail.summaryTags": "Etiquetas requeridas: {value}",
+  "projects.detail.summaryLicenseAllowed": "Permitidas: {value}",
+  "projects.detail.summaryLicenseDenied": "Denegadas: {value}",
+  "projects.detail.summaryUnfreeAllowed": "Paquetes unfree permitidos",
+  "projects.detail.summaryUnfreeDenied": "Paquetes unfree denegados",
   "projects.count": "{count} proyectos",
   "projects.countOne": "{count} proyecto",
   "projects.openIssues": "Integración con GitHub",
@@ -2295,12 +2310,16 @@ export const es: Catalog = {
   "projects.detail.noActiveCampaigns": "No hay campañas activas.",
   "projects.detail.pendingDecisions": "Decisiones pendientes: {count}",
   "projects.detail.noPendingDecisions": "No hay decisiones pendientes.",
-  "projects.detail.capabilitiesTitle": "Herramientas y capacidades",
   "projects.detail.noCapabilities":
-    "No se concede ninguna capacidad. Configúralas explícitamente antes de ejecutar.",
-  "projects.detail.qualityProfile": "Perfil de calidad",
+    "No hay capacidades configuradas. La ejecución puede usar herramientas directas; añade tokens para acotar o declarar capacidades.",
   "projects.detail.configRevision": "Revisión de configuración",
-  "projects.detail.allowedPaths": "Boundary del repositorio (límite exterior)",
+  "projects.detail.allowedPaths": "Rutas permitidas",
+  "projects.detail.allowedPathsPlaceholder":
+    "Vacío o `.` para todo el repositorio",
+  "projects.detail.allowedPathsHelp":
+    "Límite exterior opcional. Déjalo vacío o usa `.` para permitir todo (todo el repositorio menos exclusiones y secretos siempre excluidos), o introduce rutas separadas por comas. El Planner sigue eligiendo las rutas exactas de cada unidad de trabajo.",
+  "projects.detail.allowedPathsSummaryAll":
+    "Todo el repositorio (permitir todo)",
   "projects.detail.toolingTitle": "Descubrimiento de toolchain",
   "projects.detail.toolingDescription":
     "Un escaneo acotado lee manifiestos conocidos del commit base congelado. El resultado es evidencia orientativa, no prueba de que un comando funcione ni una concesión de capacidad.",
@@ -2320,19 +2339,7 @@ export const es: Catalog = {
   "projects.detail.suggestedChecks": "Comprobaciones seguras sugeridas",
   "projects.detail.noSuggestedChecks":
     "No se dedujo ningún comando de comprobación a partir de la evidencia disponible.",
-  "projects.detail.allowedPathsRequired":
-    "Boundary del repositorio (límite exterior) para las capacidades sugeridas",
-  "projects.detail.allowedPathsHelp":
-    "`.` es la raíz del repositorio desechable y sólo el límite exterior. El Planner decide las rutas exactas de las unidades del WorkGraph; Office las muestra en modo lectura en la Campaña. Deja el campo vacío para enviar `.`.",
-  "projects.detail.allowedPathsEmptyNote":
-    "No hay un boundary de proyecto más estrecho guardado; `.` representa la raíz del repositorio desechable.",
-  "projects.detail.applyCapabilities": "Aplicar capacidades sugeridas",
-  "projects.detail.applying": "Aplicando…",
-  "projects.detail.applied":
-    "Las capacidades sugeridas se añadieron a la revisión de configuración del proyecto.",
   "projects.detail.errorScan": "Falló el descubrimiento de toolchain.",
-  "projects.detail.errorApply":
-    "No se pudieron aplicar las capacidades sugeridas. Actualiza el resumen y reintenta.",
   "projects.detail.checkId": "Comprobación",
   "projects.detail.checkKind": "Tipo",
   "projects.detail.checkCommand": "Comando",

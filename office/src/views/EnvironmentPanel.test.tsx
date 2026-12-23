@@ -119,7 +119,13 @@ const plan: EnvironmentPlanView = {
   licenseInventory: {
     schemaVersion: 1,
     policyRevision: "nix-devenv-license-v1",
-    allowUnfree: false,
+    catalogSha256: "3".repeat(64),
+    policySha256: "4".repeat(64),
+    licensePolicy: {
+      allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+      denied: [],
+      allowUnfree: false,
+    },
     entries: [
       {
         name: "nixpkgs",
@@ -370,6 +376,9 @@ describe("EnvironmentPanel", () => {
         flakeLockSha256: "",
         devenvLockSha256: "b".repeat(64),
         licenseInventorySha256: "5".repeat(64),
+        licensePolicy: plan.licenseInventory.licensePolicy,
+        licensePolicySha256: plan.licenseInventory.policySha256,
+        licenseCatalogSha256: plan.licenseInventory.catalogSha256,
         sbomSha256: "6".repeat(64),
         builderImage: "",
         builderImageDigest: "",

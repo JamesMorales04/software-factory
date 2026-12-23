@@ -3266,7 +3266,11 @@ fn root_action_scope(
         allowed_paths.extend(unit.allowed_paths.iter().cloned());
     }
     if allowed_paths.is_empty() && proposal.work_units.is_empty() {
-        allowed_paths.extend(config.allowed_paths.iter().cloned());
+        if config.allowed_paths.is_empty() {
+            allowed_paths.insert(".".to_owned());
+        } else {
+            allowed_paths.extend(config.allowed_paths.iter().cloned());
+        }
     }
     if allowed_paths.is_empty() {
         return Err(Error::Forbidden(
@@ -3618,10 +3622,8 @@ fn unit_action_spec(
     }
     if !checks
         .iter()
-        .any(|check| !matches!(check.kind, crate::lead::CheckKind::Negative))
-        || !checks
-            .iter()
-            .any(|check| matches!(check.kind, crate::lead::CheckKind::Negative))
+        .any(|check| !crate::lead::is_negative_check(check))
+        || !checks.iter().any(crate::lead::is_negative_check)
     {
         return Err(Error::Forbidden(
             "each WorkUnit requires acceptance and negative checks".into(),
@@ -5508,9 +5510,9 @@ async fn resolve_progress_hold_in_tx(
 mod tests {
     use super::*;
     use crate::lead::{
-        Capability, CheckKind, Complexity, EffortEstimate, EffortStatus, Intent, LeadRequestState,
-        LeadWorkUnit, ObjectiveClass, ProjectConfig, ProviderRoute, QualityProfile, RiskClass,
-        SpecBudget, SpecCheck, WorkUnitKind,
+        Complexity, EffortEstimate, EffortStatus, Intent, LeadRequestState, LeadWorkUnit,
+        ObjectiveClass, ProjectConfig, ProviderRoute, QualityPolicy, RiskClass, SpecBudget,
+        SpecCheck, WorkUnitKind,
     };
 
     async fn fixture() -> (std::path::PathBuf, Database, StandingDelegationV2) {
@@ -5531,8 +5533,9 @@ mod tests {
         sqlx::query::query(
             "INSERT INTO project_configs
              (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-              capabilities_json,quality_profile,active,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+              excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
+              active,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         )
         .bind(&config.project_id)
         .bind(i64::from(config.revision))
@@ -5540,8 +5543,10 @@ mod tests {
         .bind(&config.repository)
         .bind(&config.base_commit)
         .bind(serde_json::to_string(&config.allowed_paths).unwrap())
+        .bind(serde_json::to_string(&config.excluded_paths).unwrap())
         .bind(serde_json::to_string(&config.capabilities).unwrap())
-        .bind("generic")
+        .bind(serde_json::to_string(&config.quality_profile).unwrap())
+        .bind(serde_json::to_string(&config.license_policy).unwrap())
         .bind(1_i64)
         .bind(&config.updated_at)
         .execute(&db.pool)
@@ -5566,8 +5571,20 @@ mod tests {
             base_commit: "b".repeat(40),
             allowed_paths: vec!["src".into()],
             excluded_paths: Vec::new(),
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
-            quality_profile: QualityProfile::Generic,
+            capabilities: vec![
+                "repository-edit".to_string(),
+                "generic-toolchain".to_string(),
+            ],
+            quality_profile: QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
+            license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
         };
@@ -5592,7 +5609,10 @@ mod tests {
             description: "Implement the endpoint.".into(),
             depends_on: Vec::new(),
             allowed_paths: allowed_paths.into_iter().map(str::to_owned).collect(),
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec![
+                "repository-edit".to_string(),
+                "generic-toolchain".to_string(),
+            ],
             acceptance_criteria: Vec::new(),
             negative_cases: Vec::new(),
         }
@@ -5730,7 +5750,10 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec![
+                "repository-edit".to_string(),
+                "generic-toolchain".to_string(),
+            ],
             risk_classes: vec![RiskClass::R0, RiskClass::R1],
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),
@@ -5755,7 +5778,8 @@ mod tests {
             vec![
                 SpecCheck {
                     id: "format".into(),
-                    kind: CheckKind::Format,
+                    kind: "format".to_string(),
+                    tags: Vec::new(),
                     description: "format".into(),
                     command: vec!["cargo".into(), "fmt".into(), "--check".into()],
                     expect_exit: 0,
@@ -5765,7 +5789,8 @@ mod tests {
                 },
                 SpecCheck {
                     id: "build".into(),
-                    kind: CheckKind::Build,
+                    kind: "build".to_string(),
+                    tags: Vec::new(),
                     description: "build".into(),
                     command: vec!["cargo".into(), "build".into()],
                     expect_exit: 0,
@@ -5775,7 +5800,8 @@ mod tests {
                 },
                 SpecCheck {
                     id: "test".into(),
-                    kind: CheckKind::Test,
+                    kind: "test".to_string(),
+                    tags: Vec::new(),
                     description: "test".into(),
                     command: vec!["cargo".into(), "test".into()],
                     expect_exit: 0,
@@ -5785,7 +5811,8 @@ mod tests {
                 },
                 SpecCheck {
                     id: "functional".into(),
-                    kind: CheckKind::Functional,
+                    kind: "functional".to_string(),
+                    tags: Vec::new(),
                     description: "functional".into(),
                     command: vec!["cargo".into(), "run".into()],
                     expect_exit: 0,
@@ -5796,7 +5823,8 @@ mod tests {
             ],
             vec![SpecCheck {
                 id: "negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".to_string(),
+                tags: Vec::new(),
                 description: "invalid input rejected".into(),
                 command: vec!["cargo".into(), "run".into(), "--invalid".into()],
                 expect_exit: 1,
@@ -5820,7 +5848,15 @@ mod tests {
             risks: vec!["Scope drift.".into()],
             acceptance_criteria,
             negative_cases,
-            quality_profile: QualityProfile::Generic,
+            quality_profile: QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
             risk_class: RiskClass::R1,
             budget: SpecBudget {
                 max_attempts: 1,
@@ -5837,7 +5873,10 @@ mod tests {
                 description: "Implement the endpoint.".into(),
                 depends_on: Vec::new(),
                 allowed_paths: vec!["src/api".into()],
-                capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+                capabilities: vec![
+                    "repository-edit".to_string(),
+                    "generic-toolchain".to_string(),
+                ],
                 acceptance_criteria: Vec::new(),
                 negative_cases: Vec::new(),
             }],
@@ -8313,10 +8352,19 @@ mod tests {
                 allowed_paths: vec!["src".into(), "docs".into()],
                 excluded_paths: Vec::new(),
                 capabilities: vec![
-                    crate::lead::Capability::RepositoryEdit,
-                    crate::lead::Capability::GenericToolchain,
+                    "repository-edit".to_string(),
+                    "generic-toolchain".to_string(),
                 ],
-                quality_profile: crate::lead::QualityProfile::Generic,
+                quality_profile: QualityPolicy {
+                    required_kinds: vec![
+                        "build".into(),
+                        "test".into(),
+                        "functional".into(),
+                        "negative".into(),
+                    ],
+                    required_tags: Vec::new(),
+                },
+                license_policy: crate::lead::LicensePolicy::default(),
                 active: true,
             },
         )
@@ -8948,7 +8996,8 @@ mod tests {
         let allowed_paths = vec!["src".to_string()];
         let checks = vec![crate::lead::SpecCheck {
             id: "test".into(),
-            kind: crate::lead::CheckKind::Test,
+            kind: "test".to_string(),
+            tags: Vec::new(),
             description: "Frozen test".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,

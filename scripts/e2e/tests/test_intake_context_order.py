@@ -156,7 +156,10 @@ class PerRequestContextTests(unittest.TestCase):
             "objective": "Add the deterministic Compose fixture candidate.",
             "baseRevision": "base-1",
             "projectConfigHash": "b" * 64,
-            "qualityProfile": "generic",
+            "qualityProfile": {
+                "requiredKinds": ["build", "test", "functional", "negative"],
+                "requiredTags": [],
+            },
             "provider": "fixture",
             "model": "fixture-model",
             "allowedPaths": ["src"],

@@ -58,7 +58,7 @@
       }
     ],
     "negativeCases": [],
-    "qualityProfile": "generic",
+    "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
     "riskClass": "R0",
     "budget": {
       "timeoutSecs": 300

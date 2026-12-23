@@ -16,10 +16,14 @@ VALUES
 
 INSERT INTO project_configs
   (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-   capabilities_json,quality_profile,active,updated_at)
+   excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
+   active,updated_at)
 VALUES
   ('project-1',1,'config-hash','/tmp/repository','base-commit','["src"]',
-   '[]','standard',1,'2026-01-01T00:00:00Z');
+   '[]','[]',
+   '{"requiredKinds":["build","test","functional","negative"],"requiredTags":[]}',
+   '{"allowed":["MIT","Apache-2.0","BSD-3-Clause"],"denied":[],"allowUnfree":false}',
+   1,'2026-01-01T00:00:00Z');
 
 INSERT INTO execution_profiles
   (id,current_revision,content_hash,created_at,updated_at)

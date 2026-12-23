@@ -1,6 +1,9 @@
 use super::*;
 
-use crate::lead::{Capability, ProjectConfig, QualityProfile, validate_repository_paths};
+use crate::lead::{
+    LicensePolicy, ProjectConfig, QualityPolicy, validate_repository_paths,
+    validate_taxonomy_tokens,
+};
 use chrono::Utc;
 use sqlx_sqlite::SqliteConnection;
 
@@ -8,11 +11,18 @@ use sqlx_sqlite::SqliteConnection;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NewProjectConfig {
     pub expected_revision: u32,
+    /// Optional outer scope restriction. An omitted/empty list means the
+    /// whole repository except hard exclusions and `excluded_paths`.
+    #[serde(default)]
     pub allowed_paths: Vec<String>,
     #[serde(default)]
     pub excluded_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
-    pub quality_profile: QualityProfile,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub quality_profile: QualityPolicy,
+    #[serde(default)]
+    pub license_policy: LicensePolicy,
     pub active: bool,
 }
 
@@ -30,8 +40,18 @@ impl Database {
         if input.expected_revision == 0 {
             return Err(Error::Invalid("project config revision"));
         }
-        validate_repository_paths("allowedPaths", &input.allowed_paths)?;
+        let allowed_paths = normalize_allowed_paths(&input.allowed_paths)?;
         crate::project_policy::validate_excluded_paths(&input.excluded_paths)
+            .map_err(|error| Error::Validation(error.to_string()))?;
+        validate_taxonomy_tokens("capabilities", &input.capabilities)
+            .map_err(|error| Error::Validation(error.to_string()))?;
+        input
+            .quality_profile
+            .validate()
+            .map_err(|error| Error::Validation(error.to_string()))?;
+        input
+            .license_policy
+            .validate()
             .map_err(|error| Error::Validation(error.to_string()))?;
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
@@ -59,10 +79,11 @@ impl Database {
             .ok_or(Error::Constraint("project config revision overflow".into()))?;
         next.repository = repository;
         next.base_commit = base_commit;
-        next.allowed_paths = input.allowed_paths.clone();
+        next.allowed_paths = allowed_paths;
         next.excluded_paths = input.excluded_paths.clone();
         next.capabilities = input.capabilities.clone();
-        next.quality_profile = input.quality_profile;
+        next.quality_profile = input.quality_profile.clone();
+        next.license_policy = input.license_policy.clone();
         next.active = input.active;
         next.updated_at = Utc::now().to_rfc3339();
         next.config_hash = next.compute_hash();
@@ -359,7 +380,8 @@ impl Database {
                     allowed_paths: vec![".".into()],
                     excluded_paths: Vec::new(),
                     capabilities: Vec::new(),
-                    quality_profile: QualityProfile::Generic,
+                    quality_profile: QualityPolicy::default(),
+                    license_policy: LicensePolicy::default(),
                     active: true,
                     updated_at: Utc::now().to_rfc3339(),
                 };
@@ -375,6 +397,15 @@ impl Database {
     }
 }
 
+fn normalize_allowed_paths(paths: &[String]) -> Result<Vec<String>, Error> {
+    if paths.is_empty() {
+        return Ok(vec![".".to_owned()]);
+    }
+    validate_repository_paths("allowedPaths", paths)
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    Ok(paths.to_vec())
+}
+
 pub(super) async fn load_project_config(
     connection: &mut SqliteConnection,
     project_id: &str,
@@ -382,7 +413,8 @@ pub(super) async fn load_project_config(
     use sqlx::row::Row;
     let row = sqlx::query::query(
         "SELECT project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-                excluded_paths_json,capabilities_json,quality_profile,active,updated_at
+                excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
+                active,updated_at
          FROM project_configs WHERE project_id=?1",
     )
     .bind(project_id)
@@ -397,7 +429,8 @@ pub(super) async fn load_project_config(
         .unwrap_or_else(|_| "[]".into());
     let capabilities: String = row.try_get("capabilities_json")?;
     let active: i64 = row.try_get("active")?;
-    let quality: String = row.try_get("quality_profile")?;
+    let quality: String = row.try_get("quality_policy_json")?;
+    let license: String = row.try_get("license_policy_json")?;
     let excluded_paths = if excluded.trim().is_empty() {
         Vec::new()
     } else {
@@ -416,11 +449,23 @@ pub(super) async fn load_project_config(
         excluded_paths,
         capabilities: serde_json::from_str(&capabilities)
             .map_err(|_| Error::Invalid("stored project capabilities"))?,
-        quality_profile: serde_json::from_value(serde_json::Value::String(quality))
-            .map_err(|_| Error::Invalid("stored project quality profile"))?,
+        quality_profile: serde_json::from_str(&quality)
+            .map_err(|_| Error::Invalid("stored project quality policy"))?,
+        license_policy: serde_json::from_str(&license)
+            .map_err(|_| Error::Invalid("stored project license policy"))?,
         active: active == 1,
         updated_at: row.try_get("updated_at")?,
     };
+    config
+        .quality_profile
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    config
+        .license_policy
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    validate_taxonomy_tokens("capabilities", &config.capabilities)
+        .map_err(|error| Error::Validation(error.to_string()))?;
     if config.config_hash != config.compute_hash() {
         return Err(Error::Conflict(
             "stored project config hash is inconsistent",
@@ -439,24 +484,25 @@ async fn write_project_config(
         .map_err(|_| Error::Invalid("project excluded paths encoding"))?;
     let capabilities = serde_json::to_string(&config.capabilities)
         .map_err(|_| Error::Invalid("project capabilities encoding"))?;
-    let quality = serde_json::to_value(config.quality_profile)
-        .map_err(|_| Error::Invalid("project quality profile encoding"))?;
-    let quality = quality
-        .as_str()
-        .ok_or(Error::Invalid("project quality profile encoding"))?;
+    let quality = serde_json::to_string(&config.quality_profile)
+        .map_err(|_| Error::Invalid("project quality policy encoding"))?;
+    let license = serde_json::to_string(&config.license_policy)
+        .map_err(|_| Error::Invalid("project license policy encoding"))?;
     sqlx::query::query(
         "INSERT INTO project_configs
          (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
-          excluded_paths_json,capabilities_json,quality_profile,active,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+          excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
+          active,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
          ON CONFLICT(project_id) DO UPDATE SET
            revision=excluded.revision,config_hash=excluded.config_hash,
            repository=excluded.repository,base_commit=excluded.base_commit,
            allowed_paths_json=excluded.allowed_paths_json,
            excluded_paths_json=excluded.excluded_paths_json,
            capabilities_json=excluded.capabilities_json,
-           quality_profile=excluded.quality_profile,active=excluded.active,
-           updated_at=excluded.updated_at",
+           quality_policy_json=excluded.quality_policy_json,
+           license_policy_json=excluded.license_policy_json,
+           active=excluded.active,updated_at=excluded.updated_at",
     )
     .bind(&config.project_id)
     .bind(i64::from(config.revision))
@@ -467,6 +513,7 @@ async fn write_project_config(
     .bind(excluded_paths)
     .bind(capabilities)
     .bind(quality)
+    .bind(license)
     .bind(i64::from(config.active))
     .bind(&config.updated_at)
     .execute(&mut *transaction)
@@ -477,7 +524,6 @@ async fn write_project_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lead::Capability;
 
     async fn fixture() -> (std::path::PathBuf, Database, String) {
         let root =
@@ -747,8 +793,17 @@ mod tests {
             expected_revision: 1,
             allowed_paths: vec!["src".into()],
             excluded_paths: vec!["generated".into(), "*.snap".into()],
-            capabilities: vec![Capability::RepositoryEdit],
-            quality_profile: QualityProfile::NodeBasic,
+            capabilities: vec!["repository-edit".to_string()],
+            quality_profile: QualityPolicy {
+                required_kinds: vec![
+                    "format".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
+            license_policy: crate::lead::LicensePolicy::default(),
             active: true,
         };
         let next = db.update_project_config("project", &update).await.unwrap();
@@ -773,8 +828,17 @@ mod tests {
             expected_revision: 1,
             allowed_paths: vec![".".into()],
             excluded_paths: vec!["../escape".into()],
-            capabilities: vec![Capability::RepositoryEdit],
-            quality_profile: QualityProfile::Generic,
+            capabilities: vec!["repository-edit".to_string()],
+            quality_profile: QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
+            license_policy: crate::lead::LicensePolicy::default(),
             active: true,
         };
         assert!(matches!(
@@ -790,7 +854,7 @@ mod tests {
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true,
         }))
         .unwrap();
@@ -807,6 +871,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_scope_capabilities_and_license_policy_are_valid_and_hashed() {
+        let (path, db, _candidate) = fixture().await;
+        let omitted: NewProjectConfig = serde_json::from_value(serde_json::json!({
+            "expectedRevision": 1,
+            "active": true,
+            "qualityProfile": {
+                "requiredKinds": ["smoke"],
+                "requiredTags": ["security"]
+            },
+            "licensePolicy": {
+                "allowed": ["MIT", "LicenseRef-Custom"],
+                "denied": ["BUSL-1.1"],
+                "allowUnfree": true
+            }
+        }))
+        .unwrap();
+        assert!(omitted.allowed_paths.is_empty());
+        assert!(omitted.capabilities.is_empty());
+        let updated = db.update_project_config("project", &omitted).await.unwrap();
+        assert_eq!(updated.allowed_paths, vec![".".to_string()]);
+        assert!(updated.capabilities.is_empty());
+        assert_eq!(updated.quality_profile.required_kinds, vec!["smoke"]);
+        assert_eq!(updated.quality_profile.required_tags, vec!["security"]);
+        assert_eq!(updated.license_policy.denied, vec!["BUSL-1.1"]);
+        assert!(updated.license_policy.allow_unfree);
+        assert_eq!(updated.config_hash, updated.compute_hash());
+
+        let mut changed = updated.clone();
+        changed.license_policy.allow_unfree = false;
+        assert_ne!(changed.compute_hash(), updated.config_hash);
+
+        let mut invalid = omitted.clone();
+        invalid.expected_revision = updated.revision;
+        invalid.capabilities = vec!["Write File".into()];
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
+        invalid.capabilities = Vec::new();
+        invalid.license_policy.allowed = vec!["MIT OR Apache-2.0".into()];
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn action_spec_copies_project_excluded_paths() {
         let (path, db, _candidate) = fixture().await;
         let updated = db
@@ -816,8 +929,9 @@ mod tests {
                     expected_revision: 1,
                     allowed_paths: vec![".".into()],
                     excluded_paths: vec!["generated".into(), "*.snap".into()],
-                    capabilities: vec![Capability::RepositoryEdit],
-                    quality_profile: QualityProfile::Generic,
+                    capabilities: vec!["repository-edit".to_string()],
+                    quality_profile: QualityPolicy::default(),
+                    license_policy: LicensePolicy::default(),
                     active: true,
                 },
             )

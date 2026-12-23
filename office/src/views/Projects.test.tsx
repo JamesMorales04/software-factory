@@ -131,7 +131,15 @@ describe("Projects onboarding and list states", () => {
         allowedPaths: ["."],
         excludedPaths: [],
         capabilities: ["repository-edit"],
-        qualityProfile: "generic",
+        qualityProfile: {
+          requiredKinds: ["build", "test", "functional", "negative"],
+          requiredTags: [],
+        },
+        licensePolicy: {
+          allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+          denied: [],
+          allowUnfree: false,
+        },
         active: true,
         updatedAt: "2026-11-26T10:01:00Z",
       },

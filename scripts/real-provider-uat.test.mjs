@@ -349,7 +349,10 @@ function flowProposal() {
         timeoutSecs: 30,
       },
     ],
-    quality_profile: "generic",
+    qualityProfile: {
+      requiredKinds: ["build", "test", "functional", "negative"],
+      requiredTags: [],
+    },
     risk_class: "R0",
     budget: {
       maxCostMicros: 2000000,
@@ -805,7 +808,15 @@ async function handleFakeCoreRequest(request, response) {
         configHash: "b".repeat(64),
         allowedPaths: ["src", "tests"],
         capabilities: ["repository-edit", "generic-toolchain"],
-        qualityProfile: "generic",
+        qualityProfile: {
+          requiredKinds: ["build", "test", "functional", "negative"],
+          requiredTags: [],
+        },
+        licensePolicy: {
+          allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+          denied: [],
+          allowUnfree: false,
+        },
         active: true,
       });
       return;
@@ -1326,6 +1337,10 @@ test("fake-Core simulation exercises downstream flow without runtime acceptance"
   assert.equal(state.funding.spend_cap, "NOT_USED");
   assert.equal(state.plan_hash, PLAN_HASH);
   assert.equal(plan.budget_semantics, "MODEL_PLAN_OBSERVATION_NOT_A_SPEND_AUTHORIZATION");
+  assert.deepEqual(plan.quality_profile, {
+    requiredKinds: ["build", "test", "functional", "negative"],
+    requiredTags: [],
+  });
   assert.equal(flow.approved, false, "assess must not approve the plan");
 
   const wrongHash = await runSimulation(["execute", "--plan-hash", "a".repeat(64)], env);

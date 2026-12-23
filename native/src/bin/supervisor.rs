@@ -1966,6 +1966,23 @@ mod tests {
                     "policyRevision": "nix-devenv-environment-v1",
                     "status": "READY"
                 },
+                "licenseInventory": {
+                    "schemaVersion": 1,
+                    "policyRevision": "nix-devenv-license-v1",
+                    "catalogSha256": "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49",
+                    "policySha256": "725a9208ac901a7f5b4f51e9671174be456033a296daea59a578dec2f41bac54",
+                    "licensePolicy": {
+                        "allowed": ["Apache-2.0", "BSD-3-Clause", "MIT"],
+                        "denied": [],
+                        "allowUnfree": false
+                    },
+                    "entries": [],
+                    "overrides": [],
+                    "blockers": [],
+                    "inventorySha256": "f".repeat(64),
+                    "sbomSha256": "1".repeat(64)
+                },
+                "licenseInventorySha256": "f".repeat(64),
                 "planSha256": "4".repeat(64),
                 "createdAt": "2026-11-10T00:00:00Z"
             },
@@ -1987,6 +2004,13 @@ mod tests {
                 "flakeLockSha256": "e".repeat(64),
                 "devenvLockSha256": "",
                 "licenseInventorySha256": "f".repeat(64),
+                "licensePolicy": {
+                    "allowed": ["Apache-2.0", "BSD-3-Clause", "MIT"],
+                    "denied": [],
+                    "allowUnfree": false
+                },
+                "licensePolicySha256": "725a9208ac901a7f5b4f51e9671174be456033a296daea59a578dec2f41bac54",
+                "licenseCatalogSha256": "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49",
                 "sbomSha256": "1".repeat(64),
                 "builderImage": TEST_ENV_BUILDER_IMAGE,
                 "builderImageDigest": TEST_ENV_BUILDER_DIGEST,

@@ -242,6 +242,47 @@
   max-width: 520px;
 }
 
+.project-config-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.project-config-form fieldset {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.project-config-form legend {
+  padding: 0 var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.project-config-checks {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+}
+
+.project-config-checks p {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.project-config-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-start;
+}
+
 .project-technical {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -262,5 +303,11 @@
   .project-facts {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-1);
+  }
+}
+
+@media (max-width: 640px) {
+  .project-config-form {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

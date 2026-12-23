@@ -39,7 +39,15 @@ from real_recovery_profile import canonical_profile, profile_mismatches  # noqa:
 
 PROJECT_ALLOWED_PATHS = ["src"]
 PROJECT_CAPABILITIES = ["repository-edit", "generic-toolchain"]
-PROJECT_QUALITY_PROFILE = "generic"
+PROJECT_QUALITY_PROFILE = {
+    "requiredKinds": ["build", "test", "functional", "negative"],
+    "requiredTags": [],
+}
+PROJECT_LICENSE_POLICY = {
+    "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+    "denied": [],
+    "allowUnfree": False,
+}
 
 DEFAULT_REASONING_NOTE = (
     "the canonical deterministic profile; no turns, attempts, cumulative tokens "
@@ -125,12 +133,28 @@ def _same_list(left: Any, right: list[str]) -> bool:
     return isinstance(left, list) and sorted(map(str, left)) == sorted(right)
 
 
+def _quality_profile() -> dict[str, Any]:
+    return {
+        "requiredKinds": list(PROJECT_QUALITY_PROFILE["requiredKinds"]),
+        "requiredTags": list(PROJECT_QUALITY_PROFILE["requiredTags"]),
+    }
+
+
+def _license_policy() -> dict[str, Any]:
+    return {
+        "allowed": list(PROJECT_LICENSE_POLICY["allowed"]),
+        "denied": list(PROJECT_LICENSE_POLICY["denied"]),
+        "allowUnfree": PROJECT_LICENSE_POLICY["allowUnfree"],
+    }
+
+
 def config_is_bound(config: dict[str, Any]) -> bool:
     return (
         config.get("active") is True
         and _same_list(config.get("allowedPaths"), PROJECT_ALLOWED_PATHS)
         and _same_list(config.get("capabilities"), PROJECT_CAPABILITIES)
-        and str(config.get("qualityProfile") or "") == PROJECT_QUALITY_PROFILE
+        and config.get("qualityProfile") == _quality_profile()
+        and config.get("licensePolicy") == _license_policy()
     )
 
 
@@ -142,7 +166,8 @@ def _config_payload(config: dict[str, Any]) -> dict[str, Any]:
         "expectedRevision": revision,
         "allowedPaths": list(PROJECT_ALLOWED_PATHS),
         "capabilities": list(PROJECT_CAPABILITIES),
-        "qualityProfile": PROJECT_QUALITY_PROFILE,
+        "qualityProfile": _quality_profile(),
+        "licensePolicy": _license_policy(),
         "active": True,
     }
 
@@ -383,7 +408,8 @@ def plan_document(args: argparse.Namespace) -> dict[str, Any]:
                 "config": {
                     "allowedPaths": PROJECT_ALLOWED_PATHS,
                     "capabilities": PROJECT_CAPABILITIES,
-                    "qualityProfile": PROJECT_QUALITY_PROFILE,
+                    "qualityProfile": _quality_profile(),
+                    "licensePolicy": _license_policy(),
                     "active": True,
                 },
             },

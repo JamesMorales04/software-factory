@@ -182,8 +182,17 @@ const config: ProjectConfig = {
   repository: project.repository,
   baseCommit: project.base_commit,
   allowedPaths: ["src"],
+  excludedPaths: [],
   capabilities: ["repository-edit"],
-  qualityProfile: "generic",
+  qualityProfile: {
+    requiredKinds: ["build", "test", "functional", "negative"],
+    requiredTags: [],
+  },
+  licensePolicy: {
+    allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+    denied: [],
+    allowUnfree: false,
+  },
   active: true,
   updatedAt: "2026-11-08T00:00:00Z",
 };

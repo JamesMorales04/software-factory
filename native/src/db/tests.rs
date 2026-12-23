@@ -1530,11 +1530,12 @@ impl Drop for SalvageFixture {
 }
 
 fn salvage_checks() -> Vec<crate::lead::SpecCheck> {
-    use crate::lead::{CheckKind, SpecCheck};
+    use crate::lead::SpecCheck;
     vec![
         SpecCheck {
             id: "build".into(),
-            kind: CheckKind::Build,
+            kind: "build".to_string(),
+            tags: Vec::new(),
             description: "cargo build".into(),
             command: vec!["cargo".into(), "build".into()],
             expect_exit: 0,
@@ -1544,7 +1545,8 @@ fn salvage_checks() -> Vec<crate::lead::SpecCheck> {
         },
         SpecCheck {
             id: "test".into(),
-            kind: CheckKind::Test,
+            kind: "test".to_string(),
+            tags: Vec::new(),
             description: "cargo test".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,
@@ -4160,7 +4162,7 @@ async fn project_discovery_is_persisted_against_its_scanned_commit() {
     let discovery = crate::project_import::ProjectDiscovery {
         base_commit: base_commit.clone(),
         toolchains: Vec::new(),
-        suggested_capabilities: vec![crate::lead::Capability::RepositoryEdit],
+        suggested_capabilities: vec!["repository-edit".to_string()],
         suggested_checks: Vec::new(),
         scanned_manifests: vec!["Cargo.toml".into()],
         truncated: false,
@@ -5808,13 +5810,14 @@ async fn identity_facts_stage_upgrade_preserves_old_spec_rows_and_is_idempotent(
 
 fn oracle_spec_check(
     id: &str,
-    kind: crate::lead::CheckKind,
+    kind: String,
     command: &[&str],
     expect_exit: i32,
 ) -> crate::lead::SpecCheck {
     crate::lead::SpecCheck {
         id: id.into(),
         kind,
+        tags: Vec::new(),
         description: format!("{id} oracle check"),
         command: command.iter().map(|value| (*value).to_owned()).collect(),
         expect_exit,
@@ -5825,19 +5828,18 @@ fn oracle_spec_check(
 }
 
 fn oracle_checks() -> Vec<crate::lead::SpecCheck> {
-    use crate::lead::CheckKind;
     vec![
-        oracle_spec_check("build", CheckKind::Build, &["cargo", "build"], 0),
-        oracle_spec_check("test", CheckKind::Test, &["cargo", "test"], 0),
+        oracle_spec_check("build", "build".to_string(), &["cargo", "build"], 0),
+        oracle_spec_check("test", "test".to_string(), &["cargo", "test"], 0),
         oracle_spec_check(
             "functional",
-            CheckKind::Functional,
+            "functional".to_string(),
             &["cargo", "test", "acceptance"],
             0,
         ),
         oracle_spec_check(
             "negative",
-            CheckKind::Negative,
+            "negative".to_string(),
             &["cargo", "test", "rejects"],
             1,
         ),
@@ -5867,7 +5869,15 @@ async fn save_fixture_oracle(
         None,
         &base_commit,
         &"b".repeat(64),
-        crate::lead::QualityProfile::Generic,
+        crate::lead::QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        },
         crate::acceptance_oracle::OracleSource::Owner,
         oracle_checks(),
         "2026-12-22T00:00:00Z",

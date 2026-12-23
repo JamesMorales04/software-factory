@@ -24,7 +24,7 @@ use crate::github::{GitHubClient, GitHubPullRequest};
 use crate::github_sync::GitHubCredential;
 use crate::intake::IntakeMode;
 use crate::issues::{IssueDeliveryState, IssueLinkState, IssueRole, NewIssueSelection};
-use crate::lead::{Capability, QualityProfile};
+use crate::lead::{LicensePolicy, QualityPolicy};
 use crate::telemetry::SecretValue;
 
 const TOKEN: &str = "ghp_test_token_1234567890";
@@ -125,8 +125,17 @@ async fn fixture() -> Fixture {
                 expected_revision: 1,
                 allowed_paths: vec!["src".into()],
                 excluded_paths: Vec::new(),
-                capabilities: vec![Capability::RepositoryEdit],
-                quality_profile: QualityProfile::Generic,
+                capabilities: vec!["repository-edit".into()],
+                quality_profile: QualityPolicy {
+                    required_kinds: vec![
+                        "build".into(),
+                        "test".into(),
+                        "functional".into(),
+                        "negative".into(),
+                    ],
+                    required_tags: Vec::new(),
+                },
+                license_policy: LicensePolicy::default(),
                 active: true,
             },
         )
