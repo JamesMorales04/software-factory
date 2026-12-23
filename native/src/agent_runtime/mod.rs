@@ -2933,6 +2933,63 @@ mod tests {
         let _ = std::fs::remove_file(path2);
     }
 
+    struct StaticDomainSkills;
+
+    impl DomainSkillResolver for StaticDomainSkills {
+        fn resolve_domain_skills(
+            &self,
+            role: &str,
+            action: &str,
+        ) -> Result<Vec<DomainSkillInput>, String> {
+            if role == "triage" && action == "assess" {
+                Ok(vec![DomainSkillInput::new(
+                    "sqlite-guidance",
+                    "rev-42",
+                    "Use a transaction for schema and data migrations.",
+                )])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_domain_skill_hook_is_advisory_and_metadata_persists_hashes() {
+        let (path, db) = temp_db("factory-agent-runtime-domain-skill").await;
+        let runtime = AgentRuntime::new(db.clone())
+            .with_domain_skill_resolver(std::sync::Arc::new(StaticDomainSkills));
+        let view = role_view("triage", "fake-triage", "triage-model");
+        let route = ExecutableAgentRoute::from_view(&view, "triage").unwrap();
+        let session = session(&db, "triage", "fake-triage", "triage-model").await;
+        let provider =
+            FakeAgentProvider::new().respond("fake-triage", "triage-model", triage_json());
+        runtime
+            .run_triage(
+                &route,
+                &call_context(&session),
+                &provider,
+                triage_signals(),
+                "change one bounded module",
+            )
+            .await
+            .unwrap();
+        let frozen = db.agent_session(&session.session_id).await.unwrap();
+        assert!(
+            frozen
+                .skill_revisions
+                .iter()
+                .any(|skill| skill == "sqlite-guidance@rev-42")
+        );
+        assert_eq!(frozen.skill_revisions.len(), frozen.skill_hashes.len());
+        let request = provider.calls().remove(0);
+        assert!(
+            request
+                .system_prompt
+                .contains("factory-domain-skill: domain_skill:sqlite-guidance@rev-42")
+        );
+        assert!(request.system_prompt.contains("Frozen Context (Untrusted Data)"));
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 pub mod discovery;

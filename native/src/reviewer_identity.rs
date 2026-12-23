@@ -1,7 +1,8 @@
 //! Trusted reviewer identity configuration.
 //!
-//! Compose provisions one token, principal and role per reviewer process. Core
-//! authenticates the token and derives the principal and role from this trusted
+//! Compose provisions one canonical reviewer token and principal. Reviewer
+//! specializations are Core-issued sessions/principals, not process roles. Core
+//! authenticates the process token and derives the principal from this trusted
 //! configuration; a receipt can never choose its own identity. Tokens are held
 //! only in memory and are registered with telemetry redaction by the caller.
 
@@ -50,9 +51,8 @@ pub struct ReviewerIdentitySet {
 
 impl ReviewerIdentitySet {
     /// Load trusted identities from `FACTORY_REVIEWER_IDENTITIES_JSON` or
-    /// `FACTORY_REVIEWER_IDENTITIES_FILE`. A single legacy identity is accepted
-    /// only when neither variable is configured; it is always Functional and
-    /// therefore cannot staff a multi-role plan.
+    /// `FACTORY_REVIEWER_IDENTITIES_FILE`, or from the single canonical process
+    /// credential when neither variable is configured.
     pub fn from_env() -> Result<Self, String> {
         let raw = std::env::var("FACTORY_REVIEWER_IDENTITIES_JSON").ok();
         let file = std::env::var("FACTORY_REVIEWER_IDENTITIES_FILE").ok();

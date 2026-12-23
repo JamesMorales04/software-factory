@@ -1978,9 +1978,10 @@ mod tests {
         assert_eq!(db.candidates().await.unwrap().len(), 1);
         let mut calls = provider.calls();
         let call = calls.remove(0);
-        assert!(call.user_prompt.contains("\"failedChecks\""));
-        assert!(call.user_prompt.contains("\"diff\""));
-        assert!(call.user_prompt.contains("\"bundleSha256\""));
+        assert!(call.system_prompt.contains("\"failedChecks\""));
+        assert!(call.system_prompt.contains("\"diff\""));
+        assert!(call.system_prompt.contains("\"bundleSha256\""));
+        assert!(call.system_prompt.contains("Frozen Context (Untrusted Data)"));
 
         // A repair packet and its rejected candidate are single-use.
         db.release_agent_lease(&lease.lease_id, "core")

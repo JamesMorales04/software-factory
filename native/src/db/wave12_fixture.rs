@@ -274,7 +274,7 @@ impl Database {
             "INSERT OR IGNORE INTO execution_profile_revisions
              (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,
               schema_version)
-             VALUES (?1,?2,1,?3,?4,'fixture',?5,2)",
+             VALUES (?1,?2,1,?3,?4,'fixture',?5,3)",
         )
         .bind(format!("{PROFILE_ID}-r1"))
         .bind(PROFILE_ID)
@@ -307,7 +307,7 @@ impl Database {
              (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,
               schema_version)
              VALUES ('profile-wp10-browser-invalid-r1','profile-wp10-browser-invalid',1,
-                     ?1,?2,'fixture',?3,1)",
+                     ?1,?2,'fixture',?3,3)",
         )
         .bind(&content)
         .bind(&content_hash)

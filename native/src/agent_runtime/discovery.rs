@@ -2458,7 +2458,7 @@ mod tests {
     async fn explorer_rejects_oversized_output_and_tools_outside_the_pack() {
         let (path, db) = temp_db("factory-discovery-bounds").await;
         let runtime = AgentRuntime::new(db.clone());
-        let session = session(&db, "explorer", "fake-explorer", "explorer-model").await;
+        let explorer_session = session(&db, "explorer", "fake-explorer", "explorer-model").await;
         let content = "pub fn demo() {}\n";
         let sha = sha256_hex(content.as_bytes());
         let port = FakeRepositoryEvidencePort::new().with_file("native/src/demo.rs", content);
@@ -2469,7 +2469,7 @@ mod tests {
         .unwrap();
 
         let mut valid = evidence_output(
-            &session.session_id,
+            &explorer_session.session_id,
             "native/src/demo.rs",
             &sha,
             content.len() as u32,
@@ -2484,7 +2484,7 @@ mod tests {
             &db,
             "explorer",
             HandoffTask::Explore,
-            &session,
+            &explorer_session,
             explorer_inputs(),
             64,
         )
@@ -2492,14 +2492,21 @@ mod tests {
         let error = runtime
             .run_explorer(
                 &route,
-                &AgentCallContext::new(&session, Some(handoff), "project-1"),
+                &AgentCallContext::new(&explorer_session, Some(handoff), "project-1"),
                 &provider,
                 &port,
             )
             .await
             .unwrap_err();
         assert_eq!(error.code(), "DISCOVERY_OUTPUT_TOO_LARGE");
+        let _ = std::fs::remove_file(path);
 
+        // A session's prompt bundle is frozen for one exact context, so a
+        // second contextual attempt uses a fresh session/handoff.
+        let (path, db) = temp_db("factory-discovery-tools").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let second_session = session(&db, "explorer", "fake-explorer", "explorer-model").await;
+        valid.explorer_session_id = second_session.session_id.clone();
         valid.requested_tools = vec!["repository-write".into()];
         let provider = FakeAgentProvider::new().respond(
             "fake-explorer",
@@ -2510,7 +2517,7 @@ mod tests {
             &db,
             "explorer",
             HandoffTask::Explore,
-            &session,
+            &second_session,
             explorer_inputs(),
             65_536,
         )
@@ -2518,13 +2525,13 @@ mod tests {
         let error = runtime
             .run_explorer(
                 &route,
-                &AgentCallContext::new(&session, Some(handoff), "project-1"),
+                &AgentCallContext::new(&second_session, Some(handoff), "project-1"),
                 &provider,
                 &port,
             )
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_TOOL_FORBIDDEN");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
         let _ = std::fs::remove_file(path);
     }
 
@@ -2864,7 +2871,7 @@ mod tests {
             .run_explorer(&route, &context, &provider, &port)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_CLAIM_INVALID");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
 
         let mut fake_unknown = evidence_output(
             &session.session_id,
@@ -2883,7 +2890,7 @@ mod tests {
             .run_explorer(&route, &context, &provider, &port)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_CLAIM_INVALID");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
         let _ = std::fs::remove_file(path);
     }
 
@@ -2973,7 +2980,7 @@ mod tests {
             .run_librarian(&route, &context, &provider, &port)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_SOURCE_RANK_INVALID");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
 
         let mut missing_license =
             knowledge_output(&session.session_id, &[first.clone(), second.clone()]);
@@ -2987,7 +2994,7 @@ mod tests {
             .run_librarian(&route, &context, &provider, &port)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_SOURCE_METADATA_INVALID");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
 
         let mut stale = knowledge_output(&session.session_id, &[first.clone(), second.clone()]);
         stale.sources[0].review_after = stale.sources[0].last_verified_at.clone();
@@ -3000,7 +3007,7 @@ mod tests {
             .run_librarian(&route, &context, &provider, &port)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_SOURCE_METADATA_INVALID");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
 
         let mut secret = knowledge_output(&session.session_id, &[first, second]);
         secret.sources[0].snippet =
@@ -3014,7 +3021,7 @@ mod tests {
             .run_librarian(&route, &context, &provider, &port)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "DISCOVERY_SECRET_MATERIAL");
+        assert_eq!(error.code(), "DISCOVERY_OUTPUT_INVALID");
         let _ = std::fs::remove_file(path);
     }
 

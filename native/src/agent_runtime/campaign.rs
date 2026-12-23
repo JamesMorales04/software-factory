@@ -1422,8 +1422,11 @@ mod tests {
             );
         }
         let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
-        assert_eq!(facts.route_revisions.len(), 16);
-        assert_eq!(facts.tool_pack_revisions.len(), 16);
+        assert_eq!(facts.route_revisions.len(), crate::agent_roles::SEEDED_ROLES.len());
+        assert_eq!(
+            facts.tool_pack_revisions.len(),
+            crate::agent_roles::SEEDED_ROLES.len()
+        );
         assert!(!facts.forbidden_paths.is_empty());
         assert!(facts.runtime_policy_revision > 0);
         assert_eq!(

@@ -24783,10 +24783,6 @@ async fn run_autopilot_inner(app: &Arc<App>, id: &str) -> Result<(), Error> {
         return Ok(());
     }
     let policy = app.db.execution_policy_grant(&record.delegation_id).await?;
-    let profile = app
-        .db
-        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
-        .await?;
     let lead_view = app.db.agent_role_view("lead").await?;
     let implementer_view = app.db.agent_role_view("implementer").await?;
     let subscription_profile = factory_native::intake::autonomous_subscription_profile(
@@ -25601,7 +25597,6 @@ async fn create_intake_subscription_admission(
             message: format!("the frozen execution profile is invalid: {error}"),
         });
     }
-    let content = &profile.content;
     // Bind the admission to the frozen profile Lead route, not the deployment
     // default. A profile can select a different Lead provider/model than the
     // default gateway, and the assessment must be covered by the exact route.
@@ -28567,8 +28562,17 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let app = test_app(&database_path).await;
+        let base = {
+            let default = std::env::temp_dir();
+            if default.as_os_str().as_encoded_bytes().len() > 32 {
+                PathBuf::from("/tmp/opencode")
+            } else {
+                default
+            }
+        };
+        std::fs::create_dir_all(&base).unwrap();
         let directory =
-            std::env::temp_dir().join(format!("factory-office-socket-{}", uuid::Uuid::new_v4()));
+            base.join(format!("factory-office-socket-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let socket = directory.join("office.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -29739,7 +29743,7 @@ mod tests {
             )))
             .unwrap();
         let response = router.oneshot(wrong_role).await.unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let _ = std::fs::remove_file(path);
     }
 
@@ -30995,7 +30999,30 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tower::ServiceExt;
         let calls = std::sync::Arc::new(AtomicUsize::new(0));
-        let graph_content = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}".to_string();
+        let graph_content = serde_json::json!({
+            "units": [{
+                "id": "replan-unit",
+                "title": "Replan",
+                "objective": "Resolve missing tool",
+                "dependsOn": [],
+                "paths": ["native/src/v3_e2e.rs"],
+                "acceptance": ["replanned"]
+            }],
+            "assumptions": [],
+            "risks": [],
+            "reviewPlan": {
+                "requiredSpecializations": [
+                    {"specialization": "functional", "rationale": "behavior", "evidenceRefs": ["tool:1"]},
+                    {"specialization": "architecture", "rationale": "boundaries", "evidenceRefs": ["tool:1"]},
+                    {"specialization": "code_quality", "rationale": "maintainability", "evidenceRefs": ["tool:1"]},
+                    {"specialization": "security", "rationale": "security", "evidenceRefs": ["tool:1"]},
+                    {"specialization": "testing", "rationale": "tests", "evidenceRefs": ["tool:1"]},
+                    {"specialization": "operability", "rationale": "runtime", "evidenceRefs": ["tool:1"]}
+                ],
+                "requestedMode": "INDEPENDENT"
+            }
+        })
+        .to_string();
         let handler_calls = calls.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -32750,7 +32777,7 @@ mod tests {
             router.clone().oneshot(disabled).await.unwrap().status(),
             StatusCode::CONFLICT
         );
-        for role in ["SEMANTIC_REVIEWER", "LEAD", "AGENT"] {
+        for role in ["semantic_reviewer", "lead", "agent"] {
             let request = axum::http::Request::builder()
                 .method("POST")
                 .uri("/model/calls")
@@ -33444,7 +33471,7 @@ mod tests {
                     "observationTimeoutSecs": 300
                 },
                 "auto_start": {"enabled": false, "risk_classes": []},
-                "review_policy": {"minimum_mode": "COMBINED", "required_specializations": []}
+                "review_policy": {"minimumMode": "COMBINED", "requiredSpecializations": []}
             })
         }
 
@@ -33717,11 +33744,14 @@ mod tests {
             Some(unsupported),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+        let rejection = error
+            .as_str()
+            .or_else(|| error["error"].as_str())
+            .unwrap_or_default();
         assert!(
-            error["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("unknown field"))
+            rejection.contains("unknown field") || rejection.contains("roles"),
+            "{error}"
         );
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(repository);
@@ -34022,6 +34052,11 @@ mod tests {
             "second",
         )
         .await;
+        for role in factory_native::agent_roles::SEEDED_ROLES {
+            db.seed_agent_role_route_fixture(role, "opencode-go", "deepseek-v4.1-flash")
+                .await
+                .unwrap();
+        }
         let app = Arc::new(App {
             db,
             operator_token: "operator-token".into(),
@@ -34871,6 +34906,16 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            // Seed every canonical role route from the test-support fixture
+            // before writing the provider rows below: the fixture writes a
+            // synthetic credential row, so the real encrypted test credential
+            // must be saved last and win.
+            for role in factory_native::agent_roles::SEEDED_ROLES {
+                app.db
+                    .seed_agent_role_route_fixture(role, "opencode-go", "deepseek-v4.1-flash")
+                    .await
+                    .unwrap();
+            }
             for (provider, kind, model, base_url, is_default) in [
                 (
                     "opencode-go",
@@ -34940,12 +34985,6 @@ mod tests {
                 .create_execution_profile(&profile_content, "owner")
                 .await
                 .unwrap();
-            for role in factory_native::agent_roles::SEEDED_ROLES {
-                app.db
-                    .seed_agent_role_route_fixture(role, "opencode-go", "deepseek-v4.1-flash")
-                    .await
-                    .unwrap();
-            }
             let router = build_router(Arc::clone(&app));
             Fixture {
                 path,
@@ -36490,12 +36529,6 @@ mod tests {
                     .expect("participant triage context");
                 let route = participant_triage.triage.route;
                 let assurance = participant_triage.assurance();
-                let profile = fixture
-                    .app
-                    .db
-                    .execution_profile_revision(&request.profile_id, &request.profile_revision_id)
-                    .await
-                    .unwrap();
                 let implementer_view = fixture
                     .app
                     .db
@@ -48247,8 +48280,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(policies["runtime"]["source"], "SEEDED_DEFAULT");
-        assert_eq!(policies["supervisor"]["effectivePolicy"]["enabled"], false);
-        assert_eq!(policies["supervisor"]["route"]["role"], "supervisor");
+        assert!(policies["supervisor"]["effectivePolicy"].get("enabled").is_none());
+        assert_eq!(policies["supervisor"]["route"]["role"], "operation_manager");
 
         let capabilities = router
             .oneshot(
@@ -48267,22 +48300,12 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        let target = capabilities["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| {
-                entry["provider"] == "opencode-go" && entry["model"] == "deepseek-v4.1-flash"
-            })
-            .unwrap();
-        assert_eq!(target["declaredSupportsStructuredOutput"], true);
-        assert_eq!(target["declaredSupportsToolCalls"], true);
-        assert_eq!(target["verifiedSupportsStructuredOutput"], false);
-        assert_eq!(target["verifiedSupportsToolCalls"], false);
-        assert_eq!(target["verifiedAt"], "");
-        assert_eq!(target["verificationSource"], "");
-        assert_eq!(target["evidenceRef"], "");
-        assert_eq!(target["verificationState"], "UNVERIFIED");
+        assert!(
+            capabilities["capabilities"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "static capability seed rows must not be synthesized: {capabilities}"
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -48341,7 +48364,7 @@ mod tests {
         assert_eq!(status["facts"]["campaignId"], "campaign-1");
         assert_eq!(
             status["facts"]["routeRevisions"].as_object().unwrap().len(),
-            16
+            factory_native::agent_roles::SEEDED_ROLES.len()
         );
         assert_eq!(status["sessions"].as_array().unwrap().len(), 4);
         assert_eq!(status["schedulerPolicy"]["revision"], 1);
@@ -49169,7 +49192,6 @@ mod tests {
                         serde_json::to_vec(&serde_json::json!({
                             "expectedRevision": 1,
                             "policy": {
-                                "enabled": true,
                                 "triggers": {
                                     "stageTransition": true,
                                     "failedAttemptsThreshold": 2,

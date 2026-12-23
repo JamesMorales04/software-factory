@@ -329,7 +329,7 @@ impl Database {
             "INSERT INTO project_configs
              (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
               capabilities_json,quality_profile,active,updated_at)
-             VALUES ('project-1',1,?1,'/repo','base','[\"native/src\"]','[]','standard',1,?2)",
+             VALUES ('project-1',1,?1,'/repo','base','[\"native/src\"]','[]','generic',1,?2)",
         )
         .bind("a".repeat(64))
         .bind(&now)
@@ -881,7 +881,7 @@ impl Database {
                  WHERE session_id=?12 AND prompt_bundle_sha256=''",
             )
             .bind(i64::from(metadata.role_definition_revision))
-            .bind(i64::from(session.route_revision))
+            .bind(i64::from(metadata.route_revision))
             .bind(&metadata.prompt_bundle_revision)
             .bind(&metadata.prompt_bundle_sha256)
             .bind(&skill_revisions_json)
@@ -897,7 +897,9 @@ impl Database {
             .map_err(map_sql)?;
             return self.agent_session(session_id).await;
         }
-        if session.prompt_bundle_sha256 != metadata.prompt_bundle_sha256
+        if session.role_definition_revision != metadata.role_definition_revision
+            || session.route_revision != metadata.route_revision
+            || session.prompt_bundle_sha256 != metadata.prompt_bundle_sha256
             || session.prompt_bundle_revision != metadata.prompt_bundle_revision
             || session.schema_id != metadata.schema_id
             || session.schema_sha256 != metadata.schema_sha256

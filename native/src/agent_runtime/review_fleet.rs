@@ -35,7 +35,9 @@ use crate::agent_handoff::{
     EvidenceRef, FROZEN_REVIEWER_ROLES, HANDOFF_SCHEMA, HandoffBudget, HandoffConstraints,
     HandoffEnvelope, HandoffState, HandoffTask,
 };
-use crate::agent_roles::{AgentRoleConfigView, ToolPack, tool_pack_revision};
+use crate::agent_roles::{
+    AgentRoleConfigView, ToolPack, resolve_reviewer_specialization_route, tool_pack_revision,
+};
 use crate::agent_runtime::{
     AgentCallContext, AgentRuntime, AgentRuntimeError, ExecutableAgentRoute, RouteEvidence,
 };
@@ -1382,6 +1384,13 @@ impl AgentRuntime {
                     )),
                     other => ReviewFleetError::Database(other),
                 })?;
+            let view = apply_reviewer_specialization_override(
+                &self.database,
+                &view,
+                role,
+                frozen.mode,
+            )
+            .await?;
             let route = executable_reviewer_route(&view, execution_role)?;
             if !session_route_matches(&session, &view, &route) {
                 return Err(ReviewFleetError::IndependenceRequired(format!(
@@ -1464,12 +1473,20 @@ impl AgentRuntime {
 
     async fn validate_review_member_route(
         &self,
+        fleet: &ReviewFleet,
         member: &ReviewFleetMember,
     ) -> Result<(), ReviewFleetError> {
         let view = self
             .database
             .agent_role_view(&member.execution_role)
             .await?;
+        let view = apply_reviewer_specialization_override(
+            &self.database,
+            &view,
+            member.reviewer_role,
+            fleet.mode,
+        )
+        .await?;
         let route = ExecutableAgentRoute::from_view(&view, &member.execution_role)?;
         if route != member.route {
             return Err(ReviewFleetError::ReceiptRejected {
@@ -1511,7 +1528,7 @@ impl AgentRuntime {
             ));
         }
         ensure_reviewer_independence(&self.database, fleet, member).await?;
-        self.validate_review_member_route(member).await?;
+        self.validate_review_member_route(fleet, member).await?;
         let handoff_id =
             context
                 .handoff_id
@@ -1646,7 +1663,7 @@ impl AgentRuntime {
             .first()
             .ok_or_else(|| ReviewFleetError::FleetInvalid("combined fleet has no member".into()))?;
         ensure_reviewer_independence(&self.database, fleet, member).await?;
-        self.validate_review_member_route(member).await?;
+        self.validate_review_member_route(fleet, member).await?;
         let handoff_id =
             context
                 .handoff_id
@@ -1891,6 +1908,37 @@ async fn ensure_reviewer_independence(
         });
     }
     Ok(())
+}
+
+/// Apply an optional per-specialization provider/model override to the single
+/// reviewer route. COMBINED mode always uses the base reviewer route and one
+/// model. INDEPENDENT mode applies the override for that member's
+/// specialization while inheriting limits, thinking, fallback and tool pack.
+async fn apply_reviewer_specialization_override(
+    database: &Database,
+    base_view: &AgentRoleConfigView,
+    reviewer_role: ReviewerRole,
+    mode: ReviewMode,
+) -> Result<AgentRoleConfigView, ReviewFleetError> {
+    if mode != ReviewMode::Independent {
+        return Ok(base_view.clone());
+    }
+    let specialization = ReviewerSpecialization::from(reviewer_role);
+    let overrides = database.agent_reviewer_route_overrides().await?;
+    let Some(override_route) = overrides.get(&specialization) else {
+        return Ok(base_view.clone());
+    };
+    let mut view = base_view.clone();
+    view.effective_route = resolve_reviewer_specialization_route(
+        &base_view.effective_route,
+        Some(override_route),
+    );
+    let capabilities = database.agent_model_capabilities().await?;
+    view.capabilities = capabilities.into_iter().find(|capability| {
+        capability.provider == view.effective_route.provider
+            && capability.model == view.effective_route.model
+    });
+    Ok(view)
 }
 
 fn executable_reviewer_route(
@@ -2825,6 +2873,22 @@ mod tests {
     }
 
     async fn reviewer_session(db: &Database, suffix: &str) -> AgentSession {
+        let view = db.agent_role_view("reviewer").await.unwrap();
+        reviewer_session_with_route(
+            db,
+            suffix,
+            &view.effective_route.provider,
+            &view.effective_route.model,
+        )
+        .await
+    }
+
+    async fn reviewer_session_with_route(
+        db: &Database,
+        suffix: &str,
+        provider: &str,
+        model: &str,
+    ) -> AgentSession {
         let role = "reviewer";
         let identity = format!("identity-reviewer-{suffix}");
         let principal = format!("principal-reviewer-{suffix}");
@@ -2841,8 +2905,8 @@ mod tests {
             role_definition_revision: 1,
             route_revision: view.revision,
             tool_pack: view.effective_route.tool_pack.as_str(),
-            provider: &view.effective_route.provider,
-            model: &view.effective_route.model,
+            provider,
+            model,
             state: "ACTIVE",
         })
         .await
@@ -3166,6 +3230,96 @@ mod tests {
                 .collect::<Vec<_>>(),
             fleet.plan.required
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn independent_reviewer_specialization_overrides_apply_and_unverified_overrides_fail_closed()
+    {
+        let (path, db) = temp_db("factory-review-fleet-override").await;
+        db.seed_agent_role_route_fixture("repairer", "fake-security-reviewer", "security-review-model")
+            .await
+            .unwrap();
+        db.set_agent_reviewer_route_override(
+            ReviewerSpecialization::Security,
+            "fake-security-reviewer",
+            "security-review-model",
+            None,
+            "owner",
+        )
+        .await
+        .unwrap();
+        let mut reviewers = BTreeMap::new();
+        for role in plan().plan.required {
+            let session = if role == ReviewerRole::Security {
+                reviewer_session_with_route(
+                    &db,
+                    role.as_str(),
+                    "fake-security-reviewer",
+                    "security-review-model",
+                )
+                .await
+            } else {
+                reviewer_session(&db, role.as_str()).await
+            };
+            reviewers.insert(role, session.session_id);
+        }
+        let implementer = session(&db, "implementer").await;
+        let planner = session(&db, "planner").await;
+        let spec_manager = session(&db, "spec_manager").await;
+        let staffing = ReviewFleetStaffing {
+            reviewers: reviewers.clone(),
+            implementer_session_id: implementer.session_id.clone(),
+            planner_session_id: planner.session_id.clone(),
+            spec_manager_session_id: spec_manager.session_id.clone(),
+            repairer_session_id: None,
+        };
+        let runtime = AgentRuntime::new(db.clone());
+        let fleet = runtime
+            .compile_review_fleet(&plan(), &target(), "campaign-1", "operation-1", &staffing)
+            .await
+            .unwrap();
+        let security = fleet.member(ReviewerRole::Security).unwrap();
+        assert_eq!(security.route.route.provider, "fake-security-reviewer");
+        assert_eq!(security.route.route.model, "security-review-model");
+        assert_eq!(
+            fleet.member(ReviewerRole::Functional).unwrap().route.route.model,
+            "reviewer-model"
+        );
+
+        db.set_agent_reviewer_route_override(
+            ReviewerSpecialization::Testing,
+            "missing-reviewer-provider",
+            "missing-review-model",
+            None,
+            "owner",
+        )
+        .await
+        .unwrap();
+        let mut updated = reviewers;
+        updated.insert(
+            ReviewerRole::Testing,
+            reviewer_session_with_route(
+                &db,
+                "Testing",
+                "missing-reviewer-provider",
+                "missing-review-model",
+            )
+            .await
+            .session_id,
+        );
+        let staffing = ReviewFleetStaffing {
+            reviewers: updated,
+            implementer_session_id: implementer.session_id.clone(),
+            planner_session_id: planner.session_id.clone(),
+            spec_manager_session_id: spec_manager.session_id.clone(),
+            repairer_session_id: None,
+        };
+        let error = runtime
+            .compile_review_fleet(&plan(), &target(), "campaign-1", "operation-1", &staffing)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "ROLE_CAPABILITY_UNVERIFIED");
         let _ = std::fs::remove_file(path);
     }
 
