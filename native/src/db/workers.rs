@@ -96,15 +96,14 @@ fn validate_v3_assignment_tools(
         ));
     }
     if pack.skills.iter().any(|skill| {
-        skill.id.trim().is_empty()
-            || skill.instructions.trim().is_empty()
-            || skill
-                .tools
-                .iter()
-                .any(|tool| !pack.allowed_tools.iter().any(|allowed| allowed == tool))
+        skill.revision_id.trim().is_empty()
+            || skill.skill_id.trim().is_empty()
+            || skill.content.trim().is_empty()
+            || skill.content_sha256.len() != 64
+            || super::sha256_hex(skill.content.as_bytes()) != skill.content_sha256
     }) {
         return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a skill is invalid or requires an unauthorized tool"
+            "AGENT_V3_TOOL_PACK_INVALID: a domain skill is invalid, not revision-bound or not advisory content only"
                 .into(),
         ));
     }

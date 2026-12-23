@@ -595,19 +595,14 @@ fn validate_v3_tool_pack(
         }
     }
     for skill in skills {
-        if skill.id.trim().is_empty() || skill.instructions.trim().is_empty() {
-            return Err(Error::Forbidden(
-                "AGENT_V3_TOOL_PACK_INVALID: a skill is not identified or has no instructions"
-                    .into(),
-            ));
-        }
-        if skill
-            .tools
-            .iter()
-            .any(|tool| !allowed_tools.iter().any(|allowed| allowed == tool))
+        if skill.revision_id.trim().is_empty()
+            || skill.skill_id.trim().is_empty()
+            || skill.content.trim().is_empty()
+            || skill.content_sha256.len() != 64
+            || super::sha256_hex(skill.content.as_bytes()) != skill.content_sha256
         {
             return Err(Error::Forbidden(
-                "AGENT_V3_TOOL_PACK_INVALID: an adopted skill requires a tool outside the V3 pack"
+                "AGENT_V3_TOOL_PACK_INVALID: a domain skill is invalid, not revision-bound or missing its exact content hash"
                     .into(),
             ));
         }
@@ -1964,11 +1959,14 @@ mod tests {
             read_only: true,
             hint: "{\"query\": string}".into(),
         };
+        let skill_content = "Advisory review guidance only; no tool or authority grant.".to_string();
+        let skill_content_sha256 = super::super::sha256_hex(skill_content.as_bytes());
         let skill = crate::db::AssignmentSkill {
-            id: "skill-1".into(),
+            revision_id: "rev-skill-1".into(),
+            skill_id: "review".into(),
             name: "review".into(),
-            instructions: "Review the change.".into(),
-            tools: vec!["write_file".into()],
+            content: skill_content,
+            content_sha256: skill_content_sha256.clone(),
         };
         let pack = db
             .record_agent_v3_tool_pack(AgentV3ToolPackWrite {
@@ -1988,8 +1986,9 @@ mod tests {
             .unwrap();
         assert_eq!(pack.gateway_tools, vec![gateway]);
         assert_eq!(pack.skills.len(), 1);
-        assert_eq!(pack.skills[0].id, "skill-1");
-        assert_eq!(pack.skills[0].tools, vec!["write_file".to_string()]);
+        assert_eq!(pack.skills[0].revision_id, "rev-skill-1");
+        assert_eq!(pack.skills[0].skill_id, "review");
+        assert_eq!(pack.skills[0].content_sha256, skill_content_sha256);
         assert!(pack.allowed_tools.contains(&"gateway_call".into()));
         let _ = std::fs::remove_file(path);
     }

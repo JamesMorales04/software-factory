@@ -3227,16 +3227,23 @@ mod tests {
 
     #[tokio::test]
     async fn knowledge_skill_promotion_follows_the_trust_gate() {
+        use crate::agent_runtime::discovery::KnowledgeProvenance;
+        use crate::output_contracts::{
+            SCHEMA_SKILL_PROPOSAL, SkillCompatibility, SkillContentSections, SkillProposal,
+            SkillSourceRef,
+        };
+        use crate::skill_registry::{
+            PersistedKnowledgePack, ProjectLicensePolicy, SkillPolicyRevision, SkillScope,
+            SkillStatus, SkillValidationFacts, validate_skill_proposal,
+        };
+
         let (path, db, profile, config) = fixture().await;
         let policy = create_policy(&db, &profile, &config).await;
         let _ = policy;
         let request = create_request(&db, &profile, "skill-request").await;
-        // Fixture dates are relative to the test clock. A hardcoded expiry
-        // would silently turn this trust-gate test into an expired-skill test
-        // as wall time advances; this does not extend any product policy.
         let fixture_now = chrono::Utc::now();
         let created_at = (fixture_now - chrono::Duration::days(1)).to_rfc3339();
-        let expires_at = (fixture_now + chrono::Duration::days(30)).to_rfc3339();
+        let review_after = (fixture_now + chrono::Duration::days(30)).to_rfc3339();
         let pack = crate::knowledge::KnowledgePack {
             library: "chrono".into(),
             library_id: "/chronotope/chrono".into(),
@@ -3264,30 +3271,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved.pack_sha256, pack.pack_sha256);
-        let manifest = crate::knowledge::derive_skill_manifest(
-            &pack,
-            &["rust".into()],
-            &created_at,
-            &expires_at,
+        let source = &pack.sources[0];
+        let mut proposal = SkillProposal {
+            schema: SCHEMA_SKILL_PROPOSAL.into(),
+            skill_id: "chrono-export".into(),
+            name: "Chrono export guidance".into(),
+            description: "Advisory chronology guidance derived from persisted evidence.".into(),
+            capability: "chrono-time".into(),
+            compatibility: SkillCompatibility {
+                languages: vec!["rust".into()],
+                frameworks: vec![],
+                versions: vec![],
+            },
+            sections: SkillContentSections {
+                purpose: "Format ICS timestamps as RFC 3339 UTC.".into(),
+                best_practices: vec!["Validate parsed timestamps.".into()],
+                anti_patterns: vec![],
+                security_notes: vec![],
+                deprecations: vec![],
+                verification: vec!["cargo test".into()],
+            },
+            source_refs: vec![SkillSourceRef {
+                source_ref: source.source_ref(),
+                sha256: source.content_sha256(),
+            }],
+            provenance: KnowledgeProvenance::OfficialDocumentation,
+            license: "MIT".into(),
+            review_after: review_after.clone(),
+            content_sha256: String::new(),
+            supersedes_revision_id: None,
+        };
+        proposal.content_sha256 = proposal.canonical_content_sha256();
+        let mut skill_policy = SkillPolicyRevision::default_v1();
+        skill_policy.allowed_licenses = vec!["MIT".into()];
+        skill_policy.seal();
+        let license_policy = ProjectLicensePolicy::allow_only(&["MIT"]);
+        let facts = SkillValidationFacts {
+            project_id: Some("project".into()),
+            request_id: Some(request.id.clone()),
+            languages: vec!["rust".into()],
+            frameworks: vec![],
+            versions: vec![],
+            catalog_capabilities: vec!["chrono-time".into()],
+            pinned_libraries: vec![],
+        };
+        let revision = validate_skill_proposal(
+            &proposal,
+            &skill_policy,
+            &[PersistedKnowledgePack::from_knowledge_pack(&pack)],
+            &license_policy,
+            &facts,
+            &fixture_now.to_rfc3339(),
         )
         .unwrap();
+        let skill = db.save_skill_revision(&revision).await.unwrap();
+        assert_eq!(skill.scope, SkillScope::Run);
+        assert_eq!(skill.status, SkillStatus::Candidate);
         let skill = db
-            .create_agentic_skill(&crate::db::NewAgenticSkill {
+            .review_skill_license(&skill.revision_id, "owner", "MIT")
+            .await
+            .unwrap();
+        let skill = db
+            .activate_skill_revision(&skill.revision_id, "core")
+            .await
+            .unwrap();
+        assert_eq!(skill.status, SkillStatus::Active);
+        let pin = db
+            .pin_skill_revision(&crate::db::NewSkillSessionPin {
+                session_id: "skill-session-1",
+                revision_id: &skill.revision_id,
                 project_id: "project",
-                request_id: &request.id,
-                manifest: &manifest,
-                manifest_sha256: &crate::knowledge::skill_manifest_sha256(&manifest),
-                status: "ACTIVE",
+                request_id: Some(&request.id),
+                role: "implementer",
             })
             .await
             .unwrap();
-        assert_eq!(skill.scope, "RUN");
-        assert_eq!(skill.status, "ACTIVE");
-        let adoption = db
-            .adopt_agentic_skill(&request.id, &skill.id, "implementer")
-            .await
-            .unwrap();
-        assert_eq!(adoption.role, "implementer");
+        assert_eq!(pin.role, "implementer");
         let now = chrono::Utc::now().to_rfc3339();
         let action_id: (String,) =
             sqlx::query_as::query_as("SELECT action_id FROM intake_requests WHERE id=?1")
@@ -3314,59 +3373,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(assignment_skills.len(), 1);
-        assert_eq!(assignment_skills[0].name, "context7-chrono");
-        assert!(assignment_skills[0].instructions.contains("Context7"));
-        assert_eq!(
-            assignment_skills[0].tools,
-            vec!["context-read", "repository-read"]
-        );
+        assert_eq!(assignment_skills[0].skill_id, "chrono-export");
+        assert_eq!(assignment_skills[0].content_sha256, skill.content_sha256);
         assert!(
-            db.record_agentic_skill_use(&skill.id, &request.id, "SUCCESS", "unlicensed")
-                .await
-                .is_err(),
-            "a NOASSERTION skill cannot be used before license review"
+            assignment_skills[0].content.contains("ICS timestamps")
         );
         let skill = db
-            .review_agentic_skill_license(&skill.id, "owner", "MIT")
+            .record_skill_use(&crate::db::NewSkillUse {
+                revision_id: &skill.revision_id,
+                request_id: &request.id,
+                session_id: Some("skill-session-1"),
+                role: "implementer",
+                outcome: "SUCCESS",
+                verified: true,
+                evidence: "candidate accepted after using the docs",
+            })
             .await
             .unwrap();
-        assert_eq!(skill.scope, "RUN");
+        assert_eq!(skill.scope, SkillScope::Run);
         let skill = db
-            .record_agentic_skill_use(
-                &skill.id,
-                &request.id,
-                "SUCCESS",
-                "candidate accepted after using the docs",
-            )
+            .record_skill_use(&crate::db::NewSkillUse {
+                revision_id: &skill.revision_id,
+                request_id: &request.id,
+                session_id: Some("skill-session-1"),
+                role: "implementer",
+                outcome: "SUCCESS",
+                verified: true,
+                evidence: "second verified use",
+            })
             .await
             .unwrap();
-        assert_eq!(skill.success_count, 1);
-        assert_eq!(skill.scope, "RUN");
+        assert_eq!(skill.scope, SkillScope::Project);
+        assert_eq!(skill.status, SkillStatus::Active);
         let skill = db
-            .record_agentic_skill_use(&skill.id, &request.id, "SUCCESS", "second accepted use")
+            .review_skill_revision(&skill.revision_id, "owner")
             .await
             .unwrap();
-        assert_eq!(skill.success_count, 2);
-        assert_eq!(skill.scope, "PROJECT");
-        assert_eq!(skill.status, "ACTIVE");
-        let skill = db.review_agentic_skill(&skill.id, "owner").await.unwrap();
         assert!(skill.last_reviewed_at.is_some());
         let skill = db
-            .promote_agentic_skill(&skill.id, "GLOBAL", "owner", true)
+            .promote_skill_revision(&skill.revision_id, "GLOBAL", "owner", true)
             .await
             .unwrap();
-        assert_eq!(skill.scope, "GLOBAL");
+        assert_eq!(skill.scope, SkillScope::Global);
         assert_eq!(skill.owner_approved_by.as_deref(), Some("owner"));
-        assert_eq!(db.agentic_skill_uses(&skill.id).await.unwrap().len(), 2);
+        assert_eq!(db.skill_uses(&skill.revision_id).await.unwrap().len(), 2);
         let skill = db
-            .revoke_agentic_skill(&skill.id, "superseded")
+            .revoke_skill_revision(&skill.revision_id, "superseded")
             .await
             .unwrap();
-        assert_eq!(skill.status, "REVOKED");
+        assert_eq!(skill.status, SkillStatus::Revoked);
         assert!(
-            db.adopt_agentic_skill(&request.id, &skill.id, "implementer")
-                .await
-                .is_err()
+            db.pin_skill_revision(&crate::db::NewSkillSessionPin {
+                session_id: "skill-session-2",
+                revision_id: &skill.revision_id,
+                project_id: "project",
+                request_id: Some(&request.id),
+                role: "implementer",
+            })
+            .await
+            .is_err()
         );
         db.close().await;
         let _ = std::fs::remove_file(path);

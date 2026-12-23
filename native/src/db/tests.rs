@@ -190,7 +190,8 @@ async fn wave12_fresh_database_applies_latest_migrations() {
         "SELECT reviewer_role FROM quality_receipts LIMIT 0",
         "SELECT required_assignments_json FROM campaign_review_requirements LIMIT 0",
         "SELECT project_offset, updated_at FROM skill_refresh_state LIMIT 0",
-        "SELECT source_checked_at, content_reviewed_at FROM skill_packs LIMIT 0",
+        "SELECT revision_id, content_sha256 FROM skill_revisions LIMIT 0",
+        "SELECT revision, content_sha256 FROM skill_policy_revisions LIMIT 0",
         "SELECT name FROM sqlite_master
          WHERE type='trigger' AND name='action_specs_immutable_update'",
     ] {

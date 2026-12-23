@@ -1,8 +1,10 @@
-//! Curated, source-cited technology packs used when no persisted revision is
-//! available. The catalog is intentionally bounded and deterministic; every
-//! entry cites official documentation and carries a review deadline.
+//! Frozen legacy seed of curated, source-cited technology packs used by the
+//! planning artifact when no persisted canonical revision is available.
 //!
-//! A catalog entry is context only. It never grants tools, authority or a
+//! Do not add implementation/domain skills here: the catalog is frozen at 65
+//! entries. New domain skills are authored only by the Librarian
+//! `skill-author` flow and stored as immutable `SkillRevision` rows. Every
+//! entry is advisory context only; it never grants tools, authority or a
 //! planning lane, and it cannot replace an owner decision.
 
 use crate::planning::{SkillPack, SkillReviewBasis};
@@ -14,6 +16,7 @@ pub const BUILTIN_SOURCE_CHECKED_AT: &str = "2026-11-09T00:00:00Z";
 /// source-availability-only and blocking.
 pub const BUILTIN_CONTENT_REVIEWED_AT: &str = "2026-11-09T00:00:00Z";
 pub const BUILTIN_REVIEW_AFTER: &str = "2027-02-07T00:00:00Z";
+pub const BUILTIN_CATALOG_FROZEN_LEN: usize = 65;
 
 /// Canonical technology names covered by the curated catalog. The list is used
 /// by the refresh scheduler and by coverage tests; keep it sorted and free of

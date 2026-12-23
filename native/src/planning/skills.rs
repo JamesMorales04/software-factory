@@ -1,9 +1,15 @@
 //! Technology skill-pack requirements and deterministic freshness checks.
 //!
-//! A skill pack is a source-cited engineering reference. It is advisory: it
-//! never grants tools or authority. A stale or missing pack blocks
-//! `FORMAL_SPEC` planning until it is refreshed or explicitly waived by the
-//! owner through the existing decision mechanism.
+//! The builtin catalog below is a frozen legacy planning seed and must not
+//! grow with hand-written implementation/domain skills; new domain skills are
+//! authored only by the Librarian `skill-author` flow and persisted as
+//! immutable canonical `SkillRevision` rows in `skill_registry`. This planning
+//! artifact is advisory: it never grants tools or authority. A stale or missing
+//! pack blocks `FORMAL_SPEC` planning until a superseding reviewed revision is
+//! produced; refresh scheduling only enqueues bounded investigation/revision
+//! requests with `supersedesRevisionId` and never mutates review dates.
+//! `<project>/.factory/skills/<id>/SKILL.md` is at most an optional read-only
+//! projection; the immutable Skill Registry revision is the source of truth.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,8 +20,8 @@ use crate::planning::{SkillPack, SkillPlan, SkillReviewBasis};
 mod catalog;
 
 pub use catalog::{
-    BUILTIN_CONTENT_REVIEWED_AT, BUILTIN_REVIEW_AFTER, BUILTIN_SOURCE_CHECKED_AT,
-    BUILTIN_TECHNOLOGIES, builtin_skill_pack,
+    BUILTIN_CATALOG_FROZEN_LEN, BUILTIN_CONTENT_REVIEWED_AT, BUILTIN_REVIEW_AFTER,
+    BUILTIN_SOURCE_CHECKED_AT, BUILTIN_TECHNOLOGIES, builtin_skill_pack,
 };
 
 pub const SKILL_PACK_REVIEW_DAYS: i64 = 90;
@@ -444,6 +450,15 @@ mod tests {
         let missing = classify_technology("brainfuck", &[], now);
         assert_eq!(missing.state, SkillPackState::Missing);
         assert!(missing.blocking);
+    }
+
+    #[test]
+    fn catalog_does_not_grow_with_handwritten_technology_skills() {
+        assert_eq!(
+            BUILTIN_TECHNOLOGIES.len(),
+            BUILTIN_CATALOG_FROZEN_LEN,
+            "the legacy builtin catalog is frozen; author new skills through the canonical Skill Registry flow"
+        );
     }
 
     #[test]

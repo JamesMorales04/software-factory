@@ -36,20 +36,6 @@ type ReviewRow = (
     i64,
     String,
 );
-type SkillPackRow = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-);
 type OpenSpecRow = (
     String,
     String,
@@ -440,106 +426,7 @@ fn review_from_row(row: ReviewRow) -> Result<PlanReviewRecord, Error> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillPackRecord {
-    pub id: String,
-    pub technology: String,
-    pub version: String,
-    pub content_json: String,
-    pub content_sha256: String,
-    pub source_urls_json: String,
-    pub source_checked_at: String,
-    pub content_reviewed_at: String,
-    pub review_after: String,
-    pub license: String,
-    pub provenance: String,
-    pub created_at: String,
-}
-
 impl Database {
-    /// Persist a validated, source-cited skill pack. The content hash makes a
-    /// refresh a new immutable record rather than an in-place mutation.
-    pub async fn save_skill_pack(
-        &self,
-        pack: &crate::planning::SkillPack,
-    ) -> Result<SkillPackRecord, Error> {
-        if !pack.is_content_reviewed() {
-            return Err(Error::Validation(
-                "skill pack content has not been reviewed against its sources".into(),
-            ));
-        }
-        pack.validate()
-            .map_err(|error| Error::Validation(format!("skill pack: {error}")))?;
-        let content_json = serde_json::to_string(pack)
-            .map_err(|_| Error::Validation("skill pack encoding".into()))?;
-        let content_sha256 = sha256_hex(content_json.as_bytes());
-        let source_urls_json = serde_json::to_string(&pack.source_urls)
-            .map_err(|_| Error::Validation("skill pack sources".into()))?;
-        let now = Utc::now().to_rfc3339();
-        let _write = self.write_lock.lock().await;
-        let existing: Option<(String, String)> = sqlx::query_as::query_as(
-            "SELECT id,created_at FROM skill_packs
-             WHERE technology=?1 AND version=?2 AND content_sha256=?3",
-        )
-        .bind(&pack.technology)
-        .bind(&pack.version)
-        .bind(&content_sha256)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some((id, created_at)) = existing {
-            return Ok(SkillPackRecord {
-                id,
-                technology: pack.technology.clone(),
-                version: pack.version.clone(),
-                content_json,
-                content_sha256,
-                source_urls_json,
-                source_checked_at: pack.source_checked_at.clone(),
-                content_reviewed_at: pack.content_reviewed_at.clone(),
-                review_after: pack.review_after.clone(),
-                license: pack.license.clone(),
-                provenance: pack.provenance.clone(),
-                created_at,
-            });
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query::query(
-            "INSERT INTO skill_packs
-             (id,technology,version,content_json,content_sha256,source_urls_json,
-              source_checked_at,content_reviewed_at,review_after,license,provenance,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-        )
-        .bind(&id)
-        .bind(&pack.technology)
-        .bind(&pack.version)
-        .bind(&content_json)
-        .bind(&content_sha256)
-        .bind(&source_urls_json)
-        .bind(&pack.source_checked_at)
-        .bind(&pack.content_reviewed_at)
-        .bind(&pack.review_after)
-        .bind(&pack.license)
-        .bind(&pack.provenance)
-        .bind(&now)
-        .execute(&self.pool)
-        .await?;
-        Ok(SkillPackRecord {
-            id,
-            technology: pack.technology.clone(),
-            version: pack.version.clone(),
-            content_json,
-            content_sha256,
-            source_urls_json,
-            source_checked_at: pack.source_checked_at.clone(),
-            content_reviewed_at: pack.content_reviewed_at.clone(),
-            review_after: pack.review_after.clone(),
-            license: pack.license.clone(),
-            provenance: pack.provenance.clone(),
-            created_at: now,
-        })
-    }
-
     /// Durable rotating cursor for the bounded refresh project scan.
     pub async fn skill_refresh_project_offset(&self) -> Result<usize, Error> {
         let row: Option<(i64,)> =
@@ -568,34 +455,6 @@ impl Database {
     }
 
     #[cfg(test)]
-    pub(crate) async fn insert_skill_pack_json_for_test(
-        &self,
-        id: &str,
-        technology: &str,
-        content_json: &str,
-        source_checked_at: &str,
-        review_after: &str,
-    ) -> Result<(), Error> {
-        let content_sha256 = sha256_hex(content_json.as_bytes());
-        sqlx::query::query(
-            "INSERT INTO skill_packs
-             (id,technology,version,content_json,content_sha256,source_urls_json,
-              source_checked_at,content_reviewed_at,review_after,license,provenance,created_at)
-             VALUES (?1,?2,'1.90',?3,?4,'[]',?5,'',?6,'MIT','test fixture',
-                     '2026-01-01T00:00:00Z')",
-        )
-        .bind(id)
-        .bind(technology)
-        .bind(content_json)
-        .bind(content_sha256)
-        .bind(source_checked_at)
-        .bind(review_after)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    #[cfg(test)]
     pub(crate) async fn insert_project_for_test(
         &self,
         id: &str,
@@ -615,46 +474,6 @@ impl Database {
         Ok(())
     }
 
-    pub async fn latest_skill_pack(&self, technology: &str) -> Result<SkillPackRecord, Error> {
-        let row: Option<SkillPackRow> = sqlx::query_as::query_as(
-            "SELECT id,technology,version,content_json,content_sha256,source_urls_json,
-                    source_checked_at,content_reviewed_at,review_after,license,provenance,created_at
-             FROM skill_packs WHERE technology=?1
-             ORDER BY created_at DESC,rowid DESC LIMIT 1",
-        )
-        .bind(technology)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.ok_or(Error::NotFound).and_then(skill_pack_from_row)
-    }
-
-    pub async fn skill_packs(&self) -> Result<Vec<SkillPackRecord>, Error> {
-        let rows: Vec<SkillPackRow> = sqlx::query_as::query_as(
-            "SELECT id,technology,version,content_json,content_sha256,source_urls_json,
-                    source_checked_at,content_reviewed_at,review_after,license,provenance,created_at
-             FROM skill_packs ORDER BY technology,created_at,rowid",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter().map(skill_pack_from_row).collect()
-    }
-}
-
-fn skill_pack_from_row(row: SkillPackRow) -> Result<SkillPackRecord, Error> {
-    Ok(SkillPackRecord {
-        id: row.0,
-        technology: row.1,
-        version: row.2,
-        content_json: row.3,
-        content_sha256: row.4,
-        source_urls_json: row.5,
-        source_checked_at: row.6,
-        content_reviewed_at: row.7,
-        review_after: row.8,
-        license: row.9,
-        provenance: row.10,
-        created_at: row.11,
-    })
 }
 
 #[cfg(test)]
@@ -1271,26 +1090,7 @@ mod tests {
         assert!(error.to_string().contains("no longer the latest"));
     }
 
-    #[tokio::test]
-    async fn skill_packs_are_immutable_and_fresh() {
-        let db = seeded_db("request-skill").await;
-        let pack = crate::planning::skills::builtin_skill_pack("rust").unwrap();
-        let first = db.save_skill_pack(&pack).await.unwrap();
-        let replay = db.save_skill_pack(&pack).await.unwrap();
-        assert_eq!(first.id, replay.id);
-        assert_eq!(first.content_sha256.len(), 64);
-        let latest = db.latest_skill_pack("rust").await.unwrap();
-        assert_eq!(latest.id, first.id);
-        assert_eq!(latest.source_checked_at, pack.source_checked_at);
-        assert_eq!(latest.content_reviewed_at, pack.content_reviewed_at);
-        assert_eq!(db.skill_packs().await.unwrap().len(), 1);
 
-        let source_only = crate::planning::skills::builtin_skill_pack("angular").unwrap();
-        assert!(
-            db.save_skill_pack(&source_only).await.is_err(),
-            "source-availability-only packs must not be persisted as reviewed knowledge"
-        );
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

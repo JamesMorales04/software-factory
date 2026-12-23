@@ -280,11 +280,15 @@ pub struct Attempt {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssignmentSkill {
-    pub id: String,
+    pub revision_id: String,
+    pub skill_id: String,
     pub name: String,
-    pub instructions: String,
-    pub tools: Vec<String>,
+    /// Advisory untrusted domain skill content. It never grants tools, paths,
+    /// scope, budget or commands.
+    pub content: String,
+    pub content_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -460,6 +464,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "settings.runtime_updated",
     "skill.pack.refresh_blocked",
     "skill.pack.refresh_due",
+    "skill.pack.refresh_queued",
     "skill.pack.refreshed",
     "provider.session_active",
     "provider.tool_event",
@@ -1288,8 +1293,9 @@ pub use agentic_charter::{
     RESERVED_MATTERS,
 };
 pub use agentic_knowledge::{
-    AgenticKnowledgePackRecord, AgenticSkillAdoptionRecord, AgenticSkillRecord,
-    AgenticSkillUseRecord, NewAgenticKnowledgePack, NewAgenticSkill,
+    AgenticKnowledgePackRecord, KnowledgeGapRecord, NewAgenticKnowledgePack,
+    NewKnowledgeGapRecord, NewSkillGapRecord, NewSkillRefreshRequest, NewSkillSessionPin,
+    NewSkillUse, SkillGapRecord, SkillRefreshRequestRecord, SkillSessionPinRecord,
 };
 pub use agentic_operations::AgenticOperationRecord;
 pub use agentic_participants::AgenticParticipantPlanRecord;
@@ -1315,7 +1321,6 @@ mod planning;
 mod wave12_fixture;
 pub use planning::{
     NewPlanReview, OpenSpecProjectionRecord, PlanReviewRecord, PlanningArtifactRecord,
-    SkillPackRecord,
 };
 #[cfg(feature = "test-support")]
 pub use wave12_fixture::TRACE_RETRY_REQUEST as WAVE12_TRACE_RETRY_REQUEST;

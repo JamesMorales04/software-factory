@@ -1179,58 +1179,88 @@ impl Database {
     }
 
     async fn seed_wave12_skills(&self, now: &str) -> Result<(), Error> {
-        let builtin = crate::planning::skills::builtin_skill_pack("rust")
-            .ok_or(Error::Invalid("builtin rust skill pack"))?;
-
-        let mut due_rust = builtin.clone();
-        due_rust.content_reviewed_at = "2026-01-01T00:00:00Z".into();
-        due_rust.review_after = "2026-04-01T00:00:00Z".into();
-        due_rust
-            .best_practices
-            .push("persisted due revision".into());
-        self.save_skill_pack(&due_rust).await?;
-
-        let mut legacy_due = builtin.clone();
-        legacy_due.technology = "legacy-tool".into();
-        legacy_due.content_reviewed_at = "2026-01-01T00:00:00Z".into();
-        legacy_due.review_after = "2026-04-01T00:00:00Z".into();
-        legacy_due
-            .best_practices
-            .push("persisted due revision without a builtin source".into());
-        self.save_skill_pack(&legacy_due).await?;
-
-        let typescript_builtin = crate::planning::skills::builtin_skill_pack("typescript")
-            .ok_or(Error::Invalid("builtin typescript skill pack"))?;
-        let mut source_only = typescript_builtin.clone();
-        source_only.source_checked_at = "2026-01-01T00:00:00Z".into();
-        source_only.content_reviewed_at = String::new();
-        source_only.review_basis = crate::planning::SkillReviewBasis::SourceAvailabilityOnly;
-        source_only.review_after = String::new();
-        source_only.review_scope = String::new();
-        source_only.reviewed_sections = Vec::new();
-        source_only
-            .best_practices
-            .push("source availability only fixture".into());
-        let content_json = serde_json::to_string(&source_only)
-            .map_err(|_| Error::Validation("wave12 source-only skill encoding".into()))?;
-        let content_sha256 = sha256_hex(&content_json);
-        sqlx::query::query(
-            "INSERT OR IGNORE INTO skill_packs
-             (id,technology,version,content_json,content_sha256,source_urls_json,
-              source_checked_at,content_reviewed_at,review_after,license,provenance,created_at)
-             VALUES (?1,'typescript',?2,?3,?4,?5,?6,'','','MIT','wp10 source-only fixture',?7)",
-        )
-        .bind(format!(
-            "skill-pack-typescript-source-only-{content_sha256}"
-        ))
-        .bind(&source_only.version)
-        .bind(&content_json)
-        .bind(&content_sha256)
-        .bind(serde_json::to_string(&source_only.source_urls).unwrap_or_else(|_| "[]".into()))
-        .bind(&source_only.source_checked_at)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
+        let sha = |value: &str| sha256_hex(value);
+        let make = |revision_id: &str,
+                    technology: &str,
+                    review_after: &str,
+                    status: crate::skill_registry::SkillStatus,
+                    marker: &str| {
+            let content = serde_json::json!({
+                "schema": "factory.skill_proposal.v1",
+                "skillId": technology,
+                "name": format!("{technology} legacy fixture"),
+                "description": "Advisory migrated fixture content.",
+                "capability": technology,
+                "marker": marker,
+            })
+            .to_string();
+            let content_sha256 = sha(&content);
+            crate::skill_registry::SkillRevision {
+                revision_id: revision_id.into(),
+                skill_id: technology.into(),
+                name: format!("{technology} fixture"),
+                description: "Advisory migrated fixture revision.".into(),
+                status,
+                scope: crate::skill_registry::SkillScope::Run,
+                project_id: Some(PROJECT_ID.into()),
+                request_id: None,
+                capability: technology.into(),
+                content,
+                content_sha256,
+                sections: crate::output_contracts::SkillContentSections {
+                    purpose: "Advisory fixture guidance only.".into(),
+                    best_practices: vec![marker.into()],
+                    anti_patterns: vec![],
+                    security_notes: vec![],
+                    deprecations: vec![],
+                    verification: vec!["cargo test".into()],
+                },
+                source_refs: vec![],
+                provenance: "OFFICIAL_DOCUMENTATION".into(),
+                license: "MIT".into(),
+                compatibility: crate::output_contracts::SkillCompatibility {
+                    languages: vec![technology.into()],
+                    frameworks: vec![],
+                    versions: vec!["1.90".into()],
+                },
+                review_after: review_after.into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                supersedes_revision_id: None,
+                owner_approved_by: None,
+                license_reviewed_at: Some("2026-01-01T00:00:00Z".into()),
+                license_reviewed_by: Some("fixture".into()),
+                last_reviewed_at: None,
+                expires_at: None,
+                source_kind: crate::skill_registry::SkillRevisionSource::LegacySkillPack,
+                legacy_id: Some(revision_id.into()),
+            }
+        };
+        for revision in [
+            make(
+                "fixture-skill-rust-due",
+                "rust",
+                "2026-04-01T00:00:00Z",
+                crate::skill_registry::SkillStatus::Active,
+                "persisted due revision",
+            ),
+            make(
+                "fixture-skill-legacy-due",
+                "legacy-tool",
+                "2026-04-01T00:00:00Z",
+                crate::skill_registry::SkillStatus::Active,
+                "persisted due revision without a builtin source",
+            ),
+            make(
+                "fixture-skill-typescript-source-only",
+                "typescript",
+                "2026-01-01T00:00:00Z",
+                crate::skill_registry::SkillStatus::Candidate,
+                "source availability only fixture",
+            ),
+        ] {
+            self.save_skill_revision(&revision).await?;
+        }
+        let _ = now;
         Ok(())
     }
 }
