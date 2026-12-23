@@ -6,7 +6,7 @@ use clap::{
 };
 
 const KNOWN_COMMANDS: &[&str] = &[
-    "doctor", "start", "stop", "logs", "status", "install", "restart", "update", "dev",
+    "open", "doctor", "start", "stop", "logs", "status", "install", "restart", "update", "dev",
 ];
 
 const HELP: &str = "\
@@ -17,13 +17,16 @@ Usage:
   factory --help
 
 Commands:
+  open             Open the loopback Office/Core URL in the default browser
+                   after verifying Core /health (read-only; no container changes)
+  doctor [--json]  Fail-closed preflight for host/Podman/Compose, workspace
+                   path policy, image digest, publication policy and secrets
   start            Create or reuse the data volume, start the Core container
                    and wait for Core /health through the loopback publication
   stop [--purge]   Stop and remove the Core container; --purge also removes the
                    data volume after explicit confirmation
   logs             Follow the Core container logs
   status           Show container state and Core health
-  doctor           Check host runtime prerequisites for the container start path
 
 NOT_IMPLEMENTED commands (exit non-zero):
   install
@@ -51,7 +54,7 @@ Security:
   certify isolation. Tokens are generated into the private env file and are
   never printed. Optional live route files must be absolute 0600 regular files;
   route status is redacted and no provider credential is passed to Core or the
-  Supervisor.
+  Supervisor. Doctor never starts, stops or creates containers.
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +88,8 @@ impl Lifecycle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
-    Doctor,
+    Open,
+    Doctor { json: bool },
     Start,
     Stop { purge: bool },
     Logs,
@@ -171,7 +175,10 @@ where
         return Err(unknown_command(first));
     };
     match name {
-        "doctor" => Ok(Command::Doctor),
+        "open" => Ok(Command::Open),
+        "doctor" => Ok(Command::Doctor {
+            json: subcommand.get_flag("json"),
+        }),
         "start" => Ok(Command::Start),
         "stop" => Ok(Command::Stop {
             purge: subcommand.get_count("purge") > 0,
@@ -194,7 +201,10 @@ fn bare_command(name: &'static str) -> ClapCommand {
 fn command_spec() -> ClapCommand {
     bare_command("factory")
         .arg_required_else_help(false)
-        .subcommand(bare_command("doctor"))
+        .subcommand(
+            bare_command("doctor").arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
+        )
+        .subcommand(bare_command("open"))
         .subcommand(bare_command("start"))
         .subcommand(
             bare_command("stop").arg(Arg::new("purge").long("purge").action(ArgAction::Count)),
@@ -256,10 +266,12 @@ fn context_string(value: &ContextValue) -> Option<&str> {
 }
 
 fn unknown_command(name: &str) -> ParseError {
+    let name = factory_cli::secret_boundary::redact_secret_argument(name);
     ParseError::new(format!("unknown command '{name}'; run 'factory --help'"))
 }
 
 fn unexpected_argument(argument: &str, stop: bool) -> ParseError {
+    let argument = factory_cli::secret_boundary::redact_secret_argument(argument);
     if stop {
         ParseError::new(format!(
             "unexpected argument '{argument}' for 'factory stop'; usage: factory stop [--purge]"
@@ -281,7 +293,12 @@ mod tests {
 
     #[test]
     fn parses_implemented_commands() {
-        assert_eq!(parse(["doctor"]), Ok(Command::Doctor));
+        assert_eq!(parse(["open"]), Ok(Command::Open));
+        assert_eq!(parse(["doctor"]), Ok(Command::Doctor { json: false }));
+        assert_eq!(
+            parse(["doctor", "--json"]),
+            Ok(Command::Doctor { json: true })
+        );
         assert_eq!(parse(["start"]), Ok(Command::Start));
         assert_eq!(parse(["logs"]), Ok(Command::Logs));
         assert_eq!(parse(["status"]), Ok(Command::Status));
@@ -376,5 +393,34 @@ mod tests {
                 .to_string(),
             "unexpected argument '--purge=true' for 'factory stop'; usage: factory stop [--purge]"
         );
+    }
+
+    #[test]
+    fn rejects_extra_arguments_for_open_and_bad_doctor_json_forms() {
+        assert!(parse(["open", "extra"]).is_err());
+        assert!(parse(["doctor", "--json=true"]).is_err());
+        assert!(parse(["doctor", "--json", "extra"]).is_err());
+        assert!(parse(["doctor", "--json", "--json"]).is_err());
+    }
+
+    #[test]
+    fn redacts_secret_bearing_arguments_in_usage_errors() {
+        let error = parse(["doctor", "--token=super-secret"])
+            .expect_err("secret option")
+            .to_string();
+        assert!(!error.contains("super-secret"), "{error}");
+        assert!(error.contains("--token=<redacted>"), "{error}");
+
+        let error = parse(["stop", "--password=super-secret"])
+            .expect_err("secret stop option")
+            .to_string();
+        assert!(!error.contains("super-secret"), "{error}");
+        assert!(error.contains("--password=<redacted>"), "{error}");
+
+        let error = parse(["--api-key=super-secret"])
+            .expect_err("secret command")
+            .to_string();
+        assert!(!error.contains("super-secret"), "{error}");
+        assert!(error.contains("--api-key=<redacted>"), "{error}");
     }
 }

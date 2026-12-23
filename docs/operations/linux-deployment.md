@@ -1,6 +1,6 @@
 # Linux deployment direction
 
-**Status:** Target design from [ADR-0019](../architecture/decisions/ADR-0019-container-first-cross-platform.md), partially implemented. The Core/Office runtime image, rootless `factory start` lifecycle, host Supervisor/Worker, OpenCode provider route and a managed external-project acceptance have run locally. Quadlet/systemd units, Windows, production deployment and ISOLATED credential confinement remain unimplemented or uncertified. This is not a production runbook.
+**Status:** Target design from [ADR-0019](../architecture/decisions/ADR-0019-container-first-cross-platform.md), partially implemented. The Core/Office runtime image, rootless `factory start` lifecycle, host Supervisor/Worker, OpenCode provider route and a managed external-project acceptance have run locally. W9 added the Windows launcher/path-policy/`doctor` code (deterministic cross-platform tests only; real Windows host `NOT_TESTED`/`BLOCKED`). Quadlet/systemd units, real Windows host verification, production deployment and ISOLATED credential confinement remain unimplemented or uncertified. This is not a production runbook.
 
 ## Scope
 
@@ -23,7 +23,7 @@ It does not describe a rootful deployment, a multi-host cluster, a production ha
 | Trusted Sandbox Supervisor service | `IMPLEMENTED` | `factory-supervisor` is started by `factory start` when project roots are configured |
 | Persistent application runtime containers | `IMPLEMENTED` | `deploy/Containerfile.core` builds the Core/Office image |
 | Containerized Core API exposure | `IMPLEMENTED` | Loopback-published container with explicit `FACTORY_CONTAINER_MODE=1` |
-| Unified `factory` CLI and `factory doctor` | `IMPLEMENTED` | Lifecycle subset only; installer/restart/update remain unimplemented |
+| Unified `factory` CLI and `factory doctor` | `IMPLEMENTED` | `open`, `doctor [--json]`, `start`, `status`, `logs`, `stop`; installer/restart/update remain unimplemented; Windows launcher code implemented and deterministic-tested, real Windows host `NOT_TESTED`/`BLOCKED` |
 | Managed live route configuration | `IMPLEMENTED` | Optional strict `0600` Core model and Worker provider env files are preflighted, passed only to the intended process, and fingerprinted for Core recreation; OpenCode live acceptance passed and Codex native ChatGPT auth remains `BLOCKED` |
 | Ephemeral execution and credential confinement | `PARTIAL` | Rootless-Podman named-volume verifier and TRUSTED_LOCAL provider boundary are implemented; SEC-01 isolation and credential confinement are not certified |
 | Linux container E2E | `AUTHOR_VERIFIED` | Core/Office image, `factory start`, real OpenCode Lead/Implementer, rootless-Podman verifier, semantic Reviewer, `ACCEPTED`, restart and clean stop on the tested host; see the [managed live UAT](../evidence/managed-live-uat-2026-10-26.md) |
@@ -39,8 +39,10 @@ Every command-shaped procedure in this guide is listed here. None is a Factory i
 | `systemctl --user enable --now factory-service.service` | `NOT_IMPLEMENTED` as Factory automation; `NOT_TESTED` operator procedure |
 | `loginctl enable-linger "$USER"` | `NOT_IMPLEMENTED` as Factory automation; `NOT_TESTED` host policy |
 | `podman` container lifecycle and `podman info` | `NOT_IMPLEMENTED` as Factory automation; host CLI exists, `NOT_TESTED` for this topology |
-| `factory doctor` | `IMPLEMENTED`; lifecycle installation and Windows are not covered |
-| `factory <subcommand>` | Partially implemented: doctor/start/status/logs/stop |
+| `factory doctor [--json]` | `IMPLEMENTED`; fail-closed read-only preflight (path/secret/publication/image digest/host binaries/WSL2 kernel); lifecycle installation and real Windows host are not covered |
+| `factory open` | `IMPLEMENTED`; verifies Core `/health` then invokes the browser opener |
+| `factory <subcommand>` | Partially implemented: open/doctor/start/status/logs/stop; install/restart/update/dev remain `NOT_IMPLEMENTED` |
+| `factory-launcher` (Windows) | `IMPLEMENTED` code with portable deterministic tests; real Windows host `NOT_TESTED`/`BLOCKED` |
 
 Inline `factory` references use the implemented lifecycle subset unless a row says `NOT_IMPLEMENTED`. Quadlet/installer and Windows automation remain unimplemented.
 

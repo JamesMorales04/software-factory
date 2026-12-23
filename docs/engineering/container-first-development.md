@@ -33,7 +33,7 @@ Running code from an untrusted pull request or model-directed code inside this c
 | Development container run on Windows 11 / WSL2 | `NOT_TESTED` | No Windows host was available |
 | Repository gates inside the container | `LOCALLY_VERIFIED` | fmt, strict Clippy, workspace tests excluding host-userns/bwrap fixtures, build, docs, audit; Office build and Chromium journey pass |
 | Bubblewrap boundary tests inside the container | `BLOCKED` in the development image | The container cannot mount the nested proc/user namespace; the host Rust CI lane retains these tests |
-| Unified `factory` CLI and `factory doctor` | `IMPLEMENTED` | Linux lifecycle subset exists; installer/restart/update and Windows launcher are not |
+| Unified `factory` CLI and `factory doctor` | `IMPLEMENTED` | Linux/WSL2 lifecycle subset plus `open` and `doctor [--json]`; Windows launcher/path-policy code implemented and deterministic-tested, real Windows host `NOT_TESTED`; installer/restart/update remain `NOT_IMPLEMENTED` |
 | Untrusted execution in this container | Forbidden; sandbox path `BLOCKED` | SEC-01 remains paused and uncertified |
 | Independent verification | None | No independent verifier ran this slice |
 
@@ -126,8 +126,8 @@ unless marked otherwise.
 | `cargo build --bins` | `IMPLEMENTED` | Repository build; not run in this change |
 | `cargo sqlx migrate run --source migrations` | `IMPLEMENTED` | Documented repository workflow; requires `DATABASE_URL`; SQLx CLI 0.8.6 is installed by the image; not run in this change |
 | `cargo audit --file Cargo.lock` | `IMPLEMENTED` and run in the container | `cargo-audit` 0.22.2 is installed by the Containerfile; `cargo xtask check` passed |
-| `factory doctor` | `IMPLEMENTED` | Host preflight exists; Windows/WSL not tested |
-| `factory <subcommand>` | Partial | doctor/start/status/logs/stop; install/restart/update/dev remain unimplemented |
+| `factory doctor` | `IMPLEMENTED` | Host preflight exists including WSL2 path policy, secret boundary, image digest, publication policy and read-only checks; real Windows/WSL host not tested |
+| `factory <subcommand>` | Partial | open/doctor/start/status/logs/stop; install/restart/update/dev remain unimplemented |
 | `podman build` / `podman run` for this configuration | `LOCALLY_VERIFIED` with host-network caveat; not Factory automation | Author run on Podman 6.1.4 rootless: default build network failed (`pasta failed ... /dev/net/tun`), `--network=host` succeeded; container also run with `--network=host` |
 
 No `go` command is part of this container or the supported workflow.

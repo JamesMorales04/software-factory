@@ -1,0 +1,101 @@
+{
+  "schema": "factory.core-wave-evidence.v1",
+  "wave": "W9",
+  "recorded_at": "2026-12-23",
+  "result": "PASS",
+  "status": "IMPLEMENTER_SELF_TEST",
+  "scope": "Windows real launcher code, WSL2/Podman Machine preflight, WSL2 ext4 workspace path policy and Windows-display translation, unified factory open/doctor [--json] read-only preflight with injectable command execution, thin factory.ps1 wrapper and honest documentation/evidence. No schema migration.",
+  "not_tested": [
+    "real Windows 11 host build/run of factory-launcher.exe",
+    "real WSL2 distribution discovery/startup and UTF-16 output parsing against wsl.exe",
+    "real Podman Machine WSL2 backend, rootless status, start verification and Compose provider on Windows",
+    "real PowerShell factory.ps1 wrapper execution",
+    "real Windows browser opening from WSL2 (wslview/explorer.exe)",
+    "real WSL2 ext4 path/symlink behavior and Windows display-path cwd resolution on a Windows host",
+    "Windows loopback publication, port forwarding, firewall behavior and browser reachability",
+    "same Linux runtime image build/run on Windows",
+    "Windows container E2E, crash/restart reconciliation and untrusted-sandbox credential/WSL-interop checks",
+    "independent verification"
+  ],
+  "blocked": [
+    "Windows 11/WSL2/Podman Machine host verification: no real Windows host is available in this environment"
+  ],
+  "checks": [
+    {
+      "name": "factory-cli tests",
+      "command": "CARGO_TARGET_DIR=/home/james/Escritorio/Development/software-factory/target cargo test --locked -p factory-cli",
+      "result": "PASS: 40 library unit tests + 70 factory binary unit tests + 14 integration tests = 124 passed; launcher binary 0 tests; doc-tests 0"
+    },
+    {
+      "name": "factory-cli clippy",
+      "command": "CARGO_TARGET_DIR=/home/james/Escritorio/Development/software-factory/target cargo clippy -p factory-cli --all-targets --locked -- -D warnings",
+      "result": "PASS"
+    },
+    {
+      "name": "workspace format",
+      "command": "cargo fmt --all -- --check",
+      "result": "PASS"
+    },
+    {
+      "name": "repository hygiene",
+      "command": "CARGO_TARGET_DIR=/home/james/Escritorio/Development/software-factory/target cargo run --locked --bin factory-repo-hygiene -- --mode strict --root .",
+      "result": "PASS (0 findings)"
+    },
+    {
+      "name": "architecture governance check",
+      "command": "CARGO_TARGET_DIR=/home/james/Escritorio/Development/software-factory/target cargo run --locked --bin factory-architecture-check -- --root .",
+      "result": "PASS"
+    },
+    {
+      "name": "Office parity matrix",
+      "command": "python3 .github/scripts/check-office-parity.py --root .",
+      "result": "PASS"
+    },
+    {
+      "name": "PR architecture-impact checker tests",
+      "command": "python3 .github/scripts/test_check_pr_architecture_impact.py",
+      "result": "PASS (14 tests)"
+    }
+  ],
+  "deterministic_coverage": [
+    "Windows launcher argument/env parsing, required WSL distro, secret argument rejection without leaking values",
+    "wsl.exe output UTF-16LE/UTF-8 decoding, WSL distribution list parsing, WSL1/missing/failing distribution rejection",
+    "Podman Machine JSON parsing, missing/invalid/non-WSL backend/rootful/rootless=false rejection, check-only doctor versus start-if-stopped launcher behavior, Compose check",
+    "working-directory translation only for \\\\wsl.localhost\\<distro>\\... and \\\\wsl$\\<distro>\\... inside WSL2 ext4; rejection of C:\\, \\\\?\\, UNC/OneDrive/profile, /mnt/c and wrong distro",
+    "wsl.exe -d <distro> --cd <linux> --exec <factory-bin> argument construction, inherited output/exit-code propagation, no Windows-native fallback, cleared environment with small allowlist",
+    "launcher doctor check-only preflight and merged human/JSON diagnostics",
+    "WSL2 ext4 path policy allow/reject matrix, home/root/system/OneDrive/profile/mnt rules, canonical existing roots, escaping and dangling symlinks, potential-path ancestors, duplicate/overlapping roots",
+    "factory open health-gated browser opener selection and failure when Core is unreachable",
+    "doctor success/failure with injectable runner: missing Podman/Compose/rootless, missing/invalid image digest, WSL1 vs WSL2 kernel, unsafe paths/roots, secret env/argv redaction, token file/log leak detection, container network/port/socket inspection, generated run_args audit, host runtime binaries, explicit Core URL/health",
+    "existing factory-cli behavior preserved: private managed env allowlists/fingerprints, start preflight failures, container replacement, redacted status, purge confirmation, args error messages"
+  ],
+  "migrations": [],
+  "sources": [
+    "factory-cli/src/lib.rs",
+    "factory-cli/src/command.rs",
+    "factory-cli/src/path_policy.rs",
+    "factory-cli/src/secret_boundary.rs",
+    "factory-cli/src/windows_launcher.rs",
+    "factory-cli/src/report.rs",
+    "factory-cli/src/bin/factory-launcher.rs",
+    "factory-cli/src/doctor.rs",
+    "factory-cli/src/open.rs",
+    "factory-cli/src/args.rs",
+    "factory-cli/src/config.rs",
+    "factory-cli/src/podman.rs",
+    "factory-cli/src/start.rs",
+    "factory-cli/src/status.rs",
+    "factory-cli/src/stop.rs",
+    "factory-cli/src/logs.rs",
+    "factory-cli/src/runtime.rs",
+    "factory-cli/src/managed_env.rs",
+    "factory-cli/src/tokens.rs",
+    "factory-cli/tests/start_preflight.rs",
+    "factory.ps1",
+    "docs/operations/windows-podman-machine.md",
+    "docs/operations/linux-deployment.md",
+    "docs/engineering/container-first-development.md",
+    "docs/engineering/cli-standards.md",
+    "factory-cli/README.md"
+  ]
+}

@@ -39,9 +39,17 @@ pub(crate) fn token_file() -> Result<PathBuf, String> {
         if value.is_empty() {
             return Err("FACTORY_ENV_FILE is empty".to_owned());
         }
+        factory_cli::path_policy::validate_linux_workspace_path(&value)
+            .map_err(|error| format!("FACTORY_ENV_FILE: {error}"))?;
         return Ok(PathBuf::from(value));
     }
-    token_file_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
+    let path = token_file_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))?;
+    let text = path
+        .to_str()
+        .ok_or_else(|| "default token env file path is not valid UTF-8".to_owned())?;
+    factory_cli::path_policy::validate_linux_workspace_path(text)
+        .map_err(|error| format!("default token env file path: {error}"))?;
+    Ok(path)
 }
 
 fn token_file_from(
@@ -99,6 +107,7 @@ pub(crate) fn project_roots() -> Result<Vec<PathBuf>, String> {
     let value = value
         .into_string()
         .map_err(|_| "FACTORY_PROJECT_ROOTS is not valid UTF-8".to_owned())?;
+    let home = home_directory();
     let mut roots = Vec::new();
     for part in value.split(',') {
         let part = part.trim();
@@ -108,31 +117,15 @@ pub(crate) fn project_roots() -> Result<Vec<PathBuf>, String> {
         if part.contains([':', ',']) {
             return Err("FACTORY_PROJECT_ROOTS paths must not contain ':' or ','".to_owned());
         }
-        let path = PathBuf::from(part);
-        if !path.is_absolute() {
-            return Err("FACTORY_PROJECT_ROOTS entries must be absolute".to_owned());
-        }
-        if path == Path::new("/") {
-            return Err("FACTORY_PROJECT_ROOTS must not contain /".to_owned());
-        }
-        let canonical = path
-            .canonicalize()
-            .map_err(|error| format!("cannot resolve project root {}: {error}", path.display()))?;
-        if !canonical.is_dir() {
-            return Err(format!(
-                "project root is not a directory: {}",
-                canonical.display()
-            ));
-        }
-        if let Some(home) = env::var_os("HOME")
-            && canonical.as_os_str() == home.as_os_str()
-        {
-            return Err("the host HOME cannot be a project root".to_owned());
-        }
-        if !roots.contains(&canonical) {
-            roots.push(canonical);
-        }
+        let canonical =
+            factory_cli::path_policy::validate_existing_workspace_root(part, home.as_deref(), None)
+                .map_err(|error| {
+                    format!("invalid FACTORY_PROJECT_ROOTS entry {part:?}: {error}")
+                })?;
+        roots.push(canonical);
     }
+    factory_cli::path_policy::validate_disjoint_roots(&roots)
+        .map_err(|error| format!("FACTORY_PROJECT_ROOTS: {error}"))?;
     Ok(roots)
 }
 
@@ -145,7 +138,8 @@ pub(crate) fn supervisor_state_root() -> Result<PathBuf, String> {
 }
 
 fn state_path(variable: &str, name: &str) -> Result<PathBuf, String> {
-    if let Some(value) = env::var_os(variable) {
+    let home_text = home_directory();
+    let candidate = if let Some(value) = env::var_os(variable) {
         let value = value
             .into_string()
             .map_err(|_| format!("{variable} is not valid UTF-8"))?;
@@ -156,21 +150,52 @@ fn state_path(variable: &str, name: &str) -> Result<PathBuf, String> {
         if !path.is_absolute() {
             return Err(format!("{variable} must be absolute"));
         }
-        return Ok(path);
-    }
-    let base = if let Some(value) = env::var_os("XDG_STATE_HOME") {
+        path
+    } else {
+        let base = if let Some(value) = env::var_os("XDG_STATE_HOME") {
+            let value = value
+                .into_string()
+                .map_err(|_| "XDG_STATE_HOME is not valid UTF-8".to_owned())?;
+            if value.is_empty() {
+                home()?.join(".local").join("state")
+            } else {
+                PathBuf::from(value)
+            }
+        } else {
+            home()?.join(".local").join("state")
+        };
+        base.join("factory").join(name)
+    };
+    let _ = name;
+    let text = candidate
+        .to_str()
+        .ok_or_else(|| format!("{variable} path is not valid UTF-8"))?;
+    factory_cli::path_policy::validate_potential_workspace_path(text, home_text.as_deref(), None)
+        .map_err(|error| format!("{variable}: {error}"))
+}
+
+pub(crate) fn home_directory() -> Option<String> {
+    env::var_os("HOME")
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn binary_dir() -> Result<PathBuf, String> {
+    if let Some(value) = env::var_os("FACTORY_BIN_DIR") {
         let value = value
             .into_string()
-            .map_err(|_| "XDG_STATE_HOME is not valid UTF-8".to_owned())?;
+            .map_err(|_| "FACTORY_BIN_DIR is not valid UTF-8".to_owned())?;
         if value.is_empty() {
-            home()?.join(".local").join("state")
-        } else {
-            PathBuf::from(value)
+            return Err("FACTORY_BIN_DIR is empty".to_owned());
         }
-    } else {
-        home()?.join(".local").join("state")
-    };
-    Ok(base.join("factory").join(name))
+        return Ok(PathBuf::from(value));
+    }
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the factory executable: {error}"))?;
+    executable
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "factory executable has no parent directory".to_owned())
 }
 
 fn home() -> Result<PathBuf, String> {

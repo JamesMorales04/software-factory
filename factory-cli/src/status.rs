@@ -1,8 +1,10 @@
 use std::time::Duration;
 
+use factory_cli::{report::Check, text::one_line};
+
 use crate::{
     config, container::CORE_MODEL_ENV_LABEL, core_client::get_health, core_url::CoreUrl,
-    failure::Failure, managed_env, podman, report::Check, runtime, text::one_line,
+    failure::Failure, managed_env, podman, runtime,
 };
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
@@ -18,6 +20,7 @@ pub(crate) fn run() -> u8 {
 }
 
 fn execute() -> Result<u8, Failure> {
+    let runner = factory_cli::command::SystemRunner;
     let name = config::container_name().map_err(Failure::usage)?;
     podman::validate_container_name(&name).map_err(Failure::usage)?;
     let volume = config::volume().map_err(Failure::usage)?;
@@ -76,7 +79,7 @@ fn execute() -> Result<u8, Failure> {
         }
     };
 
-    let podman_available = match podman::version() {
+    let podman_available = match podman::version(&runner) {
         Ok(version) => {
             Check::pass("Podman executable", version).print();
             true
@@ -161,13 +164,13 @@ fn execute() -> Result<u8, Failure> {
 
     let mut container_running = false;
     if podman_available {
-        match podman::rootless() {
+        match podman::rootless(&runner) {
             Ok(true) => Check::pass("Podman rootless", "true").print(),
             Ok(false) => Check::fail("Podman rootless", "false").print(),
             Err(error) => Check::fail("Podman rootless", error).print(),
         }
 
-        match podman::container_state(&name) {
+        match podman::container_state(&runner, &name) {
             Ok(Some(state)) => {
                 container_running = state == "running";
                 if container_running {
@@ -175,7 +178,7 @@ fn execute() -> Result<u8, Failure> {
                 } else {
                     Check::fail("Container state", state).print();
                 }
-                match podman::container_label(&name, CORE_MODEL_ENV_LABEL) {
+                match podman::container_label(&runner, &name, CORE_MODEL_ENV_LABEL) {
                     Ok(current) => {
                         let expected = core_model
                             .as_ref()
@@ -209,7 +212,7 @@ fn execute() -> Result<u8, Failure> {
             Err(error) => Check::fail("Container state", error).print(),
         }
 
-        match podman::image_exists(&image) {
+        match podman::image_exists(&runner, &image) {
             Ok(true) => Check::pass("OCI runtime image", format!("{image} is present")).print(),
             Ok(false) => {
                 Check::fail("OCI runtime image", format!("{image} is not present")).print()

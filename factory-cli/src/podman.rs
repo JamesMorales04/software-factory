@@ -1,39 +1,61 @@
-use std::process::{Command, Output};
+use factory_cli::command::CommandRunner;
 
-use crate::text::one_line;
-
-pub(crate) fn version() -> Result<String, String> {
-    let output = Command::new("podman")
-        .arg("--version")
-        .output()
+pub(crate) fn version(runner: &dyn CommandRunner) -> Result<String, String> {
+    let output = runner
+        .capture("podman", &["--version".to_owned()])
         .map_err(|error| format!("podman executable is unavailable: {error}"))?;
-    if !output.status.success() {
+    if !output.success() {
         return Err(format!(
             "podman --version exited with {}: {}",
-            output.status,
-            diagnostic(&output)
+            output.status_text(),
+            output.diagnostic()
         ));
     }
-    let version = first_nonempty(&output.stdout, &output.stderr);
+    let version = output.first_nonempty();
     if version.is_empty() {
         return Err("podman --version returned no version text".to_owned());
     }
     Ok(version)
 }
 
-pub(crate) fn rootless() -> Result<bool, String> {
-    let output = Command::new("podman")
-        .args(["info", "--format", "{{.Host.Security.Rootless}}"])
-        .output()
-        .map_err(|error| format!("podman info could not run: {error}"))?;
-    if !output.status.success() {
+pub(crate) fn compose_version(runner: &dyn CommandRunner) -> Result<String, String> {
+    let output = runner
+        .capture("podman", &["compose".to_owned(), "version".to_owned()])
+        .map_err(|error| format!("podman compose version could not run: {error}"))?;
+    if !output.success() {
         return Err(format!(
-            "podman info exited with {}: {}",
-            output.status,
-            diagnostic(&output)
+            "podman compose version exited with {}: {}",
+            output.status_text(),
+            output.diagnostic()
         ));
     }
-    let value = first_nonempty(&output.stdout, &output.stderr);
+    let version = output.first_nonempty();
+    if version.is_empty() {
+        Ok("available".to_owned())
+    } else {
+        Ok(version)
+    }
+}
+
+pub(crate) fn rootless(runner: &dyn CommandRunner) -> Result<bool, String> {
+    let output = runner
+        .capture(
+            "podman",
+            &[
+                "info".to_owned(),
+                "--format".to_owned(),
+                "{{.Host.Security.Rootless}}".to_owned(),
+            ],
+        )
+        .map_err(|error| format!("podman info could not run: {error}"))?;
+    if !output.success() {
+        return Err(format!(
+            "podman info exited with {}: {}",
+            output.status_text(),
+            output.diagnostic()
+        ));
+    }
+    let value = output.first_nonempty();
     match value.as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
@@ -43,54 +65,81 @@ pub(crate) fn rootless() -> Result<bool, String> {
     }
 }
 
-pub(crate) fn image_exists(image: &str) -> Result<bool, String> {
-    let output = Command::new("podman")
-        .args(["image", "exists", image])
-        .output()
-        .map_err(|error| format!("podman image exists could not run: {error}"))?;
-    if output.status.success() {
-        return Ok(true);
-    }
-    if output.status.code() == Some(1) {
-        return Ok(false);
-    }
-    Err(format!(
-        "podman image exists exited with {}: {}",
-        output.status,
-        diagnostic(&output)
-    ))
+pub(crate) fn image_exists(runner: &dyn CommandRunner, image: &str) -> Result<bool, String> {
+    exists(
+        runner,
+        &["image".to_owned(), "exists".to_owned(), image.to_owned()],
+        "podman image exists",
+    )
 }
 
-pub(crate) fn container_exists(name: &str) -> Result<bool, String> {
+pub(crate) fn image_digest(runner: &dyn CommandRunner, image: &str) -> Result<String, String> {
+    let output = runner
+        .capture(
+            "podman",
+            &[
+                "image".to_owned(),
+                "inspect".to_owned(),
+                image.to_owned(),
+                "--format".to_owned(),
+                "{{.Digest}}".to_owned(),
+            ],
+        )
+        .map_err(|error| format!("podman image inspect could not run: {error}"))?;
+    if !output.success() {
+        return Err(format!(
+            "podman image inspect exited with {}: {}",
+            output.status_text(),
+            output.diagnostic()
+        ));
+    }
+    let digest = output.first_nonempty();
+    if digest.is_empty() {
+        return Err("podman image inspect returned no digest".to_owned());
+    }
+    if !valid_image_digest(&digest) {
+        return Err(format!(
+            "podman image inspect returned a non-sha256 digest: {:?}",
+            factory_cli::text::one_line(&digest, 80)
+        ));
+    }
+    Ok(digest)
+}
+
+pub(crate) fn valid_image_digest(digest: &str) -> bool {
+    let Some(hex) = digest.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(crate) fn container_exists(runner: &dyn CommandRunner, name: &str) -> Result<bool, String> {
     exists(
+        runner,
         &["container".to_owned(), "exists".to_owned(), name.to_owned()],
         "podman container exists",
     )
 }
 
-pub(crate) fn container_state(name: &str) -> Result<Option<String>, String> {
-    if !container_exists(name)? {
+pub(crate) fn container_state(
+    runner: &dyn CommandRunner,
+    name: &str,
+) -> Result<Option<String>, String> {
+    if !container_exists(runner, name)? {
         return Ok(None);
     }
-    let output = Command::new("podman")
-        .args(["inspect", "--format", "{{.State.Status}}", name])
-        .output()
-        .map_err(|error| format!("podman inspect could not run: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "podman inspect exited with {}: {}",
-            output.status,
-            diagnostic(&output)
-        ));
-    }
-    let state = first_nonempty(&output.stdout, &output.stderr);
+    let state = inspect_format(runner, name, "{{.State.Status}}")?;
     if state.is_empty() {
         return Err("podman inspect returned no container state".to_owned());
     }
     Ok(Some(state))
 }
 
-pub(crate) fn container_label(name: &str, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn container_label(
+    runner: &dyn CommandRunner,
+    name: &str,
+    key: &str,
+) -> Result<Option<String>, String> {
     if key.is_empty()
         || key.chars().any(|character| {
             !character.is_ascii_alphanumeric() && !matches!(character, '.' | '_' | '-')
@@ -99,18 +148,7 @@ pub(crate) fn container_label(name: &str, key: &str) -> Result<Option<String>, S
         return Err("container label key is invalid".to_owned());
     }
     let format = format!("{{{{ index .Config.Labels \"{key}\" }}}}");
-    let output = Command::new("podman")
-        .args(["inspect", "--format", &format, name])
-        .output()
-        .map_err(|error| format!("podman inspect could not run: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "podman inspect exited with {}: {}",
-            output.status,
-            diagnostic(&output)
-        ));
-    }
-    let value = first_nonempty(&output.stdout, &output.stderr);
+    let value = inspect_format(runner, name, &format)?;
     if value.is_empty() || value == "<no value>" || value == "<nil>" {
         Ok(None)
     } else {
@@ -118,35 +156,60 @@ pub(crate) fn container_label(name: &str, key: &str) -> Result<Option<String>, S
     }
 }
 
-pub(crate) fn volume_exists(name: &str) -> Result<bool, String> {
+pub(crate) fn inspect_format(
+    runner: &dyn CommandRunner,
+    name: &str,
+    format: &str,
+) -> Result<String, String> {
+    let output = runner
+        .capture(
+            "podman",
+            &[
+                "inspect".to_owned(),
+                "--format".to_owned(),
+                format.to_owned(),
+                name.to_owned(),
+            ],
+        )
+        .map_err(|error| format!("podman inspect could not run: {error}"))?;
+    if !output.success() {
+        return Err(format!(
+            "podman inspect exited with {}: {}",
+            output.status_text(),
+            output.diagnostic()
+        ));
+    }
+    Ok(output.first_nonempty())
+}
+
+pub(crate) fn volume_exists(runner: &dyn CommandRunner, name: &str) -> Result<bool, String> {
     exists(
+        runner,
         &["volume".to_owned(), "exists".to_owned(), name.to_owned()],
         "podman volume exists",
     )
 }
 
-pub(crate) fn run(args: &[String]) -> Result<String, String> {
-    let output = Command::new("podman")
-        .args(args)
-        .output()
+pub(crate) fn run(runner: &dyn CommandRunner, args: &[String]) -> Result<String, String> {
+    let output = runner
+        .capture("podman", args)
         .map_err(|error| format!("podman {} could not run: {error}", operation(args)))?;
-    if !output.status.success() {
+    if !output.success() {
         return Err(format!(
             "podman {} exited with {}: {}",
             operation(args),
-            output.status,
-            diagnostic(&output)
+            output.status_text(),
+            output.diagnostic()
         ));
     }
-    Ok(first_nonempty(&output.stdout, &output.stderr))
+    Ok(output.first_nonempty())
 }
 
-pub(crate) fn logs_follow(name: &str) -> Result<i32, String> {
-    let status = Command::new("podman")
-        .args(["logs", "--follow", name])
-        .status()
-        .map_err(|error| format!("podman logs could not run: {error}"))?;
-    Ok(status.code().unwrap_or(1))
+pub(crate) fn logs_follow(runner: &dyn CommandRunner, name: &str) -> Result<i32, String> {
+    let args = vec!["logs".to_owned(), "--follow".to_owned(), name.to_owned()];
+    runner
+        .run_inherit("podman", &args)
+        .map_err(|error| format!("podman logs could not run: {error}"))
 }
 
 pub(crate) fn validate_image_reference(image: &str) -> Result<(), String> {
@@ -197,21 +260,20 @@ fn validate_resource_name(variable: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn exists(args: &[String], description: &str) -> Result<bool, String> {
-    let output = Command::new("podman")
-        .args(args)
-        .output()
+fn exists(runner: &dyn CommandRunner, args: &[String], description: &str) -> Result<bool, String> {
+    let output = runner
+        .capture("podman", args)
         .map_err(|error| format!("{description} could not run: {error}"))?;
-    if output.status.success() {
+    if output.success() {
         return Ok(true);
     }
-    if output.status.code() == Some(1) {
+    if output.status_code == Some(1) {
         return Ok(false);
     }
     Err(format!(
         "{description} exited with {}: {}",
-        output.status,
-        diagnostic(&output)
+        output.status_text(),
+        output.diagnostic()
     ))
 }
 
@@ -219,28 +281,49 @@ fn operation(args: &[String]) -> String {
     args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
 }
 
-fn first_nonempty(stdout: &[u8], stderr: &[u8]) -> String {
-    let stdout = String::from_utf8_lossy(stdout).trim().to_owned();
-    if stdout.is_empty() {
-        String::from_utf8_lossy(stderr).trim().to_owned()
-    } else {
-        stdout
-    }
-}
-
-fn diagnostic(output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stderr = stderr.trim();
-    if stderr.is_empty() {
-        "(no diagnostic)".to_owned()
-    } else {
-        one_line(stderr, 400)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{validate_container_name, validate_image_reference, validate_volume_name};
+    use std::{cell::RefCell, collections::VecDeque};
+
+    use factory_cli::command::{CommandOutput, CommandRunner};
+
+    use super::{
+        compose_version, image_digest, rootless, valid_image_digest, validate_container_name,
+        validate_image_reference, validate_volume_name,
+    };
+
+    struct FakeRunner {
+        captures: RefCell<VecDeque<Result<CommandOutput, String>>>,
+    }
+
+    impl FakeRunner {
+        fn new(outputs: Vec<Result<CommandOutput, String>>) -> Self {
+            Self {
+                captures: RefCell::new(outputs.into_iter().collect()),
+            }
+        }
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn capture(&self, _program: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            self.captures
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| Err("unexpected capture".to_owned()))
+        }
+
+        fn run_inherit(&self, _program: &str, _args: &[String]) -> Result<i32, String> {
+            Err("unexpected run".to_owned())
+        }
+    }
+
+    fn ok(stdout: &str) -> Result<CommandOutput, String> {
+        Ok(CommandOutput::new(Some(0), stdout, ""))
+    }
+
+    fn fail(stderr: &str) -> Result<CommandOutput, String> {
+        Ok(CommandOutput::new(Some(1), "", stderr))
+    }
 
     #[test]
     fn validates_image_references() {
@@ -261,5 +344,49 @@ mod tests {
         assert!(validate_container_name("factory/core").is_err());
         assert!(validate_volume_name("factory-core-data").is_ok());
         assert!(validate_volume_name("--force").is_err());
+    }
+
+    #[test]
+    fn validates_sha256_digests() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        assert!(valid_image_digest(&digest));
+        assert!(!valid_image_digest("sha256:abc"));
+        assert!(!valid_image_digest("md5:abc"));
+        assert!(!valid_image_digest(&format!("sha256:{}", "z".repeat(64))));
+        assert!(!valid_image_digest(""));
+    }
+
+    #[test]
+    fn image_digest_reports_present_missing_and_invalid_values() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let runner = FakeRunner::new(vec![ok(&format!("{digest}\n"))]);
+        assert_eq!(
+            image_digest(&runner, "image").as_deref(),
+            Ok(digest.as_str())
+        );
+
+        let runner = FakeRunner::new(vec![ok("")]);
+        assert!(image_digest(&runner, "image").is_err());
+
+        let runner = FakeRunner::new(vec![ok("not-a-digest\n")]);
+        assert!(image_digest(&runner, "image").is_err());
+
+        let runner = FakeRunner::new(vec![fail("image not found")]);
+        assert!(image_digest(&runner, "image").is_err());
+    }
+
+    #[test]
+    fn rootless_and_compose_parse_command_results() {
+        let runner = FakeRunner::new(vec![ok("true\n")]);
+        assert_eq!(rootless(&runner).as_ref(), Ok(&true));
+        let runner = FakeRunner::new(vec![ok("false\n")]);
+        assert_eq!(rootless(&runner).as_ref(), Ok(&false));
+        let runner = FakeRunner::new(vec![ok("maybe\n")]);
+        assert!(rootless(&runner).is_err());
+
+        let runner = FakeRunner::new(vec![ok("")]);
+        assert_eq!(compose_version(&runner).as_deref(), Ok("available"));
+        let runner = FakeRunner::new(vec![fail("no provider")]);
+        assert!(compose_version(&runner).is_err());
     }
 }

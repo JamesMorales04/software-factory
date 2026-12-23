@@ -7,13 +7,12 @@ mod doctor;
 mod failure;
 mod logs;
 mod managed_env;
+mod open;
 mod podman;
-mod report;
 mod runtime;
 mod start;
 mod status;
 mod stop;
-mod text;
 mod tokens;
 
 use std::{env, process::ExitCode};
@@ -37,12 +36,13 @@ fn main() -> ExitCode {
         }
     };
 
-    match args::parse(arguments) {
+    match args::parse(&arguments) {
         Ok(Command::Help) => {
             args::print_help();
             ExitCode::SUCCESS
         }
-        Ok(Command::Doctor) => ExitCode::from(doctor::run()),
+        Ok(Command::Doctor { json }) => ExitCode::from(doctor::run(json, &arguments)),
+        Ok(Command::Open) => ExitCode::from(open::run()),
         Ok(Command::Start) => ExitCode::from(start::run()),
         Ok(Command::Stop { purge }) => ExitCode::from(stop::run(purge)),
         Ok(Command::Logs) => ExitCode::from(logs::run()),

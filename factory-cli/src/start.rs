@@ -28,6 +28,7 @@ pub(crate) fn run() -> u8 {
 }
 
 fn execute() -> Result<(), Failure> {
+    let runner = factory_cli::command::SystemRunner;
     let raw_url = config::core_url().map_err(Failure::usage)?;
     let url = CoreUrl::parse(&raw_url).map_err(|error| {
         Failure::usage(format!("invalid FACTORY_CORE_URL {raw_url:?}: {error}"))
@@ -88,8 +89,8 @@ fn execute() -> Result<(), Failure> {
         println!("Worker provider profile: not configured");
     }
 
-    podman::version().map_err(Failure::operation)?;
-    match podman::rootless() {
+    podman::version(&runner).map_err(Failure::operation)?;
+    match podman::rootless(&runner) {
         Ok(true) => {}
         Ok(false) => {
             return Err(Failure::usage(
@@ -98,7 +99,7 @@ fn execute() -> Result<(), Failure> {
         }
         Err(error) => return Err(Failure::operation(error)),
     }
-    match podman::image_exists(&image) {
+    match podman::image_exists(&runner, &image) {
         Ok(true) => {}
         Ok(false) => {
             return Err(Failure::usage(format!(
@@ -111,13 +112,36 @@ fn execute() -> Result<(), Failure> {
     let token_state = tokens::ensure(&token_file).map_err(Failure::usage)?;
     println!("Token file: {}", token_file.display());
 
-    let state = podman::container_state(&name).map_err(Failure::operation)?;
-    let expected_fingerprint = core_model
+    let core_model_env_file = core_model
+        .as_ref()
+        .map(|config| {
+            config.path().to_str().ok_or_else(|| {
+                Failure::usage(format!(
+                    "Core model env file path {} is not valid UTF-8",
+                    config.path().display()
+                ))
+            })
+        })
+        .transpose()?;
+    let core_model_fingerprint = core_model
         .as_ref()
         .map(managed_env::CoreModelEnv::fingerprint)
         .unwrap_or("unset");
+    let run_spec = container::RunSpec {
+        name: &name,
+        image: &image,
+        volume: &volume,
+        env_file: &env_file,
+        core_model_env_file,
+        core_model_fingerprint,
+        host_port: port,
+        project_roots: &project_roots,
+    };
+
+    let state = podman::container_state(&runner, &name).map_err(Failure::operation)?;
+    let expected_fingerprint = core_model_fingerprint;
     let current_fingerprint = if state.is_some() {
-        podman::container_label(&name, CORE_MODEL_ENV_LABEL).map_err(Failure::operation)?
+        podman::container_label(&runner, &name, CORE_MODEL_ENV_LABEL).map_err(Failure::operation)?
     } else {
         None
     };
@@ -147,34 +171,18 @@ fn execute() -> Result<(), Failure> {
                 "Container {name}: replacing existing state {}",
                 state.as_deref().unwrap_or("unknown")
             );
-            ensure_volume(&volume)?;
-            replace_container(&name, state.as_deref())?;
-            run_container(
-                &name,
-                &image,
-                &volume,
-                &env_file,
-                core_model.as_ref(),
-                port,
-                &project_roots,
-            )?;
+            ensure_volume(&runner, &volume)?;
+            replace_container(&runner, &name, state.as_deref())?;
+            run_container(&runner, &run_spec)?;
         }
         StartAction::Create => {
-            ensure_volume(&volume)?;
-            run_container(
-                &name,
-                &image,
-                &volume,
-                &env_file,
-                core_model.as_ref(),
-                port,
-                &project_roots,
-            )?;
+            ensure_volume(&runner, &volume)?;
+            run_container(&runner, &run_spec)?;
         }
     }
 
     println!("Office URL: http://127.0.0.1:{port}");
-    wait_for_health(&url, &name)?;
+    wait_for_health(&runner, &url, &name)?;
     let host = runtime::start(&token_file, &raw_url, &project_roots, provider.as_ref())?;
     if host.enabled {
         println!("Host execution: enabled");
@@ -194,15 +202,20 @@ fn execute() -> Result<(), Failure> {
     Ok(())
 }
 
-fn ensure_volume(volume: &str) -> Result<(), Failure> {
-    match container::volume_action(podman::volume_exists(volume).map_err(Failure::operation)?) {
+fn ensure_volume(
+    runner: &dyn factory_cli::command::CommandRunner,
+    volume: &str,
+) -> Result<(), Failure> {
+    match container::volume_action(
+        podman::volume_exists(runner, volume).map_err(Failure::operation)?,
+    ) {
         VolumeAction::Reuse => println!("Data volume {volume}: reused"),
         VolumeAction::Create => {
             let args = vec!["volume".to_owned(), "create".to_owned(), volume.to_owned()];
-            match podman::run(&args) {
+            match podman::run(runner, &args) {
                 Ok(_) => println!("Data volume {volume}: created"),
                 Err(error) => {
-                    if podman::volume_exists(volume).map_err(Failure::operation)? {
+                    if podman::volume_exists(runner, volume).map_err(Failure::operation)? {
                         println!("Data volume {volume}: reused");
                     } else {
                         return Err(Failure::operation(error));
@@ -214,7 +227,11 @@ fn ensure_volume(volume: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn replace_container(name: &str, state: Option<&str>) -> Result<(), Failure> {
+fn replace_container(
+    runner: &dyn factory_cli::command::CommandRunner,
+    name: &str,
+    state: Option<&str>,
+) -> Result<(), Failure> {
     if matches!(state, Some("running" | "paused")) {
         let args = vec![
             "stop".to_owned(),
@@ -222,46 +239,20 @@ fn replace_container(name: &str, state: Option<&str>) -> Result<(), Failure> {
             "10".to_owned(),
             name.to_owned(),
         ];
-        podman::run(&args).map_err(Failure::operation)?;
+        podman::run(runner, &args).map_err(Failure::operation)?;
     }
     let args = vec!["rm".to_owned(), "--force".to_owned(), name.to_owned()];
-    podman::run(&args).map_err(Failure::operation)?;
+    podman::run(runner, &args).map_err(Failure::operation)?;
     Ok(())
 }
 
 fn run_container(
-    name: &str,
-    image: &str,
-    volume: &str,
-    env_file: &str,
-    core_model: Option<&managed_env::CoreModelEnv>,
-    host_port: u16,
-    project_roots: &[std::path::PathBuf],
+    runner: &dyn factory_cli::command::CommandRunner,
+    spec: &RunSpec<'_>,
 ) -> Result<(), Failure> {
-    let core_model_env_file = core_model
-        .map(|config| {
-            config.path().to_str().ok_or_else(|| {
-                Failure::usage(format!(
-                    "Core model env file path {} is not valid UTF-8",
-                    config.path().display()
-                ))
-            })
-        })
-        .transpose()?;
-    let core_model_fingerprint = core_model
-        .map(managed_env::CoreModelEnv::fingerprint)
-        .unwrap_or("unset");
-    let args = container::run_args(&RunSpec {
-        name,
-        image,
-        volume,
-        env_file,
-        core_model_env_file,
-        core_model_fingerprint,
-        host_port,
-        project_roots,
-    });
-    let container_id = podman::run(&args).map_err(Failure::operation)?;
+    let name = spec.name;
+    let args = container::run_args(spec);
+    let container_id = podman::run(runner, &args).map_err(Failure::operation)?;
     let short_id = container_id.chars().take(12).collect::<String>();
     if short_id.is_empty() {
         println!("Container {name}: started");
@@ -271,12 +262,16 @@ fn run_container(
     Ok(())
 }
 
-fn wait_for_health(url: &CoreUrl, name: &str) -> Result<(), Failure> {
+fn wait_for_health(
+    runner: &dyn factory_cli::command::CommandRunner,
+    url: &CoreUrl,
+    name: &str,
+) -> Result<(), Failure> {
     let deadline = Instant::now() + START_TIMEOUT;
     let mut last_problem;
     loop {
         last_problem = match get_health(url, HEALTH_TIMEOUT) {
-            Ok(response) if response.status == 200 => match podman::container_state(name) {
+            Ok(response) if response.status == 200 => match podman::container_state(runner, name) {
                 Ok(Some(state)) if state == "running" => {
                     println!("Core health: HTTP 200");
                     return Ok(());
@@ -290,7 +285,7 @@ fn wait_for_health(url: &CoreUrl, name: &str) -> Result<(), Failure> {
             Err(error) => error.to_string(),
         };
 
-        match podman::container_state(name).map_err(Failure::operation)? {
+        match podman::container_state(runner, name).map_err(Failure::operation)? {
             Some(state) if matches!(state.as_str(), "exited" | "dead" | "stopped") => {
                 return Err(Failure::operation(format!(
                     "container {name} is {state} before Core became healthy ({last_problem}); run 'factory logs' for details"
