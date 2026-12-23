@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   listLeadQuestions: vi.fn(),
   askLeadQuestion: vi.fn(),
   answerLeadQuestion: vi.fn(),
+  runPlanConsistencyReview: vi.fn(),
+  getPlanConsistencyReview: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -286,6 +288,8 @@ describe("RequestWorkspace", () => {
     mocks.listLeadQuestions.mockReset().mockResolvedValue([]);
     mocks.askLeadQuestion.mockReset();
     mocks.answerLeadQuestion.mockReset();
+    mocks.runPlanConsistencyReview.mockReset();
+    mocks.getPlanConsistencyReview.mockReset();
     mocks.getRequestTrace.mockReset().mockResolvedValue({
       requestId: "request-1",
       run: null,
@@ -1229,5 +1233,77 @@ describe("RequestWorkspace", () => {
     expect(await screen.findByText("plan summary unavailable")).toBeTruthy();
     expect(screen.getByText("questions unavailable")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Next step" })).toBeTruthy();
+  });
+
+  it("runs the Planner consistency review from the request projection and shows findings", async () => {
+    const user = userEvent.setup();
+    const consistencyReview = {
+      schemaVersion: 1,
+      id: "consistency-1",
+      requestId: "request-1",
+      planRevision: 1,
+      planSha256: "a".repeat(64),
+      objectiveSha256: "b".repeat(64),
+      summaryDigest: "c".repeat(64),
+      status: "COMPLETED" as const,
+      verdict: "CHANGES_REQUIRED" as const,
+      findings: [
+        {
+          id: "F-1",
+          severity: "BLOCKING" as const,
+          category: "SUMMARY_MISMATCH" as const,
+          message: "The summary omits the negative verification case.",
+          evidenceRefs: ["plan-summary:verification"],
+        },
+      ],
+      blockingCount: 1,
+      summary: "One blocking consistency finding.",
+      role: "planner" as const,
+      routeRevision: 2,
+      provider: "fixture",
+      model: "planner-model",
+      modelRequestSha256: "d".repeat(64),
+      modelCallId: "call-1",
+      inputDigest: "e".repeat(64),
+      createdAt: "2026-12-23T00:00:00Z",
+      digest: "f".repeat(64),
+    };
+    const projection = makeProjection({
+      planning: {
+        ...readyPlanning,
+        consistencyReview,
+        consistencyReviewCurrent: true,
+        consistencyRequiresOwner: true,
+        consistencyBlockingCount: 1,
+        consistencyStatus: "COMPLETED",
+        consistencyVerdict: "CHANGES_REQUIRED",
+        reviewApproved: false,
+        ready: false,
+      },
+    });
+    mocks.getIntakeRequest.mockResolvedValue(projection);
+    mocks.runPlanConsistencyReview.mockResolvedValue({
+      review: consistencyReview,
+      reviewRecorded: true,
+      planReview: pendingReview,
+    });
+    renderRequest();
+    const panel = await screen.findByTestId("plan-consistency-panel");
+    expect(panel.textContent).toContain("Planner plan consistency review");
+    expect(panel.textContent).toContain("One blocking consistency finding.");
+    expect(panel.textContent).toContain(
+      "The summary omits the negative verification case.",
+    );
+    expect(panel.textContent).toContain("Blocking");
+    expect(panel.textContent).toContain("f".repeat(64));
+    await user.click(
+      screen.getByRole("button", { name: "Run Planner consistency review" }),
+    );
+    await waitFor(() =>
+      expect(mocks.runPlanConsistencyReview).toHaveBeenCalledWith("request-1"),
+    );
+    expect(
+      await screen.findByText("Planner consistency review recorded."),
+    ).toBeDefined();
   });
 });

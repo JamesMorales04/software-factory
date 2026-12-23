@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "sourceProjectId": "6d6bc05c-bd2e-4812-8cac-a954422c0255",
+  "profileId": "5521f6ae-d734-43a7-a140-f71e92ca8e6c",
+  "exportedFileMode": "0600",
+  "exportedSha256": "eea949f3f093173c93d31e3b4c8170457b51b87a72ed61c7f92e5a4b7a851363",
+  "workStateRequestId": "0363d669-a3a7-4f7f-b0c9-4bf1a12fb133",
+  "workStateRestored": false,
+  "validated": true,
+  "imported": true,
+  "restored": {
+    "project": true,
+    "projectConfig": true,
+    "autonomyCharter": true,
+    "provider": true,
+    "profile": true,
+    "plannerAgentRole": true,
+    "runtimeProgress": true
+  },
+  "browser": {
+    "projects": true,
+    "projectDetail": true,
+    "settings": true,
+    "secretRedacted": true
+  },
+  "secretsLogged": false,
+  "network": "NO_EXTERNAL_NETWORK"
+}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { PendingAutonomyExceptions } from "../components/office/AutonomyExceptions";
 import {
   DecisionCard,
   type DecisionRevalidation,
@@ -14,6 +15,7 @@ import {
   PageHeader,
 } from "../components/ui/Surface";
 import {
+  type AutonomyExceptionRecord,
   CoreApiError,
   coreApi,
   type DecisionItem,
@@ -35,6 +37,19 @@ export function DecisionInbox() {
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [exceptions, setExceptions] = useState<AutonomyExceptionRecord[]>([]);
+  const [exceptionsLoading, setExceptionsLoading] = useState(true);
+  const [exceptionsError, setExceptionsError] = useState<string | null>(null);
+  const [exceptionBusyId, setExceptionBusyId] = useState<string | null>(null);
+  const [exceptionNotices, setExceptionNotices] = useState<
+    Record<string, string>
+  >({});
+  const [exceptionReasons, setExceptionReasons] = useState<
+    Record<string, string>
+  >({});
+  const [exceptionReasonErrors, setExceptionReasonErrors] = useState<
+    Record<string, string | undefined>
+  >({});
   const hasLoaded = useRef(false);
   const noticeRef = useRef<HTMLDivElement>(null);
 
@@ -71,17 +86,105 @@ export function DecisionInbox() {
       .catch(() => setProjects([]));
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+  const loadExceptions = useCallback(async () => {
+    try {
+      if (typeof coreApi.listAutonomyExceptions !== "function") {
+        setExceptionsLoading(false);
+        return;
+      }
+      const next = await coreApi.listAutonomyExceptions({ status: "PENDING" });
+      setExceptions(next.exceptions);
+      setExceptionsError(null);
+    } catch (cause) {
+      setExceptionsError(
+        cause instanceof CoreApiError
+          ? cause.message
+          : t("autonomy.inbox.loadError"),
+      );
+    } finally {
+      setExceptionsLoading(false);
+    }
+  }, [t]);
 
   useEffect(() => {
-    const retry = () => void load();
+    void load();
+    void loadExceptions();
+    const timer = setInterval(() => {
+      void load();
+      void loadExceptions();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [load, loadExceptions]);
+
+  async function decideException(
+    exception: AutonomyExceptionRecord,
+    decision: "APPROVE" | "DENY",
+  ) {
+    const reason = (exceptionReasons[exception.id] ?? "").trim();
+    if (reason === "") {
+      setExceptionReasonErrors((current) => ({
+        ...current,
+        [exception.id]: t("autonomy.inbox.reasonRequired"),
+      }));
+      return;
+    }
+    setExceptionReasonErrors((current) => ({
+      ...current,
+      [exception.id]: undefined,
+    }));
+    setExceptionBusyId(exception.id);
+    setExceptionsError(null);
+    try {
+      await coreApi.decideAutonomyException(exception.id, {
+        expectedDigest: exception.draftDigest,
+        decision,
+        reason,
+      });
+      setExceptionNotices((current) => ({
+        ...current,
+        [exception.id]:
+          decision === "APPROVE"
+            ? t("autonomy.inbox.approved")
+            : t("autonomy.inbox.denied"),
+      }));
+      setExceptionReasons((current) => {
+        const next = { ...current };
+        delete next[exception.id];
+        return next;
+      });
+      await Promise.all([loadExceptions(), load()]);
+    } catch (cause) {
+      const stale =
+        cause instanceof CoreApiError &&
+        [
+          "AUTONOMY_EXCEPTION_EXPIRED",
+          "AUTONOMY_EXCEPTION_ALREADY_DECIDED",
+          "AUTONOMY_EXCEPTION_DIGEST_MISMATCH",
+        ].includes(cause.code ?? "");
+      setExceptionsError(
+        stale
+          ? t("autonomy.inbox.stale")
+          : cause instanceof CoreApiError
+            ? cause.message
+            : t("autonomy.inbox.error"),
+      );
+      if (stale) {
+        await loadExceptions();
+        setExceptionsError(t("autonomy.inbox.stale"));
+      }
+    } finally {
+      setExceptionBusyId(null);
+    }
+  }
+
+  useEffect(() => {
+    const retry = () => {
+      void load();
+      void loadExceptions();
+    };
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
-  }, [load]);
+  }, [load, loadExceptions]);
 
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
@@ -108,9 +211,9 @@ export function DecisionInbox() {
   const onMutated = useCallback(
     async (message: string) => {
       setNotice(message);
-      await load();
+      await Promise.all([load(), loadExceptions()]);
     },
-    [load],
+    [load, loadExceptions],
   );
 
   const onStale = useCallback((message: string) => {
@@ -125,7 +228,7 @@ export function DecisionInbox() {
   async function refresh() {
     setRefreshing(true);
     try {
-      await load();
+      await Promise.all([load(), loadExceptions()]);
     } finally {
       setRefreshing(false);
     }
@@ -258,6 +361,27 @@ export function DecisionInbox() {
       >
         {notice}
       </div>
+
+      <PendingAutonomyExceptions
+        exceptions={exceptions}
+        loading={exceptionsLoading}
+        error={exceptionsError}
+        busyId={exceptionBusyId}
+        notices={exceptionNotices}
+        reasons={exceptionReasons}
+        reasonErrors={exceptionReasonErrors}
+        onReasonChange={(id, value) => {
+          setExceptionReasons((current) => ({ ...current, [id]: value }));
+          setExceptionReasonErrors((current) => ({
+            ...current,
+            [id]: undefined,
+          }));
+        }}
+        onDecide={(exception, decision) =>
+          void decideException(exception, decision)
+        }
+        onRetry={() => void loadExceptions()}
+      />
 
       <section
         className="decision-section"

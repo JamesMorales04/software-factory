@@ -188,6 +188,20 @@ impl Database {
         .bind(record.expires_at.as_deref())
         .execute(&mut *transaction)
         .await?;
+        record_event(
+            &mut transaction,
+            &record.id,
+            "autonomy.exception_requested",
+            &format!(
+                "id={} project={} request={} kind={} status=PENDING digest={}",
+                record.id,
+                record.project_id,
+                record.request_id.as_deref().unwrap_or("project"),
+                record.kind.as_str(),
+                record.draft_digest
+            ),
+        )
+        .await?;
         transaction.commit().await?;
         Ok((record, true))
     }
@@ -240,6 +254,102 @@ impl Database {
         rows.iter().map(decode_exception_row).collect()
     }
 
+    /// Operator listing across projects and/or statuses, bounded. Newest first.
+    pub async fn all_autonomy_exceptions(
+        &self,
+        project_id: Option<&str>,
+        status: Option<AutonomyExceptionStatus>,
+    ) -> Result<Vec<AutonomyException>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        let rows = sqlx::query::query(
+            "SELECT id,project_id,request_id,kind,status,draft_json,draft_digest,
+                    rationale,created_by,idempotency_key,created_at,decided_by,
+                    decided_at,decision_reason,expires_at
+             FROM autonomy_exceptions
+             WHERE (?1 IS NULL OR project_id=?1)
+               AND (?2 IS NULL OR status=?2)
+             ORDER BY created_at DESC,id DESC LIMIT ?3",
+        )
+        .bind(project_id)
+        .bind(status.map(AutonomyExceptionStatus::as_str))
+        .bind(AUTONOMY_EXCEPTION_LIST_LIMIT)
+        .fetch_all(&mut *connection)
+        .await?;
+        rows.iter().map(decode_exception_row).collect()
+    }
+
+    /// Exceptions bound to one lead request, newest first.
+    pub async fn autonomy_exceptions_for_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Vec<AutonomyException>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        let rows = sqlx::query::query(
+            "SELECT id,project_id,request_id,kind,status,draft_json,draft_digest,
+                    rationale,created_by,idempotency_key,created_at,decided_by,
+                    decided_at,decision_reason,expires_at
+             FROM autonomy_exceptions
+             WHERE request_id=?1
+             ORDER BY created_at DESC,id DESC LIMIT ?2",
+        )
+        .bind(request_id)
+        .bind(AUTONOMY_EXCEPTION_LIST_LIMIT)
+        .fetch_all(&mut *connection)
+        .await?;
+        rows.iter().map(decode_exception_row).collect()
+    }
+
+    /// Persist the `PENDING` -> `EXPIRED` transition for every due exception.
+    /// Approved/denied/terminal records are never changed.
+    pub async fn expire_due_autonomy_exceptions(&self, now: DateTime<Utc>) -> Result<u64, Error> {
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sqlx::query::query(
+            "SELECT id,project_id,request_id,kind,status,draft_json,draft_digest,
+                    rationale,created_by,idempotency_key,created_at,decided_by,
+                    decided_at,decision_reason,expires_at
+             FROM autonomy_exceptions
+             WHERE status='PENDING' AND expires_at IS NOT NULL
+             LIMIT ?1",
+        )
+        .bind(AUTONOMY_EXCEPTION_LIST_LIMIT)
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut expired = 0u64;
+        for row in &rows {
+            let record = decode_exception_row(row)?;
+            if !record.is_expired(now).map_err(map_domain_error)? {
+                continue;
+            }
+            let changed = sqlx::query::query(
+                "UPDATE autonomy_exceptions SET status='EXPIRED'
+                 WHERE id=?1 AND status='PENDING'",
+            )
+            .bind(&record.id)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            if changed == 1 {
+                record_event(
+                    &mut transaction,
+                    &record.id,
+                    "autonomy.exception_decided",
+                    &format!(
+                        "id={} project={} request={} status=EXPIRED actor=core:autonomy-expiry digest={}",
+                        record.id,
+                        record.project_id,
+                        record.request_id.as_deref().unwrap_or("project"),
+                        record.draft_digest
+                    ),
+                )
+                .await?;
+            }
+            expired = expired.saturating_add(changed);
+        }
+        transaction.commit().await?;
+        Ok(expired)
+    }
+
     /// Approve or deny a `PENDING` exception bound to the exact draft digest.
     /// Exact replay of the same decision is idempotent; any other transition
     /// fails closed. Expired pending exceptions are persisted as `EXPIRED`
@@ -280,6 +390,19 @@ impl Database {
             .bind(&record.id)
             .execute(&mut *transaction)
             .await?;
+            record_event(
+                &mut transaction,
+                &record.id,
+                "autonomy.exception_decided",
+                &format!(
+                    "id={} project={} request={} status=EXPIRED actor=core:autonomy-expiry digest={}",
+                    record.id,
+                    record.project_id,
+                    record.request_id.as_deref().unwrap_or("project"),
+                    record.draft_digest
+                ),
+            )
+            .await?;
             transaction.commit().await?;
             return Err(Error::IntakeConflict {
                 code: "AUTONOMY_EXCEPTION_EXPIRED",
@@ -293,6 +416,12 @@ impl Database {
             {
                 transaction.commit().await?;
                 return Ok(record);
+            }
+            if record.status == AutonomyExceptionStatus::Expired {
+                return Err(Error::IntakeConflict {
+                    code: "AUTONOMY_EXCEPTION_EXPIRED",
+                    message: "the autonomy exception expired before a decision".into(),
+                });
             }
             return Err(Error::IntakeConflict {
                 code: "AUTONOMY_EXCEPTION_ALREADY_DECIDED",
@@ -344,6 +473,21 @@ impl Database {
                 message: "the autonomy exception was decided concurrently".into(),
             });
         }
+        record_event(
+            &mut transaction,
+            &record.id,
+            "autonomy.exception_decided",
+            &format!(
+                "id={} project={} request={} status={} actor={} digest={}",
+                record.id,
+                record.project_id,
+                record.request_id.as_deref().unwrap_or("project"),
+                record.status.as_str(),
+                record.decided_by.as_deref().unwrap_or("unknown"),
+                record.draft_digest
+            ),
+        )
+        .await?;
         transaction.commit().await?;
         Ok(record)
     }

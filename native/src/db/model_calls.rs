@@ -1688,6 +1688,7 @@ impl Database {
                         | "lead_environment_review"
                         | "lead_stack_selection"
                         | "license_evidence_review"
+                        | "agentic_plan_consistency_review"
                 );
                 if state != "ASSESSING" && !bounded_agentic_purpose {
                     return Err(Error::Forbidden(
@@ -1710,7 +1711,36 @@ impl Database {
                         ),
                         None => None,
                     };
-                if let Some(content) = &frozen_lead_route {
+                if input.purpose == "agentic_plan_consistency_review" {
+                    // The consistency review is a bounded Planner call. It
+                    // must use the active, enabled Planner agent-role route,
+                    // never a caller-selected or Lead route substitution.
+                    let planner_route: Option<(String, String, i64)> = sqlx::query_as::query_as(
+                        "SELECT r.provider,r.model,r.enabled
+                             FROM agent_role_route_heads h
+                             JOIN agent_role_route_revisions r
+                               ON r.role=h.role AND r.revision=h.current_revision
+                             WHERE h.role='planner'",
+                    )
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+                    let Some((provider, model, enabled)) = planner_route else {
+                        return Err(Error::Forbidden(
+                            "plan consistency review has no Planner role route".into(),
+                        ));
+                    };
+                    if enabled == 0
+                        || provider.trim().is_empty()
+                        || model.trim().is_empty()
+                        || provider != input.provider
+                        || model != input.model
+                    {
+                        return Err(Error::Forbidden(
+                            "plan consistency review route differs from the active Planner role route"
+                                .into(),
+                        ));
+                    }
+                } else if let Some(content) = &frozen_lead_route {
                     let route = &content.roles.lead;
                     if route.provider != input.provider || route.model != input.model {
                         return Err(Error::Forbidden(

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-22",
+  "updated_at": "2026-12-23",
   "route_base_note": "Current Office uses hash routes. The design-foundation slice moves to a stable /office browser base while preserving these logical routes.",
   "capabilities": {
     "CAP-011": {
@@ -120,7 +120,16 @@
         "POST /agentic/requests/{id}/environment/recompile",
         "POST /agentic/requests/{id}/plan/recompile",
         "GET /intake/requests/{id}/funding-readiness",
-        "GET /funding/providers/{provider}"
+        "GET /funding/providers/{provider}",
+        "GET /autonomy-exceptions",
+        "GET /autonomy-exceptions/{id}",
+        "GET /projects/{id}/autonomy-exceptions",
+        "POST /projects/{id}/autonomy-exceptions",
+        "POST /autonomy-exceptions/{id}/decide",
+        "GET /agentic/requests/{id}/plan-consistency-review",
+        "POST /agentic/requests/{id}/plan-consistency-review",
+        "GET /evaluations/fixture-matrix",
+        "POST /evaluations/fixture-matrix"
       ],
       "user_actions": [
         "register a Project",
@@ -173,7 +182,11 @@
         "inspect provider funding only as an unscoped connection status, without treating it as dispatch authorization",
         "submit an AUTONOMOUS request with an exact execution profile revision and let Core assess, freeze and start under the active autonomous policy",
         "configure, test, discover models and revoke provider credentials for any registered provider adapter",
-        "inspect local direct access and optional private Tailscale status without Factory login or device pairing"
+        "inspect local direct access and optional private Tailscale status without Factory login or device pairing",
+        "prepare a durable PlanSummary, answer PlanSummary/Lead questions and continue a completed thread as one follow-up request",
+        "run the existing Planner role consistency review over the objective, PlanSummary and PLAN and inspect structured blocking/warning findings, NOT_TESTED and stale states",
+        "review and decide pending request-bound autonomy exceptions in Decision Inbox with the exact draft digest, required reason and stale/expired conflict handling",
+        "inspect request-bound autonomy exception status and open the Decision Inbox from the Request workspace"
       ],
       "states": [
         "loading",
@@ -264,7 +277,9 @@
         "provider-funding-unscoped",
         "autonomous-policy-required",
         "local-access",
-        "tailscale-configured"
+        "tailscale-configured",
+        "plan-consistency-empty/loading/completed-consistent/changes-required/rejected/not-tested/model-failed/output-invalid/stale/owner-required",
+        "autonomy-exception-pending/approved/denied/expired/forbidden/stale-revision/digest-mismatch/empty/loading/error"
       ],
       "acceptance": [
         "office/e2e-browser/rust-journey.mjs",
@@ -305,9 +320,12 @@
         "office/src/views/EnvironmentPanel.test.tsx",
         "office/src/views/FundingReadiness.test.tsx",
         "office/src/views/ProviderFundingStatus.test.tsx",
-        "office/src/views/AccessStatus.test.tsx"
+        "office/src/views/AccessStatus.test.tsx",
+        "office/src/components/office/PlanConsistencyPanel.test.tsx",
+        "office/src/components/office/AutonomyExceptions.test.tsx",
+        "office/e2e-browser/config-restore-journey.mjs"
       ],
-      "notes": "Factory Office opens directly on the local loopback or private Tailscale endpoint; there is no Factory enrollment, login, browser session cookie, CSRF token, recovery code or device pairing flow. Worker/Verifier/Reviewer/Supervisor service tokens remain internal. Access status is an unauthenticated read-only projection of local and optional private Tailscale configuration, not proof of remote connectivity. Unified intake has one AUTONOMOUS mode: the Owner grants an active autonomous execution policy for a Project and exact executable profile revision (with explicit risk classes); Core owns assessment, plan freeze and start. Requests and Decision Inbox filter by Project and expose only exact-revision Core actions: release ambiguous model reservations, Lead withdrawal and Campaign cancellation; every mutation revalidates the revision and requires proportionate confirmation. Provider configuration is generic over the dynamic provider registry/adapters (for example openai-chat-completions and codex-app-server) with a test-only fixture seam; provider credentials are never returned. Project onboarding covers GitHub repository listing/import, approved-root local import, a Core summary and advisory manifest discovery. ProjectDetail edits the Core-owned project policy through PUT /projects/{id}/config using open capability tokens, qualityProfile {requiredKinds,requiredTags}, licensePolicy {allowed,denied,allowUnfree}, allow-all/empty allowedPaths and exclusions, and renders the camelCase summary; `negative` is accepted as a check kind or tag. The updated editor is component-tested in ProjectDetail.test.tsx; real browser acceptance of the updated editor remains NOT_TESTED. Agent Office projects recorded participants only, with a deterministic isometric floor, identity-stable slots, keyboard selection and clamped pan/zoom; it adds no simulated activity. Decision Inbox approval of a frozen intake plan is removed with the single autonomous mode; the Owner plan decision remains in Director via the existing plan-review route. Earlier browser and fixture acceptance evidence predates W1 and remains historical; W1 local-access and single-mode browser acceptance is recorded separately when exercised. Independent acceptance remains NOT_TESTED."
+      "notes": "Factory Office opens directly on the local loopback or private Tailscale endpoint; there is no Factory enrollment, login, browser session cookie, CSRF token, recovery code or device pairing flow. Worker/Verifier/Reviewer/Supervisor service tokens remain internal. Access status is an unauthenticated read-only projection of local and optional private Tailscale configuration, not proof of remote connectivity. Unified intake has one AUTONOMOUS mode: the Owner grants an active autonomous execution policy for a Project and exact executable profile revision (with explicit risk classes); Core owns assessment, plan freeze and start. Requests and Decision Inbox filter by Project and expose only exact-revision Core actions: release ambiguous model reservations, Lead withdrawal and Campaign cancellation; every mutation revalidates the revision and requires proportionate confirmation. Provider configuration is generic over the dynamic provider registry/adapters (for example openai-chat-completions and codex-app-server) with a test-only fixture seam; provider credentials are never returned. Project onboarding covers GitHub repository listing/import, approved-root local import, a Core summary and advisory manifest discovery. ProjectDetail edits the Core-owned project policy through PUT /projects/{id}/config using open capability tokens, qualityProfile {requiredKinds,requiredTags}, licensePolicy {allowed,denied,allowUnfree}, allow-all/empty allowedPaths and exclusions, and renders the camelCase summary; `negative` is accepted as a check kind or tag. The updated editor is component-tested in ProjectDetail.test.tsx; real browser acceptance of the updated editor remains NOT_TESTED. Agent Office projects recorded participants only, with a deterministic isometric floor, identity-stable slots, keyboard selection and clamped pan/zoom; it adds no simulated activity. Decision Inbox approval of a frozen intake plan is removed with the single autonomous mode; the Owner plan decision remains in Director via the existing plan-review route. Earlier browser and fixture acceptance evidence predates W1 and remains historical; W1 local-access and single-mode browser acceptance is recorded separately when exercised. Independent acceptance remains NOT_TESTED. W8 adds Planner plan-consistency review, exact Owner autonomy exceptions (Decision Inbox + Request history), durable Lead conversation/follow-up flow, and real Chromium fixture journeys for intake/exception acceptance and fresh-volume config restore."
     },
     "CAP-049": {
       "name": "Requests and Decision Inbox",

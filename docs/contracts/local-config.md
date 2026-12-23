@@ -177,6 +177,14 @@ mismatched base commit fails atomically with a typed error.
   verified against GitHub before interactive save and never returned to Office.
 - `tailscale`: identical to `access.tailscale` (validated equality).
 
+Capability probe evidence is not portable configuration: a restored
+`agentRoles[]` route (with restored provider/credential) is executable only
+after a fresh Core capability probe verifies the restored route. The W8
+fresh-volume config restore E2E exercises export via `./factory config export`,
+validation/import on a fresh database, restores runtime/access/providers/
+profiles/agent roles/projects/charters/policies, proves work-state tables are
+absent, and re-probes the restored planner route.
+
 ## Included vs excluded
 
 **Included:** all durable configuration and device-local secrets: runtime,

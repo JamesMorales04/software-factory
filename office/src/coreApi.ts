@@ -2582,6 +2582,14 @@ export interface PlanningReadinessView {
   lane: PlanningLane;
   artifacts: PlanningArtifactRecord[];
   review: PlanReviewRecord | null;
+  consistencyReview?: PlanConsistencyReview | null;
+  consistencyReviews?: PlanConsistencyReview[];
+  consistencyStatus?: string | null;
+  consistencyVerdict?: string | null;
+  consistencyDigest?: string | null;
+  consistencyBlockingCount?: number;
+  consistencyReviewCurrent?: boolean;
+  consistencyRequiresOwner?: boolean;
   reviewCurrent: boolean;
   reviewRevision: number | null;
   workflow: PlanningWorkflowRun | null;
@@ -2607,6 +2615,7 @@ export interface IntakeRequestProjection extends IntakeRequestSummary {
   /** The single follow-up request started from this terminal request. */
   followUpRequest?: IntakeRequestSummary | null;
   linked_issues?: IssueLinkProjection[] | null;
+  autonomyExceptions?: AutonomyExceptionRecord[];
 }
 
 export type RequestFundingVerdict =
@@ -2998,6 +3007,121 @@ export interface PlanningArtifactRecord {
   createdAt: string;
 }
 
+export type PlanConsistencyVerdict =
+  | "CONSISTENT"
+  | "CHANGES_REQUIRED"
+  | "REJECTED";
+
+export type PlanConsistencyReviewStatus =
+  | "COMPLETED"
+  | "MODEL_FAILED"
+  | "OUTPUT_INVALID"
+  | "NOT_TESTED";
+
+export type ConsistencyFindingSeverity = "BLOCKING" | "WARNING";
+
+export type ConsistencyFindingCategory =
+  | "OBJECTIVE_MISMATCH"
+  | "SUMMARY_MISMATCH"
+  | "SCOPE"
+  | "VERIFICATION"
+  | "RISK"
+  | "EXTERNAL_EFFECT"
+  | "BUDGET"
+  | "DOCUMENTATION"
+  | "DEPENDENCY"
+  | "OTHER";
+
+export interface PlanConsistencyFinding {
+  id: string;
+  severity: ConsistencyFindingSeverity;
+  category: ConsistencyFindingCategory;
+  message: string;
+  evidenceRefs: string[];
+}
+
+export interface PlanConsistencyReview {
+  schemaVersion: number;
+  id: string;
+  requestId: string;
+  planRevision: number;
+  planSha256: string;
+  objectiveSha256: string;
+  summaryDigest: string | null;
+  status: PlanConsistencyReviewStatus;
+  verdict: PlanConsistencyVerdict | null;
+  findings: PlanConsistencyFinding[];
+  blockingCount: number;
+  summary: string;
+  role: "planner";
+  routeRevision: number;
+  provider: string;
+  model: string;
+  modelRequestSha256: string;
+  modelCallId: string;
+  inputDigest: string;
+  createdAt: string;
+  digest: string;
+}
+
+export type AutonomyExceptionKind =
+  | "RESERVED_ACTION"
+  | "EXTERNAL_EFFECT"
+  | "OVER_BUDGET"
+  | "AMBIGUITY"
+  | "POLICY_OUTSIDE_ENVELOPE";
+
+export type AutonomyExceptionStatus =
+  | "PENDING"
+  | "APPROVED"
+  | "DENIED"
+  | "EXPIRED"
+  | "CANCELLED";
+
+export interface AutonomyExceptionRecord {
+  id: string;
+  projectId: string;
+  requestId: string | null;
+  kind: AutonomyExceptionKind;
+  status: AutonomyExceptionStatus;
+  effect: string;
+  parameters: Record<string, string>;
+  external: boolean;
+  riskClass: "R0" | "R1" | "R2" | "R3";
+  estimatedCostMicros: number | null;
+  budgetUsedMicros: number | null;
+  draftDigest: string;
+  rationale: string;
+  createdBy: string;
+  createdAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionReason: string | null;
+  expiresAt: string | null;
+  expired: boolean;
+  forbiddenEffect: boolean;
+}
+
+export interface CreateAutonomyExceptionInput {
+  requestId?: string | null;
+  kind: AutonomyExceptionKind;
+  effect: string;
+  parameters?: Record<string, string>;
+  external?: boolean;
+  riskClass: "R0" | "R1" | "R2" | "R3";
+  estimatedCostMicros?: number | null;
+  budgetUsedMicros?: number | null;
+  rationale: string;
+  idempotency_key: string;
+  expiresAt?: string | null;
+}
+
+export interface DecideAutonomyExceptionInput {
+  expectedDigest: string;
+  decision: "APPROVE" | "DENY";
+  reason: string;
+}
+
 export interface PlanReviewRecord {
   id: string;
   requestId: string;
@@ -3233,6 +3357,14 @@ export interface AgenticPlanningProjection {
   };
   artifacts: PlanningArtifactRecord[];
   review: PlanReviewRecord | null;
+  consistencyReview?: PlanConsistencyReview | null;
+  consistencyReviews?: PlanConsistencyReview[];
+  consistencyStatus?: string | null;
+  consistencyVerdict?: string | null;
+  consistencyDigest?: string | null;
+  consistencyBlockingCount?: number;
+  consistencyReviewCurrent?: boolean;
+  consistencyRequiresOwner?: boolean;
   reviewCurrent: boolean;
   reviewRevision: number | null;
   workflow: PlanningWorkflowRun | null;
@@ -3268,6 +3400,8 @@ export interface AgenticRequestDetail {
   planning: {
     artifacts: PlanningArtifactRecord[];
     review: PlanReviewRecord | null;
+    consistencyReview?: PlanConsistencyReview | null;
+    consistencyReviews?: PlanConsistencyReview[];
     workflow: PlanningWorkflowRun | null;
   };
   environment?: EnvironmentStateView | null;
@@ -5098,6 +5232,19 @@ export const coreApi = {
         body: JSON.stringify(input),
       },
     ),
+  getPlanConsistencyReview: (id: string) =>
+    request<{
+      review: PlanConsistencyReview | null;
+      reviews: PlanConsistencyReview[];
+    }>(`/agentic/requests/${encodeURIComponent(id)}/plan-consistency-review`),
+  runPlanConsistencyReview: (id: string) =>
+    request<{
+      review: PlanConsistencyReview;
+      reviewRecorded: boolean;
+      planReview: PlanReviewRecord | null;
+    }>(`/agentic/requests/${encodeURIComponent(id)}/plan-consistency-review`, {
+      method: "POST",
+    }),
   planAgenticRequest: (id: string) =>
     request<{
       graph: AgenticWorkGraphRecord;
@@ -5398,6 +5545,34 @@ export const coreApi = {
   approveIntakeRequest: (id: string, input: ApproveIntakeRequest) =>
     request<IntakeRequestProjection>(
       `/intake/requests/${encodeURIComponent(id)}/approve`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  listAutonomyExceptions: (
+    filters: { projectId?: string; status?: string } = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (filters.projectId) params.set("project_id", filters.projectId);
+    if (filters.status) params.set("status", filters.status);
+    const query = params.toString();
+    return request<{ exceptions: AutonomyExceptionRecord[] }>(
+      `/autonomy-exceptions${query ? `?${query}` : ""}`,
+    );
+  },
+  getAutonomyException: (id: string) =>
+    request<AutonomyExceptionRecord>(
+      `/autonomy-exceptions/${encodeURIComponent(id)}`,
+    ),
+  createAutonomyException: (
+    projectId: string,
+    input: CreateAutonomyExceptionInput,
+  ) =>
+    request<{ exception: AutonomyExceptionRecord; created: boolean }>(
+      `/projects/${encodeURIComponent(projectId)}/autonomy-exceptions`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  decideAutonomyException: (id: string, input: DecideAutonomyExceptionInput) =>
+    request<{ exception: AutonomyExceptionRecord }>(
+      `/autonomy-exceptions/${encodeURIComponent(id)}/decide`,
       { method: "POST", body: JSON.stringify(input) },
     ),
   messageIntakeRequest: (id: string, input: IntakeMessageRequest) =>

@@ -37,7 +37,8 @@ const reviewerBin =
 const fixtureProviderBin =
   process.env.FACTORY_FIXTURE_PROVIDER_BIN ||
   join(targetDir, "debug", "factory-fixture-provider");
-const full = process.env.FACTORY_INTAKE_FULL === "1";
+const w8 = process.env.FACTORY_W8_JOURNEY === "1";
+const full = process.env.FACTORY_INTAKE_FULL === "1" || w8;
 const live = process.env.FACTORY_LIVE_PROVIDER === "1";
 const token = () => randomBytes(32).toString("hex");
 const bootstrap = token();
@@ -348,6 +349,89 @@ if (!live) {
       const system =
         body.messages?.find((message) => message.role === "system")?.content ??
         "";
+      // Deterministic capability-probe responses for the configured fixture
+      // route. No paid provider is contacted; this only satisfies Core's
+      // bounded probe protocol so the planner agent role can be verified.
+      if (
+        Array.isArray(body.tools) &&
+        body.tools.some(
+          (tool) => tool?.function?.name === "factory_capability_probe",
+        )
+      ) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "fixture-probe-call",
+                      type: "function",
+                      function: {
+                        name: "factory_capability_probe",
+                        arguments: JSON.stringify({ token: "ok" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: {
+              prompt_tokens: 20,
+              completion_tokens: 10,
+              total_tokens: 30,
+            },
+          }),
+        );
+        return;
+      }
+      if (system.includes("Return only the JSON object")) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: { role: "assistant", content: '{"status":"ok"}' },
+              },
+            ],
+            usage: {
+              prompt_tokens: 20,
+              completion_tokens: 10,
+              total_tokens: 30,
+            },
+          }),
+        );
+        return;
+      }
+      if (system.includes("Planner consistency reviewer")) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: JSON.stringify({
+                    verdict: "CONSISTENT",
+                    findings: [],
+                    summary:
+                      "Objective, PlanSummary and PLAN are consistent in deterministic fixture data.",
+                  }),
+                },
+              },
+            ],
+            usage: {
+              prompt_tokens: 800,
+              completion_tokens: 120,
+              total_tokens: 920,
+            },
+          }),
+        );
+        return;
+      }
       if (system.includes("Semantic Assessor")) {
         const request = JSON.parse(user);
         assert.ok(request.objective, "semantic assessment prompt objective");
@@ -824,31 +908,58 @@ try {
   await page.goto(viteUrl);
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
 
-  const project = await coreApi("/projects", {
-    method: "POST",
-    body: JSON.stringify({
-      repository,
-      idempotency_key: "intake-e2e-project",
-    }),
-  });
-  await coreApi(`/projects/${project.id}/config`, {
-    method: "PUT",
-    body: JSON.stringify({
-      expectedRevision: 1,
-      allowedPaths: ["src"],
-      capabilities: ["repository-edit", "generic-toolchain"],
-      qualityProfile: {
-        requiredKinds: ["build", "test", "functional", "negative"],
-        requiredTags: [],
-      },
-      licensePolicy: {
-        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
-        denied: [],
-        allowUnfree: false,
-      },
-      active: true,
-    }),
-  });
+  let project;
+  if (w8) {
+    // Project creation and configuration are real operator UI steps. Only the
+    // deterministic provider/profile test setup below uses the API.
+    await page.goto(`${viteUrl}/#/projects`);
+    await page.getByRole("heading", { name: "Projects", level: 1 }).waitFor();
+    await page.getByRole("tab", { name: "Public Git URL" }).click();
+    await page.getByTestId("project-repository").fill(repository);
+    await page.getByRole("button", { name: "Register Project" }).click();
+    await page.waitForURL(/#\/projects\/[^/?]+/);
+    const projectId = decodeURIComponent(
+      page.url().match(/#\/projects\/([^/?]+)/)?.[1] ?? "",
+    );
+    assert.ok(projectId, "UI registered Project id");
+    await page.getByRole("button", { name: "Save configuration" }).waitFor();
+    await page.getByLabel("Allowed paths", { exact: true }).fill("src");
+    await page
+      .getByLabel("Capabilities", { exact: true })
+      .fill("repository-edit, generic-toolchain");
+    await page
+      .getByLabel("Required check kinds", { exact: true })
+      .fill("build, test, functional, negative");
+    await page.getByRole("button", { name: "Save configuration" }).click();
+    await page.getByText("Project configuration saved.").waitFor();
+    project = { id: projectId };
+  } else {
+    project = await coreApi("/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        repository,
+        idempotency_key: "intake-e2e-project",
+      }),
+    });
+    await coreApi(`/projects/${project.id}/config`, {
+      method: "PUT",
+      body: JSON.stringify({
+        expectedRevision: 1,
+        allowedPaths: ["src"],
+        capabilities: ["repository-edit", "generic-toolchain"],
+        qualityProfile: {
+          requiredKinds: ["build", "test", "functional", "negative"],
+          requiredTags: [],
+        },
+        licensePolicy: {
+          allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+          denied: [],
+          allowUnfree: false,
+        },
+        active: true,
+      }),
+    });
+  }
   // The fixture route is a non-subscription OpenAI-compatible connection;
   // live mode uses the explicitly supplied provider route.
   const leadModel = model;
@@ -924,14 +1035,55 @@ try {
     "profile must be executable for the fake default route",
   );
 
-  await page.reload();
+  if (w8) {
+    // Verify the seeded capability for the fixture route with Core's bounded
+    // probe protocol, then configure the existing planner agent role/route.
+    const probe = await coreApi("/agent-roles/model-capabilities/probe", {
+      method: "POST",
+      body: JSON.stringify({ provider, model }),
+    });
+    assert.ok(probe.capability, "capability probe returned the verified route");
+    const plannerRole = await coreApi("/agent-roles/planner");
+    const plannerRoute = await coreApi("/agent-roles/planner", {
+      method: "PUT",
+      body: JSON.stringify({
+        expectedRevision: plannerRole.revision,
+        route: {
+          enabled: true,
+          provider,
+          model,
+          baseUrl: "",
+          thinking: "medium",
+          maxInputTokens: 90000,
+          maxOutputTokens: 16384,
+          timeoutSeconds: 300,
+          maxRetries: 0,
+          maxConcurrency: 1,
+          fallbackPolicy: "FAIL_CLOSED",
+          fallback: null,
+        },
+      }),
+    });
+    assert.equal(
+      plannerRoute.executable,
+      true,
+      "planner role route executable",
+    );
+  }
+
+  if (w8) {
+    await page.goto(`${viteUrl}/#/`);
+  } else {
+    await page.reload();
+  }
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
   await page.getByLabel("Project", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("Execution profile", { exact: true })
     .selectOption(profile.id);
-  const objective =
-    "Add a deterministic CSV export endpoint and cover it with tests.";
+  const objective = w8
+    ? "Add a deterministic CSV export endpoint and deliver the bounded fixture change."
+    : "Add a deterministic CSV export endpoint and cover it with tests.";
   await page.getByLabel("Your instruction to the Lead").fill(objective);
   await page.getByRole("button", { name: "Send to Lead" }).click();
   await page
@@ -978,6 +1130,153 @@ try {
       },
     );
     assert.ok(admission.admissionId, "subscription admission id");
+  }
+
+  let w8Result = null;
+  if (w8) {
+    await page.goto(`${viteUrl}/#/requests/${encodeURIComponent(requestId)}`);
+    await page.getByRole("heading", { name: objective }).waitFor();
+    await page
+      .getByText("Blocked", { exact: true })
+      .first()
+      .waitFor({ timeout: 120_000 })
+      .catch(() => {});
+    const prepareSummary = page.getByRole("button", {
+      name: "Prepare plan summary",
+    });
+    await prepareSummary.waitFor({ timeout: 120_000 });
+    await prepareSummary.click();
+    await page.getByText("Plan summary saved.").waitFor({ timeout: 60_000 });
+    const summary = await coreApi(
+      `/agentic/requests/${encodeURIComponent(requestId)}/plan-summary`,
+    );
+    assert.equal(
+      summary.digest.length,
+      64,
+      "PlanSummary persisted with digest",
+    );
+
+    const runConsistency = page.getByRole("button", {
+      name: "Run Planner consistency review",
+    });
+    await runConsistency.waitFor({ timeout: 60_000 });
+    await runConsistency.click();
+    await page
+      .getByText("Planner consistency review recorded.")
+      .waitFor({ timeout: 60_000 });
+    const consistency = await waitForValue(
+      () =>
+        coreApi(
+          `/agentic/requests/${encodeURIComponent(requestId)}/plan-consistency-review`,
+        ),
+      (value) =>
+        value.review?.status === "COMPLETED" &&
+        value.review?.verdict === "CONSISTENT" &&
+        value.review?.summaryDigest === summary.digest,
+      "Planner consistency review bound to PlanSummary",
+      60_000,
+    );
+    assert.equal(consistency.review.role, "planner");
+    assert.equal(consistency.review.blockingCount, 0);
+    assert.equal(consistency.review.digest.length, 64);
+    await page.getByText("Consistent", { exact: true }).first().waitFor();
+
+    // Pending exception created by the real autonomous start gate for the
+    // reserved delivery objective. The Owner decides it in Decision Inbox.
+    const pending = await waitForValue(
+      () =>
+        coreApi(
+          `/autonomy-exceptions?status=PENDING&project_id=${encodeURIComponent(project.id)}`,
+        ),
+      (value) =>
+        value.exceptions.some(
+          (entry) => entry.requestId === intake.leadRequestId,
+        ),
+      "pending autonomy exception",
+      120_000,
+    );
+    const pendingException = pending.exceptions.find(
+      (entry) => entry.requestId === intake.leadRequestId,
+    );
+    assert.ok(pendingException, "request-bound pending exception");
+    assert.equal(pendingException.effect, "delivery");
+    assert.equal(pendingException.kind, "RESERVED_ACTION");
+
+    // Desktop/mobile check of the real request conversation + consistency UI.
+    for (const [width, height] of [
+      [1440, 900],
+      [834, 1112],
+      [390, 844],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      assert.ok(
+        overflow <= 1,
+        `request workspace overflow ${overflow}px at ${width}`,
+      );
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.goto(`${viteUrl}/#/inbox`);
+    await page
+      .getByRole("heading", { name: "Decision Inbox", level: 1 })
+      .waitFor();
+    const exceptionsPanel = page.getByTestId("autonomy-exceptions-panel");
+    await exceptionsPanel.waitFor({ timeout: 60_000 });
+    const exceptionCard = exceptionsPanel.locator(
+      `[data-testid="autonomy-exception-${pendingException.id}"]`,
+    );
+    await exceptionCard.waitFor({ timeout: 60_000 });
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      assert.ok(
+        overflow <= 1,
+        `decision inbox overflow ${overflow}px at ${width}`,
+      );
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await exceptionCard
+      .getByLabel("Decision reason")
+      .fill("Owner reviewed the exact fixture delivery exception.");
+    await exceptionCard
+      .getByRole("button", { name: "Approve exact exception" })
+      .click();
+    const approved = await waitForValue(
+      () =>
+        coreApi(
+          `/autonomy-exceptions/${encodeURIComponent(pendingException.id)}`,
+        ),
+      (value) => value.status === "APPROVED",
+      "exception decision",
+      60_000,
+    );
+    assert.equal(approved.decidedBy, "local-owner");
+    assert.equal(approved.draftDigest, pendingException.draftDigest);
+    w8Result = {
+      projectViaUi: true,
+      projectId: project.id,
+      planSummaryDigest: summary.digest,
+      consistencyReviewId: consistency.review.id,
+      consistencyReviewDigest: consistency.review.digest,
+      consistencyVerdict: consistency.review.verdict,
+      exceptionId: pendingException.id,
+      exceptionEffect: pendingException.effect,
+      exceptionDigest: pendingException.draftDigest,
+      exceptionDecision: approved.status,
+      responsiveWidths: "1440/834/390",
+    };
   }
 
   const prepared = await waitForValue(
@@ -1542,6 +1841,50 @@ try {
       .getByRole("row", { name: /reviewer\s+passed\s+executed/i })
       .waitFor();
 
+    let followUpResult = null;
+    if (w8) {
+      await page.goto(`${viteUrl}/#/requests/${encodeURIComponent(requestId)}`);
+      await page.getByRole("heading", { name: objective }).waitFor();
+      await page.getByText("Completed", { exact: true }).first().waitFor();
+      const followUpBody =
+        "Document the bounded fixture follow-up regression note.";
+      await page.getByLabel("Start a follow-up request").fill(followUpBody);
+      await page.getByRole("button", { name: "Start follow-up" }).click();
+      await page
+        .getByText(
+          "Core recorded the message and created one follow-up request.",
+        )
+        .waitFor({ timeout: 60_000 });
+      const parentAfter = await coreApi(
+        `/intake/requests/${encodeURIComponent(requestId)}`,
+      );
+      const followUpRequest = parentAfter.followUpRequest;
+      assert.ok(followUpRequest?.id, "UI follow-up request id");
+      const child = await coreApi(
+        `/intake/requests/${encodeURIComponent(followUpRequest.id)}`,
+      );
+      assert.equal(child.objective, followUpBody);
+      assert.equal(child.parentRequestId, requestId);
+      assert.ok(
+        parentAfter.messages.some(
+          (message) =>
+            message.body === followUpBody &&
+            message.followUpRequestId === followUpRequest.id,
+        ),
+        "follow-up message links the child request",
+      );
+      await page.getByRole("link", { name: "Open follow-up" }).click();
+      await page
+        .getByRole("heading", { name: followUpBody })
+        .waitFor({ timeout: 60_000 });
+      followUpResult = {
+        parentRequestId: requestId,
+        childRequestId: followUpRequest.id,
+        sourceMessageLinked: true,
+        via: "browser_follow_up",
+      };
+      w8Result = { ...(w8Result ?? {}), followUp: followUpResult };
+    }
     fullResult = {
       journey: "intake-full",
       request: requestId,
@@ -1571,6 +1914,7 @@ try {
       gateReasons: gate.reasons,
       campaignStatus: acceptedCampaign.campaign.status,
       persistence: "CORE_RESTART_AND_BROWSER_RELOAD",
+      ...(w8Result ? { w8LeadJourney: w8Result } : {}),
     };
   }
 
@@ -1607,7 +1951,7 @@ try {
         : full
           ? "DETERMINISTIC_FIXTURE"
           : "DETERMINISTIC_FAKE_MODEL",
-      journey: full ? "intake-full" : "intake",
+      journey: full ? (w8 ? "w8-lead-journey" : "intake-full") : "intake",
       ...(fullResult ?? {}),
     }),
   );

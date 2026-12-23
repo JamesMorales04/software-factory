@@ -5808,4 +5808,108 @@ export const es: Catalog = {
     "Office se abre directamente contra Core en este equipo. No se requieren inscripción, inicio de sesión, cookies ni sesiones de dispositivo de Factory.",
   "access.refreshNote":
     "El estado de acceso se lee desde Core. Tailscale sigue siendo la frontera de red privada y nunca requiere un inicio de sesión de Factory.",
+  "request.consistency.title": "Revisión de consistencia del plan del Planner",
+  "request.consistency.description":
+    "Comparación estructurada del objetivo, el PlanSummary y el plan congelado por el rol Planner existente. Los hallazgos son evidencia consultiva; solo Core y el Owner deciden.",
+  "request.consistency.run": "Ejecutar revisión de consistencia del Planner",
+  "request.consistency.running": "Ejecutando revisión de consistencia…",
+  "request.consistency.runUnavailable":
+    "Se requiere un artefacto PLAN persistido antes de ejecutar la revisión de consistencia.",
+  "request.consistency.empty":
+    "Aún no se ha registrado una revisión de consistencia del Planner.",
+  "request.consistency.error":
+    "No se pudo ejecutar la revisión de consistencia del Planner.",
+  "request.consistency.recorded":
+    "Revisión de consistencia del Planner registrada.",
+  "request.consistency.stale":
+    "Esta revisión no vincula el plan o PlanSummary actual; ejecuta una nueva revisión antes de confiar en ella.",
+  "request.consistency.requiresOwner":
+    "Los hallazgos bloqueantes o fallidos requieren una decisión explícita del Owner sobre el plan; Core no aprobará ni congelará automáticamente este plan.",
+  "request.consistency.notTested":
+    "No probada: la ruta del rol Planner no está disponible o verificada. No se realizó ninguna llamada al modelo y esto no es una aprobación.",
+  "request.consistency.failed":
+    "La revisión de consistencia no completó con salida estructurada válida; el plan no puede aprobarse automáticamente.",
+  "request.consistency.planRevision": "Revisión del plan",
+  "request.consistency.verdictLabel": "Veredicto",
+  "request.consistency.verdictNone": "Sin veredicto",
+  "request.consistency.blocking": "Hallazgos bloqueantes",
+  "request.consistency.roleRoute": "Ruta del Planner",
+  "request.consistency.routeRevision": "revisión de ruta {revision}",
+  "request.consistency.digest": "Digest de la revisión",
+  "request.consistency.recordedAt": "Registrada",
+  "request.consistency.findings": "Hallazgos",
+  "request.consistency.findingsEmpty": "No se registraron hallazgos.",
+  "request.consistency.evidence": "Evidencia",
+  "request.consistency.status.COMPLETED": "Completada",
+  "request.consistency.status.MODEL_FAILED": "Fallo de llamada al modelo",
+  "request.consistency.status.OUTPUT_INVALID": "Salida inválida",
+  "request.consistency.status.NOT_TESTED": "No probada",
+  "request.consistency.verdict.CONSISTENT": "Consistente",
+  "request.consistency.verdict.CHANGES_REQUIRED": "Requiere cambios",
+  "request.consistency.verdict.REJECTED": "Rechazado",
+  "request.consistency.severity.BLOCKING": "Bloqueante",
+  "request.consistency.severity.WARNING": "Advertencia",
+  "request.consistency.category.OBJECTIVE_MISMATCH": "Objetivo inconsistente",
+  "request.consistency.category.SUMMARY_MISMATCH": "Resumen inconsistente",
+  "request.consistency.category.SCOPE": "Alcance",
+  "request.consistency.category.VERIFICATION": "Verificación",
+  "request.consistency.category.RISK": "Riesgo",
+  "request.consistency.category.EXTERNAL_EFFECT": "Efecto externo",
+  "request.consistency.category.BUDGET": "Presupuesto",
+  "request.consistency.category.DOCUMENTATION": "Documentación",
+  "request.consistency.category.DEPENDENCY": "Dependencia",
+  "request.consistency.category.OTHER": "Otro",
+  "autonomy.kind.RESERVED_ACTION": "Acción reservada",
+  "autonomy.kind.EXTERNAL_EFFECT": "Efecto externo",
+  "autonomy.kind.OVER_BUDGET": "Sobre presupuesto",
+  "autonomy.kind.AMBIGUITY": "Ambigüedad",
+  "autonomy.kind.POLICY_OUTSIDE_ENVELOPE": "Política fuera del sobre",
+  "autonomy.status.PENDING": "Pendiente",
+  "autonomy.status.APPROVED": "Aprobada",
+  "autonomy.status.DENIED": "Denegada",
+  "autonomy.status.EXPIRED": "Expirada",
+  "autonomy.status.CANCELLED": "Cancelada",
+  "autonomy.fields.effect": "Efecto",
+  "autonomy.fields.kind": "Tipo",
+  "autonomy.fields.status": "Estado",
+  "autonomy.fields.risk": "Clase de riesgo",
+  "autonomy.fields.external": "efecto externo",
+  "autonomy.fields.parameters": "Parámetros",
+  "autonomy.fields.noParameters": "Sin parámetros",
+  "autonomy.fields.digest": "Digest exacto del borrador",
+  "autonomy.fields.expires": "Expira",
+  "autonomy.fields.noExpiry": "Sin expiración",
+  "autonomy.fields.projectScoped": "Del proyecto",
+  "autonomy.fields.decisionReason": "Motivo de la decisión",
+  "autonomy.request.title": "Excepciones de autonomía",
+  "autonomy.request.description":
+    "Los efectos reservados, sobre presupuesto o condicionados por el charter de esta solicitud esperan una decisión explícita del Owner en la Bandeja de decisiones.",
+  "autonomy.request.openInbox": "Revisar en la Bandeja de decisiones",
+  "autonomy.inbox.title": "Excepciones de autonomía",
+  "autonomy.inbox.hint": "Decisiones exactas y unidireccionales del Owner",
+  "autonomy.inbox.description":
+    "Los efectos reservados, sobre presupuesto o condicionados por el charter esperan una decisión explícita del Owner. La aprobación vincula el digest exacto del borrador y la solicitud; nunca es transferible ni aplica a efectos prohibidos.",
+  "autonomy.inbox.loading": "Cargando excepciones de autonomía…",
+  "autonomy.inbox.empty":
+    "No hay excepciones de autonomía pendientes de decisión.",
+  "autonomy.inbox.projectRequest": "Proyecto {project} · Solicitud {request}",
+  "autonomy.inbox.exactDigestNote":
+    "La aprobación vincula el digest del borrador {digest}…; cambiar cualquier efecto o parámetro requiere una nueva excepción.",
+  "autonomy.inbox.forbidden":
+    "Este efecto nunca es delegable y no puede aprobarse como excepción.",
+  "autonomy.inbox.reasonPlaceholder":
+    "¿Por qué apruebas o deniegas esta excepción exacta?",
+  "autonomy.inbox.reasonRequired": "Introduce un motivo de decisión.",
+  "autonomy.inbox.approve": "Aprobar excepción exacta",
+  "autonomy.inbox.deny": "Denegar excepción",
+  "autonomy.inbox.submitting": "Registrando decisión…",
+  "autonomy.inbox.approved":
+    "Excepción aprobada. Core reevaluará el flujo exacto.",
+  "autonomy.inbox.denied": "Excepción denegada.",
+  "autonomy.inbox.stale":
+    "Esta excepción cambió, expiró o ya fue decidida. La lista se actualizó; revisa el estado actual antes de decidir.",
+  "autonomy.inbox.error":
+    "No se pudo registrar la decisión de la excepción de autonomía.",
+  "autonomy.inbox.loadError":
+    "No se pudieron cargar las excepciones de autonomía.",
 };
