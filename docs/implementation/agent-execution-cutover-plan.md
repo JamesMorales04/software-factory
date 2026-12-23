@@ -41,8 +41,8 @@
 | Package | Depende de | Estado |
 |---|---|---|
 | SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | INTEGRADO (`15d87337`, fixtures `93f11aef`) | `skill_registry` 8/8, `knowledge` 11/11, `planning::skills` 11/11, `planning::skill_refresh` 6/6, `db::agentic_knowledge` 5/5; `bin/core.rs` pendiente de SA-5 |
-| SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | EN_EJECUCION (`/tmp/opencode/sf-sa5`, WIP `501d7b5c` + SA-4 `836f7c76` + fixtures `df8e2925`); `cargo check --lib --bin factory-core --bin factory-reviewer` en curso |
-| SA-6 Worker cutover | SA-2, SA-5 | PENDIENTE |
+| SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | INTEGRADO (`627b8bad`, `8857d226`, `2f1cc09b`, `e5e3fb31`) | `cargo check --lib --bin factory-core --bin factory-reviewer` PASS; SA-5 reportó `agent_runtime` 146/146, `review_calls`/review tests 171/171 en `factory-core` test-support y `factory-reviewer` 1/1; `migration_skill_refresh` actualizado en `1013b95b`; huecos abiertos: metadata ledger, `ReviewReceipt` sin mode/route/schema, `reviewPlan` fuera del schema visible de Planner, Gate legacy no conectado a `validate_review_gate_receipts` |
+| SA-6 Worker cutover | SA-2, SA-5 | EN_EJECUCION |
 | SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | INTEGRADO (`1d95789e`) | `npm run typecheck` PASS en rama integrada; SA-7 reportó `lint:typed` PASS, `lint` PASS y `npx vitest run` 614/614 con `Home.test.tsx` flaky intermitente; browser/a11y/Playwright `NOT_TESTED`; pendientes DTO/endpoints de SA-5 |
 | SA-8 Documentación/contratos | contrato Ola 0 | INTEGRADO (`0cee0045`) |
 
