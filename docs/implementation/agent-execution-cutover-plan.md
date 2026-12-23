@@ -1,0 +1,68 @@
+# Plan de ejecución — cutover de ejecución de agentes
+
+**Estado:** EN_PROGRESO (Ola 0 completada; Ola 1 en ejecución).
+**Contrato:** [agent-execution-cutover.md](../contracts/agent-execution-cutover.md).
+**ADR:** [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md).
+**Base:** `main` (`39e969eb`) + rama de integración
+`rework/agent-execution-cutover`.
+
+## Regla de integración
+
+- Cada paquete trabaja en un worktree/rama con ownership disjunto.
+- `native/src/bin/core.rs` se toca en una sola ola y por un solo package
+  (SA-5) para evitar conflictos.
+- Ningún paquete declara `PASS` sin comando ejecutado y salida registrada.
+- No se añaden shims, alias, dual-read ni decoders de versión anterior.
+- Las pruebas flaky de Office (`Settings.test.tsx`/`Home.test.tsx`) se
+  estabilizan aparte salvo que bloqueen esta suite.
+
+## Ola 0 — contrato y ownership
+
+- [x] Lectura de contratos/código actuales (`agent-roles.md`,
+  `agent_roles.rs`, `execution_profile.rs`, `agent_runtime/**`,
+  `model_gateway.rs`, `model_output.rs`, `review_roles.rs`,
+  `review_fleet.rs`, `worker.rs`, `reviewer.rs`, `knowledge.rs`,
+  `planning/skills.rs`, `db/agentic_knowledge.rs`, Compose/deploy).
+- [x] ADR-0051 y contrato de cutover.
+- [x] Mapa de ownership y creación de worktrees SA-1/SA-2/SA-3.
+- [x] Módulos base declarados en `native/src/lib.rs` por el orquestador:
+  `agent_assets`, `output_contracts`, `portable_config`, `skill_registry`.
+
+## Ola 1 — paralelo (sin `bin/core.rs`)
+
+| Package | Rama/worktree | Estado | Evidencia |
+|---|---|---|---|
+| SA-1 prompts/skills code-owned | `rework/sa-1-prompts` / `/tmp/opencode/sf-sa1` | EN_EJECUCION | pendiente |
+| SA-2 output contracts/gateway | `rework/sa-2-outputs` / `/tmp/opencode/sf-sa2` | EN_EJECUCION | pendiente |
+| SA-3 topología/DB/config portable/0123 | `rework/sa-3-topology` / `/tmp/opencode/sf-sa3` | EN_EJECUCION | pendiente |
+
+## Ola 2 — integración secuencial
+
+| Package | Depende de | Estado |
+|---|---|---|
+| SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | PENDIENTE |
+| SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | PENDIENTE |
+| SA-6 Worker cutover | SA-2, SA-5 | PENDIENTE |
+| SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | PENDIENTE |
+| SA-8 Documentación/contratos | contrato Ola 0 | PENDIENTE |
+
+## Ola 3 — verificación
+
+| Gate | Comando | Resultado |
+|---|---|---|
+| Rust format | `cargo fmt --all -- --check` | PENDIENTE |
+| Rust checks | `cargo check -p factory-native --all-targets` | PENDIENTE |
+| Rust tests | `cargo test -p factory-native --lib` y suites afectadas | PENDIENTE |
+| Office typecheck | `npm run typecheck` (en `office/`) | PENDIENTE |
+| Office tests | `npm run test` (en `office/`) | PENDIENTE |
+| Compose policy/scripts | `bash scripts/ci/quality-harness.sh` u equivalente aplicable | PENDIENTE |
+| Auditoría legacy | búsqueda de `semantic_reviewer`, `semanticReviewer`, `reviewer_*`, `supervisorPolicy.enabled`, prompts hardcodeados | PENDIENTE |
+
+## Riesgos y elementos fuera de alcance
+
+- `SEC-01`/aislamiento extendido, master-key/encryption-at-rest y soporte real
+  Windows/Nix/Podman quedan fuera salvo que una prueba existente bloquee.
+- Provider real/Podman/Windows/Tailscale real quedan `NOT_TESTED`/`BLOCKED` si
+  el entorno no está disponible; los evals usan provider fake como mínimo.
+- Cualquier contradicción de contrato o seguridad se escala antes de elegir una
+  interpretación permisiva.
