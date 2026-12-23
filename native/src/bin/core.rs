@@ -3243,12 +3243,22 @@ async fn update_provider_settings(
         input_micros_per_million: existing
             .as_ref()
             .map(|value| value.input_micros_per_million)
-            .or_else(|| pricing.map(|pricing| pricing.input_micros_per_million))
+            .filter(|value| *value > 0)
+            .or_else(|| {
+                pricing
+                    .map(|pricing| pricing.input_micros_per_million)
+                    .filter(|value| *value > 0)
+            })
             .unwrap_or(150_000),
         output_micros_per_million: existing
             .as_ref()
             .map(|value| value.output_micros_per_million)
-            .or_else(|| pricing.map(|pricing| pricing.output_micros_per_million))
+            .filter(|value| *value > 0)
+            .or_else(|| {
+                pricing
+                    .map(|pricing| pricing.output_micros_per_million)
+                    .filter(|value| *value > 0)
+            })
             .unwrap_or(600_000),
     };
     let cache = app.db.provider_model_cache();
@@ -22347,7 +22357,8 @@ fn autopilot_step_error(step: &str, status: StatusCode, value: &Value) -> Error 
         "AGENTIC_PLAN_INVALID" => "AGENTIC_PLAN_INVALID",
         "AGENTIC_PLAN_OUTPUT_INVALID" => "AGENTIC_PLAN_OUTPUT_INVALID",
         "AGENTIC_MODEL_OUTPUT_TRUNCATED" => "AGENTIC_MODEL_OUTPUT_TRUNCATED",
-        "AGENTIC_MODEL_UNAVAILABLE" => "AGENTIC_MODEL_UNAVAILABLE",
+        "AGENTIC_MODEL_UNAVAILABLE" | "ASSESSMENT_UNAVAILABLE" => "AGENTIC_MODEL_UNAVAILABLE",
+        "AGENTIC_TRIAGE_FAILED" => "AGENTIC_TRIAGE_FAILED",
         "AGENTIC_LEAD_OUTPUT_BOUND_INSUFFICIENT" => "AGENTIC_LEAD_OUTPUT_BOUND_INSUFFICIENT",
         "ASSESSMENT_TRANSIENT" => "ASSESSMENT_TRANSIENT",
         "AUTOPILOT_ASSESSMENT_IN_PROGRESS" => "AUTOPILOT_ASSESSMENT_IN_PROGRESS",
@@ -22447,6 +22458,7 @@ fn autopilot_stop(error: &Error) -> AutopilotStop {
             | "ASSESSMENT_TRANSIENT"
             | "PLAN_LANE_ELEVATED"
             | "AGENTIC_MODEL_UNAVAILABLE"
+            | "AGENTIC_TRIAGE_FAILED"
             | "AGENTIC_LEAD_OUTPUT_BOUND_INSUFFICIENT"
             | "ENVIRONMENT_BUILDER_UNAVAILABLE"
             | "ENVIRONMENT_BUILD_FAILED"
@@ -22752,6 +22764,18 @@ async fn prepare_autonomous_plan(
 ) -> Result<AutonomousPlanPreparation, Error> {
     use factory_native::agentic::ChangeRoute;
     ensure_autopilot_not_withdrawn(app, &record.lead_request_id).await?;
+    // The single autonomous flow runs the same bounded semantic triage the
+    // Director exposes once per request. Its typed output supplies the
+    // expected-unit and stack signals; deterministic floors still win and an
+    // already recorded assessment is reused on resume/replay.
+    if matches!(
+        app.db.agentic_assessment(&record.id).await,
+        Err(Error::NotFound)
+    ) {
+        let response =
+            assess_agentic_request(State(Arc::clone(app)), AxumPath(record.id.clone())).await;
+        let _ = autopilot_response_value(response, "semantic-triage").await?;
+    }
     let context = agentic_triage_context(app, record).await?;
     if context.triage.route == ChangeRoute::NoAgent {
         return Err(Error::IntakeConflict {
@@ -34160,7 +34184,32 @@ mod tests {
                     .find(|message| message["role"] == "user")
                     .and_then(|message| message["content"].as_str())
                     .unwrap_or_default();
-                let content = if system.contains("Software Factory Planner") {
+                let content = if system.contains("Semantic Assessor") {
+                    json!({
+                        "requestKind": "CHANGE",
+                        "route": "DIRECT",
+                        "assurance": "STANDARD",
+                        "stack": {
+                            "languages": ["rust"],
+                            "packageManagers": ["cargo"],
+                            "buildTools": ["cargo"],
+                            "evidenceRefs": ["Cargo.toml"],
+                            "confidence": "high"
+                        },
+                        "files": [],
+                        "domains": [],
+                        "risk": "low",
+                        "ambiguous": false,
+                        "architectureUncertainty": false,
+                        "crossModule": false,
+                        "publicContract": false,
+                        "dataOrSchema": false,
+                        "securityBoundary": false,
+                        "skillNeeds": [],
+                        "unknowns": []
+                    })
+                    .to_string()
+                } else if system.contains("Software Factory Planner") {
                     planner_model_content()
                 } else if user.contains(
                     "bounded Intelligent Lead reviewing the exact licence identity evidence",
@@ -34984,7 +35033,11 @@ mod tests {
             );
             first.expect("first preparation");
             second.expect("second preparation");
-            assert_eq!(calls.lock().unwrap().len(), 2);
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                3,
+                "one semantic triage, one Planner and one environment review"
+            );
             let artifacts = fixture.app.db.planning_artifacts(&intake_id).await.unwrap();
             assert_eq!(
                 artifacts
@@ -35110,8 +35163,8 @@ mod tests {
             let calls_after = calls.lock().unwrap().len();
             assert_eq!(
                 calls_after,
-                calls_before + 1,
-                "only the pending environment review may add a model call"
+                calls_before + 2,
+                "only semantic triage and the pending environment review may add model calls"
             );
             assert!(fixture.app.db.agentic_spec(&intake_id).await.is_ok());
             assert_eq!(
@@ -35146,7 +35199,11 @@ mod tests {
             );
             assert_eq!(http.0, StatusCode::OK, "{}", http.1);
             prepared.expect("autopilot preparation");
-            assert_eq!(calls.lock().unwrap().len(), 2);
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                3,
+                "one semantic triage, one Planner and one environment review"
+            );
             assert_eq!(
                 fixture
                     .app
@@ -36897,6 +36954,10 @@ mod tests {
                 PROVIDER_DEFAULT_MAX_OUTPUT_TOKENS
             );
             assert!(settings.max_output_tokens >= AGENTIC_LEAD_TRUNCATION_RETRY_CEILING);
+            assert!(
+                settings.input_micros_per_million > 0 && settings.output_micros_per_million > 0,
+                "a seeded connection with no catalog pricing must still persist a buildable gateway pricing baseline"
+            );
 
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
@@ -39852,8 +39913,8 @@ mod tests {
                 let calls = calls.lock().unwrap();
                 assert_eq!(
                     calls.len(),
-                    2,
-                    "one Planner and one Lead environment review"
+                    3,
+                    "one semantic triage, one Planner and one Lead environment review"
                 );
             }
 

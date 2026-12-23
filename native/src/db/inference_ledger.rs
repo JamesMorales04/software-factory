@@ -2395,6 +2395,18 @@ pub(crate) async fn require_enabled_subscription_funding_for_route_in_tx(
         require_subscription_route_in_tx(connection, campaign_id, provider, model).await?;
         return Ok(());
     }
+    // A Campaign explicitly classified as METERED is funded by its billable
+    // API-key connection, not by a subscription admission or monetary envelope.
+    // It still uses only technical ceilings and the frozen route.
+    let metered: Option<(i64,)> = sqlx::query_as::query_as(
+        "SELECT 1 FROM inference_campaign_modes WHERE campaign_id=?1 AND mode='METERED'",
+    )
+    .bind(campaign_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if metered.is_some() {
+        return Ok(());
+    }
     #[cfg(any(test, feature = "test-support"))]
     if super::test_subscription_dispatch_admitted_for_route_in_tx(
         connection,

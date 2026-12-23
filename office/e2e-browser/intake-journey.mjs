@@ -705,7 +705,9 @@ async function waitForValue(load, accept, label, timeoutMs = 30_000) {
     }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 150));
   }
-  throw new Error(`${label} did not reach the expected state: ${last}`);
+  throw new Error(
+    `${label} did not reach the expected state: ${JSON.stringify(last)}`,
+  );
 }
 
 function coreEnvironment() {
