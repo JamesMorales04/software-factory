@@ -104,6 +104,7 @@ impl InstallToolRequest {
         fn identifier(value: &str) -> bool {
             !value.is_empty()
                 && value.len() <= 64
+                && !value.starts_with('-')
                 && value.chars().all(|character| {
                     character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
                 })
