@@ -19,7 +19,7 @@ export type AgentToolCatalogSource = { sourceId: string, sourceKind: AgentToolCa
 
 export type ToolGrantScope = { paths: Array<string>, argv: Array<Array<string>>, urls: Array<string>, leaseId: string | null, network: boolean, };
 
-export type ToolKind = "READ_FILE" | "LIST_DIR" | "GREP" | "WRITE_FILE" | "PATCH_FILE" | "DELETE_FILE" | "RENAME_FILE" | "RUN_COMMAND" | "GATEWAY_CALL" | "MCP_TOOL";
+export type ToolKind = "READ_FILE" | "LIST_DIR" | "GREP" | "WRITE_FILE" | "PATCH_FILE" | "DELETE_FILE" | "RENAME_FILE" | "RUN_COMMAND" | "INSTALL_TOOL" | "GATEWAY_CALL" | "MCP_TOOL";
 
 export type ToolScopeRequirement = "PATH" | "RENAME_PATHS" | "ARGV" | "NONE";
 
