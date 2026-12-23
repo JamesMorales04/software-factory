@@ -39,8 +39,8 @@ use crate::agentic::{
     validate_work_graph,
 };
 use crate::db::{AgentHandoffRecord, AgentLease, AgentSession, Database, NewRoleUsage};
-use crate::lead::RiskClass;
 use crate::execution_profile::ReviewMode;
+use crate::lead::RiskClass;
 use crate::output_contracts::{self, LeadRouteOutput};
 
 use provider::{AgentProvider, AgentProviderError, AgentProviderRequest, AgentProviderResponse};
@@ -119,7 +119,9 @@ impl RoleExecutionMetadata {
     }
 
     pub fn reviewer_mode_str(&self) -> String {
-        self.reviewer_mode.map(|mode| mode.as_str().to_owned()).unwrap_or_default()
+        self.reviewer_mode
+            .map(|mode| mode.as_str().to_owned())
+            .unwrap_or_default()
     }
 
     pub fn reviewer_specialization_str(&self) -> String {
@@ -403,10 +405,12 @@ impl AgentRuntime {
             }
         })?;
         options.schema_id = contract.schema_id.to_owned();
-        options.schema_json = contract.schema_text().map_err(|error| AgentRuntimeError::Asset {
-            code: "AGENT_ASSET_INVALID",
-            detail: error.to_string(),
-        })?;
+        options.schema_json = contract
+            .schema_text()
+            .map_err(|error| AgentRuntimeError::Asset {
+                code: "AGENT_ASSET_INVALID",
+                detail: error.to_string(),
+            })?;
         options.schema_sha256 = contract.schema_sha256.clone();
         options.domain_skills = self
             .domain_skills
@@ -421,10 +425,12 @@ impl AgentRuntime {
                 detail: error.to_string(),
             }
         })?;
-        bundle.verify_frozen().map_err(|error| AgentRuntimeError::Asset {
-            code: error.code(),
-            detail: error.to_string(),
-        })?;
+        bundle
+            .verify_frozen()
+            .map_err(|error| AgentRuntimeError::Asset {
+                code: error.code(),
+                detail: error.to_string(),
+            })?;
         if bundle.schema_id != contract.schema_id || bundle.schema_sha256 != contract.schema_sha256
         {
             return Err(AgentRuntimeError::OutputInvalid {
@@ -433,8 +439,12 @@ impl AgentRuntime {
                     .into(),
             });
         }
-        let metadata =
-            RoleExecutionMetadata::from_bundle(route, &bundle, reviewer_mode, reviewer_specialization);
+        let metadata = RoleExecutionMetadata::from_bundle(
+            route,
+            &bundle,
+            reviewer_mode,
+            reviewer_specialization,
+        );
         self.database
             .freeze_agent_session_metadata(&context.session_id, &metadata)
             .await
@@ -515,8 +525,15 @@ impl AgentRuntime {
         {
             Ok(model) => model,
             Err(error) => {
-                self.record_usage(route, context, "assess", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
+                self.record_usage(
+                    route,
+                    context,
+                    "assess",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
                 return Err(error);
             }
         };
@@ -638,8 +655,15 @@ impl AgentRuntime {
         let graph = match validate_work_graph(&model, &allowed_paths) {
             Ok(graph) => graph,
             Err(detail) => {
-                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
+                self.record_usage(
+                    route,
+                    context,
+                    "plan",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.work_graph.v1".into(),
                     detail,
@@ -746,15 +770,22 @@ impl AgentRuntime {
                 route.route.max_output_tokens,
             )
             .await?;
-        let model: SpecDraftModel = match self.decode_role_output("spec_manager", "specify", &response)
-        {
-            Ok(model) => model,
-            Err(error) => {
-                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response, &metadata)
+        let model: SpecDraftModel =
+            match self.decode_role_output("spec_manager", "specify", &response) {
+                Ok(model) => model,
+                Err(error) => {
+                    self.record_usage(
+                        route,
+                        context,
+                        "specify",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
                     .await?;
-                return Err(error);
-            }
-        };
+                    return Err(error);
+                }
+            };
         let graph_units = graph
             .units
             .iter()
@@ -764,8 +795,15 @@ impl AgentRuntime {
             if requirement.work_unit_id.trim().is_empty()
                 || !graph_units.contains(requirement.work_unit_id.as_str())
             {
-                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
+                self.record_usage(
+                    route,
+                    context,
+                    "specify",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.spec_draft.v1".into(),
                     detail: "a requirement does not name a validated WorkGraph unit".into(),
@@ -775,8 +813,15 @@ impl AgentRuntime {
         let spec = match compile_spec(&model, revision) {
             Ok(spec) => spec,
             Err(detail) => {
-                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
+                self.record_usage(
+                    route,
+                    context,
+                    "specify",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.spec_draft.v1".into(),
                     detail,
@@ -998,8 +1043,15 @@ impl AgentRuntime {
             ledger.interventions = ledger.interventions.saturating_add(1);
             ledger.last_intervention_at = Some(Utc::now());
         }
-        self.record_usage(route, context, "supervise", "COMPLETED", &response, &metadata)
-            .await?;
+        self.record_usage(
+            route,
+            context,
+            "supervise",
+            "COMPLETED",
+            &response,
+            &metadata,
+        )
+        .await?;
         Ok(SupervisorRun {
             output,
             route: route.evidence(),
@@ -1403,7 +1455,12 @@ fn review_floor_input_from_handoff(
             }
             _ => PlanningLane::Delegated,
         });
-    let flags = |name: &str| inputs.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let flags = |name: &str| {
+        inputs
+            .get(name)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
     let tags = |name: &str| {
         inputs
             .get(name)
@@ -1433,7 +1490,10 @@ fn review_floor_input_from_handoff(
     input.project_policy = project_policy;
     input.check_tags = tags("checkTags");
     input.quality_profile_tags = tags("qualityProfileTags");
-    if let Some(profile) = inputs.get("qualityProfile").and_then(serde_json::Value::as_str) {
+    if let Some(profile) = inputs
+        .get("qualityProfile")
+        .and_then(serde_json::Value::as_str)
+    {
         input.quality_profile_tags.push(profile.to_owned());
     }
     input
@@ -2226,8 +2286,13 @@ mod tests {
         let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
         let spec_session = session(&db, "spec_manager", "fake-spec", "spec-model").await;
         let lead_session = session(&db, "lead", "fake-lead", "lead-model").await;
-        let supervisor_session =
-            session(&db, "operation_manager", "fake-supervisor", "supervisor-model").await;
+        let supervisor_session = session(
+            &db,
+            "operation_manager",
+            "fake-supervisor",
+            "supervisor-model",
+        )
+        .await;
 
         let provider = FakeAgentProvider::new()
             .respond("fake-triage", "triage-model", triage_json())
@@ -2845,11 +2910,8 @@ mod tests {
         let view = role_view("triage", "fake-triage", "triage-model");
         let route = ExecutableAgentRoute::from_view(&view, "triage").unwrap();
         let triage_session = session(&db, "triage", "fake-triage", "triage-model").await;
-        let provider = FakeAgentProvider::new().respond(
-            "fake-triage",
-            "triage-model",
-            triage_json(),
-        );
+        let provider =
+            FakeAgentProvider::new().respond("fake-triage", "triage-model", triage_json());
         let run = runtime
             .run_triage(
                 &route,
@@ -2867,7 +2929,10 @@ mod tests {
         assert_eq!(frozen_session.prompt_bundle_sha256.len(), 64);
         assert!(!frozen_session.prompt_bundle_revision.is_empty());
         assert!(!frozen_session.skill_revisions.is_empty());
-        assert_eq!(frozen_session.skill_revisions.len(), frozen_session.skill_hashes.len());
+        assert_eq!(
+            frozen_session.skill_revisions.len(),
+            frozen_session.skill_hashes.len()
+        );
         let usage = db.role_usage("campaign-1").await.unwrap();
         let usage = usage
             .iter()
@@ -2875,14 +2940,21 @@ mod tests {
             .expect("triage usage");
         assert_eq!(usage.schema_id, "factory.triage_decision.v1");
         assert_eq!(usage.schema_sha256.len(), 64);
-        assert_eq!(usage.prompt_bundle_sha256, frozen_session.prompt_bundle_sha256);
+        assert_eq!(
+            usage.prompt_bundle_sha256,
+            frozen_session.prompt_bundle_sha256
+        );
         assert_eq!(usage.role_definition_revision, 1);
         assert_eq!(usage.route_revision, 1);
         let request = provider.calls().remove(0);
         assert_eq!(request.action, "assess");
         assert_eq!(request.expected_schema, "factory.triage_decision.v1");
         assert!(request.system_prompt.contains("factory.triage_decision.v1"));
-        assert!(request.system_prompt.contains("Frozen Context (Untrusted Data)"));
+        assert!(
+            request
+                .system_prompt
+                .contains("Frozen Context (Untrusted Data)")
+        );
         assert!(request.system_prompt.contains("change one bounded module"));
 
         // A different context/objective would compose a different bundle for
@@ -2984,7 +3056,11 @@ mod tests {
                 .system_prompt
                 .contains("factory-domain-skill: domain_skill:sqlite-guidance@rev-42")
         );
-        assert!(request.system_prompt.contains("Frozen Context (Untrusted Data)"));
+        assert!(
+            request
+                .system_prompt
+                .contains("Frozen Context (Untrusted Data)")
+        );
         let _ = std::fs::remove_file(path);
     }
 }

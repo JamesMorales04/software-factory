@@ -1041,7 +1041,10 @@ impl ReviewPlan {
             }
             if entry.rationale.trim().is_empty()
                 || entry.rationale.chars().count() > MAX_REVIEW_PLAN_RATIONALE_CHARS
-                || entry.rationale.chars().any(|character| character.is_control())
+                || entry
+                    .rationale
+                    .chars()
+                    .any(|character| character.is_control())
             {
                 return Err(ReviewPlanError::Incomplete(format!(
                     "specialization {} requires a bounded rationale",

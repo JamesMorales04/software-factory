@@ -2494,7 +2494,7 @@ impl Database {
         self.seed_agent_role_route_fixture("repairer", "fake-repairer", "repairer-model")
             .await?;
         self.seed_agent_role_route_fixture("reviewer", "fake-reviewer", "reviewer-model")
-        .await?;
+            .await?;
         let signals = crate::agentic::TriageSignals {
             objective: "change one bounded module".into(),
             files: vec!["native/src/agent_runtime/mod.rs".into()],
@@ -4791,10 +4791,8 @@ fn role_usage_from_row(row: &SqliteRow) -> Result<NewRoleUsageOwned, Error> {
         usage_known: row.try_get::<i64, _>("usage_known")? != 0,
         outcome: row.try_get("outcome")?,
         created_at: row.try_get("created_at")?,
-        role_definition_revision: u32::try_from(
-            row.try_get::<i64, _>("role_definition_revision")?,
-        )
-        .map_err(|_| Error::Invalid("role usage definition revision"))?,
+        role_definition_revision: u32::try_from(row.try_get::<i64, _>("role_definition_revision")?)
+            .map_err(|_| Error::Invalid("role usage definition revision"))?,
         prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
         prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
         skill_revisions: serde_json::from_str(&skill_revisions_json)
@@ -6907,9 +6905,13 @@ mod tests {
         db.seed_agent_role_route_fixture("reviewer", "fake-reviewer", "reviewer-model")
             .await
             .unwrap();
-        db.seed_agent_role_route_fixture("operation_manager", "fake-supervisor", "supervisor-model")
-            .await
-            .unwrap();
+        db.seed_agent_role_route_fixture(
+            "operation_manager",
+            "fake-supervisor",
+            "supervisor-model",
+        )
+        .await
+        .unwrap();
         db.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
@@ -8351,12 +8353,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut review = envelope(
-            &lead,
-            "key-review",
-            HandoffTask::Review,
-            "reviewer",
-        );
+        let mut review = envelope(&lead, "key-review", HandoffTask::Review, "reviewer");
         review.constraints.candidate_sha = Some("a".repeat(40));
         review.constraints.work_graph_revision = Some(1);
         review.constraints.reviewer_role = Some("FUNCTIONAL".into());
@@ -8689,7 +8686,12 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut handoff = envelope(&lead, "key-supervise", HandoffTask::Supervise, "operation_manager");
+        let mut handoff = envelope(
+            &lead,
+            "key-supervise",
+            HandoffTask::Supervise,
+            "operation_manager",
+        );
         handoff.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
             "operation_manager",
             crate::agent_roles::ToolPack::Supervision,
@@ -8945,5 +8947,4 @@ mod tests {
             let _ = std::fs::remove_file(path);
         }
     }
-
 }

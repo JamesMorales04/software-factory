@@ -14,9 +14,9 @@ use sqlx_sqlite::{SqliteConnection, SqliteRow};
 use uuid::Uuid;
 
 use crate::skill_registry::{
-    PersistedKnowledgePack, SkillGap, SkillGapReason, SkillPolicyRevision, SkillRevision,
-    SkillRevisionSource, SkillScope, SkillStatus, SkillUseRecord, PROJECT_PROMOTION_SUCCESSES,
-    weekly_review_after,
+    PROJECT_PROMOTION_SUCCESSES, PersistedKnowledgePack, SkillGap, SkillGapReason,
+    SkillPolicyRevision, SkillRevision, SkillRevisionSource, SkillScope, SkillStatus,
+    SkillUseRecord, weekly_review_after,
 };
 
 const REVISION_SELECT: &str =
@@ -577,10 +577,7 @@ impl Database {
         self.skill_policy_revision(policy.revision).await
     }
 
-    pub async fn skill_policy_revision(
-        &self,
-        revision: u32,
-    ) -> Result<SkillPolicyRevision, Error> {
+    pub async fn skill_policy_revision(&self, revision: u32) -> Result<SkillPolicyRevision, Error> {
         let row: (String,) = sqlx::query_as::query_as(
             "SELECT content_json FROM skill_policy_revisions WHERE revision=?1",
         )
@@ -744,7 +741,9 @@ impl Database {
                 return Ok(revision);
             }
             SkillStatus::Revoked | SkillStatus::Expired => {
-                return Err(Error::Conflict("revoked or expired skill cannot be activated"));
+                return Err(Error::Conflict(
+                    "revoked or expired skill cannot be activated",
+                ));
             }
             SkillStatus::Candidate => {}
         }
@@ -792,11 +791,11 @@ impl Database {
         let mut transaction = self.pool.begin().await?;
         let revision = load_skill_revision_on(&mut transaction, revision_id).await?;
         if matches!(revision.status, SkillStatus::Revoked | SkillStatus::Expired) {
-            return Err(Error::Conflict("revoked or expired skill cannot be license reviewed"));
+            return Err(Error::Conflict(
+                "revoked or expired skill cannot be license reviewed",
+            ));
         }
-        if revision.license_is_known()
-            && !revision.license.eq_ignore_ascii_case(license.trim())
-        {
+        if revision.license_is_known() && !revision.license.eq_ignore_ascii_case(license.trim()) {
             return Err(Error::Validation(
                 "license review must match the immutable revision license".into(),
             ));
@@ -860,7 +859,9 @@ impl Database {
         let mut transaction = self.pool.begin().await?;
         let revision = load_skill_revision_on(&mut transaction, input.revision_id).await?;
         if revision.status != SkillStatus::Active {
-            return Err(Error::Conflict("only an active skill revision can be pinned"));
+            return Err(Error::Conflict(
+                "only an active skill revision can be pinned",
+            ));
         }
         if let Some(project_id) = &revision.project_id
             && project_id != input.project_id
@@ -1053,19 +1054,16 @@ impl Database {
         .bind(&now)
         .execute(&mut *transaction)
         .await?;
-        let success_count = Self::verified_success_count_on(
-            &mut transaction,
-            &revision.revision_id,
-        )
-        .await?;
+        let success_count =
+            Self::verified_success_count_on(&mut transaction, &revision.revision_id).await?;
         if revision.scope == SkillScope::Run
             && success_count >= PROJECT_PROMOTION_SUCCESSES
             && revision.license_reviewed()
             && !revision.is_stale(&now)
             && !revision.is_expired(&now)
         {
-            let review_after = weekly_review_after(&now)
-                .ok_or(Error::Invalid("skill review window"))?;
+            let review_after =
+                weekly_review_after(&now).ok_or(Error::Invalid("skill review window"))?;
             append_skill_event_on(
                 &mut transaction,
                 &revision.revision_id,
@@ -1130,7 +1128,9 @@ impl Database {
             return Err(Error::Invalid("skill promotion confirmation"));
         }
         if target == SkillScope::Global && owner_approved_by.trim().is_empty() {
-            return Err(Error::Invalid("global skill promotion requires an owner decision"));
+            return Err(Error::Invalid(
+                "global skill promotion requires an owner decision",
+            ));
         }
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
@@ -1150,8 +1150,7 @@ impl Database {
                 "skill licence must be reviewed before promotion",
             ));
         }
-        let success_count =
-            Self::verified_success_count_on(&mut transaction, revision_id).await?;
+        let success_count = Self::verified_success_count_on(&mut transaction, revision_id).await?;
         if success_count < PROJECT_PROMOTION_SUCCESSES {
             return Err(Error::Conflict(
                 "project promotion requires two verified successful uses",
@@ -1162,11 +1161,14 @@ impl Database {
                 return Err(Error::Conflict("only a RUN revision promotes to PROJECT"));
             }
             SkillScope::Global if revision.scope != SkillScope::Project => {
-                return Err(Error::Conflict("only a PROJECT revision promotes to GLOBAL"));
+                return Err(Error::Conflict(
+                    "only a PROJECT revision promotes to GLOBAL",
+                ));
             }
             _ => {}
         }
-        let review_after = weekly_review_after(&now).ok_or(Error::Invalid("skill review window"))?;
+        let review_after =
+            weekly_review_after(&now).ok_or(Error::Invalid("skill review window"))?;
         append_skill_event_on(
             &mut transaction,
             revision_id,
@@ -1209,10 +1211,13 @@ impl Database {
             return Err(Error::Conflict("skill revision is not reviewable"));
         }
         if revision.status != SkillStatus::Active {
-            return Err(Error::Conflict("only an active skill revision can be reviewed"));
+            return Err(Error::Conflict(
+                "only an active skill revision can be reviewed",
+            ));
         }
         let now = Utc::now().to_rfc3339();
-        let review_after = weekly_review_after(&now).ok_or(Error::Invalid("skill review window"))?;
+        let review_after =
+            weekly_review_after(&now).ok_or(Error::Invalid("skill review window"))?;
         append_skill_event_on(
             &mut transaction,
             revision_id,
@@ -1412,10 +1417,7 @@ impl Database {
         })
     }
 
-    pub async fn skill_gaps(
-        &self,
-        project_id: Option<&str>,
-    ) -> Result<Vec<SkillGapRecord>, Error> {
+    pub async fn skill_gaps(&self, project_id: Option<&str>) -> Result<Vec<SkillGapRecord>, Error> {
         let rows = if let Some(project_id) = project_id {
             sqlx::query::query(
                 "SELECT id,project_id,request_id,work_unit_id,role,capability,library,reason,
@@ -1572,10 +1574,7 @@ impl Database {
             input.supersedes_revision_id.unwrap_or(""),
             input.reason
         );
-        let id = format!(
-            "skill-refresh-{}",
-            &sha256_hex_db(key.as_bytes())[..32]
-        );
+        let id = format!("skill-refresh-{}", &sha256_hex_db(key.as_bytes())[..32]);
         key.clear();
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
@@ -1636,22 +1635,19 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
     use crate::agent_assets::SkillRevisionOrigin;
     use crate::output_contracts::{
-        SkillCompatibility, SkillContentSections, SkillProposal, SkillSourceRef,
-        SCHEMA_SKILL_PROPOSAL,
+        SCHEMA_SKILL_PROPOSAL, SkillCompatibility, SkillContentSections, SkillProposal,
+        SkillSourceRef,
     };
     use crate::skill_registry::{
         PersistedKnowledgePack, ProjectLicensePolicy, SkillGapReason, SkillPolicyRevision,
         SkillScope, SkillStatus, validate_skill_proposal,
     };
+    use chrono::Duration;
 
     fn temp_path(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "factory-{label}-{}.sqlite",
-            Uuid::new_v4()
-        ))
+        std::env::temp_dir().join(format!("factory-{label}-{}.sqlite", Uuid::new_v4()))
     }
 
     async fn seed_project_and_request(db: &Database) -> (String, String) {
@@ -1765,7 +1761,11 @@ mod tests {
         proposal
     }
 
-    fn facts(project_id: &str, request_id: &str, capability: &str) -> crate::skill_registry::SkillValidationFacts {
+    fn facts(
+        project_id: &str,
+        request_id: &str,
+        capability: &str,
+    ) -> crate::skill_registry::SkillValidationFacts {
         crate::skill_registry::SkillValidationFacts {
             project_id: Some(project_id.into()),
             request_id: Some(request_id.into()),
@@ -1860,7 +1860,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(persisted.len(), 1);
-        let mut bad = proposal_for(&pack, "rust-testing", "rust-testing", &project_id, &request_id);
+        let mut bad = proposal_for(
+            &pack,
+            "rust-testing",
+            "rust-testing",
+            &project_id,
+            &request_id,
+        );
         bad.source_refs[0].sha256 = "b".repeat(64);
         bad.content_sha256 = bad.canonical_content_sha256();
         let error = validate_skill_proposal(
@@ -1955,9 +1961,10 @@ mod tests {
             &project_id,
             &request_id,
         );
-        refreshed_proposal.sections.best_practices.push(
-            "Use table-driven tests for parsing edge cases.".into(),
-        );
+        refreshed_proposal
+            .sections
+            .best_practices
+            .push("Use table-driven tests for parsing edge cases.".into());
         refreshed_proposal.supersedes_revision_id = Some(revision.revision_id.clone());
         refreshed_proposal.content_sha256 = refreshed_proposal.canonical_content_sha256();
         let refreshed = validate_skill_proposal(
@@ -2029,10 +2036,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(global.scope, SkillScope::Global);
-        assert_eq!(
-            global.owner_approved_by.as_deref(),
-            Some("owner-principal")
-        );
+        assert_eq!(global.owner_approved_by.as_deref(), Some("owner-principal"));
 
         // Weekly review, revocation and deterministic expiry.
         let reviewed = db
@@ -2108,10 +2112,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(
-            db.knowledge_gaps(Some(&project_id)).await.unwrap().len(),
-            1
-        );
+        assert_eq!(db.knowledge_gaps(Some(&project_id)).await.unwrap().len(), 1);
         assert_eq!(
             db.skill_gaps(Some(&project_id)).await.unwrap().len(),
             1,
@@ -2145,12 +2146,10 @@ mod tests {
     #[tokio::test]
     async fn migration_0124_maps_legacy_agentic_skills_and_skill_packs() {
         let path = temp_path("skill-upgrade");
-        let repo_migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../migrations");
-        let subset = std::env::temp_dir().join(format!(
-            "factory-migrations-pre0124-{}",
-            Uuid::new_v4()
-        ));
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-migrations-pre0124-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&subset).unwrap();
         for entry in std::fs::read_dir(&repo_migrations).unwrap() {
             let entry = entry.unwrap();
@@ -2303,7 +2302,10 @@ mod tests {
         }
 
         let db = Database::open(&path).await.unwrap();
-        let skill = db.skill_revision("agentic-skill:legacy-skill-1").await.unwrap();
+        let skill = db
+            .skill_revision("agentic-skill:legacy-skill-1")
+            .await
+            .unwrap();
         assert_eq!(skill.source_kind, SkillRevisionSource::LegacyAgenticSkill);
         assert_eq!(skill.legacy_id.as_deref(), Some("legacy-skill-1"));
         assert_eq!(skill.content_sha256, manifest_sha);
@@ -2317,7 +2319,10 @@ mod tests {
         let uses = db.skill_uses(&skill.revision_id).await.unwrap();
         assert_eq!(uses.len(), 1);
         assert_eq!(uses[0].outcome, "SUCCESS");
-        assert!(!uses[0].verified, "legacy uses were not verification-tracked");
+        assert!(
+            !uses[0].verified,
+            "legacy uses were not verification-tracked"
+        );
         assert_eq!(uses[0].content_sha256, manifest_sha);
         let pins = db
             .session_skill_pins("legacy-adoption:request-legacy:implementer:legacy-skill-1")
@@ -2333,7 +2338,10 @@ mod tests {
         assert!(adopted.is_empty());
 
         let pack_revision = db.skill_revision("skill-pack:legacy-pack-1").await.unwrap();
-        assert_eq!(pack_revision.source_kind, SkillRevisionSource::LegacySkillPack);
+        assert_eq!(
+            pack_revision.source_kind,
+            SkillRevisionSource::LegacySkillPack
+        );
         assert_eq!(pack_revision.legacy_id.as_deref(), Some("legacy-pack-1"));
         assert_eq!(pack_revision.skill_id, "rust");
         assert_eq!(pack_revision.content_sha256, pack_sha);
@@ -2342,7 +2350,10 @@ mod tests {
         assert_eq!(pack_revision.license, "MIT");
         assert_eq!(pack_revision.review_after, "2026-04-01T00:00:00Z");
         assert!(pack_revision.license_reviewed_at.is_none());
-        assert_eq!(pack_revision.sections.best_practices, vec!["use cargo test"]);
+        assert_eq!(
+            pack_revision.sections.best_practices,
+            vec!["use cargo test"]
+        );
         assert_eq!(pack_revision.sections.verification, vec!["cargo test"]);
         for dropped in [
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agentic_skills'",

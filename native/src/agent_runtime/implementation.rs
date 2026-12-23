@@ -20,10 +20,10 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_assets::BundleOptions;
 use crate::agent_handoff::{HandoffEnvelope, HandoffTask};
-use crate::output_contracts;
 use crate::agent_roles::{AgentRoleClass, ToolPack};
 use crate::db::{AgentHandoffRecord, AgentLease, AgentRepairPacket, AgentSession, Database};
 use crate::lead::{is_safe_relative_path, path_within};
+use crate::output_contracts;
 
 use super::provider::AgentProvider;
 use super::{
@@ -278,7 +278,8 @@ impl AgentRuntime {
         validate_writer_handoff(&handoff, context, role, Utc::now())?;
         let facts =
             load_writer_facts(self.database(), role, &handoff, &session, Utc::now()).await?;
-        let context_bundle = load_writer_context_bundle(self.database(), role, &facts, &handoff).await?;
+        let context_bundle =
+            load_writer_context_bundle(self.database(), role, &facts, &handoff).await?;
         let context_json = serde_json::json!({
             "facts": {
                 "role": role.as_str(),
@@ -337,47 +338,74 @@ impl AgentRuntime {
             )
             .await?;
         if response.provider != route.route.provider || response.model != route.route.model {
-            self.record_usage(route, context, role.purpose(), "OUTPUT_REJECTED", &response, &metadata)
-                .await?;
+            self.record_usage(
+                route,
+                context,
+                role.purpose(),
+                "OUTPUT_REJECTED",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(ImplementationError::Route(
                 "the provider response does not match the effective route".into(),
             ));
         }
         if response.content.len() > facts.max_output_bytes as usize {
-            self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response, &metadata)
-                .await?;
+            self.record_usage(
+                route,
+                context,
+                role.purpose(),
+                "OUTPUT_INVALID",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(ImplementationError::ChangeSet(format!(
                 "change-set output exceeds max_output_bytes ({})",
                 facts.max_output_bytes
             )));
         }
-        let model: ChangeSetModel =
-            match output_contracts::decode_typed::<ChangeSetModel>(
-                role.as_str(),
-                action,
-                response.content.as_bytes(),
-            ) {
-                Ok(model) => model,
-                Err(error) => {
-                    self.record_usage(
-                        route,
-                        context,
-                        role.purpose(),
-                        "OUTPUT_INVALID",
-                        &response,
-                        &metadata,
-                    )
-                    .await?;
-                    return Err(ImplementationError::ChangeSet(error.to_string()));
-                }
-            };
-        if let Err(detail) = validate_change_set_model(&model, &facts) {
-            self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response, &metadata)
+        let model: ChangeSetModel = match output_contracts::decode_typed::<ChangeSetModel>(
+            role.as_str(),
+            action,
+            response.content.as_bytes(),
+        ) {
+            Ok(model) => model,
+            Err(error) => {
+                self.record_usage(
+                    route,
+                    context,
+                    role.purpose(),
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
                 .await?;
+                return Err(ImplementationError::ChangeSet(error.to_string()));
+            }
+        };
+        if let Err(detail) = validate_change_set_model(&model, &facts) {
+            self.record_usage(
+                route,
+                context,
+                role.purpose(),
+                "OUTPUT_INVALID",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(ImplementationError::ChangeSet(detail));
         }
-        self.record_usage(route, context, role.purpose(), "COMPLETED", &response, &metadata)
-            .await?;
+        self.record_usage(
+            route,
+            context,
+            role.purpose(),
+            "COMPLETED",
+            &response,
+            &metadata,
+        )
+        .await?;
         Ok(ImplementationRun {
             model,
             facts,
@@ -1981,7 +2009,10 @@ mod tests {
         assert!(call.system_prompt.contains("\"failedChecks\""));
         assert!(call.system_prompt.contains("\"diff\""));
         assert!(call.system_prompt.contains("\"bundleSha256\""));
-        assert!(call.system_prompt.contains("Frozen Context (Untrusted Data)"));
+        assert!(
+            call.system_prompt
+                .contains("Frozen Context (Untrusted Data)")
+        );
 
         // A repair packet and its rejected candidate are single-use.
         db.release_agent_lease(&lease.lease_id, "core")

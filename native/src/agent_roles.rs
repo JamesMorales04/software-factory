@@ -59,7 +59,9 @@ pub const MANDATORY_ROLES: [&str; 2] = ["lead", "operation_manager"];
 
 /// Reviewer specializations are skills of the single `reviewer` role, never
 /// separate model roles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema, TS)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema, TS,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewerSpecialization {
     Functional,

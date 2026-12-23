@@ -1651,10 +1651,15 @@ mod tests {
         let mut removed = review.clone();
         removed.to_role = "removed_reviewer_specialization".into();
         removed.to_session_id = Some("session-removed".into());
-        facts.to_session = Some(session("removed_reviewer_specialization", "principal-removed"));
+        facts.to_session = Some(session(
+            "removed_reviewer_specialization",
+            "principal-removed",
+        ));
         assert_eq!(
             admit_handoff(&removed, None, &facts, now()),
-            Err(HandoffError::RoleUnknown("removed_reviewer_specialization".into()))
+            Err(HandoffError::RoleUnknown(
+                "removed_reviewer_specialization".into()
+            ))
         );
 
         // The canonical `reviewer` role requires an explicit specialization.

@@ -1959,7 +1959,8 @@ mod tests {
             read_only: true,
             hint: "{\"query\": string}".into(),
         };
-        let skill_content = "Advisory review guidance only; no tool or authority grant.".to_string();
+        let skill_content =
+            "Advisory review guidance only; no tool or authority grant.".to_string();
         let skill_content_sha256 = super::super::sha256_hex(skill_content.as_bytes());
         let skill = crate::db::AssignmentSkill {
             revision_id: "rev-skill-1".into(),
@@ -2359,9 +2360,9 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_materialize_claim_and_candidate_use_the_new_frozen_graph() {
+        use crate::agent_roles::ReviewerSpecialization;
         use crate::agent_runtime::campaign::{CampaignPreparationConfig, prepare_campaign_roles};
         use crate::agent_runtime::provider::FakeAgentProvider;
-        use crate::agent_roles::ReviewerSpecialization;
         use crate::agentic::{
             AgenticTriageModel, Assurance, ChangeRoute, PlannerWorkGraphModel, RequestKind,
             SpecDraftModel, SpecRequirementDraft, StackProfile, TriageSignals,
@@ -2415,7 +2416,10 @@ mod tests {
             .into_iter()
             .map(|specialization| ReviewPlanSpecialization {
                 specialization,
-                rationale: format!("{} review is required for the frozen change.", specialization.as_str()),
+                rationale: format!(
+                    "{} review is required for the frozen change.",
+                    specialization.as_str()
+                ),
                 evidence_refs: vec![format!("spec:{}", specialization.as_str())],
             })
             .collect(),

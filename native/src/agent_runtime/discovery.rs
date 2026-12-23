@@ -27,10 +27,10 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_assets::BundleOptions;
 use crate::agent_handoff::{HandoffTask, role_is_read_only};
-use crate::output_contracts;
 use crate::agent_roles::{ToolPack, tool_pack_revision};
 use crate::db::AgentHandoffRecord;
 use crate::lead::is_safe_relative_path;
+use crate::output_contracts;
 
 use super::provider::AgentProvider;
 use super::{AgentCallContext, AgentRuntime, AgentRuntimeError, ExecutableAgentRoute};
@@ -535,8 +535,15 @@ impl AgentRuntime {
             )
             .await?;
         if let Err(error) = ensure_output_bound(&handoff, response.content.len()) {
-            self.record_usage(route, context, "explore", "OUTPUT_TOO_LARGE", &response, &metadata)
-                .await?;
+            self.record_usage(
+                route,
+                context,
+                "explore",
+                "OUTPUT_TOO_LARGE",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(error);
         }
         let output: EvidencePackOutput = match output_contracts::decode_typed::<EvidencePackOutput>(
@@ -546,8 +553,15 @@ impl AgentRuntime {
         ) {
             Ok(output) => output,
             Err(error) => {
-                self.record_usage(route, context, "explore", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
+                self.record_usage(
+                    route,
+                    context,
+                    "explore",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
                 return Err(DiscoveryError::OutputInvalid {
                     schema: EVIDENCE_PACK_SCHEMA,
                     detail: error.to_string(),
@@ -558,8 +572,15 @@ impl AgentRuntime {
             .validate_explorer_output(context, &scope, pack, &output, port)
             .await
         {
-            self.record_usage(route, context, "explore", "OUTPUT_REJECTED", &response, &metadata)
-                .await?;
+            self.record_usage(
+                route,
+                context,
+                "explore",
+                "OUTPUT_REJECTED",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(error);
         }
         self.record_usage(route, context, "explore", "COMPLETED", &response, &metadata)
@@ -690,33 +711,39 @@ impl AgentRuntime {
             )
             .await?;
         if let Err(error) = ensure_output_bound(&handoff, response.content.len()) {
-            self.record_usage(route, context, "research", "OUTPUT_TOO_LARGE", &response, &metadata)
-                .await?;
+            self.record_usage(
+                route,
+                context,
+                "research",
+                "OUTPUT_TOO_LARGE",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(error);
         }
-        let output: KnowledgePackOutput =
-            match output_contracts::decode_typed::<KnowledgePackOutput>(
-                "librarian",
-                "research",
-                response.content.as_bytes(),
-            ) {
-                Ok(output) => output,
-                Err(error) => {
-                    self.record_usage(
-                        route,
-                        context,
-                        "research",
-                        "OUTPUT_INVALID",
-                        &response,
-                        &metadata,
-                    )
-                    .await?;
-                    return Err(DiscoveryError::OutputInvalid {
-                        schema: KNOWLEDGE_PACK_SCHEMA,
-                        detail: error.to_string(),
-                    });
-                }
-            };
+        let output: KnowledgePackOutput = match output_contracts::decode_typed::<KnowledgePackOutput>(
+            "librarian",
+            "research",
+            response.content.as_bytes(),
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                self.record_usage(
+                    route,
+                    context,
+                    "research",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
+                return Err(DiscoveryError::OutputInvalid {
+                    schema: KNOWLEDGE_PACK_SCHEMA,
+                    detail: error.to_string(),
+                });
+            }
+        };
         if let Err(error) = self
             .validate_librarian_output(context, &handoff, pack, &output, &bundle, port)
             .await
@@ -732,8 +759,15 @@ impl AgentRuntime {
             .await?;
             return Err(error);
         }
-        self.record_usage(route, context, "research", "COMPLETED", &response, &metadata)
-            .await?;
+        self.record_usage(
+            route,
+            context,
+            "research",
+            "COMPLETED",
+            &response,
+            &metadata,
+        )
+        .await?;
         Ok(LibrarianRun {
             resolved_sources: output.sources.len(),
             output,
@@ -1586,7 +1620,6 @@ fn source_port_error(source_ref: &str, error: DiscoveryPortError) -> DiscoveryEr
         other => DiscoveryError::Port(other.to_string()),
     }
 }
-
 
 /// Deterministic secret/credential detector for model output and external
 /// source text. It recognises explicit token shapes and URL userinfo, not every

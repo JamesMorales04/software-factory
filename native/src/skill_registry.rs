@@ -88,7 +88,9 @@ impl SkillStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SkillScope {
     Run,
@@ -229,8 +231,7 @@ impl SkillPolicyRevision {
     }
 
     pub fn compute_content_sha256(&self) -> String {
-        let canonical =
-            crate::agent_handoff::canonical_json(&self.canonical_content());
+        let canonical = crate::agent_handoff::canonical_json(&self.canonical_content());
         sha256_hex(canonical.as_bytes())
     }
 
@@ -264,17 +265,20 @@ impl SkillPolicyRevision {
             || !self.allowed_sections.contains(&SkillSection::Purpose)
             || !self.allowed_sections.contains(&SkillSection::BestPractices)
         {
-            return Err(invalid("policy requires purpose and bestPractices sections"));
+            return Err(invalid(
+                "policy requires purpose and bestPractices sections",
+            ));
         }
         for marker in &self.forbidden_content_markers {
             if marker.trim().is_empty() || marker.len() > 256 {
                 return Err(invalid("forbidden content marker is empty or unbounded"));
             }
         }
-        if !is_sha256(&self.content_sha256)
-            || self.content_sha256 != self.compute_content_sha256()
+        if !is_sha256(&self.content_sha256) || self.content_sha256 != self.compute_content_sha256()
         {
-            return Err(invalid("contentSha256 does not match canonical policy content"));
+            return Err(invalid(
+                "contentSha256 does not match canonical policy content",
+            ));
         }
         if let Some(supersedes) = self.supersedes_revision
             && supersedes >= self.revision
@@ -316,9 +320,7 @@ fn license_tokens(value: &str) -> Vec<String> {
     value
         .split(|character: char| character.is_whitespace() || matches!(character, '(' | ')'))
         .map(normalize)
-        .filter(|token| {
-            !token.is_empty() && !matches!(token.as_str(), "or" | "and" | "with")
-        })
+        .filter(|token| !token.is_empty() && !matches!(token.as_str(), "or" | "and" | "with"))
         .collect()
 }
 
@@ -437,9 +439,8 @@ pub struct SkillRevision {
 
 impl SkillRevision {
     pub fn verify_integrity(&self) -> Result<(), SkillRegistryError> {
-        let invalid = |detail: &str| {
-            SkillRegistryError::ProposalInvalid(format!("skill revision: {detail}"))
-        };
+        let invalid =
+            |detail: &str| SkillRegistryError::ProposalInvalid(format!("skill revision: {detail}"));
         if self.revision_id.trim().is_empty() || self.skill_id.trim().is_empty() {
             return Err(invalid("revisionId and skillId are required"));
         }
@@ -451,8 +452,7 @@ impl SkillRevision {
         {
             return Err(invalid("content does not match contentSha256"));
         }
-        if parse_rfc3339(&self.review_after).is_none()
-            || parse_rfc3339(&self.created_at).is_none()
+        if parse_rfc3339(&self.review_after).is_none() || parse_rfc3339(&self.created_at).is_none()
         {
             return Err(invalid("reviewAfter and createdAt must be RFC 3339"));
         }
@@ -480,9 +480,7 @@ impl SkillRevision {
         let Some(expires_at) = &self.expires_at else {
             return false;
         };
-        let (Some(now), Some(expires_at)) =
-            (parse_rfc3339(now), parse_rfc3339(expires_at))
-        else {
+        let (Some(now), Some(expires_at)) = (parse_rfc3339(now), parse_rfc3339(expires_at)) else {
             return true;
         };
         now >= expires_at
@@ -699,9 +697,7 @@ fn compatibility_matches(
     {
         return false;
     }
-    if !facts.catalog_capabilities.is_empty()
-        && !facts.has_capability(capability)
-    {
+    if !facts.catalog_capabilities.is_empty() && !facts.has_capability(capability) {
         return false;
     }
     true
@@ -770,8 +766,7 @@ fn validate_policy_bounds_and_sections(
     proposal: &SkillProposal,
     policy: &SkillPolicyRevision,
 ) -> Result<(), SkillRegistryError> {
-    let invalid =
-        |detail: String| SkillRegistryError::ProposalInvalid(detail);
+    let invalid = |detail: String| SkillRegistryError::ProposalInvalid(detail);
     for section in SkillSection::ALL {
         if !policy.allowed_sections.contains(&section)
             && section_has_content(section, &proposal.sections)
@@ -825,9 +820,7 @@ fn validate_prohibited_and_secrets(
                 )));
             }
         }
-        if policy.detect_secrets
-            && crate::environment_builder::util::redact(value) != value
-        {
+        if policy.detect_secrets && crate::environment_builder::util::redact(value) != value {
             return Err(SkillRegistryError::ProposalInvalid(format!(
                 "{label} contains secret-shaped material"
             )));
@@ -855,9 +848,8 @@ pub fn validate_skill_proposal(
     proposal.validate_domain().map_err(|detail| {
         SkillRegistryError::ProposalInvalid(format!("skill proposal: {detail}"))
     })?;
-    let now_time = parse_rfc3339(now).ok_or_else(|| {
-        SkillRegistryError::ProposalInvalid("now must be RFC 3339".into())
-    })?;
+    let now_time = parse_rfc3339(now)
+        .ok_or_else(|| SkillRegistryError::ProposalInvalid("now must be RFC 3339".into()))?;
 
     validate_policy_bounds_and_sections(proposal, policy)?;
 
@@ -873,9 +865,11 @@ pub fn validate_skill_proposal(
         if pack.validate().is_err() {
             continue;
         }
-        persisted_valid_sources.extend(pack.sources.iter().map(|source| {
-            (source.source_ref.as_str(), source.sha256.as_str())
-        }));
+        persisted_valid_sources.extend(
+            pack.sources
+                .iter()
+                .map(|source| (source.source_ref.as_str(), source.sha256.as_str())),
+        );
     }
     for source_ref in &proposal.source_refs {
         let matched = persisted_valid_sources.iter().any(|(reference, sha256)| {
@@ -909,8 +903,7 @@ pub fn validate_skill_proposal(
             "reviewAfter is not after the validation time".into(),
         ));
     }
-    let max_review_after =
-        now_time + Duration::days(i64::from(policy.bounds.max_freshness_days));
+    let max_review_after = now_time + Duration::days(i64::from(policy.bounds.max_freshness_days));
     if review_after > max_review_after {
         return Err(SkillRegistryError::Stale(format!(
             "reviewAfter exceeds the policy maximum freshness window of {} days",
@@ -982,7 +975,9 @@ pub fn validate_skill_proposal(
     Ok(revision)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SkillGapReason {
     NoActiveRevision,
@@ -1102,10 +1097,7 @@ fn scope_matches(revision: &SkillRevision, requirement: &SkillRequirement) -> bo
     }
 }
 
-fn revision_matches_requirement(
-    revision: &SkillRevision,
-    requirement: &SkillRequirement,
-) -> bool {
+fn revision_matches_requirement(revision: &SkillRevision, requirement: &SkillRequirement) -> bool {
     let capability = normalize(&requirement.capability);
     let library = requirement.library.as_deref().map(normalize);
     let revision_capability = normalize(&revision.capability);
@@ -1399,10 +1391,9 @@ pub fn plan_skill_gap_resolution(
             knowledge_gap: None,
         };
     };
-    let target_library = requirement
-        .library
-        .clone()
-        .or_else(|| (!requirement.capability.trim().is_empty()).then(|| requirement.capability.clone()));
+    let target_library = requirement.library.clone().or_else(|| {
+        (!requirement.capability.trim().is_empty()).then(|| requirement.capability.clone())
+    });
     let reusable_pack = target_library.as_deref().and_then(|library| {
         persisted_knowledge_packs.iter().find(|pack| {
             pack.validate().is_ok()
@@ -1489,10 +1480,7 @@ pub fn plan_skill_gap_resolution(
         require_license_review: true,
         supersedes_revision_id,
         knowledge_pack_sha256: None,
-        depends_on: Some(format!(
-            "librarian:research:{}",
-            requirement.capability
-        )),
+        depends_on: Some(format!("librarian:research:{}", requirement.capability)),
     };
     SkillGapResolutionPlan::ResearchThenAuthor {
         skill_gap,
@@ -1527,9 +1515,9 @@ pub const SKILL_PROJECTION_ROOT: &str = ".factory/skills";
 pub fn skill_projection_path(skill_id: &str) -> Result<String, SkillRegistryError> {
     if skill_id.is_empty()
         || skill_id.len() > 64
-        || !skill_id
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        || !skill_id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
     {
         return Err(SkillRegistryError::ProposalInvalid(
             "skill id is not a safe projection slug".into(),
@@ -1560,7 +1548,10 @@ pub fn render_skill_projection(revision: &SkillRevision) -> Result<String, Skill
         ("Anti-patterns", &revision.sections.anti_patterns),
         ("Security notes", &revision.sections.security_notes),
         ("Deprecations", &revision.sections.deprecations),
-        ("Verification notes (advisory)", &revision.sections.verification),
+        (
+            "Verification notes (advisory)",
+            &revision.sections.verification,
+        ),
     ] {
         if entries.is_empty() {
             continue;
@@ -1582,8 +1573,7 @@ pub fn command_matches_frozen_checks(argv: &[String], frozen_checks: &[Vec<Strin
 }
 
 pub fn weekly_review_after(now: &str) -> Option<String> {
-    parse_rfc3339(now)
-        .map(|time| (time + Duration::days(WEEKLY_REVIEW_INTERVAL_DAYS)).to_rfc3339())
+    parse_rfc3339(now).map(|time| (time + Duration::days(WEEKLY_REVIEW_INTERVAL_DAYS)).to_rfc3339())
 }
 
 #[cfg(test)]
@@ -1591,8 +1581,8 @@ mod tests {
     use super::*;
     use crate::agent_runtime::discovery::KnowledgeProvenance;
     use crate::output_contracts::{
-        SkillCompatibility, SkillContentSections, SkillProposal, SkillSourceRef,
-        SCHEMA_SKILL_PROPOSAL,
+        SCHEMA_SKILL_PROPOSAL, SkillCompatibility, SkillContentSections, SkillProposal,
+        SkillSourceRef,
     };
 
     const NOW: &str = "2026-12-23T00:00:00Z";
@@ -1801,7 +1791,14 @@ mod tests {
     fn proposal_contract_rejects_authority_tools_and_scope_grants() {
         let pack = pack();
         let mut value = serde_json::to_value(proposal(&pack)).unwrap();
-        for forbidden in ["tools", "authority", "scopeGrant", "commands", "budget", "approve"] {
+        for forbidden in [
+            "tools",
+            "authority",
+            "scopeGrant",
+            "commands",
+            "budget",
+            "approve",
+        ] {
             let mut mutated = value.clone();
             mutated[forbidden] = serde_json::json!([]);
             assert!(
@@ -2057,10 +2054,7 @@ mod tests {
             None,
             NOW,
         );
-        assert!(matches!(
-            resolved,
-            SkillGapResolutionPlan::Resolved { .. }
-        ));
+        assert!(matches!(resolved, SkillGapResolutionPlan::Resolved { .. }));
 
         let author = plan_skill_gap_resolution(
             &requirement,
@@ -2173,5 +2167,4 @@ mod tests {
         ));
         assert!(!command_matches_frozen_checks(&[], &[]));
     }
-
 }

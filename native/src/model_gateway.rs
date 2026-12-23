@@ -733,9 +733,7 @@ fn resolve_structured_contract(
             metadata.schema_id, contract.schema_id
         )));
     }
-    if !metadata.schema_sha256.is_empty()
-        && metadata.schema_sha256 != contract.schema_sha256
-    {
+    if !metadata.schema_sha256.is_empty() && metadata.schema_sha256 != contract.schema_sha256 {
         return Err(StructuredModelCallError::Contract(format!(
             "execution metadata schema digest does not match {}",
             contract.schema_id
@@ -1138,10 +1136,7 @@ mod tests {
             gateway.request_sha256(&first.call),
             gateway.request_sha256(&with_metadata.call)
         );
-        assert_ne!(
-            digest,
-            gateway.structured_request_sha256(&with_metadata)
-        );
+        assert_ne!(digest, gateway.structured_request_sha256(&with_metadata));
     }
 }
 

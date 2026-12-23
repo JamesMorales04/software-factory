@@ -473,7 +473,6 @@ impl Database {
         .await?;
         Ok(())
     }
-
 }
 
 #[cfg(test)]
@@ -1089,8 +1088,6 @@ mod tests {
             .expect_err("a superseded archived revision must not replay");
         assert!(error.to_string().contains("no longer the latest"));
     }
-
-
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

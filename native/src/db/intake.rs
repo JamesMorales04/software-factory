@@ -3382,9 +3382,7 @@ mod tests {
         assert_eq!(assignment_skills.len(), 1);
         assert_eq!(assignment_skills[0].skill_id, "chrono-export");
         assert_eq!(assignment_skills[0].content_sha256, skill.content_sha256);
-        assert!(
-            assignment_skills[0].content.contains("ICS timestamps")
-        );
+        assert!(assignment_skills[0].content.contains("ICS timestamps"));
         let skill = db
             .record_skill_use(&crate::db::NewSkillUse {
                 revision_id: &skill.revision_id,

@@ -4660,7 +4660,10 @@ mod tests {
         .fetch_one(&db.pool)
         .await
         .unwrap();
-        assert_eq!(row.try_get::<i64, _>("role_definition_revision").unwrap(), 1);
+        assert_eq!(
+            row.try_get::<i64, _>("role_definition_revision").unwrap(),
+            1
+        );
         assert_eq!(row.try_get::<i64, _>("route_revision").unwrap(), 7);
         assert_eq!(
             row.try_get::<String, _>("prompt_bundle_revision").unwrap(),
@@ -4688,10 +4691,15 @@ mod tests {
         );
 
         let check_event = |event: &sqlx_sqlite::SqliteRow| {
-            assert_eq!(event.try_get::<i64, _>("role_definition_revision").unwrap(), 1);
+            assert_eq!(
+                event.try_get::<i64, _>("role_definition_revision").unwrap(),
+                1
+            );
             assert_eq!(event.try_get::<i64, _>("route_revision").unwrap(), 7);
             assert_eq!(
-                event.try_get::<String, _>("prompt_bundle_revision").unwrap(),
+                event
+                    .try_get::<String, _>("prompt_bundle_revision")
+                    .unwrap(),
                 "bundle-review-r1"
             );
             assert_eq!(
@@ -4703,7 +4711,9 @@ mod tests {
                 "INDEPENDENT"
             );
             assert_eq!(
-                event.try_get::<String, _>("reviewer_specialization").unwrap(),
+                event
+                    .try_get::<String, _>("reviewer_specialization")
+                    .unwrap(),
                 "security"
             );
         };

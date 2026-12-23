@@ -109,9 +109,7 @@ impl ReviewerIdentitySet {
         )
     }
 
-    fn from_entries(
-        material: Vec<(String, Option<ReviewerRole>, String)>,
-    ) -> Result<Self, String> {
+    fn from_entries(material: Vec<(String, Option<ReviewerRole>, String)>) -> Result<Self, String> {
         if material.is_empty() || material.len() > MAX_IDENTITIES {
             return Err("reviewer identities configuration is empty or exceeds its bound".into());
         }
@@ -229,9 +227,9 @@ impl ReviewerIdentitySet {
             .unwrap_or(base);
         let mut principals = self.role_principals();
         for role in &plan.required {
-            principals
-                .entry(*role)
-                .or_insert_with(|| format!("{principal}:{}", crate::review_roles::role_slug(*role)));
+            principals.entry(*role).or_insert_with(|| {
+                format!("{principal}:{}", crate::review_roles::role_slug(*role))
+            });
         }
         identity_assignments(plan, provider, model, &principals)
     }
@@ -262,7 +260,6 @@ mod tests {
             token.display()
         )
     }
-
 
     #[test]
     fn parses_unique_identities_and_authenticates_each_token() {
@@ -318,7 +315,9 @@ mod tests {
         let set = ReviewerIdentitySet::from_json(&raw).unwrap();
         let plan = ReviewerPlan::for_lane(crate::planning::PlanningLane::FormalSpec, false);
         set.validate_plan(&plan).unwrap();
-        let assignments = set.assignments_for_plan(&plan, "codex", "gpt-6-luna").unwrap();
+        let assignments = set
+            .assignments_for_plan(&plan, "codex", "gpt-6-luna")
+            .unwrap();
         assert_eq!(assignments.len(), plan.required.len());
         let principals = assignments
             .iter()

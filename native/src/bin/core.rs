@@ -3072,7 +3072,11 @@ async fn review_config(
     let provider = view.effective_route.provider.clone();
     let model = view.effective_route.model.clone();
     let max_output_tokens = view.effective_route.max_output_tokens;
-    let overrides = app.db.agent_reviewer_route_overrides().await.unwrap_or_default();
+    let overrides = app
+        .db
+        .agent_reviewer_route_overrides()
+        .await
+        .unwrap_or_default();
     Json(json!({
         "mechanism": "MODEL",
         "transport": "CORE_BUNDLE",
@@ -12251,14 +12255,13 @@ async fn model_call(
         )
             .into_response();
     }
-    let gateway = app
-        .current_model_gateway()
-        .await
-        .ok_or_else(|| factory_native::model_routing::RouteError::Invalid {
+    let gateway = app.current_model_gateway().await.ok_or_else(|| {
+        factory_native::model_routing::RouteError::Invalid {
             provider: String::new(),
             model: String::new(),
             detail: "the deployment default model gateway is not configured".into(),
-        });
+        }
+    });
     let gateway = match gateway {
         Ok(gateway) => gateway,
         Err(route_error) => {
@@ -13838,17 +13841,17 @@ async fn validate_intake_assess_authority(
                 .into(),
         });
     }
-    let implementer_view = app
-        .db
-        .agent_role_view("implementer")
-        .await
-        .map_err(|error| match error {
-            Error::NotFound => Error::IntakeConflict {
-                code: "ROLE_ROUTE_MISSING",
-                message: "the mandatory implementer route is not configured".into(),
-            },
-            other => other,
-        })?;
+    let implementer_view =
+        app.db
+            .agent_role_view("implementer")
+            .await
+            .map_err(|error| match error {
+                Error::NotFound => Error::IntakeConflict {
+                    code: "ROLE_ROUTE_MISSING",
+                    message: "the mandatory implementer route is not configured".into(),
+                },
+                other => other,
+            })?;
     factory_native::agent_runtime::ExecutableAgentRoute::from_view(
         &implementer_view,
         "implementer",
@@ -16935,25 +16938,24 @@ async fn compile_skill_plan(
         .await
         .map_err(PlanningCompileFailure::Internal)?;
     let now = chrono::Utc::now().to_rfc3339();
-    let skill_plan =
-        match factory_native::planning::skills::build_skill_plan(stack, &[], &now) {
-            Ok(plan) => plan,
-            Err(error) => {
-                let _ = app
-                    .db
-                    .record_event_once(
-                        &format!("request:{}", record.id),
-                        "skill.pack.refresh_blocked",
-                        &format!("planning blocked: {error}"),
-                    )
-                    .await;
-                return Err(PlanningCompileFailure::Conflict(PlanningCompileConflict {
-                    code: "SKILL_PACK_REQUIRED",
-                    message: error.to_string(),
-                    options: None,
-                }));
-            }
-        };
+    let skill_plan = match factory_native::planning::skills::build_skill_plan(stack, &[], &now) {
+        Ok(plan) => plan,
+        Err(error) => {
+            let _ = app
+                .db
+                .record_event_once(
+                    &format!("request:{}", record.id),
+                    "skill.pack.refresh_blocked",
+                    &format!("planning blocked: {error}"),
+                )
+                .await;
+            return Err(PlanningCompileFailure::Conflict(PlanningCompileConflict {
+                code: "SKILL_PACK_REQUIRED",
+                message: error.to_string(),
+                options: None,
+            }));
+        }
+    };
     Ok(skill_plan)
 }
 
@@ -20148,22 +20150,22 @@ async fn deterministic_participant_plan(
             code: "PROFILE_NOT_EXECUTABLE",
             message: "the frozen execution profile content is invalid".into(),
         })?;
-    let implementer_view = app
-        .db
-        .agent_role_view("implementer")
-        .await
-        .map_err(|_| ParticipantPlanFailure {
-            code: "ROLE_ROUTE_MISSING",
-            message: "the mandatory implementer route is not configured".into(),
-        })?;
-    let reviewer_view = app
-        .db
-        .agent_role_view("reviewer")
-        .await
-        .map_err(|_| ParticipantPlanFailure {
-            code: "ROLE_ROUTE_MISSING",
-            message: "the reviewer route is not configured".into(),
-        })?;
+    let implementer_view =
+        app.db
+            .agent_role_view("implementer")
+            .await
+            .map_err(|_| ParticipantPlanFailure {
+                code: "ROLE_ROUTE_MISSING",
+                message: "the mandatory implementer route is not configured".into(),
+            })?;
+    let reviewer_view =
+        app.db
+            .agent_role_view("reviewer")
+            .await
+            .map_err(|_| ParticipantPlanFailure {
+                code: "ROLE_ROUTE_MISSING",
+                message: "the reviewer route is not configured".into(),
+            })?;
     let lane = effective_planning_lane_for_request(app, &record.id, context.planning_lane)
         .await
         .map_err(|_| ParticipantPlanFailure {
@@ -20189,9 +20191,8 @@ async fn deterministic_participant_plan(
             message,
         })?;
     for assignment in &mut reviewer_assignments {
-        let specialization = factory_native::agent_roles::ReviewerSpecialization::from(
-            assignment.role,
-        );
+        let specialization =
+            factory_native::agent_roles::ReviewerSpecialization::from(assignment.role);
         if let Some(routed) = overrides.get(&specialization) {
             assignment.provider = routed.provider.clone();
             assignment.model = routed.model.clone();
@@ -21283,7 +21284,11 @@ async fn agentic_skills(
             let pending_refresh = app.db.skill_refresh_requests().await.unwrap_or_default();
             let mut views = Vec::with_capacity(revisions.len());
             for revision in &revisions {
-                let uses = app.db.skill_uses(&revision.revision_id).await.unwrap_or_default();
+                let uses = app
+                    .db
+                    .skill_uses(&revision.revision_id)
+                    .await
+                    .unwrap_or_default();
                 views.push(json!({
                     "revision": revision,
                     "stale": revision.is_stale(&now),
@@ -23458,11 +23463,12 @@ async fn ensure_autopilot_subscription_admission(app: &Arc<App>, id: &str) -> Re
             message: "the frozen execution profile is invalid".into(),
         })?;
     let lead_view = app.db.agent_role_view("lead").await?;
-    factory_native::agent_runtime::ExecutableAgentRoute::from_view(&lead_view, "lead")
-        .map_err(|error| Error::IntakeConflict {
+    factory_native::agent_runtime::ExecutableAgentRoute::from_view(&lead_view, "lead").map_err(
+        |error| Error::IntakeConflict {
             code: "LEAD_ROUTE_REQUIRED",
             message: error.to_string(),
-        })?;
+        },
+    )?;
     let lead = &lead_view.effective_route;
     let settings = match app.db.provider_settings(&lead.provider).await {
         Ok(settings) => settings,
@@ -28596,8 +28602,7 @@ mod tests {
             }
         };
         std::fs::create_dir_all(&base).unwrap();
-        let directory =
-            base.join(format!("factory-office-socket-{}", uuid::Uuid::new_v4()));
+        let directory = base.join(format!("factory-office-socket-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let socket = directory.join("office.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -36554,18 +36559,8 @@ mod tests {
                     .expect("participant triage context");
                 let route = participant_triage.triage.route;
                 let assurance = participant_triage.assurance();
-                let implementer_view = fixture
-                    .app
-                    .db
-                    .agent_role_view("implementer")
-                    .await
-                    .unwrap();
-                let reviewer_view = fixture
-                    .app
-                    .db
-                    .agent_role_view("reviewer")
-                    .await
-                    .unwrap();
+                let implementer_view = fixture.app.db.agent_role_view("implementer").await.unwrap();
+                let reviewer_view = fixture.app.db.agent_role_view("reviewer").await.unwrap();
                 let seeded_reviewers = if participant == ParticipantSeed::Partial {
                     factory_native::planning::ReviewerPlan {
                         roles: vec![factory_native::planning::ReviewerRole::Functional],
@@ -40926,8 +40921,7 @@ mod tests {
                 .unwrap();
             assert!(
                 reservations.iter().any(|reservation| {
-                    reservation.role
-                        == factory_native::execution_policy::InferenceRole::Lead
+                    reservation.role == factory_native::execution_policy::InferenceRole::Lead
                         && reservation.state
                             == factory_native::execution_policy::ReservationState::Settled
                 }),
@@ -48324,7 +48318,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(policies["runtime"]["source"], "SEEDED_DEFAULT");
-        assert!(policies["supervisor"]["effectivePolicy"].get("enabled").is_none());
+        assert!(
+            policies["supervisor"]["effectivePolicy"]
+                .get("enabled")
+                .is_none()
+        );
         assert_eq!(policies["supervisor"]["route"]["role"], "operation_manager");
 
         let capabilities = router

@@ -678,7 +678,6 @@ mod tests {
         decode_registered_output("planner", "work-graph", raw).unwrap();
         assert!(decode_registered_output("planner", "unknown", raw).is_err());
     }
-
 }
 
 #[cfg(test)]

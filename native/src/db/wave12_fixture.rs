@@ -803,7 +803,11 @@ impl Database {
         let receipts = [
             ("FUNCTIONAL", "reviewer-specialty-functional", "PASS"),
             ("ARCHITECTURE", "reviewer-specialty-architecture", "PASS"),
-            ("CODE_QUALITY", "reviewer-specialty-code-quality", "CHANGES_REQUESTED"),
+            (
+                "CODE_QUALITY",
+                "reviewer-specialty-code-quality",
+                "CHANGES_REQUESTED",
+            ),
             ("SECURITY", "reviewer-specialty-security", "FAIL"),
         ];
         for (role, principal, result) in receipts {

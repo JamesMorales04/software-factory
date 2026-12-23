@@ -1422,7 +1422,10 @@ mod tests {
             );
         }
         let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
-        assert_eq!(facts.route_revisions.len(), crate::agent_roles::SEEDED_ROLES.len());
+        assert_eq!(
+            facts.route_revisions.len(),
+            crate::agent_roles::SEEDED_ROLES.len()
+        );
         assert_eq!(
             facts.tool_pack_revisions.len(),
             crate::agent_roles::SEEDED_ROLES.len()
@@ -2289,7 +2292,13 @@ mod tests {
         db.freeze_agent_campaign_topology(FreezeAgentCampaign {
             campaign_id: "campaign-1",
             operation_id: "campaign-1",
-            required_roles: &["lead", "triage", "planner", "spec_manager", "operation_manager"],
+            required_roles: &[
+                "lead",
+                "triage",
+                "planner",
+                "spec_manager",
+                "operation_manager",
+            ],
             strict: true,
             actor: "owner",
             max_output_bytes: 65_536,

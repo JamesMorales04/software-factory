@@ -25,12 +25,12 @@ use crate::agent_runtime::review_fleet::{
 };
 use crate::agent_runtime::supervisor::SupervisorModelOutput;
 use crate::agentic::{AgenticTriageModel, PlannerWorkGraphModel, SpecDraftModel, WorkGraphModel};
+pub use crate::execution_profile::ReviewMode;
 use crate::lead::is_safe_relative_path;
 use crate::planning::environment::{ENVIRONMENT_SCHEMA_VERSION, EnvironmentLeadReviewModel};
 use crate::planning::license_decision::LicenseDecisionReview;
 use crate::planning::stack::StackSelectionModel;
 use crate::planning::{FindingStatus, ReviewerRole};
-pub use crate::execution_profile::ReviewMode;
 
 /// Stable contract error code for every invalid structured model output,
 /// unknown contract, schema failure or domain failure.
@@ -2148,10 +2148,7 @@ mod tests {
         let raw = serde_json::to_vec(&payload).unwrap();
         let graph: PlannerWorkGraphModel = decode_typed("planner", "work-graph", &raw).unwrap();
         assert_eq!(graph.units[0].id, "unit-1");
-        assert_eq!(
-            graph.review_plan.requested_mode,
-            ReviewMode::Independent
-        );
+        assert_eq!(graph.review_plan.requested_mode, ReviewMode::Independent);
         let encoded = encode_output("planner", "work-graph", &graph).unwrap();
         decode_output("planner", "work-graph", &encoded).unwrap();
     }
@@ -2410,16 +2407,15 @@ mod tests {
         ));
 
         let mut duplicate = payload;
-        duplicate["reviewPlan"]["requiredSpecializations"] =
-            serde_json::json!([{
-                "specialization": "functional",
-                "rationale": "behavior",
-                "evidenceRefs": ["spec:1"]
-            }, {
-                "specialization": "functional",
-                "rationale": "behavior again",
-                "evidenceRefs": ["spec:1"]
-            }]);
+        duplicate["reviewPlan"]["requiredSpecializations"] = serde_json::json!([{
+            "specialization": "functional",
+            "rationale": "behavior",
+            "evidenceRefs": ["spec:1"]
+        }, {
+            "specialization": "functional",
+            "rationale": "behavior again",
+            "evidenceRefs": ["spec:1"]
+        }]);
         assert!(matches!(
             decode_output(
                 "planner",

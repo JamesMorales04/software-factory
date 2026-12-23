@@ -880,7 +880,11 @@ impl ModelCallExecutionMetadata {
             ));
         }
         for (name, value, max) in [
-            ("prompt_bundle_revision", self.prompt_bundle_revision.as_str(), 256),
+            (
+                "prompt_bundle_revision",
+                self.prompt_bundle_revision.as_str(),
+                256,
+            ),
             ("schema_id", self.schema_id.as_str(), 128),
         ] {
             if value.chars().count() > max || value.chars().any(char::is_control) {
@@ -909,9 +913,9 @@ impl ModelCallExecutionMetadata {
                 ))
             })?;
             if values.len() > 64
-                || values
-                    .iter()
-                    .any(|value| value.is_empty() || value.len() > 256 || value.chars().any(char::is_control))
+                || values.iter().any(|value| {
+                    value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+                })
             {
                 return Err(ExecutionPolicyError::Invalid(format!(
                     "execution metadata {name} entries are invalid"

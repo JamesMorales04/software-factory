@@ -9,8 +9,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::agentic::Assurance;
 use crate::agent_roles::ReviewerSpecialization;
+use crate::agentic::Assurance;
 use crate::execution_profile::{ReviewMode, ReviewPolicy};
 use crate::lead::RiskClass;
 use crate::planning::{
@@ -516,8 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_floor_requires_independent_for_formal_elevated_security_schema_and_contract()
-    {
+    fn deterministic_floor_requires_independent_for_formal_elevated_security_schema_and_contract() {
         use crate::agent_roles::ReviewerSpecialization;
         use crate::execution_profile::ReviewMode;
         use crate::lead::RiskClass;
@@ -527,28 +526,43 @@ mod tests {
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Elevated, RiskClass::R2),
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Critical, RiskClass::R3),
         ] {
-            assert_eq!(deterministic_review_floor(&input).minimum_mode, ReviewMode::Independent);
+            assert_eq!(
+                deterministic_review_floor(&input).minimum_mode,
+                ReviewMode::Independent
+            );
         }
         let mut security =
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
         security.security_boundary = true;
         let floor = deterministic_review_floor(&security);
         assert_eq!(floor.minimum_mode, ReviewMode::Independent);
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Security));
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Security)
+        );
 
         let mut schema =
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
         schema.data_or_schema = true;
         let floor = deterministic_review_floor(&schema);
         assert_eq!(floor.minimum_mode, ReviewMode::Independent);
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Architecture));
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Architecture)
+        );
 
         let mut contract =
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
         contract.public_contract = true;
         let floor = deterministic_review_floor(&contract);
         assert_eq!(floor.minimum_mode, ReviewMode::Independent);
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Testing));
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Testing)
+        );
 
         let mut tagged =
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
@@ -556,9 +570,21 @@ mod tests {
         tagged.quality_profile_tags = vec!["public-contract".into()];
         let floor = deterministic_review_floor(&tagged);
         assert_eq!(floor.minimum_mode, ReviewMode::Independent);
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Security));
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Architecture));
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Testing));
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Security)
+        );
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Architecture)
+        );
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Testing)
+        );
 
         let mut hardened =
             ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
@@ -568,7 +594,11 @@ mod tests {
         };
         let floor = deterministic_review_floor(&hardened);
         assert_eq!(floor.minimum_mode, ReviewMode::Independent);
-        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Operability));
+        assert!(
+            floor
+                .required_specializations
+                .contains(&ReviewerSpecialization::Operability)
+        );
     }
 
     #[test]
@@ -578,7 +608,8 @@ mod tests {
         use crate::lead::RiskClass;
         use crate::planning::{ReviewPlan, ReviewPlanSpecialization};
 
-        let input = ReviewFloorInput::new(PlanningLane::FormalSpec, Assurance::Standard, RiskClass::R1);
+        let input =
+            ReviewFloorInput::new(PlanningLane::FormalSpec, Assurance::Standard, RiskClass::R1);
         let incomplete = ReviewPlan {
             required_specializations: vec![ReviewPlanSpecialization {
                 specialization: ReviewerSpecialization::Functional,
@@ -612,5 +643,4 @@ mod tests {
         let floor = validate_planner_review_plan(&complete, &input).unwrap();
         assert_eq!(floor.minimum_mode, ReviewMode::Independent);
     }
-
 }

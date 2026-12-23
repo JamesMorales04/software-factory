@@ -1326,9 +1326,9 @@ pub use agentic_charter::{
     RESERVED_MATTERS,
 };
 pub use agentic_knowledge::{
-    AgenticKnowledgePackRecord, KnowledgeGapRecord, NewAgenticKnowledgePack,
-    NewKnowledgeGapRecord, NewSkillGapRecord, NewSkillRefreshRequest, NewSkillSessionPin,
-    NewSkillUse, SkillGapRecord, SkillRefreshRequestRecord, SkillSessionPinRecord,
+    AgenticKnowledgePackRecord, KnowledgeGapRecord, NewAgenticKnowledgePack, NewKnowledgeGapRecord,
+    NewSkillGapRecord, NewSkillRefreshRequest, NewSkillSessionPin, NewSkillUse, SkillGapRecord,
+    SkillRefreshRequestRecord, SkillSessionPinRecord,
 };
 pub use agentic_operations::AgenticOperationRecord;
 pub use agentic_participants::AgenticParticipantPlanRecord;

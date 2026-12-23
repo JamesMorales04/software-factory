@@ -444,7 +444,8 @@ pub fn classify_technology(
         } else {
             (
                 SkillPackState::Stale,
-                "the latest persisted revision is not ACTIVE and no refresh source exists".to_string(),
+                "the latest persisted revision is not ACTIVE and no refresh source exists"
+                    .to_string(),
             )
         }
     } else if stale || !now_is_valid(now) {
@@ -972,8 +973,7 @@ mod tests {
         let requests = db.skill_refresh_requests().await.unwrap();
         assert!(requests.iter().any(|request| {
             request.target == "typescript"
-                && request.supersedes_revision_id.as_deref()
-                    == Some("rev-typescript-source-only")
+                && request.supersedes_revision_id.as_deref() == Some("rev-typescript-source-only")
         }));
         db.close().await;
         let _ = std::fs::remove_file(path);

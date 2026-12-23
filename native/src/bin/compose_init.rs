@@ -20,11 +20,7 @@ const DEFAULT_UID: u32 = 10001;
 
 /// One canonical reviewer process identity. Reviewer specializations are
 /// skills and Core sessions/principals, not separate processes or tokens.
-const REVIEWER_IDENTITY: (&str, &str, &str) = (
-    "reviewer.token",
-    "reviewer-process",
-    "reviewer",
-);
+const REVIEWER_IDENTITY: (&str, &str, &str) = ("reviewer.token", "reviewer-process", "reviewer");
 
 const CORE_SECRETS: &[&str] = &[
     "operator.token",
