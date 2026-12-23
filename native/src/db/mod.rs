@@ -65,6 +65,8 @@ pub enum Error {
     AgentRole(#[from] crate::agent_roles::AgentRoleError),
     #[error("agent tool acquisition: {0}")]
     AgentTool(#[from] crate::agent_tools::AgentToolError),
+    #[error("portable configuration: {0}")]
+    PortableConfig(#[from] crate::portable_config::PortableConfigError),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -816,6 +818,7 @@ impl Database {
         // reference it. Repair that intermediate state deterministically and
         // let the canonical migrator record 0045/0046 and their checksums.
         upgrade_subscription_turn_cost::prepare(&pool).await?;
+        execution_profiles::prepare_legacy_profiles(&pool).await?;
         migrate!("../migrations").run(&pool).await?;
         #[cfg(any(test, feature = "test-support"))]
         install_test_subscription_dispatch_admissions(&pool).await?;
@@ -1201,6 +1204,7 @@ pub use execution_profiles::{
     ExecutionProfileRecord, ResolvedExecutionProfile,
 };
 mod github;
+mod portable_config;
 pub use github::{
     GitHubConnectionAudit, GitHubConnectionRecord, GitHubIssueDetail, GitHubIssueFilters,
     GitHubIssueList, GitHubIssueSummary, GitHubSyncFailureWrite, GitHubSyncResultWrite,

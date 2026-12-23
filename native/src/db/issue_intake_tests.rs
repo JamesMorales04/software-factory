@@ -5,8 +5,7 @@ use std::path::PathBuf;
 
 use crate::execution_policy::{OperationLimits, ProgressPolicy};
 use crate::execution_profile::{
-    AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ExecutionProfileRoles,
-    ExecutionRoleRoute, ReasoningEffort,
+    AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ReviewPolicy,
 };
 use crate::github::{GitHubIssue, GitHubLabel};
 use crate::lead::{Capability, QualityProfile};
@@ -15,24 +14,11 @@ fn temp_path(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{}.sqlite", uuid::Uuid::new_v4()))
 }
 
-fn route() -> ExecutionRoleRoute {
-    ExecutionRoleRoute {
-        provider: "opencode-go".into(),
-        model: "deepseek-v4.1-flash".into(),
-        reasoning: Some(ReasoningEffort::Medium),
-    }
-}
-
 fn profile_content(auto_start: bool) -> ExecutionProfileContent {
     ExecutionProfileContent {
         name: "Balanced".into(),
         description: "issue intake test".into(),
         category: ExecutionProfileCategory::Balanced,
-        roles: ExecutionProfileRoles {
-            lead: route(),
-            implementer: route(),
-            semantic_reviewer: route(),
-        },
         operations: OperationLimits {
             model_request_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
             tool_call_timeout_secs: std::num::NonZeroU32::new(600).unwrap(),
@@ -55,6 +41,7 @@ fn profile_content(auto_start: bool) -> ExecutionProfileContent {
                 Vec::new()
             },
         },
+        review_policy: ReviewPolicy::default(),
     }
 }
 

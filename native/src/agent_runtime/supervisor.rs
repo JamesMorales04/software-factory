@@ -285,7 +285,7 @@ impl SupervisorEvent {
 /// Deterministic trigger evaluation. A trigger that policy does not enable is
 /// never a supervisor call, even when the model would have something to say.
 pub fn trigger_fires(policy: &AgentSupervisorPolicy, event: &SupervisorEvent) -> bool {
-    if !policy.enabled || !policy.triggers.any_active() {
+    if !policy.triggers.any_active() {
         return false;
     }
     match event.trigger {
@@ -389,14 +389,11 @@ pub enum SupervisorError {
 /// Identity/evidence/proposal-shape validation used by verdict recording. It
 /// does not evaluate triggers or intervention counters.
 pub fn validate_supervision_output(
-    policy: &AgentSupervisorPolicy,
+    _policy: &AgentSupervisorPolicy,
     event: &SupervisorEvent,
     output: &SupervisorModelOutput,
     now: DateTime<Utc>,
 ) -> Result<(), SupervisorError> {
-    if !policy.enabled {
-        return Err(SupervisorError::Disabled);
-    }
     let finding = &output.finding;
     if finding.schema != SUPERVISION_FINDING_SCHEMA
         || finding.finding_id.trim().is_empty()
@@ -468,9 +465,6 @@ pub fn admit_supervisor_output(
     output: &SupervisorModelOutput,
     now: DateTime<Utc>,
 ) -> Result<(), SupervisorError> {
-    if !policy.enabled {
-        return Err(SupervisorError::Disabled);
-    }
     if event.campaign_id.trim().is_empty()
         || event.operation_id.trim().is_empty()
         || event.supervisor_session_id.trim().is_empty()
@@ -833,7 +827,6 @@ mod tests {
 
     fn policy(mode: SupervisorInterventionMode) -> AgentSupervisorPolicy {
         AgentSupervisorPolicy {
-            enabled: true,
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -922,9 +915,6 @@ mod tests {
         let mut event = self::event();
         event.repeated_repairs = 1;
         assert!(!trigger_fires(&policy, &event));
-        let mut disabled = policy.clone();
-        disabled.enabled = false;
-        assert!(!trigger_fires(&disabled, &self::event()));
         let mut no_progress = policy.clone();
         no_progress.triggers.no_progress_percent = Some(80);
         let mut event = self::event();

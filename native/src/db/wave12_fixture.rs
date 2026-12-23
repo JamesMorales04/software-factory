@@ -227,24 +227,13 @@ impl Database {
 
         use crate::execution_policy::{OperationLimits, ProgressPolicy};
         use crate::execution_profile::{
-            AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent,
-            ExecutionProfileRoles, ExecutionRoleRoute,
+            AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ReviewPolicy,
         };
 
-        let route = |provider: &str, model: &str| ExecutionRoleRoute {
-            provider: provider.into(),
-            model: model.into(),
-            reasoning: None,
-        };
         let content = ExecutionProfileContent {
             name: "WP10 browser fixture".into(),
             description: "Deterministic profile content for browser acceptance".into(),
             category: ExecutionProfileCategory::Balanced,
-            roles: ExecutionProfileRoles {
-                lead: route("opencode-go", "deepseek-v4.1-flash"),
-                implementer: route("opencode-go", "deepseek-v4.1-flash"),
-                semantic_reviewer: route("codex", "gpt-6-luna"),
-            },
             operations: OperationLimits {
                 model_request_timeout_secs: NonZeroU32::new(300).unwrap(),
                 tool_call_timeout_secs: NonZeroU32::new(600).unwrap(),
@@ -263,6 +252,7 @@ impl Database {
                 enabled: false,
                 risk_classes: Vec::new(),
             },
+            review_policy: ReviewPolicy::default(),
         };
         content
             .validate()

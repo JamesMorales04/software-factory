@@ -14,7 +14,7 @@ use sqlx::row::Row;
 use sqlx_sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use crate::execution_profile::{ExecutionProfileContent, evaluate_executability};
+use crate::execution_profile::ExecutionProfileContent;
 use crate::intake::{
     IntakeAuthorizationReason, IntakeAuthorizationState, IntakeExecutionScope, IntakeMode,
     execution_policy_terms, validate_execution_scope,
@@ -27,9 +27,7 @@ use crate::lead::{
 use super::delegations::{
     DelegationUsage, create_standing_delegation_v2_in_tx, load_delegation_v2,
 };
-use super::execution_profiles::{
-    insert_audit, load_bound_profile, load_current_content, load_provider_availability,
-};
+use super::execution_profiles::{insert_audit, load_bound_profile, load_current_content};
 use super::lead::{
     create_draft_lead_request_in_tx, load_action_binding, load_frozen_plan_by_id,
     load_lead_request, prepare_draft_lead_request, withdrawal_in_tx,
@@ -293,9 +291,22 @@ impl Database {
         .await?;
         if mode == IntakeMode::Autonomous {
             let policy = load_execution_policy_grant(&mut transaction, &grant.id).await?;
+            let lead_provider =
+                super::agent_roles::load_current_role_route(&mut transaction, "lead")
+                    .await?
+                    .map(|route| route.provider)
+                    .unwrap_or_default();
+            let implementer_provider =
+                super::agent_roles::load_current_role_route(&mut transaction, "implementer")
+                    .await?
+                    .map(|route| route.provider)
+                    .unwrap_or_default();
             if !policy.autonomous
                 || !policy.subscription_confirmed
-                || !crate::intake::autonomous_subscription_profile(&profile.content)
+                || !crate::intake::autonomous_subscription_profile(
+                    &lead_provider,
+                    &implementer_provider,
+                )
             {
                 return Err(Error::IntakeConflict {
                     code: "AUTONOMOUS_POLICY_REQUIRED",
@@ -349,7 +360,8 @@ impl Database {
                 code: "INTAKE_PROFILE_CONTEXT_MISSING",
                 message: "the request has no frozen execution profile context".into(),
             })?;
-        let profile = load_frozen_profile_content(&mut connection, &context).await?;
+        let _profile = load_frozen_profile_content(&mut connection, &context).await?;
+        let (provider, model) = role_provider_model(&mut connection, "implementer").await?;
         Ok(ActionSpec {
             schema_version: 1,
             project_id: config.project_id.clone(),
@@ -357,8 +369,8 @@ impl Database {
             base_commit: config.base_commit.clone(),
             objective_sha256: sha256_hex(lead.objective.as_bytes()),
             objective: lead.objective,
-            provider: profile.roles.implementer.provider.clone(),
-            model: profile.roles.implementer.model.clone(),
+            provider,
+            model,
             allowed_paths: config.allowed_paths,
             excluded_paths: config.excluded_paths.clone(),
             checks: Vec::new(),
@@ -719,14 +731,7 @@ impl Database {
             });
         }
         let current = load_current_content(&mut transaction, input.profile_id).await?;
-        let Some(profile) = current.content.v2().cloned() else {
-            return Err(Error::IntakeConflict {
-                code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-                message:
-                    "a legacy V1 execution profile is historical evidence and cannot authorize new work"
-                        .into(),
-            });
-        };
+        let profile = current.content.clone();
         if current.revision != input.expected_revision {
             return Err(Error::IntakeConflict {
                 code: "EXECUTION_PROFILE_STALE",
@@ -742,24 +747,12 @@ impl Database {
         .bind(&current.revision_id)
         .fetch_one(&mut *transaction)
         .await?;
-        if current.content.content_hash() != profile_hash.0
+        if profile.compute_content_hash() != profile_hash.0
             || profile_hash.0 != input.expected_revision_hash
         {
             return Err(Error::IntakeConflict {
                 code: "EXECUTION_PROFILE_STALE",
                 message: "the acknowledged profile revision hash is stale".into(),
-            });
-        }
-        let availability =
-            load_provider_availability(&mut transaction, &self.provider_model_cache()).await?;
-        let (executable, warnings) = evaluate_executability(&profile, &availability);
-        if !executable {
-            return Err(Error::IntakeConflict {
-                code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-                message: format!(
-                    "the execution profile is not executable: {}",
-                    warnings.join("; ")
-                ),
             });
         }
         if input.autonomous
@@ -773,13 +766,28 @@ impl Database {
                         .into(),
             });
         }
-        if input.autonomous && !crate::intake::autonomous_subscription_profile(&profile) {
-            return Err(Error::IntakeConflict {
-                code: "AUTONOMOUS_PROFILE_REQUIRED",
-                message:
-                    "autonomous execution currently requires OpenCode Go subscription routes for both the Lead and the implementer"
-                        .into(),
-            });
+        if input.autonomous {
+            let lead_provider =
+                super::agent_roles::load_current_role_route(&mut transaction, "lead")
+                    .await?
+                    .map(|route| route.provider)
+                    .unwrap_or_default();
+            let implementer_provider =
+                super::agent_roles::load_current_role_route(&mut transaction, "implementer")
+                    .await?
+                    .map(|route| route.provider)
+                    .unwrap_or_default();
+            if !crate::intake::autonomous_subscription_profile(
+                &lead_provider,
+                &implementer_provider,
+            ) {
+                return Err(Error::IntakeConflict {
+                    code: "AUTONOMOUS_PROFILE_REQUIRED",
+                    message:
+                        "autonomous execution currently requires OpenCode Go subscription routes for both the Lead and the implementer"
+                            .into(),
+                });
+            }
         }
         if input.autonomous && !input.subscription_confirmed {
             return Err(Error::IntakeConflict {
@@ -815,6 +823,8 @@ impl Database {
             });
         }
         let terms = execution_policy_terms(&profile);
+        let (implementer_provider, implementer_model) =
+            role_provider_model(&mut transaction, "implementer").await?;
         let mut delegation = StandingDelegationV2 {
             id: Uuid::new_v4().to_string(),
             principal_id: input.principal_id.into(),
@@ -833,8 +843,8 @@ impl Database {
                 Vec::new()
             },
             route: crate::lead::ProviderRoute {
-                provider: profile.roles.implementer.provider.clone(),
-                model: profile.roles.implementer.model.clone(),
+                provider: implementer_provider,
+                model: implementer_model,
                 mode: "build".into(),
             },
             max_timeout_secs: terms.max_timeout_secs,
@@ -1686,30 +1696,13 @@ async fn resolve_intake_profile_in_tx(
     .bind(&current.revision_id)
     .fetch_one(&mut *connection)
     .await?;
-    if current.content.content_hash() != content_hash.0 {
+    if current.content.compute_content_hash() != content_hash.0 {
         return Err(Error::Conflict(
             "stored execution profile hash is inconsistent",
         ));
     }
-    let Some(content) = current.content.v2().cloned() else {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message:
-                "a legacy V1 execution profile is historical evidence and cannot authorize new work"
-                    .into(),
-        });
-    };
-    let availability = load_provider_availability(connection, cache).await?;
-    let (executable, warnings) = evaluate_executability(&content, &availability);
-    if !executable {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: format!(
-                "the selected execution profile is not executable: {}",
-                warnings.join("; ")
-            ),
-        });
-    }
+    let content = current.content.clone();
+    let _ = cache;
     Ok(ResolvedIntakeProfile {
         profile_id,
         revision_id: current.revision_id,
@@ -1758,31 +1751,14 @@ pub(super) async fn load_exact_intake_profile_in_tx(
         schema_version,
         &row.try_get::<String, _>("content_json")?,
     )?;
-    if decoded.content_hash() != content_hash {
+    if decoded.compute_content_hash() != content_hash {
         return Err(Error::IntakeConflict {
             code: "EXECUTION_PROFILE_STALE",
             message: "stored execution profile content does not match its hash".into(),
         });
     }
-    let Some(content) = decoded.v2().cloned() else {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message:
-                "a legacy V1 execution profile is historical evidence and cannot authorize new work"
-                    .into(),
-        });
-    };
-    let availability = load_provider_availability(connection, cache).await?;
-    let (executable, warnings) = evaluate_executability(&content, &availability);
-    if !executable {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: format!(
-                "the acknowledged execution profile is not executable: {}",
-                warnings.join("; ")
-            ),
-        });
-    }
+    let content = decoded;
+    let _ = cache;
     Ok(ResolvedIntakeProfile {
         profile_id: profile_id.into(),
         revision_id: revision_id.into(),
@@ -1888,8 +1864,6 @@ fn delegation_matches_policy_scope(
     };
     grant.risk_classes == vec![RiskClass::R0]
         && autonomy_matches
-        && grant.route.provider == profile.content.roles.implementer.provider
-        && grant.route.model == profile.content.roles.implementer.model
         && grant.route.mode == "build"
         && grant.allowed_paths == config.allowed_paths
         && grant.capabilities == config.capabilities
@@ -2134,8 +2108,6 @@ async fn load_intake_approval_context(
             .allowed_paths
             .iter()
             .any(|path| !crate::workspace::path_covered(path, &grant.allowed_paths))
-        || action_spec.provider != profile.roles.implementer.provider
-        || action_spec.model != profile.roles.implementer.model
     {
         return Err(Error::IntakeConflict {
             code: IntakeAuthorizationReason::ExecutionPolicyScopeChanged.as_str(),
@@ -2151,19 +2123,7 @@ async fn load_intake_approval_context(
     if !matches!(mechanism.0.as_str(), "MODEL" | "FIXTURE") {
         return Err(Error::Invalid("stored lead assessment mechanism"));
     }
-    if !allow_started && mechanism.0 == "MODEL" {
-        let availability = load_provider_availability(connection, cache).await?;
-        let (executable, warnings) = evaluate_executability(&profile, &availability);
-        if !executable {
-            return Err(Error::IntakeConflict {
-                code: IntakeAuthorizationReason::ExecutionProfileNotExecutable.as_str(),
-                message: format!(
-                    "the frozen execution profile is not executable: {}",
-                    warnings.join("; ")
-                ),
-            });
-        }
-    }
+    let _ = (allow_started, cache);
     let usage = load_delegation_usage(connection, &grant.id).await?;
     let scope =
         validate_execution_scope(&profile, &proposal, &grant, &intake.mode).map_err(|error| {
@@ -2207,8 +2167,6 @@ fn delegation_matches_frozen_profile(
     };
     grant.risk_classes == vec![RiskClass::R0]
         && autonomy_matches
-        && grant.route.provider == profile.roles.implementer.provider
-        && grant.route.model == profile.roles.implementer.model
         && grant.route.mode == "build"
         && grant.max_timeout_secs <= profile.operations.tool_call_timeout_secs.get()
         && grant.max_parallel == 1
@@ -2238,10 +2196,10 @@ pub(super) async fn load_frozen_profile_content(
     }
     let schema_version = u32::try_from(row.3)
         .map_err(|_| Error::Invalid("stored execution profile schema version"))?;
-    if schema_version != 2 {
+    if schema_version != super::execution_profiles::EXECUTION_PROFILE_SCHEMA_VERSION {
         return Err(Error::IntakeConflict {
             code: "INTAKE_PROFILE_CONTEXT_MISMATCH",
-            message: "a legacy V1 profile cannot authorize a V2 Campaign".into(),
+            message: "the frozen profile schema version is unsupported".into(),
         });
     }
     let content: ExecutionProfileContent = serde_json::from_str(&row.0)
@@ -2522,6 +2480,18 @@ pub(super) async fn load_execution_policy_grant(
     })
 }
 
+async fn role_provider_model(
+    connection: &mut SqliteConnection,
+    role: &str,
+) -> Result<(String, String), Error> {
+    Ok(
+        super::agent_roles::load_current_role_route(connection, role)
+            .await?
+            .map(|route| (route.provider, route.model))
+            .unwrap_or_default(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2530,10 +2500,7 @@ mod tests {
         ProviderSettingsWrite, StartAuthority,
     };
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
-    use crate::execution_profile::{
-        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
-        ReasoningEffort,
-    };
+    use crate::execution_profile::{AutoStartPolicy, ExecutionProfileCategory, ReviewPolicy};
     use crate::lead::{
         ActionBinding, AssessmentInput, Capability, CheckKind, LeadRequestState, QualityProfile,
         SpecCheck,
@@ -2543,14 +2510,6 @@ mod tests {
 
     fn temp_path(prefix: &str) -> PathBuf {
         std::env::temp_dir().join(format!("{prefix}-{}.sqlite", Uuid::new_v4()))
-    }
-
-    fn route() -> ExecutionRoleRoute {
-        ExecutionRoleRoute {
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
-            reasoning: Some(ReasoningEffort::Medium),
-        }
     }
 
     fn operations() -> OperationLimits {
@@ -2578,17 +2537,13 @@ mod tests {
             name: name.into(),
             description: "test profile".into(),
             category: ExecutionProfileCategory::Balanced,
-            roles: ExecutionProfileRoles {
-                lead: route(),
-                implementer: route(),
-                semantic_reviewer: route(),
-            },
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
                 enabled: false,
                 risk_classes: Vec::new(),
             },
+            review_policy: ReviewPolicy::default(),
         }
     }
 
@@ -2832,8 +2787,8 @@ mod tests {
             actor: "operator-token".into(),
             rationale: "reviewed".into(),
             authorized_paths: context.action_spec.allowed_paths.clone(),
-            provider: context.profile.roles.implementer.provider.clone(),
-            model: context.profile.roles.implementer.model.clone(),
+            provider: context.action_spec.provider.clone(),
+            model: context.action_spec.model.clone(),
             provider_mode: "build".into(),
             delegation_id: context.grant.id.clone(),
             allowed_tools: Vec::new(),
@@ -3573,8 +3528,6 @@ mod tests {
             enabled: true,
             risk_classes: vec![RiskClass::R0],
         };
-        content.roles.lead.provider = "opencode".into();
-        content.roles.implementer.provider = "opencode".into();
         let profile = db
             .create_execution_profile(&content, "owner")
             .await

@@ -1891,12 +1891,9 @@ fn validate_profile_authorization(
             "execution policy delegation exceeds the frozen profile authority".into(),
         ));
     }
-    if input.provider != profile.roles.implementer.provider
-        || input.model != profile.roles.implementer.model
-        || input.provider_mode != "build"
-    {
+    if input.provider_mode != "build" {
         return Err(Error::Forbidden(
-            "authorization route differs from the frozen profile implementer route".into(),
+            "authorization provider mode differs from the frozen implementer route".into(),
         ));
     }
     if !operation_limits_within(&input.operations, &profile.operations)
@@ -2059,19 +2056,8 @@ async fn start_lead_campaign_in_tx(
             .await?
             .map(|(mechanism,): (String,)| mechanism)
             .ok_or(Error::Conflict("lead request has no assessment"))?;
-    if mechanism == "MODEL"
-        && let Some(profile) = &identity.profile_content
-    {
-        let availability =
-            super::execution_profiles::load_provider_availability(connection, cache).await?;
-        let (executable, warnings) =
-            crate::execution_profile::evaluate_executability(profile, &availability);
-        if !executable {
-            return Err(Error::Forbidden(format!(
-                "frozen execution profile is not executable: {}",
-                warnings.join("; ")
-            )));
-        }
+    if mechanism == "MODEL" {
+        let _ = (&identity.profile_content, cache);
     }
     if !config.active
         || config.config_hash != request.project_config_hash

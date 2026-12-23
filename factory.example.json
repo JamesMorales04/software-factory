@@ -1,0 +1,69 @@
+{
+  "agents": {
+    "routes": {
+      "lead": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "triage": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "planner": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "spec_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "explorer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "librarian": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "implementer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "repairer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "reviewer": {
+        "provider": "opencode-go",
+        "model": "deepseek-v4.1-flash",
+        "specializationOverrides": {
+          "security": { "provider": "codex", "model": "gpt-6-luna" }
+        }
+      },
+      "operation_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" }
+    }
+  },
+  "supervisorPolicy": {
+    "triggers": {
+      "stageTransition": true,
+      "failedAttemptsThreshold": 3,
+      "repairThreshold": 2,
+      "noProgressPercent": 80,
+      "noProgressDiagnoseAfterCheckpoints": 2,
+      "reviewerBlocked": true,
+      "riskChange": true,
+      "budgetWarningPercent": 80,
+      "specAmbiguity": true,
+      "providerFailureThreshold": 3,
+      "ownerMessage": true
+    },
+    "maxInterventionsPerCampaign": 3,
+    "interventionMode": "PROPOSAL_WITH_BOUNDED_PAUSE",
+    "cooldownSeconds": 300,
+    "escalateToOwner": true
+  },
+  "executionProfiles": [
+    {
+      "name": "Balanced",
+      "description": "Policy-only profile with governed reviewer hardening",
+      "category": "BALANCED",
+      "operations": {
+        "modelRequestTimeoutSecs": 300,
+        "toolCallTimeoutSecs": 600,
+        "maxRequestBytes": 2097152,
+        "maxResponseBytes": 2097152,
+        "maxGenerationTokens": 8192,
+        "maxInFlightOperations": 4
+      },
+      "progress": {
+        "diagnoseAfterStagnantCheckpoints": 2,
+        "escalateAfterUnsuccessfulReplans": 1,
+        "observationTimeoutSecs": 300
+      },
+      "autoStart": {
+        "enabled": false,
+        "riskClasses": []
+      },
+      "reviewPolicy": {
+        "minimumMode": "INDEPENDENT",
+        "requiredSpecializations": ["security"]
+      }
+    }
+  ]
+}

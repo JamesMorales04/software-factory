@@ -34,9 +34,7 @@ use crate::agent_handoff::{
     EvidenceRef, FROZEN_REVIEWER_ROLES, HANDOFF_SCHEMA, HandoffBudget, HandoffConstraints,
     HandoffEnvelope, HandoffState, HandoffTask,
 };
-use crate::agent_roles::{
-    AgentRoleConfigView, ToolPack, reviewer_role_from_slug, reviewer_role_slug, tool_pack_revision,
-};
+use crate::agent_roles::{AgentRoleConfigView, ToolPack, tool_pack_revision};
 use crate::agent_runtime::{
     AgentCallContext, AgentRuntime, AgentRuntimeError, ExecutableAgentRoute, RouteEvidence,
 };
@@ -628,7 +626,7 @@ impl ReviewFleet {
                     member.reviewer_role
                 )));
             }
-            if member.execution_role != reviewer_role_slug(member.reviewer_role) {
+            if member.execution_role != "reviewer" {
                 return Err(ReviewFleetError::IndependenceRequired(format!(
                     "reviewer role {:?} was remapped to execution role {}",
                     member.reviewer_role, member.execution_role
@@ -998,20 +996,19 @@ pub async fn validate_receipt_for_handoff(
             detail: "the handoff is not a review receipt assignment".into(),
         });
     }
-    let Some(execution_role) = reviewer_role_from_slug(&session.role) else {
-        return Err(ReviewFleetError::ReceiptRejected {
-            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: format!("session role {} is not a per-role reviewer", session.role),
-        });
-    };
-    let expected_role = reviewer_role_slug(execution_role);
-    if envelope.to_role != expected_role {
+    if session.role != "reviewer" {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: format!(
-                "reviewer role {execution_role:?} cannot review a {} handoff",
-                envelope.to_role
+                "session role {} is not the canonical reviewer",
+                session.role
             ),
+        });
+    }
+    if envelope.to_role != "reviewer" {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: format!("reviewer cannot review a {} handoff", envelope.to_role),
         });
     }
     let handoff_role = envelope
@@ -1023,16 +1020,7 @@ pub async fn validate_receipt_for_handoff(
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: "the handoff has no exact reviewer role".into(),
         })?;
-    if handoff_role != execution_role {
-        return Err(ReviewFleetError::ReceiptRejected {
-            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: format!(
-                "the handoff role {:?} does not match session role {}",
-                handoff_role, session.role
-            ),
-        });
-    }
-    if receipt.reviewer_role != execution_role {
+    if receipt.reviewer_role != handoff_role {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: format!(
@@ -1192,7 +1180,7 @@ impl AgentRuntime {
                     "required reviewer role {role:?} has no session"
                 ))
             })?;
-            let execution_role = reviewer_role_slug(*role);
+            let execution_role = "reviewer";
             let session = self.database.agent_session(session_id).await.map_err(|_| {
                 ReviewFleetError::IndependenceRequired(format!(
                     "required reviewer role {role:?} has no durable session"
@@ -1551,12 +1539,21 @@ fn validate_review_handoff_scope(
             detail: "the handoff is not assigned to this reviewer session".into(),
         });
     }
-    let Some(reviewer_role) = reviewer_role_from_slug(execution_role) else {
+    if execution_role != "reviewer" {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: "the handoff target is not a per-role reviewer".into(),
+            detail: "the handoff target is not the canonical reviewer".into(),
         });
-    };
+    }
+    let reviewer_role = envelope
+        .constraints
+        .reviewer_role
+        .as_deref()
+        .and_then(ReviewerRole::parse)
+        .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: "the handoff has no exact reviewer specialization".into(),
+        })?;
     if envelope.constraints.reviewer_role.as_deref() != Some(reviewer_role.as_str()) {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
@@ -2309,7 +2306,7 @@ mod tests {
     async fn fleet(db: &Database) -> (ReviewFleet, AgentHandoffRecord, ReviewFleetMember) {
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
-            let session = session(db, reviewer_role_slug(role)).await;
+            let session = session(db, "reviewer").await;
             reviewers.insert(role, session.session_id);
         }
         let implementer = session(db, "implementer").await;
@@ -2414,14 +2411,7 @@ mod tests {
                 serde_json::from_str::<ReviewerRole>(&encoded).unwrap(),
                 role
             );
-            assert_eq!(
-                reviewer_execution_role(wire),
-                Some(reviewer_role_slug(role))
-            );
-            assert_eq!(
-                reviewer_role_from_slug(reviewer_role_slug(role)),
-                Some(role)
-            );
+            assert_eq!(reviewer_execution_role(wire), Some("reviewer"));
         }
         assert!(serde_json::from_str::<ReviewerRole>("\"SEMANTIC_REVIEWER\"").is_err());
         assert!(serde_json::from_str::<ReviewerRole>("\"UNKNOWN\"").is_err());
@@ -2468,10 +2458,7 @@ mod tests {
         let (path, db) = temp_db("factory-review-fleet-missing").await;
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
-            reviewers.insert(
-                role,
-                session(&db, reviewer_role_slug(role)).await.session_id,
-            );
+            reviewers.insert(role, session(&db, "reviewer").await.session_id);
         }
         let implementer = session(&db, "implementer").await;
         let planner = session(&db, "planner").await;

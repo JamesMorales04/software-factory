@@ -880,6 +880,10 @@ impl Database {
         // it freezes scope, route, technical operation limits and progress
         // supervision, not attempts/sessions/turns/repair cycles or a universal
         // Campaign deadline.
+        let implementer_route =
+            super::agent_roles::load_current_role_route(&mut transaction, "implementer")
+                .await?
+                .ok_or(Error::Invalid("configured implementer route"))?;
         let mut delegation = StandingDelegationV2 {
             id: Uuid::new_v4().to_string(),
             principal_id: input.principal_id.into(),
@@ -898,8 +902,8 @@ impl Database {
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),
             route: crate::lead::ProviderRoute {
-                provider: profile.content.roles.implementer.provider.clone(),
-                model: profile.content.roles.implementer.model.clone(),
+                provider: implementer_route.provider,
+                model: implementer_route.model,
                 mode: "build".into(),
             },
             max_timeout_secs: profile.content.operations.tool_call_timeout_secs.get(),

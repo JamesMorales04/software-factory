@@ -483,9 +483,6 @@ impl Database {
             return Err(Error::NotFound);
         };
         let policy = self.agent_supervisor_policy_view().await?;
-        if !policy.effective_policy.enabled {
-            return Err(Error::Forbidden("supervisor policy is disabled".into()));
-        }
         let now = Utc::now();
         let created_at = now.to_rfc3339();
         let expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
@@ -2437,7 +2434,6 @@ impl Database {
         )
         .await?;
         self.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -4208,9 +4204,6 @@ impl Database {
         let policy_view = self.agent_supervisor_policy_view().await?;
         let policy = &policy_view.effective_policy;
         let policy_revision = policy_view.revision;
-        if !policy.enabled {
-            return Err(Error::Forbidden("supervisor policy is disabled".into()));
-        }
         let session = self.agent_session(&event.supervisor_session_id).await?;
         if session.role != "supervisor"
             || session.campaign_id != event.campaign_id
@@ -4407,7 +4400,7 @@ impl Database {
         let proposal_policy_revision: u32 =
             u32::try_from(row.try_get::<i64, _>("policy_revision")?)
                 .map_err(|_| Error::Invalid("stored supervisor policy revision"))?;
-        if proposal_policy_revision != policy_revision || !policy.enabled {
+        if proposal_policy_revision != policy_revision {
             let decision = SupervisionDecision {
                 decision_id: format!("supervision-decision-{}", Uuid::new_v4()),
                 proposal_id: proposal_id.into(),
@@ -6668,7 +6661,6 @@ mod tests {
             .await
             .unwrap();
         db.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -7201,7 +7193,6 @@ mod tests {
             sha256: "a".repeat(64),
         }];
         let _policy = AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -7834,7 +7825,6 @@ mod tests {
             .await
             .unwrap();
         let policy = AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -7929,7 +7919,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(i64::from(current_revision), stored_revision);
-        assert!(policy_view.effective_policy.enabled);
 
         let duplicate = db
             .record_supervisor_assessment(&event, &output, "core", now)

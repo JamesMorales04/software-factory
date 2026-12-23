@@ -47,19 +47,7 @@ pub const MODEL_ROLES: [&str; 10] = [
     "implementer",
     "repairer",
     "reviewer",
-    "supervisor",
-];
-
-/// Seeded reviewer execution roles. The contract role `reviewer` carries a
-/// `reviewer_role`; this set keeps the frozen six-role plan lossless while the
-/// per-role reviewer sessions land.
-pub const REVIEWER_EXECUTION_ROLES: [&str; 6] = [
-    "reviewer_functional",
-    "reviewer_architecture",
-    "reviewer_code_quality",
-    "reviewer_security",
-    "reviewer_testing",
-    "reviewer_operability",
+    "operation_manager",
 ];
 
 /// Exact frozen reviewer wire values. A handoff or receipt may use only these
@@ -77,7 +65,7 @@ pub const FROZEN_REVIEWER_ROLES: [&str; 6] = [
 /// code-owned 1:1 mapping; a handoff cannot remap one reviewer role to another
 /// execution role.
 pub fn reviewer_execution_role(reviewer_role: &str) -> Option<&'static str> {
-    crate::planning::ReviewerRole::parse(reviewer_role).map(crate::agent_roles::reviewer_role_slug)
+    crate::planning::ReviewerRole::parse(reviewer_role).map(|_| "reviewer")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,22 +161,14 @@ pub fn role_output_schema(role: &str) -> Option<&'static str> {
         "explorer" => Some("factory.evidence_pack.v1"),
         "librarian" => Some("factory.knowledge_pack.v1"),
         "implementer" | "repairer" => Some("factory.change_set.v1"),
-        "reviewer"
-        | "reviewer_functional"
-        | "reviewer_architecture"
-        | "reviewer_code_quality"
-        | "reviewer_security"
-        | "reviewer_testing"
-        | "reviewer_operability" => Some("factory.review_receipt.v1"),
-        "supervisor" => Some("factory.supervision_finding.v1"),
+        "reviewer" => Some("factory.review_receipt.v1"),
+        "operation_manager" => Some("factory.supervision_finding.v1"),
         _ => None,
     }
 }
 
 pub fn is_canonical_model_role(role: &str) -> bool {
     MODEL_ROLES.contains(&role)
-        || REVIEWER_EXECUTION_ROLES.contains(&role)
-        || role == "semantic_reviewer"
 }
 
 pub fn role_is_read_only(role: &str) -> bool {
@@ -201,9 +181,8 @@ pub fn role_is_read_only(role: &str) -> bool {
             | "explorer"
             | "librarian"
             | "reviewer"
-            | "supervisor"
-            | "semantic_reviewer"
-    ) || REVIEWER_EXECUTION_ROLES.contains(&role)
+            | "operation_manager"
+    )
 }
 
 pub fn role_requires_lease(role: &str) -> bool {
@@ -233,8 +212,8 @@ pub fn allowed_edge(from_role: &str, to_role: &str, task: HandoffTask) -> bool {
         HandoffTask::Research => to_role == "librarian",
         HandoffTask::Implement => to_role == "implementer",
         HandoffTask::Repair => to_role == "repairer",
-        HandoffTask::Review => to_role == "reviewer" || REVIEWER_EXECUTION_ROLES.contains(&to_role),
-        HandoffTask::Supervise => to_role == "supervisor",
+        HandoffTask::Review => to_role == "reviewer",
+        HandoffTask::Supervise => to_role == "operation_manager",
     }
 }
 
@@ -1050,16 +1029,12 @@ impl HandoffEnvelope {
         }
         match &self.constraints.reviewer_role {
             Some(reviewer_role) => {
-                let expected_execution_role = reviewer_execution_role(reviewer_role)
-                    .ok_or(HandoffError::SchemaUnsupported)?;
-                if self.to_role != "reviewer" && self.to_role != expected_execution_role {
+                if reviewer_execution_role(reviewer_role).is_none() || self.to_role != "reviewer" {
                     return Err(HandoffError::ScopeViolation);
                 }
             }
             None => {
-                if self.to_role == "reviewer"
-                    || REVIEWER_EXECUTION_ROLES.contains(&self.to_role.as_str())
-                {
+                if self.to_role == "reviewer" {
                     return Err(HandoffError::ScopeViolation);
                 }
             }

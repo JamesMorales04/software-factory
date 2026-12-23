@@ -1632,7 +1632,7 @@ impl Database {
                 .bind(&input.objective_id)
                 .fetch_optional(&mut *transaction)
                 .await?;
-                let Some((project_id, delegation_id, state, action_id)) = row else {
+                let Some((project_id, delegation_id, state, _action_id)) = row else {
                     return Err(Error::NotFound);
                 };
                 if super::lead::withdrawal_in_tx(transaction, &input.objective_id).await? {
@@ -1664,43 +1664,18 @@ impl Database {
                         "Lead model call requires an assessing request".into(),
                     ));
                 }
-                // An intake request freezes an execution-profile revision whose
-                // Lead route may differ from the Implementer route used by the
-                // Action and the delegation. The old Action/delegation route
-                // equality check made such profiles executable but unusable.
-                let frozen_lead_route =
-                    match super::intake::load_execution_context(transaction, &input.objective_id)
-                        .await?
-                    {
-                        Some(context) => Some(
-                            // The context is immutable; loading the exact
-                            // revision here also rechecks its stored hash.
-                            super::intake::load_frozen_profile_content(transaction, &context)
-                                .await?,
-                        ),
-                        None => None,
-                    };
-                if let Some(content) = &frozen_lead_route {
-                    let route = &content.roles.lead;
-                    if route.provider != input.provider || route.model != input.model {
-                        return Err(Error::Forbidden(
-                            "Lead model call differs from the frozen Lead route".into(),
-                        ));
-                    }
-                } else {
-                    let action: Option<(String, String)> =
-                        sqlx::query_as::query_as("SELECT provider,model FROM actions WHERE id=?1")
-                            .bind(&action_id)
-                            .fetch_optional(&mut *transaction)
-                            .await?;
-                    let Some((provider, model)) = action else {
-                        return Err(Error::NotFound);
-                    };
-                    if provider != input.provider || model != input.model {
-                        return Err(Error::Forbidden(
-                            "Lead model call route differs from the Action".into(),
-                        ));
-                    }
+                // `agents.routes` is the only route source. A configured Lead
+                // route must match the requested provider/model; a missing or
+                // empty route fails closed at role execution, not via a
+                // profile-internal legacy route.
+                if let Some(route) =
+                    super::agent_roles::load_current_role_route(transaction, "lead").await?
+                    && !route.provider.is_empty()
+                    && (route.provider != input.provider || route.model != input.model)
+                {
+                    return Err(Error::Forbidden(
+                        "Lead model call differs from the configured Lead route".into(),
+                    ));
                 }
                 let delegation_version: i64 = sqlx::query_scalar::query_scalar(
                     "SELECT schema_version FROM standing_delegations WHERE id=?1",
@@ -1720,10 +1695,7 @@ impl Database {
                             "Lead model call differs from the active V2 delegation".into(),
                         ));
                     }
-                    if frozen_lead_route.is_none()
-                        && (grant.route.provider != input.provider
-                            || grant.route.model != input.model)
-                    {
+                    if grant.route.provider != input.provider || grant.route.model != input.model {
                         return Err(Error::Forbidden(
                             "Lead model call differs from the active V2 delegation".into(),
                         ));
@@ -1739,10 +1711,7 @@ impl Database {
                             "Lead model call differs from the active delegation".into(),
                         ));
                     }
-                    if frozen_lead_route.is_none()
-                        && (grant.route.provider != input.provider
-                            || grant.route.model != input.model)
-                    {
+                    if grant.route.provider != input.provider || grant.route.model != input.model {
                         return Err(Error::Forbidden(
                             "Lead model call differs from the active delegation".into(),
                         ));
@@ -1789,41 +1758,24 @@ impl Database {
                         "implementer cannot request an independent review".into(),
                     ));
                 }
-                // A Campaign started from a frozen Execution Profile must use
-                // the exact semanticReviewer route declared by that immutable
-                // revision. The Campaign authorization only carries the
-                // implementer route and is a legacy fallback, never a
-                // substitute for a frozen profile.
-                let route = match profile_revision_id {
-                    Some(revision_id) => {
-                        let row: Option<(String,)> = sqlx::query_as::query_as(
-                            "SELECT content_json FROM execution_profile_revisions
-                             WHERE revision_id=?1",
-                        )
-                        .bind(&revision_id)
-                        .fetch_optional(&mut *transaction)
-                        .await?;
-                        let Some((content_json,)) = row else {
-                            return Err(Error::Forbidden(
-                                "frozen execution profile revision is missing".into(),
-                            ));
-                        };
-                        let content: crate::execution_profile::ExecutionProfileContent =
-                            serde_json::from_str(&content_json).map_err(|_| {
-                                Error::Conflict("stored execution profile content is invalid")
-                            })?;
-                        (
-                            content.roles.semantic_reviewer.provider,
-                            content.roles.semantic_reviewer.model,
-                        )
-                    }
-                    None => {
-                        let (provider, model) = legacy_route.split_once('|').ok_or(
-                            Error::Forbidden("review model call has no frozen route".into()),
-                        )?;
-                        (provider.to_owned(), model.to_owned())
-                    }
-                };
+                // The single canonical reviewer route (optionally overridden
+                // per specialization) is the only review route source. The
+                // legacy authorization route remains only when no configured
+                // reviewer route exists yet.
+                let route =
+                    match super::agent_roles::load_current_role_route(transaction, "reviewer")
+                        .await?
+                    {
+                        Some(route) if !route.provider.is_empty() => (route.provider, route.model),
+                        _ => {
+                            if let Some((provider, model)) = legacy_route.split_once('|') {
+                                (provider.to_owned(), model.to_owned())
+                            } else {
+                                let _ = profile_revision_id;
+                                (String::new(), String::new())
+                            }
+                        }
+                    };
                 if !route.0.is_empty() && (route.0 != input.provider || route.1 != input.model) {
                     return Err(Error::Forbidden(
                         "review model call route differs from the frozen reviewer route".into(),

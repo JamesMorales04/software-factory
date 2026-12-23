@@ -2,7 +2,6 @@ use super::*;
 
 use crate::autonomy::{self, RepairDecision, RepairRequest};
 use crate::execution_policy::AutonomyPolicy;
-use crate::execution_profile::ExecutionProfileContent;
 use crate::semantic_review::ReviewerSelection;
 
 use chrono::Utc;
@@ -1753,32 +1752,12 @@ fn fixture_deterministic_review_fallback() -> bool {
 
 async fn reviewer_selection_for_candidate_in_tx(
     connection: &mut SqliteConnection,
-    candidate_id: &str,
+    _candidate_id: &str,
 ) -> Result<ReviewerSelection, Error> {
-    let profile: Option<(Option<String>,)> = sqlx::query_as::query_as(
-        "SELECT epr.content_json
-         FROM candidates cd
-         JOIN attempts a ON a.id=cd.attempt_id
-         JOIN runs r ON r.id=a.run_id
-         JOIN campaigns c ON c.id=r.campaign_id
-         LEFT JOIN campaign_execution_profile_bindings b ON b.campaign_id=c.id
-         LEFT JOIN lead_start_evidence e ON e.campaign_id=c.id
-         LEFT JOIN execution_profile_revisions epr
-           ON epr.revision_id = COALESCE(b.profile_revision_id, e.profile_revision_id)
-         WHERE cd.id=?1",
-    )
-    .bind(candidate_id)
-    .fetch_optional(&mut *connection)
-    .await?;
-    let (provider, model) = match profile.and_then(|(raw,)| raw) {
-        Some(raw) => {
-            let content: ExecutionProfileContent = serde_json::from_str(&raw)
-                .map_err(|_| Error::Invalid("frozen execution profile content"))?;
-            (
-                content.roles.semantic_reviewer.provider.clone(),
-                content.roles.semantic_reviewer.model.clone(),
-            )
-        }
+    let reviewer_route =
+        super::agent_roles::load_current_role_route(&mut *connection, "reviewer").await?;
+    let (provider, model) = match reviewer_route.filter(|route| !route.provider.is_empty()) {
+        Some(route) => (route.provider, route.model),
         None => {
             // Legacy Campaign without a frozen profile: use the enabled
             // default connection only as an explicit, non-substituting route.
@@ -2511,7 +2490,7 @@ async fn repair_context(
     let autonomy = profile
         .and_then(|(raw,)| raw)
         .and_then(|raw| {
-            serde_json::from_str::<ExecutionProfileContent>(&raw)
+            serde_json::from_str::<crate::execution_profile::ExecutionProfileContent>(&raw)
                 .ok()
                 .map(|content| content.progress.autonomy)
         })

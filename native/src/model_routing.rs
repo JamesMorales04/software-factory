@@ -66,7 +66,7 @@ impl CoreModelCaps {
     pub fn role_policy(&self, role: ExecutionRole) -> Option<ModelCallPolicy> {
         match role {
             ExecutionRole::Lead => Some(self.lead),
-            ExecutionRole::SemanticReviewer => Some(self.reviewer),
+            ExecutionRole::Reviewer => Some(self.reviewer),
             ExecutionRole::Implementer => None,
         }
     }
@@ -178,9 +178,7 @@ impl<'a> RoleGatewayFactory<'a> {
     ) -> Result<ModelGateway, RouteError> {
         let (call_role, core_policy) = match role {
             ExecutionRole::Lead => (ModelCallRole::Lead, self.caps.lead),
-            ExecutionRole::SemanticReviewer => {
-                (ModelCallRole::SemanticReviewer, self.caps.reviewer)
-            }
+            ExecutionRole::Reviewer => (ModelCallRole::SemanticReviewer, self.caps.reviewer),
             ExecutionRole::Implementer => {
                 return Err(RouteError::NotAGatewayRole {
                     role: role.as_str().into(),
@@ -643,7 +641,7 @@ mod integration_tests {
 
         let reviewer = factory
             .for_role(
-                ExecutionRole::SemanticReviewer,
+                ExecutionRole::Reviewer,
                 &route("opencode", "reviewer-model"),
                 &operations(),
             )

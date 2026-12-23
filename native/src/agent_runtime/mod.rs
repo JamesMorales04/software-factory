@@ -1909,7 +1909,6 @@ mod tests {
         let supervisor_route =
             ExecutableAgentRoute::from_view(&supervisor_view, "supervisor").unwrap();
         let _policy = crate::agent_roles::AgentSupervisorPolicy {
-            enabled: true,
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),

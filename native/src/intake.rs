@@ -51,9 +51,8 @@ pub struct IntakeExecutionPolicyTerms {
 /// route. Both the Lead assessment and the implementer must be admitted by the
 /// same owner-confirmed subscription scope; another provider has no automatic
 /// per-request inference envelope in this product.
-pub fn autonomous_subscription_profile(profile: &ExecutionProfileContent) -> bool {
-    profile.roles.lead.provider == "opencode-go"
-        && profile.roles.implementer.provider == "opencode-go"
+pub fn autonomous_subscription_profile(lead_provider: &str, implementer_provider: &str) -> bool {
+    lead_provider == "opencode-go" && implementer_provider == "opencode-go"
 }
 
 pub fn execution_policy_terms(profile: &ExecutionProfileContent) -> IntakeExecutionPolicyTerms {
@@ -254,12 +253,7 @@ pub fn validate_execution_scope(
     if proposal.risk_class != RiskClass::R0 || !grant.risk_classes.contains(&RiskClass::R0) {
         return Err(IntakeScopeError::NotR0);
     }
-    let implementer = &profile.roles.implementer;
-    if implementer.provider != grant.route.provider
-        || implementer.model != grant.route.model
-        || grant.route.mode != "build"
-        || proposal.route != grant.route
-    {
+    if grant.route.mode != "build" || proposal.route != grant.route {
         return Err(IntakeScopeError::RouteMismatch);
     }
     if proposal.max_parallel == 0
@@ -309,24 +303,13 @@ impl IntakeScopeError {
 mod tests {
     use super::*;
     use crate::execution_policy::ProgressPolicy;
-    use crate::execution_profile::{
-        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
-        ReasoningEffort,
-    };
+    use crate::execution_profile::{AutoStartPolicy, ExecutionProfileCategory, ReviewPolicy};
     use crate::lead::{
         CheckKind, ObjectiveClass, ProviderRoute, QualityProfile, SpecBudget, SpecCheck,
         WorkUnitKind,
     };
     use chrono::Utc;
     use std::num::NonZeroU32;
-
-    fn route() -> ExecutionRoleRoute {
-        ExecutionRoleRoute {
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
-            reasoning: Some(ReasoningEffort::Medium),
-        }
-    }
 
     fn operations() -> OperationLimits {
         OperationLimits {
@@ -353,17 +336,13 @@ mod tests {
             name: "Balanced".into(),
             description: "test".into(),
             category: ExecutionProfileCategory::Balanced,
-            roles: ExecutionProfileRoles {
-                lead: route(),
-                implementer: route(),
-                semantic_reviewer: route(),
-            },
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
                 enabled: false,
                 risk_classes: Vec::new(),
             },
+            review_policy: ReviewPolicy::default(),
         }
     }
 
@@ -453,13 +432,12 @@ mod tests {
 
     #[test]
     fn autonomous_subscription_profile_requires_both_subscription_routes() {
-        let mut profile = profile();
-        assert!(autonomous_subscription_profile(&profile));
-        profile.roles.lead.provider = "opencode".into();
-        assert!(!autonomous_subscription_profile(&profile));
-        profile.roles.lead = route();
-        profile.roles.implementer.provider = "codex".into();
-        assert!(!autonomous_subscription_profile(&profile));
+        assert!(autonomous_subscription_profile(
+            "opencode-go",
+            "opencode-go"
+        ));
+        assert!(!autonomous_subscription_profile("opencode", "opencode-go"));
+        assert!(!autonomous_subscription_profile("opencode-go", "codex"));
     }
 
     #[test]
@@ -504,10 +482,10 @@ mod tests {
 
     #[test]
     fn route_mismatch_and_parallel_capacity_fail_closed() {
-        let mut mismatched = profile();
-        mismatched.roles.implementer.model = "other-model".into();
+        let mut mismatched = proposal();
+        mismatched.route.model = "other-model".into();
         assert_eq!(
-            validate_execution_scope(&mismatched, &proposal(), &grant(), &IntakeMode::ReviewPlan),
+            validate_execution_scope(&profile(), &mismatched, &grant(), &IntakeMode::ReviewPlan),
             Err(IntakeScopeError::RouteMismatch)
         );
 

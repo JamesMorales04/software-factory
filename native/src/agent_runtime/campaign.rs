@@ -91,14 +91,11 @@ impl Drop for PreparationLock {
     }
 }
 
-/// The exact roles the freeze/activation must staff. The Supervisor is added
-/// only when its policy is enabled; a disabled Supervisor is an explicit,
-/// visible state and the stage event is not dispatched to a missing session.
-pub fn preparation_roles(policy: &AgentSupervisorPolicy) -> Vec<&'static str> {
+/// The exact roles the freeze/activation must staff. Supervision is always
+/// active, so the canonical operation-manager role is always included.
+pub fn preparation_roles(_policy: &AgentSupervisorPolicy) -> Vec<&'static str> {
     let mut roles = PREPARATION_ROLES.to_vec();
-    if policy.enabled {
-        roles.push("supervisor");
-    }
+    roles.push("operation_manager");
     roles
 }
 
@@ -983,14 +980,11 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
 ) -> Result<Option<CampaignSupervisionOutcome>, AgentCampaignError> {
     let policy_view = database.agent_supervisor_policy_view().await?;
     let policy = &policy_view.effective_policy;
-    if !policy.enabled {
-        return Ok(None);
-    }
     let facts = database.agent_campaign_facts(campaign_id).await?;
     let sessions = database.agent_campaign_sessions(campaign_id).await?;
     let Some(supervisor_session) = sessions
         .iter()
-        .find(|session| session.role == "supervisor" && session.state == "ACTIVE")
+        .find(|session| session.role == "operation_manager" && session.state == "ACTIVE")
     else {
         return Err(AgentCampaignError::RolesNotConfigured(
             "the supervisor policy is enabled but the Campaign has no active supervisor session"
@@ -1917,7 +1911,6 @@ mod tests {
 
     async fn enable_supervisor_policy(db: &Database, max_interventions: u32) {
         db.seed_agent_supervisor_policy_fixture(&crate::agent_roles::AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -2280,7 +2273,6 @@ mod tests {
         .await
         .unwrap();
         db.seed_agent_supervisor_policy_fixture(&crate::agent_roles::AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),

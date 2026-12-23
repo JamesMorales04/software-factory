@@ -22,19 +22,20 @@ use crate::agent_roles::{
     AgentFallbackRoute, AgentModelCapabilities, AgentProviderAvailability, AgentRoleConfigView,
     AgentRoleDefinition, AgentRoleError, AgentRoleRoute, AgentRoleRouteInput, AgentRuntimePolicy,
     AgentRuntimePolicyView, AgentSupervisorPolicy, AgentSupervisorPolicyView,
-    AgentSupervisorTriggers, AgentThinking, SupervisorInterventionMode, ToolPack,
-    evaluate_role_route, resolve_effective_route, validate_role_route,
+    AgentSupervisorTriggers, AgentThinking, ReviewerRouteOverride, ReviewerSpecialization,
+    SupervisorInterventionMode, ToolPack, evaluate_role_route, resolve_effective_route,
+    validate_canonical_roles, validate_role_route,
 };
 
-struct RoleHead {
-    current_revision: u32,
-    default_revision: u32,
-    source: AgentConfigSource,
-    updated_at: String,
+pub(super) struct RoleHead {
+    pub(super) current_revision: u32,
+    pub(super) default_revision: u32,
+    pub(super) source: AgentConfigSource,
+    pub(super) updated_at: String,
 }
 
 impl RoleHead {
-    fn next_revision(&self) -> Result<u32, Error> {
+    pub(super) fn next_revision(&self) -> Result<u32, Error> {
         self.current_revision
             .max(self.default_revision)
             .checked_add(1)
@@ -42,9 +43,9 @@ impl RoleHead {
     }
 }
 
-struct CurrentRoleRoute {
-    head: RoleHead,
-    route: AgentRoleRoute,
+pub(super) struct CurrentRoleRoute {
+    pub(super) head: RoleHead,
+    pub(super) route: AgentRoleRoute,
 }
 
 struct DefaultRoleRoute {
@@ -53,11 +54,11 @@ struct DefaultRoleRoute {
     route: AgentRoleRoute,
 }
 
-struct PolicyHead {
-    current_revision: u32,
-    default_revision: u32,
-    source: AgentConfigSource,
-    updated_at: String,
+pub(super) struct PolicyHead {
+    pub(super) current_revision: u32,
+    pub(super) default_revision: u32,
+    pub(super) source: AgentConfigSource,
+    pub(super) updated_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +87,7 @@ pub struct NewCapabilityProbeAuthorization<'a> {
 }
 
 impl PolicyHead {
-    fn next_revision(&self) -> Result<u32, Error> {
+    pub(super) fn next_revision(&self) -> Result<u32, Error> {
         self.current_revision
             .max(self.default_revision)
             .checked_add(1)
@@ -101,6 +102,7 @@ impl Database {
         let capabilities = load_model_capabilities(&mut connection).await?;
         let runtime = load_runtime_policy(&mut connection).await?.0;
         let definitions = load_role_definitions(&mut connection).await?;
+        validate_canonical_roles(&definitions)?;
         let current = load_current_role_routes(&mut connection).await?;
         let defaults = load_default_role_routes(&mut connection).await?;
         let mut views = Vec::with_capacity(definitions.len());
@@ -442,6 +444,47 @@ impl Database {
             && outcome.input_tokens <= max_input_tokens
             && outcome.output_tokens <= max_output_tokens
             && outcome.cost_micros <= max_cost_micros;
+        let identity_provider: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT provider FROM agent_model_capabilities
+             WHERE provider=?1 AND model=?2",
+        )
+        .bind(provider)
+        .bind(model)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if identity_provider.is_none() {
+            // Configured provider/model facts declare the capability; a real
+            // probe is still the only path that can set `verified_*`.
+            let settings: Option<(i64, i64)> = sqlx::query_as::query_as(
+                "SELECT max_input_tokens,max_output_tokens FROM provider_settings
+                 WHERE provider=?1 AND length(trim(model)) > 0",
+            )
+            .bind(provider)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if let Some((max_input, max_output)) = settings {
+                let now = Utc::now().to_rfc3339();
+                let declared_context = max_input.saturating_add(max_output).max(1);
+                let declared_output = max_output.max(1);
+                sqlx::query::query(
+                    "INSERT OR IGNORE INTO agent_model_capabilities
+                     (provider,model,declared_supports_structured_output,
+                      declared_supports_tool_calls,declared_max_context_tokens,
+                      declared_max_output_tokens,declaration_source,
+                      verified_supports_structured_output,verified_supports_tool_calls,
+                      verified_at,verification_source,evidence_ref,
+                      verification_applied_at,updated_at)
+                     VALUES (?1,?2,1,1,?3,?4,'PROVIDER_SETTINGS',0,0,'','','','',?5)",
+                )
+                .bind(provider)
+                .bind(model)
+                .bind(declared_context)
+                .bind(declared_output)
+                .bind(&now)
+                .execute(&mut *transaction)
+                .await?;
+            }
+        }
         let declared: Option<(String,)> = sqlx::query_as::query_as(
             "SELECT provider FROM agent_model_capabilities
              WHERE provider=?1 AND model=?2",
@@ -921,7 +964,7 @@ impl Database {
         let (effective, head) = load_supervisor_policy(&mut connection).await?;
         let (default, default_created_at) = load_supervisor_policy_default(&mut connection).await?;
         drop(connection);
-        let route = self.agent_role_view("supervisor").await?;
+        let route = self.agent_role_view("operation_manager").await?;
         Ok(AgentSupervisorPolicyView {
             effective_policy: effective,
             default_policy: default,
@@ -1021,9 +1064,8 @@ impl Database {
         Ok(())
     }
 
-    /// Test-support only: write an enabled policy revision without requiring a
-    /// live supervisor route. Production configuration still goes through
-    /// `update_agent_supervisor_policy` and its route validation.
+    /// Test-support only: write a supervisor policy revision without requiring
+    /// a live operation-manager route.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn seed_agent_supervisor_policy_fixture(
         &self,
@@ -1062,7 +1104,7 @@ impl Database {
             return Err(Error::Invalid("agent supervisor policy expected revision"));
         }
         let _write = self.write_lock.lock().await;
-        ensure_supervisor_route(policy, self.agent_role_view("supervisor").await?)?;
+        ensure_supervisor_route(self.agent_role_view("operation_manager").await?)?;
         let mut transaction = self.pool.begin().await?;
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         if head.current_revision != expected_revision {
@@ -1086,7 +1128,7 @@ impl Database {
             Some("supervisor"),
             "policy_updated",
             actor,
-            &format!("revision={next} source=EXPLICIT enabled={}", policy.enabled),
+            &format!("revision={next} source=EXPLICIT"),
             &now,
         )
         .await?;
@@ -1108,7 +1150,7 @@ impl Database {
             ));
         }
         let _write = self.write_lock.lock().await;
-        ensure_supervisor_route(policy, self.agent_role_view("supervisor").await?)?;
+        ensure_supervisor_route(self.agent_role_view("operation_manager").await?)?;
         let mut transaction = self.pool.begin().await?;
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         if head.default_revision != expected_default_revision {
@@ -1134,7 +1176,7 @@ impl Database {
             Some("supervisor"),
             "policy_default_updated",
             actor,
-            &format!("revision={next} source=DEFAULT enabled={}", policy.enabled),
+            &format!("revision={next} source=DEFAULT"),
             &now,
         )
         .await?;
@@ -1175,6 +1217,141 @@ impl Database {
         self.policy_audit("supervisor").await
     }
 
+    pub async fn agent_reviewer_route_overrides(
+        &self,
+    ) -> Result<BTreeMap<ReviewerSpecialization, ReviewerRouteOverride>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        load_reviewer_route_overrides(&mut connection).await
+    }
+
+    pub async fn set_agent_reviewer_route_override(
+        &self,
+        specialization: ReviewerSpecialization,
+        provider: &str,
+        model: &str,
+        expected_revision: Option<u32>,
+        actor: &str,
+    ) -> Result<ReviewerRouteOverride, Error> {
+        validate_actor(actor)?;
+        let provider = provider.trim();
+        let model = model.trim();
+        if provider.is_empty()
+            || provider.len() > crate::agent_roles::MAX_PROVIDER_CHARS
+            || provider.chars().any(char::is_whitespace)
+            || provider.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid("reviewer override provider"));
+        }
+        crate::provider_catalog::validate_model(model).map_err(Error::Validation)?;
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let head: Option<(i64,)> = sqlx::query_as::query_as(
+            "SELECT current_revision FROM agent_reviewer_route_override_heads
+             WHERE specialization=?1",
+        )
+        .bind(specialization.as_str())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let current = head
+            .map(|(revision,)| {
+                u32::try_from(revision)
+                    .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))
+            })
+            .transpose()?;
+        if let Some(expected) = expected_revision
+            && Some(expected) != current
+        {
+            return Err(Error::Conflict("reviewer route override revision is stale"));
+        }
+        let next = current
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(Error::Conflict("reviewer route override revision overflow"))?;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO agent_reviewer_route_override_revisions
+             (specialization,revision,source,provider,model,actor,created_at)
+             VALUES (?1,?2,'EXPLICIT',?3,?4,?5,?6)",
+        )
+        .bind(specialization.as_str())
+        .bind(i64::from(next))
+        .bind(provider)
+        .bind(model)
+        .bind(actor)
+        .bind(&now)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO agent_reviewer_route_override_heads
+             (specialization,current_revision,source,updated_at)
+             VALUES (?1,?2,'EXPLICIT',?3)
+             ON CONFLICT(specialization) DO UPDATE SET
+               current_revision=excluded.current_revision,
+               source=excluded.source,
+               updated_at=excluded.updated_at",
+        )
+        .bind(specialization.as_str())
+        .bind(i64::from(next))
+        .bind(&now)
+        .execute(&mut *transaction)
+        .await?;
+        insert_audit(
+            &mut transaction,
+            Some("reviewer"),
+            None,
+            "reviewer_override_updated",
+            actor,
+            &format!(
+                "specialization={} revision={next} provider={}/{}",
+                specialization.as_str(),
+                provider,
+                model
+            ),
+            &now,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(ReviewerRouteOverride {
+            specialization,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            revision: next,
+            source: AgentConfigSource::Explicit,
+            updated_at: now,
+        })
+    }
+
+    pub async fn clear_agent_reviewer_route_override(
+        &self,
+        specialization: ReviewerSpecialization,
+        actor: &str,
+    ) -> Result<bool, Error> {
+        validate_actor(actor)?;
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let result = sqlx::query::query(
+            "DELETE FROM agent_reviewer_route_override_heads WHERE specialization=?1",
+        )
+        .bind(specialization.as_str())
+        .execute(&mut *transaction)
+        .await?;
+        if result.rows_affected() > 0 {
+            let now = Utc::now().to_rfc3339();
+            insert_audit(
+                &mut transaction,
+                Some("reviewer"),
+                None,
+                "reviewer_override_cleared",
+                actor,
+                &format!("specialization={}", specialization.as_str()),
+                &now,
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn policy_audit(&self, policy: &str) -> Result<Vec<AgentConfigAuditEntry>, Error> {
         let rows = sqlx::query::query(
             "SELECT audit_id,subject,role,policy,action,actor,detail,created_at
@@ -1188,11 +1365,8 @@ impl Database {
     }
 }
 
-fn ensure_supervisor_route(
-    policy: &AgentSupervisorPolicy,
-    route: AgentRoleConfigView,
-) -> Result<(), Error> {
-    if policy.enabled && !route.executable {
+fn ensure_supervisor_route(route: AgentRoleConfigView) -> Result<(), Error> {
+    if !route.executable {
         return Err(Error::AgentRole(
             AgentRoleError::SupervisorRouteNotExecutable,
         ));
@@ -1215,7 +1389,7 @@ async fn load_role_definitions(
     rows.iter().map(definition_from_row).collect()
 }
 
-async fn load_role_definition(
+pub(super) async fn load_role_definition(
     connection: &mut SqliteConnection,
     role: &str,
 ) -> Result<AgentRoleDefinition, Error> {
@@ -1262,7 +1436,7 @@ fn definition_from_row(row: &SqliteRow) -> Result<AgentRoleDefinition, Error> {
     Ok(definition)
 }
 
-async fn load_current_role_routes(
+pub(super) async fn load_current_role_routes(
     connection: &mut SqliteConnection,
 ) -> Result<BTreeMap<String, CurrentRoleRoute>, Error> {
     let rows = sqlx::query::query(
@@ -1383,7 +1557,10 @@ fn role_route_from_row(row: &SqliteRow) -> Result<AgentRoleRoute, Error> {
     })
 }
 
-async fn load_role_head(connection: &mut SqliteConnection, role: &str) -> Result<RoleHead, Error> {
+pub(super) async fn load_role_head(
+    connection: &mut SqliteConnection,
+    role: &str,
+) -> Result<RoleHead, Error> {
     let row = sqlx::query::query(
         "SELECT current_revision,default_revision,source,updated_at
          FROM agent_role_route_heads WHERE role=?1",
@@ -1407,7 +1584,7 @@ async fn load_role_head(connection: &mut SqliteConnection, role: &str) -> Result
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_role_revision(
+pub(super) async fn insert_role_revision(
     connection: &mut SqliteConnection,
     role: &str,
     revision: u32,
@@ -1464,12 +1641,35 @@ async fn load_agent_providers(
     )
     .fetch_all(&mut *connection)
     .await?;
+    let probed_rows = sqlx::query::query(
+        "SELECT DISTINCT c.provider,c.model
+         FROM agent_model_capabilities c
+         JOIN agent_capability_probes p
+           ON p.provider = c.provider AND p.model = c.model AND p.applied = 1
+         WHERE c.verified_at <> '' AND c.verification_source <> ''
+           AND 'capability-probe:' || p.probe_id = c.evidence_ref
+           AND p.completed_at = c.verification_applied_at",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut probed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in probed_rows.iter() {
+        let provider: String = row.try_get("provider")?;
+        let model: String = row.try_get("model")?;
+        probed.entry(provider).or_default().push(model);
+    }
     rows.iter()
         .map(|row| {
             let provider: String = row.try_get("provider")?;
             let model: String = row.try_get("model")?;
+            let probed_models = probed.get(&provider).map(Vec::as_slice).unwrap_or(&[]);
             Ok(AgentProviderAvailability {
-                models: crate::execution_profile::substantiated_models(&provider, &model, cache),
+                models: crate::execution_profile::substantiated_models_with_probes(
+                    &provider,
+                    &model,
+                    cache,
+                    probed_models,
+                ),
                 provider,
                 kind: row.try_get("kind")?,
                 base_url: row.try_get("base_url")?,
@@ -1650,7 +1850,7 @@ fn probe_from_row(row: &SqliteRow) -> Result<AgentCapabilityProbeView, Error> {
     })
 }
 
-async fn load_policy_head(
+pub(super) async fn load_policy_head(
     connection: &mut SqliteConnection,
     policy: &str,
 ) -> Result<PolicyHead, Error> {
@@ -1734,12 +1934,12 @@ fn runtime_policy_from_row(row: &SqliteRow) -> Result<AgentRuntimePolicy, Error>
     })
 }
 
-async fn load_supervisor_policy(
+pub(super) async fn load_supervisor_policy(
     connection: &mut SqliteConnection,
 ) -> Result<(AgentSupervisorPolicy, PolicyHead), Error> {
     let head = load_policy_head(connection, "supervisor").await?;
     let row = sqlx::query::query(
-        "SELECT enabled,trigger_stage_transition,failed_attempts_threshold,
+        "SELECT trigger_stage_transition,failed_attempts_threshold,
                 repair_threshold,no_progress_percent,no_progress_diagnose_after_checkpoints,
                 trigger_reviewer_blocked,trigger_risk_change,
                 trigger_budget_warning_percent,trigger_spec_ambiguity,
@@ -1764,7 +1964,7 @@ async fn load_supervisor_policy_default(
 ) -> Result<(AgentSupervisorPolicy, String), Error> {
     let head = load_policy_head(connection, "supervisor").await?;
     let row = sqlx::query::query(
-        "SELECT enabled,trigger_stage_transition,failed_attempts_threshold,
+        "SELECT trigger_stage_transition,failed_attempts_threshold,
                 repair_threshold,no_progress_percent,no_progress_diagnose_after_checkpoints,
                 trigger_reviewer_blocked,trigger_risk_change,
                 trigger_budget_warning_percent,trigger_spec_ambiguity,
@@ -1787,7 +1987,6 @@ async fn load_supervisor_policy_default(
 
 fn supervisor_policy_from_row(row: &SqliteRow) -> Result<AgentSupervisorPolicy, Error> {
     Ok(AgentSupervisorPolicy {
-        enabled: row.try_get::<i64, _>("enabled")? != 0,
         triggers: AgentSupervisorTriggers {
             stage_transition: row.try_get::<i64, _>("trigger_stage_transition")? != 0,
             failed_attempts_threshold: optional_u32(row, "failed_attempts_threshold")?,
@@ -1860,7 +2059,7 @@ async fn insert_runtime_policy_revision(
     Ok(())
 }
 
-async fn insert_supervisor_policy_revision(
+pub(super) async fn insert_supervisor_policy_revision(
     connection: &mut SqliteConnection,
     revision: u32,
     source: AgentConfigSource,
@@ -1870,18 +2069,17 @@ async fn insert_supervisor_policy_revision(
 ) -> Result<(), Error> {
     sqlx::query::query(
         "INSERT INTO agent_supervisor_policy_revisions
-         (revision,source,schema_version,enabled,trigger_stage_transition,
+         (revision,source,schema_version,trigger_stage_transition,
           failed_attempts_threshold,repair_threshold,no_progress_percent,
           no_progress_diagnose_after_checkpoints,trigger_reviewer_blocked,
           trigger_risk_change,trigger_budget_warning_percent,trigger_spec_ambiguity,
           trigger_provider_failure_threshold,trigger_owner_message,
           max_interventions_per_campaign,intervention_mode,
           cooldown_seconds,escalate_to_owner,actor,created_at)
-         VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+         VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
     )
     .bind(i64::from(revision))
     .bind(source.as_str())
-    .bind(i64::from(u8::from(policy.enabled)))
     .bind(i64::from(u8::from(policy.triggers.stage_transition)))
     .bind(policy.triggers.failed_attempts_threshold.map(i64::from))
     .bind(policy.triggers.repair_threshold.map(i64::from))
@@ -1906,7 +2104,7 @@ async fn insert_supervisor_policy_revision(
     Ok(())
 }
 
-async fn update_policy_head(
+pub(super) async fn update_policy_head(
     connection: &mut SqliteConnection,
     policy: &str,
     revision: u32,
@@ -1987,7 +2185,7 @@ async fn reset_policy_head(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_audit(
+pub(super) async fn insert_audit(
     connection: &mut SqliteConnection,
     role: Option<&str>,
     policy: Option<&str>,
@@ -2202,7 +2400,6 @@ mod tests {
 
     fn supervisor_policy() -> AgentSupervisorPolicy {
         AgentSupervisorPolicy {
-            enabled: true,
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -2224,7 +2421,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migration_seeds_roles_defaults_policies_and_capabilities() {
+    async fn migration_seeds_roles_defaults_and_supervisor_policy() {
         let (path, db) = temp_db("factory-agent-roles-seed").await;
         let roles = db.agent_role_views().await.unwrap();
         assert_eq!(roles.len(), crate::agent_roles::SEEDED_ROLES.len());
@@ -2236,28 +2433,32 @@ mod tests {
         let mut expected = crate::agent_roles::SEEDED_ROLES.to_vec();
         expected.sort_unstable();
         assert_eq!(slugs, expected);
-        for reviewer_slug in crate::agent_roles::REVIEWER_ROLE_SLUGS {
-            let reviewer = roles
-                .iter()
-                .find(|view| view.role == reviewer_slug)
-                .unwrap_or_else(|| panic!("missing reviewer {reviewer_slug}"));
-            assert!(reviewer.definition.is_reviewer);
-            assert!(reviewer.definition.read_only);
-            assert!(reviewer.definition.requires_structured_output);
-            assert!(reviewer.definition.requires_tool_calls);
+        let reviewer = roles.iter().find(|view| view.role == "reviewer").unwrap();
+        assert!(reviewer.definition.is_reviewer);
+        assert!(reviewer.definition.read_only);
+        assert!(reviewer.definition.requires_structured_output);
+        assert!(reviewer.definition.requires_tool_calls);
+        for legacy in [
+            "semantic_reviewer",
+            "reviewer_functional",
+            "reviewer_architecture",
+            "reviewer_code_quality",
+            "reviewer_security",
+            "reviewer_testing",
+            "reviewer_operability",
+            "supervisor",
+        ] {
+            assert!(!roles.iter().any(|view| view.role == legacy), "{legacy}");
         }
-        let semantic = roles
-            .iter()
-            .find(|view| view.role == "semantic_reviewer")
-            .unwrap();
-        assert!(semantic.definition.is_reviewer);
-        assert!(!crate::agent_roles::REVIEWER_ROLE_SLUGS.contains(&semantic.role.as_str()));
         for writer in ["implementer", "repairer"] {
             let view = roles.iter().find(|view| view.role == writer).unwrap();
             assert!(view.definition.writes_artifacts);
             assert!(!view.definition.read_only);
         }
-        let supervisor = roles.iter().find(|view| view.role == "supervisor").unwrap();
+        let supervisor = roles
+            .iter()
+            .find(|view| view.role == "operation_manager")
+            .unwrap();
         assert!(supervisor.definition.is_supervisor);
         for view in &roles {
             assert_eq!(view.source, AgentConfigSource::SeededDefault);
@@ -2279,10 +2480,6 @@ mod tests {
                     == crate::agent_roles::AgentRoleBlockerCode::RoleDisabled)
             );
         }
-        let reviewer = roles
-            .iter()
-            .find(|view| view.role == "reviewer_functional")
-            .unwrap();
         assert_eq!(reviewer.effective_max_concurrency, 2);
         assert_eq!(reviewer.definition.default_tool_pack, ToolPack::Review);
 
@@ -2307,7 +2504,6 @@ mod tests {
         assert_eq!(
             supervisor.effective_policy,
             AgentSupervisorPolicy {
-                enabled: false,
                 triggers: AgentSupervisorTriggers {
                     stage_transition: true,
                     failed_attempts_threshold: Some(3),
@@ -2327,21 +2523,11 @@ mod tests {
                 escalate_to_owner: true,
             }
         );
-        assert_eq!(supervisor.route.role, "supervisor");
+        assert_eq!(supervisor.route.role, "operation_manager");
         assert!(supervisor.route.definition.is_supervisor);
 
         let capabilities = db.agent_model_capabilities().await.unwrap();
-        assert!(capabilities.iter().any(|entry| {
-            entry.provider == "opencode-go"
-                && entry.model == "deepseek-v4.1-flash"
-                && entry.declared_supports_structured_output
-                && entry.declared_supports_tool_calls
-                && !entry.verified_supports_structured_output
-                && !entry.verified_supports_tool_calls
-                && !entry.verification_complete()
-                && entry.verification_state
-                    == crate::agent_roles::AgentCapabilityVerificationState::Unverified
-        }));
+        assert!(capabilities.is_empty());
         let _ = std::fs::remove_file(path);
     }
 
@@ -2979,11 +3165,11 @@ mod tests {
         let (path, db) = temp_db("factory-agent-roles-revisions").await;
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
         verify_target(&db).await;
-        let initial = db.agent_role_view("reviewer_functional").await.unwrap();
+        let initial = db.agent_role_view("reviewer").await.unwrap();
         let route = enabled_route(&initial);
 
         let updated = db
-            .update_agent_role_route("reviewer_functional", 1, &route, "owner")
+            .update_agent_role_route("reviewer", 1, &route, "owner")
             .await
             .unwrap();
         assert_eq!(updated.revision, 2);
@@ -2994,7 +3180,7 @@ mod tests {
         let current_updated_at = updated.current_updated_at.clone();
 
         let stale = db
-            .update_agent_role_route("reviewer_functional", 1, &route, "owner")
+            .update_agent_role_route("reviewer", 1, &route, "owner")
             .await
             .unwrap_err();
         assert!(matches!(
@@ -3004,7 +3190,7 @@ mod tests {
 
         let default = disabled_route(&initial);
         let defaulted = db
-            .update_agent_role_default("reviewer_functional", 1, &default, "owner")
+            .update_agent_role_default("reviewer", 1, &default, "owner")
             .await
             .unwrap();
         assert_eq!(defaulted.revision, 2);
@@ -3014,7 +3200,7 @@ mod tests {
         assert_eq!(defaulted.current_updated_at, current_updated_at);
 
         let reset = db
-            .reset_agent_role_route("reviewer_functional", "owner")
+            .reset_agent_role_route("reviewer", "owner")
             .await
             .unwrap();
         assert_eq!(reset.revision, 3);
@@ -3024,7 +3210,7 @@ mod tests {
         assert!(reset.effective_route.provider.is_empty());
 
         let defaulted_again = db
-            .update_agent_role_default("reviewer_functional", 3, &route, "owner")
+            .update_agent_role_default("reviewer", 3, &route, "owner")
             .await
             .unwrap();
         assert_eq!(defaulted_again.revision, 4);
@@ -3032,7 +3218,7 @@ mod tests {
         assert_eq!(defaulted_again.source, AgentConfigSource::Default);
         assert!(defaulted_again.executable);
 
-        let audit = db.agent_role_audit("reviewer_functional").await.unwrap();
+        let audit = db.agent_role_audit("reviewer").await.unwrap();
         for action in [
             "role_route_updated",
             "role_default_updated",
@@ -3083,7 +3269,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             error,
-            Error::AgentRole(AgentRoleError::CapabilityUnknown(_))
+            Error::AgentRole(AgentRoleError::CapabilityUnverified(_))
         ));
 
         // The opencode connection has a declared but unverified capability row.
@@ -3214,7 +3400,7 @@ mod tests {
         configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
         verify_target(&db).await;
         verify_model(&db, "codex", "gpt-6-luna").await;
-        let reviewer = db.agent_role_view("reviewer_security").await.unwrap();
+        let reviewer = db.agent_role_view("reviewer").await.unwrap();
         let mut route = enabled_route(&reviewer);
         route.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
         route.fallback = Some(AgentFallbackRoute {
@@ -3224,7 +3410,7 @@ mod tests {
         });
 
         let denied = db
-            .update_agent_role_route("reviewer_security", 1, &route, "owner")
+            .update_agent_role_route("reviewer", 1, &route, "owner")
             .await
             .unwrap_err();
         assert!(matches!(
@@ -3236,7 +3422,7 @@ mod tests {
             .await
             .unwrap();
         let updated = db
-            .update_agent_role_route("reviewer_security", 1, &route, "owner")
+            .update_agent_role_route("reviewer", 1, &route, "owner")
             .await
             .unwrap();
         assert!(updated.executable, "{:?}", updated.blockers);
@@ -3320,9 +3506,9 @@ mod tests {
 
         configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
         verify_target(&db).await;
-        let route_view = db.agent_role_view("supervisor").await.unwrap();
+        let route_view = db.agent_role_view("operation_manager").await.unwrap();
         let route = enabled_route(&route_view);
-        db.update_agent_role_route("supervisor", 1, &route, "owner")
+        db.update_agent_role_route("operation_manager", 1, &route, "owner")
             .await
             .unwrap();
 
@@ -3332,7 +3518,6 @@ mod tests {
             .unwrap();
         assert_eq!(updated.revision, 2);
         assert_eq!(updated.source, AgentConfigSource::Explicit);
-        assert!(updated.effective_policy.enabled);
         assert!(updated.route.executable);
 
         let mut invalid = policy.clone();
@@ -3412,11 +3597,11 @@ mod tests {
             .await
             .unwrap();
 
-        let initial = db.agent_role_view("reviewer_functional").await.unwrap();
+        let initial = db.agent_role_view("reviewer").await.unwrap();
         let mut route = enabled_route(&initial);
         route.max_concurrency = 8;
         let updated = db
-            .update_agent_role_route("reviewer_functional", 1, &route, "owner")
+            .update_agent_role_route("reviewer", 1, &route, "owner")
             .await
             .unwrap();
         assert_eq!(updated.configured_route.max_concurrency, 8);
@@ -3437,7 +3622,7 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        let capped = db.agent_role_view("reviewer_functional").await.unwrap();
+        let capped = db.agent_role_view("reviewer").await.unwrap();
         assert_eq!(capped.configured_route.max_output_tokens, 32_768);
         assert_eq!(capped.effective_route.max_output_tokens, 16_384);
         assert_eq!(
@@ -3451,6 +3636,7 @@ mod tests {
     #[tokio::test]
     async fn immutable_revisions_and_audit_reject_direct_mutation() {
         let (path, db) = temp_db("factory-agent-roles-immutable").await;
+        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
         verify_target(&db).await;
         let update = sqlx::query::query(
             "UPDATE agent_role_route_revisions SET model='mutated' WHERE role='lead' AND revision=1",
@@ -3528,4 +3714,222 @@ mod tests {
         assert!(bad_digest.is_err());
         let _ = std::fs::remove_file(path);
     }
+
+    #[tokio::test]
+    async fn upgrade_migrates_legacy_roles_routes_sessions_and_capabilities() {
+        use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-sa3-roles-0114-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version <= 114 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let path = temp_path("factory-agent-roles-upgrade");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let now = "2026-12-23T00:00:00Z";
+        sqlx::query::query("DROP TRIGGER agent_role_route_revisions_immutable_update")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "UPDATE agent_role_route_revisions
+             SET enabled=1, provider='opencode-go', model='deepseek-v4.1-flash'
+             WHERE role='semantic_reviewer' AND revision=1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "UPDATE agent_role_route_revisions
+             SET enabled=1, provider='codex', model='gpt-6-luna'
+             WHERE role='reviewer_security' AND revision=1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "UPDATE agent_role_route_revisions
+             SET enabled=1, provider='opencode-go', model='deepseek-v4.1-flash'
+             WHERE role='supervisor' AND revision=1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO agent_principals(identity_id,role,principal_id,created_by,created_at)
+             VALUES ('sec-id','reviewer_security','sec-principal','fixture',?1),
+                    ('om-id','supervisor','om-principal','fixture',?1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO agent_sessions
+             (session_id,campaign_id,operation_id,role,identity_id,principal_id,
+              role_definition_revision,route_revision,tool_pack,state,provider,model,
+              created_at,updated_at)
+             VALUES ('session-sec','campaign-1','op-1','reviewer_security','sec-id',
+                     'sec-principal',1,1,'REVIEW','ACTIVE','codex','gpt-6-luna',?1,?1),
+                    ('session-om','campaign-1','op-1','supervisor','om-id',
+                     'om-principal',1,1,'SUPERVISION','ACTIVE','opencode-go',
+                     'deepseek-v4.1-flash',?1,?1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let db = Database::open(&path).await.unwrap();
+        let roles = db.agent_role_views().await.unwrap();
+        assert_eq!(roles.len(), 10);
+        for legacy in [
+            "semantic_reviewer",
+            "reviewer_functional",
+            "reviewer_architecture",
+            "reviewer_code_quality",
+            "reviewer_security",
+            "reviewer_testing",
+            "reviewer_operability",
+            "supervisor",
+        ] {
+            assert!(!roles.iter().any(|view| view.role == legacy), "{legacy}");
+        }
+        let reviewer = db.agent_role_view("reviewer").await.unwrap();
+        assert_eq!(reviewer.configured_route.provider, "opencode-go");
+        assert_eq!(reviewer.configured_route.model, "deepseek-v4.1-flash");
+        let operation_manager = db.agent_role_view("operation_manager").await.unwrap();
+        assert_eq!(operation_manager.configured_route.provider, "opencode-go");
+        assert!(operation_manager.definition.is_supervisor);
+        let overrides = db.agent_reviewer_route_overrides().await.unwrap();
+        let security = overrides
+            .get(&crate::agent_roles::ReviewerSpecialization::Security)
+            .unwrap();
+        assert_eq!(security.provider, "codex");
+        assert_eq!(security.model, "gpt-6-luna");
+
+        let sessions: Vec<(String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT session_id,role,reviewer_specialization,reviewer_mode
+             FROM agent_sessions ORDER BY session_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            sessions,
+            vec![
+                (
+                    "session-om".into(),
+                    "operation_manager".into(),
+                    String::new(),
+                    String::new()
+                ),
+                (
+                    "session-sec".into(),
+                    "reviewer".into(),
+                    "security".into(),
+                    "INDEPENDENT".into()
+                ),
+            ]
+        );
+        let capabilities = db.agent_model_capabilities().await.unwrap();
+        assert!(capabilities.is_empty());
+        assert!(db.agent_supervisor_policy_view().await.is_ok());
+        db.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub(super) async fn load_reviewer_route_overrides(
+    connection: &mut SqliteConnection,
+) -> Result<BTreeMap<ReviewerSpecialization, ReviewerRouteOverride>, Error> {
+    let rows = sqlx::query::query(
+        "SELECT h.specialization,h.current_revision,h.source AS head_source,
+                h.updated_at,r.provider,r.model
+         FROM agent_reviewer_route_override_heads h
+         JOIN agent_reviewer_route_override_revisions r
+           ON r.specialization=h.specialization AND r.revision=h.current_revision
+         ORDER BY h.specialization",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut overrides = BTreeMap::new();
+    for row in rows.iter() {
+        let specialization: String = row.try_get("specialization")?;
+        let specialization = ReviewerSpecialization::parse(&specialization).ok_or(
+            Error::Conflict("stored reviewer specialization override is invalid"),
+        )?;
+        let source = AgentConfigSource::parse(&row.try_get::<String, _>("head_source")?).ok_or(
+            Error::Conflict("stored reviewer override source is invalid"),
+        )?;
+        let revision = u32::try_from(row.try_get::<i64, _>("current_revision")?)
+            .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))?;
+        overrides.insert(
+            specialization,
+            ReviewerRouteOverride {
+                specialization,
+                provider: row.try_get("provider")?,
+                model: row.try_get("model")?,
+                revision,
+                source,
+                updated_at: row.try_get("updated_at")?,
+            },
+        );
+    }
+    Ok(overrides)
+}
+
+pub(super) async fn load_current_role_route(
+    connection: &mut SqliteConnection,
+    role: &str,
+) -> Result<Option<AgentRoleRoute>, Error> {
+    let row = sqlx::query::query(
+        "SELECT r.enabled,r.provider,r.model,r.base_url,r.thinking,r.max_input_tokens,
+                r.max_output_tokens,r.timeout_seconds,r.max_retries,r.tool_pack,
+                r.max_concurrency,r.fallback_policy,r.fallback_provider,
+                r.fallback_model,r.fallback_thinking
+         FROM agent_role_route_heads h
+         JOIN agent_role_route_revisions r
+           ON r.role=h.role AND r.revision=h.current_revision
+         WHERE h.role=?1",
+    )
+    .bind(role)
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(|row| role_route_from_row(&row)).transpose()
 }
