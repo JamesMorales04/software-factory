@@ -64,6 +64,7 @@
 | Office tests | `npx vitest run` (en `office/`) | 65 archivos / 614 tests PASS |
 | xtask | `cargo check -p xtask --all-targets`; `cargo test -p xtask` (SA-9) | check PASS; tests 73+2 PASS |
 | Auditoría legacy | `python3 scripts/ci/audit-agent-execution-cutover.py` | PASS: `findings=0 exclusions=432` |
+| Scripts/recuperación | `python3 -m unittest scripts.e2e.tests.test_real_recovery -v`; `python3 -m unittest scripts.e2e.tests.test_real_recovery_bind scripts.e2e.tests.test_real_recovery_provision` (SA-9); `node --test scripts/real-provider-uat.test.mjs` (SA-9) | 90/90 PASS; 22/22 PASS; 29/29 PASS |
 | Compose policy/scripts | `check-compose-policy.py` contra Compose real | `BLOCKED`: `docker compose config --format json` no disponible con Podman de este entorno; tests unitarios de la política ejecutados por SA-9 |
 | Browser/a11y/real | Playwright/Chromium real, Compose/Podman real, provider real, Tailscale, Windows | `NOT_TESTED`/`BLOCKED` |
 

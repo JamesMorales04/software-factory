@@ -407,6 +407,13 @@ Tras integrar SA-5b (`b4232413`), SA-6 (`298b65cb`, `6dcad598`), SA-7
   - `cargo test -p factory-native --test migration_skill_refresh` → 1/1 PASS
 - **Office**: `npm run typecheck` → PASS; `npx vitest run` → 65 archivos /
   614 tests PASS. Browser/a11y/Playwright real siguen `NOT_TESTED`.
+- **Scripts/recuperación**: `python3 -m unittest
+  scripts.e2e.tests.test_real_recovery -v` → 90/90 PASS (el fixture de esquema
+  ahora aplica cada migración dentro de una transacción, igual que Core, para
+  que `PRAGMA defer_foreign_keys=ON` de 0123 funcione; corrige los 5 errores
+  previos). SA-9 reportó además `test_real_recovery_bind` +
+  `test_real_recovery_provision` 22/22 y `node --test
+  scripts/real-provider-uat.test.mjs` 29/29.
 - **Pendiente/limitación honesta**: la suite completa `cargo test -p
   factory-native --lib` no se ejecutó de punta a punta en este entorno (incluye
   tests `db::device_pairing` que exceden el tiempo de ejecución disponible); se
