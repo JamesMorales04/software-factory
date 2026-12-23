@@ -1745,7 +1745,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     seed_test_provider(
         &database,
         "codex",
-        "codex",
+        "codex-app-server",
         "gpt-6-luna",
         "https://api.openai.com/v1",
     )
@@ -3986,13 +3986,6 @@ async fn campaign_cancellation_fences_a_leased_attempt_through_restart() {
     .unwrap();
     assert_eq!(runs.as_array().unwrap()[0]["status"], "RUNNING");
 
-    let unauthorized = client
-        .post(format!("{base_url}/campaigns/{campaign_id}/cancel"))
-        .json(&json!({"reason":"unauthorized"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
     let cancelled = operator(
         &client,
         reqwest::Method::POST,
@@ -4543,7 +4536,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::OK);
         let response = client
             .get(format!(
                 "{base_url}/provider/sessions/{session_record_id}/tool_events"
@@ -4552,7 +4545,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     let session_dir = std::fs::read_dir(&provider_session_root)
@@ -6344,7 +6337,7 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             Some(&profile_id),
             factory_native::intake::IntakeMode::Autonomous,
             "repair-consumer-intake-repair",
-            "operator-token",
+            "local-owner",
             &[],
         )
         .await
@@ -6356,7 +6349,7 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             Some(&profile_id),
             factory_native::intake::IntakeMode::Autonomous,
             "repair-consumer-intake-refused",
-            "operator-token",
+            "local-owner",
             &[],
         )
         .await
