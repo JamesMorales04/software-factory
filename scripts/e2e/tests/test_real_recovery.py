@@ -984,14 +984,19 @@ class OrchestratorConsumerTests(unittest.TestCase):
                 "/intake/requests/intake-1": projection,
                 "/actions": [action_record()],
                 "/campaigns/campaign-1/authorization": AUTHORIZATION_RECORD,
-                "/events?after=0&limit=500": [
-                    {
-                        "kind": "campaign.authorized",
-                        "subject_id": "campaign-1",
-                        "sequence": 7,
-                        "recorded_at": "2026-11-18T00:00:01Z",
-                    }
-                ],
+                "/events?after=0&limit=500": {
+                    "events": [
+                        {
+                            "kind": "campaign.authorized",
+                            "subject_id": "campaign-1",
+                            "sequence": 7,
+                            "recorded_at": "2026-11-18T00:00:01Z",
+                        }
+                    ],
+                    "nextCursor": None,
+                    "hasMore": False,
+                    "limit": 500,
+                },
             },
             post_routes={
                 "/intake/requests": {
@@ -1383,10 +1388,15 @@ class OrchestratorConsumerTests(unittest.TestCase):
                 },
                 "/actions": [action_record()],
                 "/campaigns/campaign-1/authorization": record,
-                "/events?after=0&limit=500": [
-                    {"kind": "campaign.authorized", "subject_id": "campaign-1", "sequence": 7,
-                     "recorded_at": "2026-11-18T00:00:01Z"}
-                ],
+                "/events?after=0&limit=500": {
+                    "events": [
+                        {"kind": "campaign.authorized", "subject_id": "campaign-1", "sequence": 7,
+                         "recorded_at": "2026-11-18T00:00:01Z"}
+                    ],
+                    "nextCursor": None,
+                    "hasMore": False,
+                    "limit": 500,
+                },
             },
             post_routes={
                 "/intake/requests": {
@@ -1584,7 +1594,9 @@ class OrchestratorConsumerTests(unittest.TestCase):
         scenario._pre_intervention_snapshot = lambda events: dict(snapshot)
         scenario.api = FakeApi(
             get_routes={
-                "/events?after=0&limit=500": [],
+                "/events?after=0&limit=500": {
+                    "events": [], "nextCursor": None, "hasMore": False, "limit": 500
+                },
                 "/office/participants?campaign_id=campaign-1&role=IMPLEMENTER&limit=200": {
                     "participants": [{"attempt_id": "attempt-1", "lease_state": "EXPIRED"}]
                 }
@@ -1629,14 +1641,19 @@ class OrchestratorConsumerTests(unittest.TestCase):
         scenario._receipts = lambda generation: [status_receipt] if generation == 1 else [gen2_receipt]
         scenario.api = FakeApi(
             get_routes={
-                "/events?after=0&limit=500": [
-                    {
-                        "kind": "worker.claimed",
-                        "subject_id": "attempt-1",
-                        "detail": "generation=2",
-                        "recorded_at": "2026-11-18T00:02:00Z",
-                    }
-                ],
+                "/events?after=0&limit=500": {
+                    "events": [
+                        {
+                            "kind": "worker.claimed",
+                            "subject_id": "attempt-1",
+                            "detail": "generation=2",
+                            "recorded_at": "2026-11-18T00:02:00Z",
+                        }
+                    ],
+                    "nextCursor": None,
+                    "hasMore": False,
+                    "limit": 500,
+                },
                 "/provider/sessions": [
                     {
                         "attempt_id": "attempt-1",

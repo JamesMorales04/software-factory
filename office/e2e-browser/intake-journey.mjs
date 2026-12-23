@@ -1141,7 +1141,8 @@ try {
       "the recorded candidate contains the fixture change",
     );
 
-    const events = await coreApi("/events");
+    const eventPage = await coreApi("/events?limit=500");
+    const events = eventPage.events;
     const claimEvent = events.find(
       (event) =>
         event.kind === "worker.claimed" &&

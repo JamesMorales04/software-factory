@@ -1508,7 +1508,13 @@ class Scenario:
         return ""
 
     def events(self) -> list[dict[str, Any]]:
-        return self.api.get(f"/events?after={self.events_baseline}&limit=500") or []
+        payload = self.api.get(f"/events?after={self.events_baseline}&limit=500") or {}
+        if not isinstance(payload, dict):
+            raise ScenarioInvalid("Core /events response must be a paginated object")
+        events = payload.get("events")
+        if not isinstance(events, list):
+            raise ScenarioInvalid("Core /events page has no events array")
+        return [event for event in events if isinstance(event, dict)]
 
     def watch_gen1(self, timeout: int = 3600) -> dict[str, Any]:
         """Wait for the status PASS and prove the P2 pending barrier."""
