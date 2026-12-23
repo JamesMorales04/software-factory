@@ -375,3 +375,42 @@ scanner y reportados en §2.3.
    test suite; en este host quedó `BLOCKED`.
 6. Evidencia real pendiente: Compose/Podman, provider real con envelope fresco,
    Office Chromium/browser/a11y, Tailscale, Windows. No se reclama aceptación.
+
+## 7. Actualización de integración final — 2026-12-23
+
+Tras integrar SA-5b (`b4232413`), SA-6 (`298b65cb`, `6dcad598`), SA-7
+(`1d95789e`), SA-8 (`0cee0045`), SA-9 (`ce3c0795`) y los ajustes de fixtures
+(`e86f629f`, `1013b95b`, `ae114d81`, `1e162679`, `920a756f`):
+
+- **Auditoría**: `python3 scripts/ci/audit-agent-execution-cutover.py` →
+  `findings=0 exclusions=432` (PASS). Se eliminaron los hallazgos activos de
+  `SEMANTIC_REVIEWER`/`ModelCallRole::SemanticReviewer`, se migraron las
+  consultas/validaciones de `db/quality.rs`, `db/stage_telemetry.rs`,
+  `db/lead.rs` y `db/tests.rs` al rol canónico `AGENT`/reviewer session, y se
+  actualizaron docs operativas y fixtures Office/Rust.
+- **Rust gates ejecutados en la rama integrada**:
+  - `cargo fmt --all -- --check` → PASS
+  - `cargo check -p factory-native --all-targets --features test-support` → PASS
+  - `cargo check -p factory-native --lib --bin factory-core --bin factory-reviewer --bin factory-worker` → PASS
+  - `cargo check -p xtask --all-targets` → PASS
+  - `cargo test -p factory-native --lib agent_runtime` → 147/147 PASS
+  - `output_contracts` 14/14, `model_output` 16/16, `model_gateway` 19/19,
+    `planning::route` 18/18, `review_roles` 7/7, `db::model_calls` 14/14,
+    `db::inference_ledger` 26/26, `inference_ledger` 32/32,
+    `execution_policy` 20/20, `model_routing` 4/4, `db::agent_tools` 24/24,
+    `db::agent_workgraph` 31/31, `db::stage_telemetry` 11/11 PASS.
+  - `cargo test -p factory-native --bin factory-core --features test-support`
+    → 171/171 PASS
+  - `cargo test -p factory-native --bin factory-worker` → 60/60 PASS
+  - `cargo test -p factory-native --bin factory-reviewer` → 1/1 PASS
+  - `cargo test -p factory-native --test agent_execution_cutover` → 6/6 PASS
+  - `cargo test -p factory-native --test migration_skill_refresh` → 1/1 PASS
+- **Office**: `npm run typecheck` → PASS; `npx vitest run` → 65 archivos /
+  614 tests PASS. Browser/a11y/Playwright real siguen `NOT_TESTED`.
+- **Pendiente/limitación honesta**: la suite completa `cargo test -p
+  factory-native --lib` no se ejecutó de punta a punta en este entorno (incluye
+  tests `db::device_pairing` que exceden el tiempo de ejecución disponible); se
+  ejecutaron todos los módulos afectados y el binario Core completo. Compose
+  real/Podman/provider real/Tailscale/Windows/Chromium real siguen
+  `NOT_TESTED`/`BLOCKED`; `check-compose-policy.py` contra Compose real sigue
+  bloqueado por falta de `docker compose config --format json` en este host.

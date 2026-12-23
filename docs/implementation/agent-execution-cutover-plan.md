@@ -1,6 +1,6 @@
 # Plan de ejecución — cutover de ejecución de agentes
 
-**Estado:** EN_PROGRESO (Ola 0 completada; Ola 1 en ejecución).
+**Estado:** CUTOVER IMPLEMENTADO E INTEGRADO — verificación determinista registrada; acceptance real/Compose/browser permanece `NOT_TESTED`/`BLOCKED`.
 **Contrato:** [agent-execution-cutover.md](../contracts/agent-execution-cutover.md).
 **ADR:** [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md).
 **Base:** `main` (`39e969eb`) + rama de integración
@@ -40,25 +40,32 @@
 
 | Package | Depende de | Estado |
 |---|---|---|
-| SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | INTEGRADO (`15d87337`, fixtures `93f11aef`) | `skill_registry` 8/8, `knowledge` 11/11, `planning::skills` 11/11, `planning::skill_refresh` 6/6, `db::agentic_knowledge` 5/5; `bin/core.rs` pendiente de SA-5 |
-| SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | INTEGRADO (`627b8bad`, `8857d226`, `2f1cc09b`, `e5e3fb31`) | `cargo check --lib --bin factory-core --bin factory-reviewer` PASS; SA-5 reportó `agent_runtime` 146/146, `review_calls`/review tests 171/171 en `factory-core` test-support y `factory-reviewer` 1/1; `migration_skill_refresh` actualizado en `1013b95b`; huecos abiertos: metadata ledger, `ReviewReceipt` sin mode/route/schema, `reviewPlan` fuera del schema visible de Planner, Gate legacy no conectado a `validate_review_gate_receipts` |
-| SA-6 Worker cutover | SA-2, SA-5 | INTEGRADO (`298b65cb`, `6dcad598`) | En rama integrada: `cargo check --lib --bin factory-core --bin factory-worker --bin factory-reviewer` PASS y `cargo test --bin factory-worker` 60/60; reportado por SA-6: `worker_protocol` 6/6, `db::workers` 4/4; `db::agent_workgraph` 30/31 con fallo `REVIEW_PLAN_INCOMPLETE` que cierra SA-5b |
-| SA-5b cierre contratos (receipt independiente, reviewPlan en schema, metadata ledger) | SA-5 | EN_EJECUCION (`/home/james/.cache/opencode/sf-sa5b`, `rework/sa-5b-contracts`) |
-| SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | INTEGRADO (`1d95789e`) | `npm run typecheck` PASS en rama integrada; SA-7 reportó `lint:typed` PASS, `lint` PASS y `npx vitest run` 614/614 con `Home.test.tsx` flaky intermitente; browser/a11y/Playwright `NOT_TESTED`; pendientes DTO/endpoints de SA-5 |
-| SA-8 Documentación/contratos | contrato Ola 0 | INTEGRADO (`0cee0045`) |
+| SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | INTEGRADO (`15d87337`, fixtures `93f11aef`) | `skill_registry` 8/8, `knowledge` 11/11, `planning::skills` 11/11, `planning::skill_refresh` 6/6, `db::agentic_knowledge` 5/5 |
+| SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | INTEGRADO (`627b8bad`, `8857d226`, `2f1cc09b`, `e5e3fb31`) | `agent_runtime` 147/147, `factory-core --features test-support` 171/171, `factory-reviewer` 1/1; huecos cerrados por SA-5b |
+| SA-6 Worker cutover | SA-2, SA-5 | INTEGRADO (`298b65cb`, `6dcad598`) | `cargo check --lib --bin factory-core --bin factory-worker --bin factory-reviewer` PASS; `factory-worker` 60/60; `worker_protocol` 6/6; `db::workers` 4/4 |
+| SA-5b cierre contratos (receipt independiente, reviewPlan en schema, metadata ledger) | SA-5 | INTEGRADO (`b4232413`) | `output_contracts` 14/14, `model_output` 16/16, `model_gateway` 19/19, `planning::route` 18/18, `db::model_calls` 14/14, `db::inference_ledger` 26/26, `inference_ledger` 32/32, `execution_policy` 20/20, `model_routing` 4/4 |
+| SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | INTEGRADO (`1d95789e`, fixtures activos `e86f629f`) | `npm run typecheck` PASS; `npx vitest run` 65 archivos / 614 tests PASS en la rama integrada; browser/a11y/Playwright `NOT_TESTED` |
+| SA-8 Documentación/contratos | contrato Ola 0 | INTEGRADO (`0cee0045`, activo ajustado en `e86f629f`) |
+| SA-9 E2E/auditoría/verificación | SA-1..SA-8 | INTEGRADO (`ce3c0795`) | `agent_execution_cutover` 6/6, `migration_skill_refresh` 1/1, `--all-targets --features test-support` PASS, `xtask --all-targets` PASS; detalle en el reporte de verificación |
 
 ## Ola 3 — verificación
 
 | Gate | Comando | Resultado |
 |---|---|---|
-| Rust format | `cargo fmt --all -- --check` | PENDIENTE |
-| Rust checks | `cargo check -p factory-native --all-targets` | PENDIENTE |
-| Rust tests | `cargo test -p factory-native --lib` y suites afectadas | PENDIENTE |
-| Office typecheck | `npm run typecheck` (en `office/`) | PENDIENTE |
-| Office tests | `npm run test` (en `office/`) | PENDIENTE |
-| E2E/auditoría cutover | `SA-9` (`/home/james/.cache/opencode/sf-sa9`, `rework/sa-9-verification`) — EN_EJECUCION | PENDIENTE |
-| Compose policy/scripts | `bash scripts/ci/quality-harness.sh` u equivalente aplicable | PENDIENTE |
-| Auditoría legacy | búsqueda de `semantic_reviewer`, `semanticReviewer`, `reviewer_*`, `supervisorPolicy.enabled`, prompts hardcodeados | PENDIENTE |
+| Rust format | `cargo fmt --all -- --check` | PASS (`920a756f`) |
+| Rust checks | `cargo check -p factory-native --all-targets --features test-support` | PASS |
+| Rust checks | `cargo check -p factory-native --lib --bin factory-core --bin factory-reviewer --bin factory-worker` | PASS |
+| Rust lib tests | módulos del cutover y afectados (`agent_assets` 15, `output_contracts` 14, `model_output` 16, `model_gateway` 19, `agent_roles` 35, `execution_profile` 12, `portable_config` 8, `skill_registry` 8, `knowledge` 11, `planning::skills` 11, `planning::skill_refresh` 6, `planning::route` 18, `agent_runtime` 147, `review_roles` 7, `agent_handoff` 17, `db::agent_roles` 15, `db::execution_profiles` 5, `db::agentic_knowledge` 5, `db::agent_tools` 24, `db::agent_workgraph` 31, `db::inference_ledger` 26, `db::model_calls` 14, `db::stage_telemetry` 11, `db::lead` relevantes, `execution_policy` 20, `model_routing` 4) | PASS |
+| Rust lib suite completa | `cargo test -p factory-native --lib` | `NOT_TESTED` completo (la suite incluye `db::device_pairing` que excede el tiempo del entorno; se ejecutaron todos los módulos afectados y el binario Core completo) |
+| Core tests | `cargo test -p factory-native --bin factory-core --features test-support` | 171/171 PASS |
+| Worker/Reviewer tests | `cargo test -p factory-native --bin factory-worker`; `--bin factory-reviewer` | 60/60 y 1/1 PASS |
+| Integración/E2E | `cargo test -p factory-native --test agent_execution_cutover`; `--test migration_skill_refresh` | 6/6 y 1/1 PASS |
+| Office typecheck | `npm run typecheck` (en `office/`) | PASS |
+| Office tests | `npx vitest run` (en `office/`) | 65 archivos / 614 tests PASS |
+| xtask | `cargo check -p xtask --all-targets`; `cargo test -p xtask` (SA-9) | check PASS; tests 73+2 PASS |
+| Auditoría legacy | `python3 scripts/ci/audit-agent-execution-cutover.py` | PASS: `findings=0 exclusions=432` |
+| Compose policy/scripts | `check-compose-policy.py` contra Compose real | `BLOCKED`: `docker compose config --format json` no disponible con Podman de este entorno; tests unitarios de la política ejecutados por SA-9 |
+| Browser/a11y/real | Playwright/Chromium real, Compose/Podman real, provider real, Tailscale, Windows | `NOT_TESTED`/`BLOCKED` |
 
 ## Riesgos y elementos fuera de alcance
 
