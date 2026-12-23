@@ -38092,6 +38092,22 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            let (status, action) = send(
+                &fixture.router,
+                "POST",
+                "/actions",
+                Some(json!({
+                    "project_id": fixture.project_id,
+                    "objective": "Exercise a custom provider id",
+                    "provider": "acme-local",
+                    "model": "acme-model",
+                    "idempotency_key": "metered-custom-action",
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{action}");
+            assert_eq!(action["provider"], "acme-local");
+
             let (status, policy) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED, "{policy}");
             assert_eq!(policy["delegation"]["route"]["provider"], "acme-local");
