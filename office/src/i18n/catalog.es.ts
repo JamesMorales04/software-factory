@@ -1593,7 +1593,7 @@ export const es: Catalog = {
   "issues.notice.connected":
     "Credencial de GitHub verificada para {login}. No se implica acceso a repositorios ni inferencia.",
   "issues.notice.disconnected":
-    "Conexión de GitHub revocada. La credencial cifrada se borró y la sincronización está deshabilitada.",
+    "Conexión de GitHub revocada. La credencial local se borró y la sincronización está deshabilitada.",
   "issues.notice.rateLimited":
     "Se alcanzó el límite de tasa de GitHub. Reintenta después de {date}.",
   "issues.notice.noRepositories":
@@ -1606,7 +1606,7 @@ export const es: Catalog = {
   "issues.connection.title": "Conexión con GitHub",
   "issues.connection.loading": "Cargando la conexión con GitHub…",
   "issues.connection.detailFallback":
-    "Core guarda el token de GitHub cifrado y nunca lo devuelve a Office.",
+    "Core guarda el token de GitHub como secreto local de un solo propietario y nunca lo devuelve a Office.",
   "issues.connection.login": "Inicio de sesión autenticado",
   "issues.connection.scopes": "Alcances del token",
   "issues.connection.noneReported": "ninguno informado",
@@ -1619,14 +1619,14 @@ export const es: Catalog = {
   "issues.connection.replace": "Sustituir token",
   "issues.connection.token": "Token de GitHub",
   "issues.connection.replaceHelp":
-    "Core lo guarda cifrado. Nunca se escribe en el almacenamiento del navegador ni lo devuelve Core.",
+    "Core lo guarda localmente como secreto de un solo propietario. Nunca se escribe en el almacenamiento del navegador ni lo devuelve Core.",
   "issues.connection.connectHelp":
-    "Usa un token de grano fino o clásico con acceso de lectura a las Incidencias del repositorio. Core lo verifica con GitHub, lo guarda cifrado y nunca lo devuelve.",
+    "Usa un token de grano fino o clásico con acceso de lectura a las Incidencias del repositorio. Core lo verifica con GitHub, lo guarda localmente y nunca lo devuelve.",
   "issues.connection.verifying": "Verificando…",
   "issues.connection.verify": "Verificar y guardar",
   "issues.connection.disconnectLegend": "Confirmar la desconexión de GitHub",
   "issues.connection.disconnectDescription":
-    "Desconectar borra la credencial cifrada, deshabilita la conexión y detiene toda sincronización.",
+    "Desconectar borra la credencial local, deshabilita la conexión y detiene toda sincronización.",
   "issues.connection.disconnecting": "Desconectando…",
   "issues.connection.confirmDisconnect": "Confirmar desconexión",
   "issues.connection.disconnect": "Desconectar GitHub",
@@ -2219,7 +2219,7 @@ export const es: Catalog = {
   "projects.openIssues": "Integración con GitHub",
   "projects.import.title": "Añadir un proyecto",
   "projects.import.description":
-    "Importa un repositorio autorizado de GitHub mediante la conexión cifrada de Core, importa un repositorio dentro de la raíz gestionada aprobada o registra una URL Git pública. Core realiza la importación; la Office nunca recibe un token.",
+    "Importa un repositorio autorizado de GitHub mediante la conexión de GitHub de Core, importa un repositorio dentro de la raíz gestionada aprobada o registra una URL Git pública. Core realiza la importación; la Office nunca recibe un token.",
   "projects.import.loading": "Cargando opciones de importación…",
   "projects.import.tab.github": "GitHub",
   "projects.import.tab.local": "Repositorio local",
@@ -2230,7 +2230,7 @@ export const es: Catalog = {
   "projects.import.github.connected": "Conectado",
   "projects.import.github.disconnectedTitle": "GitHub no está conectado",
   "projects.import.github.disconnectedBody":
-    "Configura un token cifrado en la integración con GitHub antes de importar un repositorio público o privado. La Office nunca recibe el token.",
+    "Configura un token de GitHub en la integración con GitHub antes de importar un repositorio público o privado. La Office nunca recibe el token.",
   "projects.import.github.openSettings": "Abrir integración con GitHub",
   "projects.import.github.login": "Sesión iniciada como {login}",
   "projects.import.github.scopes": "Ámbitos informados: {scopes}",
@@ -2278,7 +2278,7 @@ export const es: Catalog = {
   "projects.import.local.busy": "Importando…",
   "projects.import.url.label": "URL HTTPS de repositorio Git público",
   "projects.import.url.help":
-    "Úsala para un host Git público sin credenciales. Un repositorio privado de GitHub debe importarse desde la pestaña GitHub para que Core reutilice la conexión cifrada.",
+    "Úsala para un host Git público sin credenciales. Un repositorio privado de GitHub debe importarse desde la pestaña GitHub para que Core reutilice su conexión de GitHub.",
   "projects.visibility.public": "público",
   "projects.visibility.private": "privado",
   "projects.search.label": "Buscar proyectos",
@@ -3202,7 +3202,7 @@ export const es: Catalog = {
 
   "pr.title": "Pull request de GitHub",
   "pr.description":
-    "Core usa la conexión cifrada de GitHub. Los tokens nunca llegan a esta página; la protección de ramas y las comprobaciones requeridas siguen siendo autoritativas en GitHub.",
+    "Core usa su conexión de GitHub. Los tokens nunca llegan a esta página; la protección de ramas y las comprobaciones requeridas siguen siendo autoritativas en GitHub.",
   "pr.binding.base": "base {branch}",
   "pr.binding.refresh": "Actualizar",
   "pr.binding.refreshAria": "Actualizar el vínculo de GitHub del Proyecto",

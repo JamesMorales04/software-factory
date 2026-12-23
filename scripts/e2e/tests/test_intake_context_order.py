@@ -237,9 +237,10 @@ class PerRequestContextTests(unittest.TestCase):
             def finalize():
                 barrier.wait()
                 (model_dir / "contexts").mkdir()
-                (model_dir / "contexts" / "request-1.json").write_text(
-                    json.dumps(self.context("request-1"))
-                )
+                target = model_dir / "contexts" / "request-1.json"
+                temporary = target.with_suffix(".json.tmp")
+                temporary.write_text(json.dumps(self.context("request-1")))
+                temporary.replace(target)
 
             threads = [threading.Thread(target=dispatch), threading.Thread(target=finalize)]
             for thread in threads:

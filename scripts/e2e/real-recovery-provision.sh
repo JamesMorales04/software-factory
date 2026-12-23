@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Narrow, auditable credential provisioning for the real gen2 recovery scenario.
+# Narrow, auditable configuration provisioning for the real gen2 recovery
+# scenario.
 #
 # Development/UAT only. It does not start inference and does not run the
-# scenario. It copies exactly two pieces of cryptographic material into a NEW
-# disposable project so Core can decrypt the already-configured OpenCode Go
-# credential:
+# scenario. It copies exactly one configuration row into a NEW disposable
+# project so Core restores the already-configured OpenCode Go credential:
 #
-#   1. the single `provider_settings` row for `opencode-go` (ciphertext, nonce
-#      and fingerprint; no plaintext, no other provider, no other table);
-#   2. the Core `master.key` file, volume-to-volume, mode 0600.
+#   1. the single `provider_settings` row for `opencode-go` (local
+#      single-owner credential secret, fingerprint and metadata; no other
+#      provider, no other table).
+#
+# There is no master key or encryption-at-rest layer in the local product.
+# The portable `factory.local.json` export/import path is the supported
+# whole-configuration restore.
 #
 # The source volumes are mounted READ-ONLY into a short-lived tool container.
 # There is no whole-volume export, no host copy of the database or config, no
@@ -76,7 +80,7 @@ CONFIG_VOLUME="${PROJECT}_factory-config-core"
 mkdir -p "$RUN_ROOT"
 chmod 700 "$RUN_ROOT"
 
-readonly INSERT_COLUMNS="provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,max_output_tokens,max_cost_micros,input_micros_per_million,output_micros_per_million,revision,updated_at"
+readonly INSERT_COLUMNS="provider,kind,model,base_url,auth_mode,credential_secret,credential_fingerprint,metadata_json,enabled,is_default,max_turns,max_input_tokens,max_output_tokens,max_cost_micros,input_micros_per_million,output_micros_per_million,revision,updated_at"
 
 # --- source preflight (read-only, in-container, no host copies) -------------
 SOURCE_CHECK=$(podman run --rm -i --user "$TOOL_USER" \
@@ -89,17 +93,13 @@ import sys
 
 db = sqlite3.connect("file:/src-data/factory.sqlite?mode=ro&immutable=1", uri=True)
 rows = db.execute(
-    "SELECT kind,model,base_url,enabled,is_default,length(credential_ciphertext),"
+    "SELECT kind,model,base_url,enabled,is_default,length(credential_secret),"
     "length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go'"
 ).fetchall()
 if len(rows) != 1:
     print(f"SOURCE_ROW_COUNT={len(rows)}")
     sys.exit(1)
-kind, model, base_url, enabled, is_default, cipher, finger = rows[0]
-key = open("/src-config/master.key", encoding="utf-8").read().strip()
-if not re.fullmatch(r"[0-9a-f]{64}", key):
-    print("MASTER_KEY_INVALID")
-    sys.exit(1)
+kind, model, base_url, enabled, is_default, secret_len, finger_len = rows[0]
 integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
 if kind != "openai-chat-completions":
     print("SOURCE_PROVIDER_KIND_INVALID")
@@ -107,13 +107,13 @@ if kind != "openai-chat-completions":
 if model != "deepseek-v4.1-flash" or base_url != "https://opencode.ai/inference/go/openai/v1":
     print("SOURCE_ROUTE_MISMATCH")
     sys.exit(1)
-if enabled != 1 or is_default != 1 or not cipher or not finger:
+if enabled != 1 or is_default != 1 or not secret_len or not finger_len:
     print("SOURCE_PROVIDER_STATE_INVALID")
     sys.exit(1)
 if integrity != "ok":
     print("SOURCE_INTEGRITY_FAILED")
     sys.exit(1)
-print("SOURCE_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, ciphertext+fingerprint present, master.key 64 hex, integrity ok")
+print("SOURCE_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, local credential+fingerprint present, integrity ok")
 PY
 ) || fail "source preflight failed"
 echo "$SOURCE_CHECK"
@@ -123,12 +123,13 @@ if [[ "$MODE" == "--check" ]]; then
 check plan:
   target project:  $PROJECT
   target volumes:  $DATA_VOLUME, $CONFIG_VOLUME
-  copy:            provider_settings($PROVIDER) one row + master.key (0600, opaque)
+  copy:            provider_settings($PROVIDER) one configuration row
   method:          read-only source mounts + in-container SQLite ATTACH + WAL checkpoint
   bundles:         init + provider/dependency/environment-builder bundles before core
   generate:        internal service tokens and remaining keys via factory-compose-init
-  never copied:    product DB/config files, product identity, operator/reviewer/master identity, other providers/tables
+  never copied:    product DB/config files, product identity, other providers/tables
   source:          read-only; never modified; no host export/tar
+  note:            no master key exists; prefer `./factory config export/import` for whole-configuration restore
   next:            re-run with --apply after review
 EOF
   exit 0
@@ -138,12 +139,6 @@ podman volume exists "$DATA_VOLUME" && fail "destination data volume already exi
 podman volume exists "$CONFIG_VOLUME" && fail "destination config volume already exists; remove only the disposable copy first"
 podman volume create "$DATA_VOLUME" >/dev/null
 podman volume create "$CONFIG_VOLUME" >/dev/null
-
-# Opaque master.key transfer, volume-to-volume, 0600, no host copy.
-podman run --rm -i --user "$TOOL_USER" \
-  -v "$SOURCE_CONFIG_VOLUME:/src-config:ro" \
-  -v "$CONFIG_VOLUME:/dst-config" \
-  "$TOOL_IMAGE" sh -c 'install -m 0600 /src-config/master.key /dst-config/master.key'
 
 # --- canonical initialization + image bundles -------------------------------
 # `core` waits for `/bundles/environment-builder.digest`. The one-shot bundle
@@ -291,10 +286,10 @@ import sys
 
 db = sqlite3.connect("file:/dst-data/factory.sqlite?mode=ro&immutable=1", uri=True)
 rows = db.execute(
-    "SELECT count(*),kind,model,base_url,enabled,is_default,length(credential_ciphertext),"
+    "SELECT count(*),kind,model,base_url,enabled,is_default,length(credential_secret),"
     "length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go'"
 ).fetchone()
-count, kind, model, base_url, enabled, is_default, cipher, finger = rows
+count, kind, model, base_url, enabled, is_default, secret_len, finger_len = rows
 plaintext = db.execute(
     "SELECT count(*) FROM pragma_table_info('provider_settings') WHERE name IN "
     "('credential_plaintext','api_key','plaintext','secret')"
@@ -304,13 +299,13 @@ ok = (
     count == 1 and kind == "openai-chat-completions"
     and model == "deepseek-v4.1-flash"
     and base_url == "https://opencode.ai/inference/go/openai/v1"
-    and enabled == 1 and is_default == 1 and bool(cipher) and bool(finger)
+    and enabled == 1 and is_default == 1 and bool(secret_len) and bool(finger_len)
     and plaintext == 0 and integrity == "ok"
 )
 if not ok:
     print("DEST_PREFLIGHT_INVALID")
     sys.exit(1)
-print("DEST_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, ciphertext present, no plaintext column, integrity ok")
+print("DEST_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, local credential present, integrity ok")
 PY
 
 LEAD_FIXTURE=$(compose config | awk '/FACTORY_LEAD_FIXTURE_ASSESSOR:/ {print $2; exit}')

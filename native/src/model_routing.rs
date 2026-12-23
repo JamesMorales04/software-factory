@@ -25,7 +25,6 @@ use crate::model_gateway::{ModelGateway, ModelGatewayConfig, ModelGatewayError};
 use crate::provider_catalog::{
     ProviderConnection, ProviderPricing, ProviderRegistry, ProviderRegistryError,
 };
-use crate::provider_secrets::ProviderSecretKey;
 
 pub const DEFAULT_MODEL_TIMEOUT_SECS: u64 = 60;
 /// Deployment-wide Core caps. A profile or provider can narrow these, never
@@ -173,10 +172,10 @@ fn map_registry_error(
 }
 
 /// Core-owned factory for one bounded role gateway. It holds no gateway of its
-/// own; each call decrypts exactly the selected provider credential.
+/// own; each call reads the selected provider connection credential from the
+/// local single-owner configuration store.
 pub struct RoleGatewayFactory<'a> {
     database: &'a Database,
-    master_key: Option<&'a ProviderSecretKey>,
     caps: CoreModelCaps,
     timeout: Duration,
     allow_loopback_http: bool,
@@ -186,7 +185,6 @@ pub struct RoleGatewayFactory<'a> {
 impl<'a> RoleGatewayFactory<'a> {
     pub fn new(
         database: &'a Database,
-        master_key: Option<&'a ProviderSecretKey>,
         caps: CoreModelCaps,
         timeout: Duration,
         allow_loopback_http: bool,
@@ -194,7 +192,6 @@ impl<'a> RoleGatewayFactory<'a> {
     ) -> Self {
         Self {
             database,
-            master_key,
             caps,
             timeout,
             allow_loopback_http,
@@ -299,7 +296,7 @@ impl<'a> RoleGatewayFactory<'a> {
                 role: role_label.into(),
             });
         }
-        let credential = self.decrypt_credential(&settings)?;
+        let credential = self.credential(&settings)?;
         // A V2 profile route is subscription-funded. Persisted provider token
         // and cost columns are historical telemetry inputs, not an execution
         // ceiling; the profile's generation bound is the only per-operation
@@ -348,20 +345,14 @@ impl<'a> RoleGatewayFactory<'a> {
         })
     }
 
-    fn decrypt_credential(&self, settings: &ProviderSettingsRecord) -> Result<String, RouteError> {
+    fn credential(&self, settings: &ProviderSettingsRecord) -> Result<String, RouteError> {
         let unavailable = || RouteError::CredentialUnavailable {
             provider: settings.provider.clone(),
         };
-        if settings.credential_ciphertext.is_empty() || settings.credential_nonce.is_empty() {
+        if settings.credential_secret.is_empty() {
             return Err(unavailable());
         }
-        let Some(master_key) = self.master_key else {
-            return Err(unavailable());
-        };
-        let plaintext = master_key
-            .decrypt(&settings.credential_ciphertext, &settings.credential_nonce)
-            .map_err(|_| unavailable())?;
-        let credential = String::from_utf8(plaintext).map_err(|_| unavailable())?;
+        let credential = settings.credential_secret.clone();
         if crate::provider_catalog::validate_credential(&credential).is_err() {
             return Err(unavailable());
         }
@@ -443,7 +434,6 @@ mod integration_tests {
     use super::*;
     use crate::db::ProviderSettingsWrite;
     use crate::execution_profile::{ExecutionRoleRoute, ReasoningEffort};
-    use std::io::Write;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
@@ -453,28 +443,6 @@ mod integration_tests {
             max_output_tokens: output,
             max_cost_micros: cost,
         }
-    }
-
-    fn master_key() -> ProviderSecretKey {
-        master_key_with("22")
-    }
-
-    fn master_key_with(seed: &str) -> ProviderSecretKey {
-        let path = std::env::temp_dir().join(format!(
-            "factory-routing-master-key-{}.txt",
-            uuid::Uuid::new_v4()
-        ));
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(seed.repeat(32).as_bytes()).unwrap();
-        drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let key = ProviderSecretKey::from_file(&path).unwrap();
-        let _ = std::fs::remove_file(path);
-        key
     }
 
     fn caps() -> CoreModelCaps {
@@ -543,7 +511,6 @@ mod integration_tests {
     #[allow(clippy::too_many_arguments)]
     async fn configure(
         db: &Database,
-        key: &ProviderSecretKey,
         provider: &str,
         adapter: &str,
         model: &str,
@@ -551,7 +518,6 @@ mod integration_tests {
         credential: &str,
         enabled: bool,
     ) {
-        let encrypted = key.encrypt(credential.as_bytes()).unwrap();
         db.save_provider_settings(
             &ProviderSettingsWrite {
                 provider: provider.into(),
@@ -559,9 +525,8 @@ mod integration_tests {
                 model: model.into(),
                 base_url: base_url.into(),
                 auth_mode: "api_key".into(),
-                credential_ciphertext: encrypted.ciphertext,
-                credential_nonce: encrypted.nonce,
-                credential_fingerprint: encrypted.fingerprint,
+                credential_secret: credential.into(),
+                credential_fingerprint: crate::secrets::credential_fingerprint(credential),
                 enabled,
                 is_default: provider == "opencode-go",
                 max_turns: 4,
@@ -596,7 +561,6 @@ mod integration_tests {
 
     #[tokio::test]
     async fn each_role_uses_its_own_provider_model_and_credential() {
-        let key = master_key();
         let (path, db) = database().await;
         db.admit_test_subscription_dispatch("review-route")
             .await
@@ -605,7 +569,6 @@ mod integration_tests {
         let (review_url, review_seen) = upstream().await;
         configure(
             &db,
-            &key,
             "opencode-go",
             "openai-chat-completions",
             "deepseek-v4.1-flash",
@@ -616,7 +579,6 @@ mod integration_tests {
         .await;
         configure(
             &db,
-            &key,
             "opencode",
             "openai-chat-completions",
             "reviewer-model",
@@ -625,14 +587,8 @@ mod integration_tests {
             true,
         )
         .await;
-        let factory = RoleGatewayFactory::new(
-            &db,
-            Some(&key),
-            caps(),
-            Duration::from_secs(5),
-            true,
-            Vec::new(),
-        );
+        let factory =
+            RoleGatewayFactory::new(&db, caps(), Duration::from_secs(5), true, Vec::new());
 
         let lead = factory
             .for_role(
@@ -661,12 +617,12 @@ mod integration_tests {
         // The selected credential is exactly the one stored for this provider.
         let lead_settings = db.provider_settings("opencode-go").await.unwrap();
         assert_eq!(
-            factory.decrypt_credential(&lead_settings).unwrap(),
+            factory.credential(&lead_settings).unwrap(),
             "lead-credential-1234567890"
         );
         let review_settings = db.provider_settings("opencode").await.unwrap();
         assert_eq!(
-            factory.decrypt_credential(&review_settings).unwrap(),
+            factory.credential(&review_settings).unwrap(),
             "review-credential-1234567890"
         );
 
@@ -710,12 +666,10 @@ mod integration_tests {
 
     #[tokio::test]
     async fn routing_fails_closed_for_each_unsubstantiated_axis() {
-        let key = master_key();
         let (path, db) = database().await;
         let (url, _) = upstream().await;
         configure(
             &db,
-            &key,
             "opencode-go",
             "openai-chat-completions",
             "deepseek-v4.1-flash",
@@ -726,7 +680,6 @@ mod integration_tests {
         .await;
         configure(
             &db,
-            &key,
             "codex",
             "codex-app-server",
             "gpt-6-luna",
@@ -735,14 +688,8 @@ mod integration_tests {
             true,
         )
         .await;
-        let factory = RoleGatewayFactory::new(
-            &db,
-            Some(&key),
-            caps(),
-            Duration::from_secs(5),
-            true,
-            Vec::new(),
-        );
+        let factory =
+            RoleGatewayFactory::new(&db, caps(), Duration::from_secs(5), true, Vec::new());
 
         assert!(matches!(
             factory
@@ -768,7 +715,6 @@ mod integration_tests {
         let (path_two, db_two) = database().await;
         configure(
             &db_two,
-            &key,
             "opencode-go",
             "openai-chat-completions",
             "deepseek-v4.1-flash",
@@ -777,14 +723,8 @@ mod integration_tests {
             true,
         )
         .await;
-        let factory_two = RoleGatewayFactory::new(
-            &db_two,
-            Some(&key),
-            caps(),
-            Duration::from_secs(5),
-            true,
-            Vec::new(),
-        );
+        let factory_two =
+            RoleGatewayFactory::new(&db_two, caps(), Duration::from_secs(5), true, Vec::new());
         assert!(matches!(
             factory_two
                 .for_role(
@@ -805,43 +745,6 @@ mod integration_tests {
                 .await,
             Err(RouteError::NotAGatewayRole { .. })
         ));
-        assert!(matches!(
-            RoleGatewayFactory::new(
-                &db_two,
-                None,
-                caps(),
-                Duration::from_secs(5),
-                true,
-                Vec::new()
-            )
-            .for_role(
-                ExecutionRole::Lead,
-                &route("opencode-go", "deepseek-v4.1-flash"),
-                &operations(),
-            )
-            .await,
-            Err(RouteError::CredentialUnavailable { .. })
-        ));
-        // A different master key cannot decrypt the stored credential. The
-        // route fails closed instead of using another provider or the default.
-        let wrong_key = master_key_with("55");
-        assert!(matches!(
-            RoleGatewayFactory::new(
-                &db_two,
-                Some(&wrong_key),
-                caps(),
-                Duration::from_secs(5),
-                true,
-                Vec::new()
-            )
-            .for_role(
-                ExecutionRole::Lead,
-                &route("opencode-go", "deepseek-v4.1-flash"),
-                &operations(),
-            )
-            .await,
-            Err(RouteError::CredentialUnavailable { .. })
-        ));
         db_two.close().await;
         let _ = std::fs::remove_file(path_two);
         db.close().await;
@@ -850,7 +753,6 @@ mod integration_tests {
 
     #[tokio::test]
     async fn custom_provider_route_uses_registry_adapter_and_model() {
-        let key = master_key();
         let (path, db) = database().await;
         db.admit_test_subscription_dispatch("custom-route")
             .await
@@ -858,7 +760,6 @@ mod integration_tests {
         let (url, seen) = upstream().await;
         configure(
             &db,
-            &key,
             "acme-local",
             "openai-chat-completions",
             "acme-model-1",
@@ -867,14 +768,8 @@ mod integration_tests {
             true,
         )
         .await;
-        let factory = RoleGatewayFactory::new(
-            &db,
-            Some(&key),
-            caps(),
-            Duration::from_secs(5),
-            true,
-            Vec::new(),
-        );
+        let factory =
+            RoleGatewayFactory::new(&db, caps(), Duration::from_secs(5), true, Vec::new());
         let lead = factory
             .for_role(
                 ExecutionRole::Lead,

@@ -4138,18 +4138,31 @@ impl RuntimeBrokerEnvironmentBuilder {
     ) -> Result<Option<std::sync::Arc<Self>>, String> {
         use crate::runtime_broker::{ResourceOwner, RuntimeBrokerClient};
         let image = std::env::var("FACTORY_ENVIRONMENT_BUILDER_IMAGE")
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| value.trim().to_owned())
+            .or_else(|| {
+                settings
+                    .map(|settings| settings.image.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            })
+            .unwrap_or_default();
         let mut digest = std::env::var("FACTORY_ENVIRONMENT_BUILDER_DIGEST")
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default();
         if digest.is_empty()
             && let Ok(path) = std::env::var("FACTORY_ENVIRONMENT_BUILDER_DIGEST_FILE")
             && let Ok(value) = std::fs::read_to_string(&path)
         {
             digest = value.trim().to_owned();
+        }
+        if digest.is_empty() {
+            digest = settings
+                .map(|settings| settings.digest.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_default();
         }
         let platform = settings
             .map(|settings| settings.default_platform.clone())

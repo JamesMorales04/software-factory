@@ -654,9 +654,9 @@ async fn setup_fixture(risk: &str) -> Fixture {
     .unwrap();
     sqlx::query::query(
         "INSERT INTO github_connections
-         (id,login,scopes_json,scopes_reported,credential_ciphertext,credential_nonce,
-          credential_fingerprint,enabled,revision,verified_at,revoked_at,created_at,updated_at)
-         VALUES ('default','octo','[\"repo\"]',1,'ciphertext','nonce','fingerprint',1,1,?1,NULL,?1,?1)",
+         (id,login,scopes_json,scopes_reported,credential_secret,
+          credential_fingerprint,default_branch,enabled,revision,verified_at,revoked_at,created_at,updated_at)
+         VALUES ('default','octo','[\"repo\"]',1,'ciphertext','fingerprint','main',1,1,?1,NULL,?1,?1)",
     )
     .bind(&now)
     .execute(db.test_pool())

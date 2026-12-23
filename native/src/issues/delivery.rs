@@ -157,7 +157,7 @@ impl<'a> IssueDeliveryService<'a> {
             }
             Err(error) => return Err(error.into()),
         };
-        if !connection.enabled || connection.credential_ciphertext.is_empty() {
+        if !connection.enabled || connection.credential_secret.is_empty() {
             return Err(IssueDeliveryError::blocked(
                 "GITHUB_NOT_CONNECTED",
                 "GitHub connection is revoked; issue delivery is disabled",

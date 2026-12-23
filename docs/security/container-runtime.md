@@ -84,11 +84,15 @@ why the engine is trusted infrastructure and why SEC-01 remains blocked.
 
 ## Provider credential path
 
-- Core stores provider credentials as AES-256-GCM ciphertext under a master key
-  in the Core-only config volume.
-- The browser API masks them after submission and never returns them. The
-  trusted Worker receives only the exact assigned route over the internal
-  control network while its attempt/generation lease is live.
+- Local single-owner configuration has no master key or encryption-at-rest
+  layer: Core stores provider/GitHub credentials as clear local secrets in its
+  private SQLite configuration store (and only the Owner's ignored `0600`
+  `factory.local.json` export). The former master key file is retired and
+  scrubbed by `factory-compose-init`.
+- The browser API and config validate/import responses mask them and never
+  return them; secrets are never logged. The trusted Worker receives only the
+  exact assigned route over the internal control network while its
+  attempt/generation lease is live.
 - The Worker fetches the assigned provider profile over the internal control
   network with its worker session token **and a live attempt/generation lease**.
   Core returns only the exact authorized route; the credential is held in
@@ -97,7 +101,7 @@ why the engine is trusted infrastructure and why SEC-01 remains blocked.
 - The provider container receives only a per-run egress token, the private
   session directory and non-secret configuration. It has no network namespace
   access to Core or the Worker.
-- Revocation clears the ciphertext, disables the route and is audited.
+- Revocation clears the stored credential, disables the route and is audited.
 
 ## Residual risks added by the independent review
 

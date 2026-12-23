@@ -511,6 +511,9 @@ pub const EVENT_KINDS: &[&str] = &[
     "workflow.step.failed",
     "workflow.step.started",
     "workflow.step.succeeded",
+    "config.exported",
+    "config.validated",
+    "config.imported",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1358,8 +1361,10 @@ pub use participants::{
     ProviderSessionContext, ProviderToolEventProjection, ProviderToolEventView,
 };
 mod execution_receipts;
+mod portable_config;
 mod project_configs;
 pub use execution_receipts::{ExecutionCheckInput, ExecutionCheckReceiptRecord};
+pub use portable_config::PortableConfigImport;
 mod environment;
 mod environment_revisions;
 pub use environment::{
@@ -1397,7 +1402,10 @@ pub use agentic_plans::{
 pub use provider_extra_usage::{
     DeclareProviderExtraUsage, DeclaredProviderExtraUsage, ProviderExtraUsageDeclaration,
 };
-pub use provider_settings::{ProviderSettingsAudit, ProviderSettingsRecord, ProviderSettingsWrite};
+pub use provider_settings::{
+    ProviderConnectionMetadata, ProviderSettingsAudit, ProviderSettingsRecord,
+    ProviderSettingsWrite,
+};
 pub use subscription_admissions::{
     OwnerExtraUsageBinding, ScopeAdmissionRecord, ScopeAdmissionWrite,
     subscription_request_fingerprint,

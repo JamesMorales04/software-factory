@@ -45,7 +45,6 @@ const verifier = token();
 const supervisorToken = token();
 const attemptGrantKey = token();
 const supervisorCapabilityKey = token();
-const masterKey = randomBytes(32).toString("hex");
 const workerId = "intake-full-worker";
 const verifierPrincipal = "verifier-intake-full";
 // Create an owned, isolated directory. A fixed shared base such as
@@ -57,7 +56,6 @@ mkdirSync(tempBase, { recursive: true });
 const temp = mkdtempSync(join(tempBase, "factory-intake-e2e-"));
 const repository = join(temp, "repo");
 const database = join(temp, "factory.sqlite");
-const masterKeyFile = join(temp, "master-key");
 const supervisorWork = join(temp, "sw");
 const supervisorState = join(temp, "ss");
 const supervisorVolumes = join(temp, "sv");
@@ -150,7 +148,6 @@ const provider = liveConfig?.provider ?? "opencode";
 const model = liveConfig?.model ?? "deepseek-v4.1-flash";
 
 mkdirSync(repository, { recursive: true });
-writeFileSync(masterKeyFile, masterKey, { mode: 0o600 });
 
 function git(args) {
   const result = spawn("git", ["-C", repository, ...args], { stdio: "ignore" });
@@ -729,7 +726,6 @@ function coreEnvironment() {
     // the test-support ActionSpec placeholder is explicitly disabled so the
     // lane never inherits a host value or needs a test-only cleanup call.
     FACTORY_TEST_ENVIRONMENT_BINDING: "0",
-    FACTORY_MASTER_KEY_FILE: masterKeyFile,
     // Managed project registration is permitted only inside the operator
     // approved root. The fixture repository lives under this temp root.
     FACTORY_PROJECTS_ROOT: process.env.FACTORY_PROJECTS_ROOT?.trim() || temp,

@@ -1,20 +1,89 @@
 #!/bin/sh
 set -eu
 
+usage() {
+  status=${1:-2}
+  echo "usage: ./factory [open]" >&2
+  echo "       ./factory config export <factory.local.json>" >&2
+  echo "       ./factory config validate <factory.local.json>" >&2
+  echo "       ./factory config import <factory.local.json>" >&2
+  exit "$status"
+}
+
 command_name=${1:-open}
 if [ "$#" -gt 0 ]; then
   shift
 fi
-if [ "$#" -ne 0 ]; then
-  echo "usage: ./factory [open]" >&2
-  exit 2
-fi
 
 case "$command_name" in
-  open) ;;
+  -h|--help|help)
+    usage 0
+    ;;
+  open)
+    if [ "$#" -ne 0 ]; then usage; fi
+    ;;
+  config)
+    if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
+      usage 0
+    fi
+    [ "$#" -eq 2 ] || usage
+    action=$1
+    path=$2
+    case "$action" in
+      export|validate|import) ;;
+      *) usage 2 ;;
+    esac
+    # Local single-owner endpoint published on loopback by Compose. Core also
+    # serves these routes on its own listener when used directly.
+    core_url=${FACTORY_CORE_URL:-http://127.0.0.1:${FACTORY_PORT:-8893}}
+    case "$path" in
+      /*) target=$path ;;
+      *) target=$PWD/$path ;;
+    esac
+    if [ -L "$target" ]; then
+      echo "factory config: refusing to use symlink $target" >&2
+      exit 1
+    fi
+    if [ -e "$target" ] && [ ! -f "$target" ]; then
+      echo "factory config: $target is not a regular file" >&2
+      exit 1
+    fi
+    case "$action" in
+      validate)
+        [ -f "$target" ] || { echo "factory config: file does not exist: $target" >&2; exit 1; }
+        curl -fsS --connect-timeout 5 --max-time 60 \
+          -X POST -H 'content-type: application/json' \
+          --data-binary "@$target" "$core_url/config/validate"
+        printf '\n'
+        ;;
+      import)
+        [ -f "$target" ] || { echo "factory config: file does not exist: $target" >&2; exit 1; }
+        curl -fsS --connect-timeout 5 --max-time 120 \
+          -X POST -H 'content-type: application/json' \
+          --data-binary "@$target" "$core_url/config/import"
+        printf '\n'
+        ;;
+      export)
+        directory=$(dirname "$target")
+        mkdir -p "$directory"
+        umask 077
+        temporary=$(mktemp "$directory/.factory.local.json.tmp.XXXXXX")
+        cleanup_temporary() {
+          rm -f "$temporary"
+        }
+        trap cleanup_temporary EXIT HUP INT TERM
+        curl -fsS --connect-timeout 5 --max-time 60 \
+          "$core_url/config/export" -o "$temporary"
+        chmod 600 "$temporary"
+        mv -f "$temporary" "$target"
+        trap - EXIT HUP INT TERM
+        printf 'Exported portable configuration to %s (mode 0600; contains local secrets)\n' "$target"
+        ;;
+    esac
+    exit 0
+    ;;
   *)
-    echo "usage: ./factory [open]" >&2
-    exit 2
+    usage 2
     ;;
 esac
 

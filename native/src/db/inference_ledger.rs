@@ -3226,12 +3226,12 @@ mod tests {
         .unwrap();
         sqlx::query::query(
             "INSERT INTO provider_settings
-             (provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,
-              credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
+             (provider,kind,model,base_url,auth_mode,credential_secret,
+              credential_fingerprint,metadata_json,enabled,is_default,max_turns,max_input_tokens,
               max_output_tokens,max_cost_micros,input_micros_per_million,
               output_micros_per_million,revision,updated_at)
              VALUES ('opencode-go','openai-chat-completions','deepseek-v4.1-flash','http://127.0.0.1:9','api_key',
-                     'cipher','nonce','fingerprint',1,0,1,?1,?2,?3,1000000,0,?4,?5)
+                     'cipher','fingerprint','',1,0,1,?1,?2,?3,1000000,0,?4,?5)
              ON CONFLICT(provider) DO UPDATE SET
                kind=excluded.kind,model=excluded.model,max_input_tokens=excluded.max_input_tokens,
                max_output_tokens=excluded.max_output_tokens,max_cost_micros=excluded.max_cost_micros,

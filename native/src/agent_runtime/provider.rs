@@ -284,7 +284,6 @@ fn map_gateway_error(error: ModelGatewayError) -> AgentProviderError {
 /// one bounded gateway. There is no fallback and no silent model substitution.
 pub struct ConfiguredAgentProvider {
     database: crate::db::Database,
-    master_key: crate::provider_secrets::ProviderSecretKey,
     policy: ModelCallPolicy,
     global_policy: ModelCallPolicy,
     allow_loopback_http: bool,
@@ -294,7 +293,6 @@ pub struct ConfiguredAgentProvider {
 impl ConfiguredAgentProvider {
     pub fn new(
         database: crate::db::Database,
-        master_key: crate::provider_secrets::ProviderSecretKey,
         policy: ModelCallPolicy,
         global_policy: ModelCallPolicy,
         allow_loopback_http: bool,
@@ -302,7 +300,6 @@ impl ConfiguredAgentProvider {
     ) -> Self {
         Self {
             database,
-            master_key,
             policy,
             global_policy,
             allow_loopback_http,
@@ -340,19 +337,17 @@ impl ConfiguredAgentProvider {
                 "provider {provider} does not support chat completions"
             )));
         }
-        let credential = self
-            .master_key
-            .decrypt(&settings.credential_ciphertext, &settings.credential_nonce)
-            .map_err(|_| {
-                AgentProviderError::Refused(
-                    "the role provider credential could not be decrypted".into(),
-                )
-            })
-            .and_then(|bytes| {
-                String::from_utf8(bytes).map_err(|_| {
-                    AgentProviderError::Refused("the role provider credential is not UTF-8".into())
-                })
-            })?;
+        if settings.credential_secret.is_empty() {
+            return Err(AgentProviderError::Refused(
+                "the role provider credential is not configured".into(),
+            ));
+        }
+        if crate::provider_catalog::validate_credential(&settings.credential_secret).is_err() {
+            return Err(AgentProviderError::Refused(
+                "the role provider credential is invalid".into(),
+            ));
+        }
+        let credential = settings.credential_secret.clone();
         crate::telemetry::register_secret(&credential);
         Ok(AgentGatewayMaterial {
             database: self.database.clone(),

@@ -4,7 +4,26 @@ use serde::{Deserialize, Serialize};
 use sqlx::row::Row;
 use sqlx_sqlite::{SqliteConnection, SqliteRow};
 
-use crate::provider_catalog::{ProviderConnection, ProviderPricing, ProviderRegistry};
+use crate::provider_catalog::{
+    ModelCatalogStrategy, ProviderConnection, ProviderFundingMetadata, ProviderPricing,
+    ProviderRegistry,
+};
+
+/// Optional connection metadata persisted with a provider row. Always present
+/// in portable exports and restored by configuration import; legacy/default
+/// rows derive presentation metadata from the seed registry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderConnectionMetadata {
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub funding: Option<ProviderFundingMetadata>,
+    #[serde(default)]
+    pub catalog: Option<ModelCatalogStrategy>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,9 +33,10 @@ pub struct ProviderSettingsRecord {
     pub model: String,
     pub base_url: String,
     pub auth_mode: String,
-    pub credential_ciphertext: String,
-    pub credential_nonce: String,
+    pub credential_secret: String,
     pub credential_fingerprint: String,
+    #[serde(default)]
+    pub metadata: Option<ProviderConnectionMetadata>,
     pub enabled: bool,
     pub is_default: bool,
     pub max_turns: u32,
@@ -44,8 +64,7 @@ pub struct ProviderSettingsWrite {
     pub model: String,
     pub base_url: String,
     pub auth_mode: String,
-    pub credential_ciphertext: String,
-    pub credential_nonce: String,
+    pub credential_secret: String,
     pub credential_fingerprint: String,
     pub enabled: bool,
     pub is_default: bool,
@@ -96,6 +115,20 @@ pub(super) fn provider_connection_from_settings(
         connection.funding = seed.funding.clone();
         connection.catalog = seed.catalog.clone();
     }
+    if let Some(metadata) = &settings.metadata {
+        if !metadata.display_name.is_empty() {
+            connection.display_name = metadata.display_name.clone();
+        }
+        if !metadata.models.is_empty() {
+            connection.models = metadata.models.clone();
+        }
+        if let Some(funding) = &metadata.funding {
+            connection.funding = funding.clone();
+        }
+        if let Some(catalog) = &metadata.catalog {
+            connection.catalog = catalog.clone();
+        }
+    }
     connection
         .validate()
         .map_err(|_| Error::Invalid("provider connection configuration is invalid"))?;
@@ -108,8 +141,8 @@ pub(super) async fn load_provider_registry_in(
     connection: &mut SqliteConnection,
 ) -> Result<ProviderRegistry, Error> {
     let rows = sqlx::query::query(
-        "SELECT provider,kind,model,base_url,auth_mode,credential_ciphertext,
-                credential_nonce,credential_fingerprint,enabled,is_default,
+        "SELECT provider,kind,model,base_url,auth_mode,credential_secret,
+                credential_fingerprint,metadata_json,enabled,is_default,
                 max_turns,max_input_tokens,max_output_tokens,max_cost_micros,
                 input_micros_per_million,output_micros_per_million,revision,updated_at
          FROM provider_settings ORDER BY provider",
@@ -143,8 +176,8 @@ impl super::Database {
 
     pub async fn provider_settings_all(&self) -> Result<Vec<ProviderSettingsRecord>, Error> {
         let rows = sqlx::query::query(
-            "SELECT provider,kind,model,base_url,auth_mode,credential_ciphertext,
-                    credential_nonce,credential_fingerprint,enabled,is_default,
+            "SELECT provider,kind,model,base_url,auth_mode,credential_secret,
+                credential_fingerprint,metadata_json,enabled,is_default,
                     max_turns,max_input_tokens,max_output_tokens,max_cost_micros,
                     input_micros_per_million,output_micros_per_million,revision,updated_at
              FROM provider_settings ORDER BY provider",
@@ -175,8 +208,8 @@ impl super::Database {
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let existing = sqlx::query::query(
-            "SELECT provider,kind,model,base_url,auth_mode,credential_ciphertext,
-                    credential_nonce,credential_fingerprint,enabled,is_default,
+            "SELECT provider,kind,model,base_url,auth_mode,credential_secret,
+                    credential_fingerprint,metadata_json,enabled,is_default,
                     max_turns,max_input_tokens,max_output_tokens,max_cost_micros,
                     input_micros_per_million,output_micros_per_million,revision,updated_at
              FROM provider_settings WHERE provider=?1",
@@ -215,16 +248,15 @@ impl super::Database {
         }
         sqlx::query::query(
             "INSERT INTO provider_settings
-             (provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,
+             (provider,kind,model,base_url,auth_mode,credential_secret,
               credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
               max_output_tokens,max_cost_micros,input_micros_per_million,
               output_micros_per_million,revision,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
              ON CONFLICT(provider) DO UPDATE SET
                kind=excluded.kind, model=excluded.model, base_url=excluded.base_url,
                auth_mode=excluded.auth_mode,
-               credential_ciphertext=excluded.credential_ciphertext,
-               credential_nonce=excluded.credential_nonce,
+               credential_secret=excluded.credential_secret,
                credential_fingerprint=excluded.credential_fingerprint,
                enabled=excluded.enabled, is_default=excluded.is_default,
                max_turns=excluded.max_turns, max_input_tokens=excluded.max_input_tokens,
@@ -239,8 +271,7 @@ impl super::Database {
         .bind(&input.model)
         .bind(&input.base_url)
         .bind(&input.auth_mode)
-        .bind(&input.credential_ciphertext)
-        .bind(&input.credential_nonce)
+        .bind(&input.credential_secret)
         .bind(&input.credential_fingerprint)
         .bind(input.enabled)
         .bind(input.is_default)
@@ -303,7 +334,7 @@ impl super::Database {
         .await?;
         sqlx::query::query(
             "UPDATE provider_settings
-             SET credential_ciphertext='', credential_nonce='', credential_fingerprint='',
+             SET credential_secret='', credential_fingerprint='',
                  enabled=0, revision=revision+1, updated_at=?1
              WHERE provider=?2",
         )
@@ -388,8 +419,8 @@ impl super::Database {
     }
 }
 
-const SELECT_COLUMNS: &str = "SELECT provider,kind,model,base_url,auth_mode,credential_ciphertext,
-        credential_nonce,credential_fingerprint,enabled,is_default,
+const SELECT_COLUMNS: &str = "SELECT provider,kind,model,base_url,auth_mode,credential_secret,
+                credential_fingerprint,metadata_json,enabled,is_default,
         max_turns,max_input_tokens,max_output_tokens,max_cost_micros,
         input_micros_per_million,output_micros_per_million,revision,updated_at
  FROM provider_settings";
@@ -421,15 +452,24 @@ async fn load_default_provider_settings(
 }
 
 fn provider_settings_from_row(row: &SqliteRow) -> Result<ProviderSettingsRecord, Error> {
+    let metadata_json: String = row.try_get("metadata_json")?;
+    let metadata = if metadata_json.trim().is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_str::<ProviderConnectionMetadata>(&metadata_json)
+                .map_err(|_| Error::Invalid("stored provider metadata"))?,
+        )
+    };
     Ok(ProviderSettingsRecord {
         provider: row.try_get("provider")?,
         kind: row.try_get("kind")?,
         model: row.try_get("model")?,
         base_url: row.try_get("base_url")?,
         auth_mode: row.try_get("auth_mode")?,
-        credential_ciphertext: row.try_get("credential_ciphertext")?,
-        credential_nonce: row.try_get("credential_nonce")?,
+        credential_secret: row.try_get("credential_secret")?,
         credential_fingerprint: row.try_get("credential_fingerprint")?,
+        metadata,
         enabled: row.try_get::<i64, _>("enabled")? != 0,
         is_default: row.try_get::<i64, _>("is_default")? != 0,
         max_turns: row.try_get::<i64, _>("max_turns")? as u32,

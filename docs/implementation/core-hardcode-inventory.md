@@ -196,27 +196,32 @@ browser revision states remain `NOT_TESTED`.
 
 ## 8. Portable configuration: export vs state
 
-**Export/config candidates:** runtime settings (`factory_settings`), environment
-builder descriptor/pins/platforms, Tailscale/access, provider settings +
-funding/extra-usage declarations + model capability declarations, execution
-profiles/revisions/defaults, agent role/policy revisions and heads, tool
-acquisition policy/catalog/MCP config, project definitions/configs/charters/
-delivery policies/license overrides/bindings, GitHub connection config. Secrets
-will be plaintext in the ignored local file per ADR-0051; no master key.
+**W7 resolved:** `PortableConfig` exports/imports runtime
+(`factory_settings.runtime_config_json`, environment builder
+image/digest/platforms), access/Tailscale (`access_config_json`), provider
+settings/metadata/clear local secrets, execution profiles/revisions/default,
+agent role routes, tool acquisition policy/catalog/MCP definitions
+(`mcp_server_configs`), project definitions/configs/charters, GitHub connection
+config/token. Secrets are clear local single-owner values in the ignored
+`factory.local.json` (`0600`); no master key/encryption layer exists.
+Internal service tokens stay compose-init managed and are not exported.
 
-**Never export (work state/audit/derived):** auth/device tables (being removed),
-campaigns/runs/attempts/leases/receipts/sessions/candidates/gate decisions/
-events/idempotency, lead requests/assessments/frozen plans/authorizations,
-provider sessions/tool events/turn reservations/egress, model call/inference
-ledger, funding admission/policy history, progress/check receipts, autonomy
-repairs, workflow runs/outbox/external effects, environment plans/specs/
-receipts/identity facts, tool gateway calls, agent runtime state/handoffs/work
-units/graphs/specs, issue intake batches/items, GitHub sync caches, telemetry/
-audit logs, project sync/derived discovery caches, workspaces/containers/volumes.
+**Never export (work state/audit/derived):** campaigns/runs/attempts/leases/
+receipts/sessions/candidates/gate decisions/events/idempotency, lead requests/
+assessments/frozen plans/authorizations, provider sessions/tool events/turn
+reservations/egress, model call/inference ledger, funding admission/policy
+history, progress/check receipts, autonomy repairs, workflow runs/outbox/
+external effects, environment plans/specs/receipts/identity facts, tool gateway
+calls, agent runtime state/handoffs/work units/graphs/specs, issue intake
+batches/items, GitHub sync caches, telemetry/audit logs, project sync/derived
+discovery caches, workspaces/containers/volumes. Explicit W7 tests assert work
+tables are absent/unchanged and invalid/active-work import applies nothing.
 
-**Wave W7.** Acceptance: export excludes work-state tables; import on fresh
-volume restores config; atomic rejection on invalid file; env override
-precedence; Tailscale fields round-trip.
+**Wave W7 — addressed (see tracker W7 notes).** Acceptance: export excludes
+work-state tables; import on fresh volume restores every config section;
+atomic rejection on invalid/partial file or active work; env > config >
+defaults precedence; Tailscale fields validation/round-trip and overlay
+policy.
 
 ## 9. Shared files and ownership risks
 
@@ -236,8 +241,10 @@ precedence; Tailscale fields round-trip.
 
 1. Legacy V1/V2 profile/policy decoders and historical evidence: default remove;
    escalate if a real historical-evidence requirement appears.
-2. Master-key removal/migration of encrypted DB credentials; tokens internal to
-   stack vs portable config.
+2. ~~Master-key removal/migration of encrypted DB credentials; tokens internal
+   to stack vs portable config.~~ **W7 resolved:** migration 0121 removes
+   ciphertext/nonce columns; local secrets are clear single-owner values;
+   internal compose tokens remain generated/not Owner-visible.
 3. Tailscale exact-origin/CSRF/host checks preserved without Factory login;
    `access.status` non-auth telemetry.
 4. Precise config-vs-state classification per table; audit append-only tables

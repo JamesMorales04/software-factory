@@ -69,12 +69,12 @@ type ProjectColumns = (
     String,
 );
 
-struct ResolvedRepository {
-    repository: String,
-    base_commit: String,
-    identity: String,
-    branch: String,
-    remote_origin: String,
+pub(super) struct ResolvedRepository {
+    pub(super) repository: String,
+    pub(super) base_commit: String,
+    pub(super) identity: String,
+    pub(super) branch: String,
+    pub(super) remote_origin: String,
 }
 
 impl Database {
@@ -753,7 +753,7 @@ impl Database {
     }
 }
 
-fn resolve_repository(repository: &Path) -> Result<ResolvedRepository, Error> {
+pub(super) fn resolve_repository(repository: &Path) -> Result<ResolvedRepository, Error> {
     let canonical = repository
         .canonicalize()
         .map_err(|error| Error::Repository(error.to_string()))?;

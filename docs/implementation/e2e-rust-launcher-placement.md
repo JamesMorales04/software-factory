@@ -46,7 +46,7 @@ destructive action.
 | `diagnostics` | writes diagnostics | invoking non-root user; no token | owned run; bounded stdout/stderr/logs redacted; files mode 0600 | redaction + failure capture |
 | `cleanup` | `down -v`, removes known children/snapshots | invoking non-root user; no token | marker required; only git/model/tmp/cookie; snapshots removed only after successful down unless `--keep-snapshots`/`--keep`; failed down keeps snapshots | marker/pass/kept, down failure, symlink refusal |
 | `bind` | Core HTTP project/profile/grant | direct local Core HTTP; no Factory operator token | allowlisted plain HTTP, no redirects, 1 MiB cap, output 0600 | live parity, fake apply |
-| `provision` | copies encrypted provider row + `master.key` into disposable volumes | invoking non-root user; `--apply` now requires `--acknowledge-credential-copy`; no product token copied | source read-only mounts, fixed argv, `sqlite3` stdin | fake sequence, synthetic check PASS, ack tests |
+| `provision` | copies one local-config provider row into disposable volumes | invoking non-root user; `--apply` now requires `--acknowledge-credential-copy`; no product token copied | source read-only mounts, fixed argv, `sqlite3` stdin | fake sequence, synthetic check PASS, ack tests |
 | `recovery plan/classify/checks` | none | no token; pure contract | bounded JSON | Python live parity including evidence |
 | `recovery execute` | would run paid inference / DB reconciliation | **BLOCKED**; no authorization in this slice | n/a | not run |
 

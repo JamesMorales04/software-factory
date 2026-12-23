@@ -423,9 +423,9 @@ fn path_risk_floor(path: &str) -> DeliveryRisk {
     let lower = path.to_ascii_lowercase();
     if path.starts_with("native/src/db/authorization.rs")
         || path.starts_with("native/src/db/delegations.rs")
-        || path.starts_with("native/src/db/provider_secrets.rs")
+        || path.starts_with("native/src/db/portable_config.rs")
         || path.starts_with("native/src/secrets.rs")
-        || path.starts_with("native/src/provider_secrets.rs")
+        || path.starts_with("native/src/portable_config.rs")
         || path.starts_with("native/src/sandbox.rs")
         || path.starts_with("native/src/delivery.rs")
         || path.starts_with("native/src/db/delivery.rs")
@@ -3156,7 +3156,7 @@ impl<'a, H: DeliveryIssueHook> DeliveryService<'a, H> {
                 ),
                 other => other.into(),
             })?;
-        if !connection.enabled || connection.credential_ciphertext.is_empty() {
+        if !connection.enabled || connection.credential_secret.is_empty() {
             return Err(DeliveryError::new(
                 "DELIVERY_CREDENTIAL_UNAVAILABLE",
                 "DELIVERY_PERMISSION_REQUIRED",

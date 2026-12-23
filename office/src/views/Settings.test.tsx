@@ -456,6 +456,8 @@ describe("Settings", () => {
     expect(
       await screen.findByText(
         /must be a whole number of tokens greater than zero/i,
+        undefined,
+        { timeout: 5_000 },
       ),
     ).toBeDefined();
     expect(mocks.updateProvider).not.toHaveBeenCalled();

@@ -331,7 +331,6 @@ services:
       FACTORY_DATABASE: /data/factory.sqlite
       FACTORY_OFFICE_DIR: /app/office
       FACTORY_PROJECTS_ROOT: /projects
-      FACTORY_MASTER_KEY_FILE: /config/master.key
       FACTORY_WORKER_BOOTSTRAP_TOKEN_FILE: /config/worker-bootstrap.token
       FACTORY_VERIFIER_TOKEN_FILE: /config/verifier.token
       FACTORY_VERIFIER_PRINCIPAL: verifier-process

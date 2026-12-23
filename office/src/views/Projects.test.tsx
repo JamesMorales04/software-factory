@@ -220,7 +220,7 @@ describe("Projects onboarding and list states", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        /Configura un token cifrado en la integración con GitHub/,
+        /Configura un token de GitHub en la integración con GitHub/,
       ),
     ).toBeTruthy();
     expect(mocks.listGitHubRepositories).not.toHaveBeenCalled();

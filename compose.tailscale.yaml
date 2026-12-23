@@ -3,6 +3,12 @@
 services:
   core:
     environment:
+      # Private Serve boundary: exact origin, isolated Unix socket, no Funnel,
+      # no host port and no trusted Tailscale identity headers. Selecting
+      # Tailscale in factory.local.json access.mode requires the same values.
+      FACTORY_ACCESS_MODE: tailscale
+      FACTORY_TAILSCALE_ENABLED: "true"
+      FACTORY_TAILSCALE_HOSTNAME: ${FACTORY_TAILSCALE_HOSTNAME:-factory-office}
       FACTORY_TRUSTED_ORIGINS: ${FACTORY_TRUSTED_ORIGINS:?Set FACTORY_TRUSTED_ORIGINS to the exact https://<node>.<tailnet>.ts.net origin}
       FACTORY_TAILSCALE_ORIGIN: ${FACTORY_TRUSTED_ORIGINS:?Set FACTORY_TRUSTED_ORIGINS to the exact https://<node>.<tailnet>.ts.net origin}
       FACTORY_OFFICE_ACCESS_SOCKET: /office-socket/office.sock

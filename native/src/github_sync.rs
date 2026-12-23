@@ -357,7 +357,6 @@ mod tests {
     use super::*;
     use crate::db::{GitHubIssueFilters, NewProjectGitHubBinding};
     use crate::github::GitHubClient;
-    use crate::provider_secrets::ProviderSecretKey;
     use axum::{
         Router,
         extract::{Path as AxumPath, Query, State},
@@ -369,7 +368,6 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::{
         collections::HashMap,
-        io::Write,
         path::PathBuf,
         sync::{Arc, Mutex},
     };
@@ -570,21 +568,6 @@ mod tests {
         })
     }
 
-    fn secret_key() -> ProviderSecretKey {
-        let path = std::env::temp_dir().join(format!(
-            "factory-github-master-key-{}.txt",
-            uuid::Uuid::new_v4()
-        ));
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all("22".repeat(32).as_bytes()).unwrap();
-        drop(file);
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let key = ProviderSecretKey::from_file(&path).unwrap();
-        let _ = std::fs::remove_file(path);
-        key
-    }
-
     async fn database() -> (PathBuf, Database) {
         let path = std::env::temp_dir().join(format!(
             "factory-github-sync-{}.sqlite",
@@ -622,8 +605,7 @@ mod tests {
     }
 
     async fn save_token(db: &Database) {
-        let encrypted = secret_key().encrypt(TOKEN.as_bytes()).unwrap();
-        db.save_github_connection(&encrypted, "octo", &["repo".into()], true, "tester")
+        db.save_github_connection(TOKEN, "octo", &["repo".into()], true, "tester")
             .await
             .unwrap();
     }
@@ -818,8 +800,8 @@ mod tests {
         db.revoke_github_connection("tester").await.unwrap();
         let connection = db.github_connection().await.unwrap();
         assert!(!connection.enabled);
-        assert!(connection.credential_ciphertext.is_empty());
-        assert!(connection.credential_nonce.is_empty());
+        assert!(connection.credential_secret.is_empty());
+        assert!(connection.credential_fingerprint.is_empty());
         assert!(!format!("{connection:?}").contains(TOKEN));
         assert!(db.github_backoff_until().await.unwrap().is_none());
         let state = db.github_sync_state("project-a").await.unwrap();

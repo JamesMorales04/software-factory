@@ -54,7 +54,6 @@ struct App {
     lead_autonomous_start: bool,
     model_gateway: Option<factory_native::model_gateway::ModelGateway>,
     tool_gateway: Option<factory_native::tool_gateway::ToolGateway>,
-    master_key: Option<factory_native::provider_secrets::ProviderSecretKey>,
     github: factory_native::github::GitHubClient,
     github_sync: tokio::sync::Mutex<()>,
     attempt_grant_key: Vec<u8>,
@@ -862,6 +861,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let container_mode = env::var("FACTORY_CONTAINER_MODE").as_deref() == Ok("1");
     let control_addrs = resolve_binds(&bind, container_mode).await?;
     let db = Database::open(Path::new(&database)).await?;
+    let startup_access = db.access_config().await?;
+    factory_native::portable_config::install_runtime_access_config(startup_access);
     let runtime_environment_builder = db
         .runtime_config()
         .await
@@ -907,12 +908,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("FACTORY_PROJECTS_ROOT must be absolute".into());
     }
     let allow_insecure_git = env::var("FACTORY_ALLOW_INSECURE_GIT").as_deref() == Ok("1");
-    let master_key = match env::var("FACTORY_MASTER_KEY_FILE") {
-        Ok(path) => {
-            Some(factory_native::provider_secrets::ProviderSecretKey::from_file(Path::new(&path))?)
-        }
-        Err(_) => None,
-    };
     let app = Arc::new(App {
         db,
         projects_root,
@@ -927,7 +922,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             == Some("1"),
         model_gateway: model_gateway_from_env()?,
         tool_gateway: tool_gateway_from_env()?,
-        master_key,
         github: factory_native::github::GitHubClient::from_env()?,
         github_sync: tokio::sync::Mutex::new(()),
         attempt_grant_key: attempt_grant_key.into_bytes(),
@@ -1077,8 +1071,14 @@ async fn health(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
 }
 
 /// Non-auth access projection: local loopback/Tailscale Serve availability.
-async fn access_status() -> Json<serde_json::Value> {
-    Json(factory_native::access_status::access_status())
+async fn access_status(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
+    let access = match app.db.access_config().await {
+        Ok(access) => access,
+        Err(_) => factory_native::portable_config::current_runtime_access_config(),
+    };
+    Json(factory_native::access_status::access_status_for_config(
+        &access,
+    ))
 }
 
 fn build_router(app: Arc<App>) -> Router {
@@ -1126,6 +1126,12 @@ fn office_api_router(app: Arc<App>) -> Router {
         .route(
             "/settings/runtime",
             get(runtime_settings).put(update_runtime_settings),
+        )
+        .route("/config/export", get(export_config))
+        .route("/config/validate", post(validate_config))
+        .route(
+            "/config/import",
+            post(import_config).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route(
             "/settings/providers/{provider}",
@@ -1625,6 +1631,12 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/settings/runtime",
             get(runtime_settings).put(update_runtime_settings),
+        )
+        .route("/config/export", get(export_config))
+        .route("/config/validate", post(validate_config))
+        .route(
+            "/config/import",
+            post(import_config).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route("/quality/candidates/{id}/review-config", get(review_config))
         .route(
@@ -2152,7 +2164,6 @@ impl App {
         if let Some(gateway) = &self.model_gateway {
             return Some(gateway.clone());
         }
-        let master_key = self.master_key.as_ref()?;
         let settings = match self.db.default_provider_settings().await {
             Ok(settings) => settings,
             Err(factory_native::db::Error::NotFound) => return None,
@@ -2166,14 +2177,13 @@ impl App {
         if !settings.enabled || !adapter.supports_chat_completions() {
             return None;
         }
-        let credential =
-            match master_key.decrypt(&settings.credential_ciphertext, &settings.credential_nonce) {
-                Ok(credential) => String::from_utf8(credential).ok()?,
-                Err(error) => {
-                    tracing::warn!(%error, "provider credential could not be decrypted");
-                    return None;
-                }
-            };
+        if settings.credential_secret.is_empty()
+            || factory_native::provider_catalog::validate_credential(&settings.credential_secret)
+                .is_err()
+        {
+            return None;
+        }
+        let credential = settings.credential_secret.clone();
         factory_native::telemetry::register_secret(&credential);
         let allow_loopback_http =
             env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1");
@@ -2247,7 +2257,6 @@ impl App {
             env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1");
         RoleGatewayFactory::new(
             &self.db,
-            self.master_key.as_ref(),
             caps,
             timeout,
             allow_loopback_http,
@@ -2574,13 +2583,25 @@ async fn local_access_guard(request: Request, next: Next) -> Response {
 }
 
 fn trusted_origins() -> Vec<String> {
-    env::var("FACTORY_TRUSTED_ORIGINS")
+    let from_env: Vec<String> = env::var("FACTORY_TRUSTED_ORIGINS")
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
         .filter(|origin| !origin.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect();
+    if !from_env.is_empty() {
+        return from_env;
+    }
+    let access = factory_native::portable_config::current_runtime_access_config();
+    if access.mode == factory_native::portable_config::AccessMode::Tailscale
+        && access.tailscale.enabled
+        && !access.tailscale.trusted_origin.is_empty()
+    {
+        vec![access.tailscale.trusted_origin]
+    } else {
+        Vec::new()
+    }
 }
 
 fn loopback_host(host: &str) -> bool {
@@ -2824,6 +2845,126 @@ async fn update_runtime_settings(
     }
 }
 
+async fn export_config(State(app): State<Arc<App>>) -> Response {
+    match app.db.export_portable_config().await {
+        Ok(config) => {
+            let digest = factory_native::db::Database::portable_config_digest(&config);
+            if let Err(error) = app
+                .db
+                .record_config_event(
+                    "configuration",
+                    "config.exported",
+                    &format!(
+                        "schema_version={} sha256={digest} providers={} profiles={} projects={}",
+                        config.schema_version,
+                        config.providers.len(),
+                        config.execution_profiles.len(),
+                        config.projects.len()
+                    ),
+                )
+                .await
+            {
+                tracing::warn!(%error, "config export audit event failed");
+            }
+            Json(config).into_response()
+        }
+        Err(error) => api_error(error),
+    }
+}
+
+async fn validate_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let config = match factory_native::portable_config::PortableConfig::parse_and_validate(&body) {
+        Ok(config) => config,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"valid": false, "code": error.code(), "error": error.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    match app.db.validate_portable_config(&config).await {
+        Ok(summary) => Json(json!({
+            "valid": true,
+            "schemaVersion": config.schema_version,
+            "summary": summary,
+        }))
+        .into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn import_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let config = match factory_native::portable_config::PortableConfig::parse_and_validate(&body) {
+        Ok(config) => config,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"imported": false, "code": error.code(), "error": error.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    let digest = sha256_hex_bytes(&body);
+    match app
+        .db
+        .import_portable_config(
+            &config,
+            app.projects_root.as_deref(),
+            app.allow_insecure_git,
+            LOCAL_OWNER_ACTOR,
+            "core-api",
+            &digest,
+        )
+        .await
+    {
+        Ok(import) => {
+            match app.db.access_config().await {
+                Ok(access) => {
+                    factory_native::portable_config::install_runtime_access_config(access);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "imported access config could not be reloaded");
+                }
+            }
+            Json(json!({
+                "imported": true,
+                "importId": import.import_id,
+                "schemaVersion": import.schema_version,
+                "contentSha256": import.content_sha256,
+                "summary": import.summary,
+            }))
+            .into_response()
+        }
+        Err(Error::Conflict(message)) => (
+            StatusCode::CONFLICT,
+            Json(json!({"imported": false, "code": "CONFIG_IMPORT_CONFLICT", "error": message})),
+        )
+            .into_response(),
+        Err(Error::Repository(message)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "imported": false,
+                "code": "CONFIG_PROJECT_SOURCE_INVALID",
+                "error": message
+            })),
+        )
+            .into_response(),
+        Err(Error::Validation(message)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"imported": false, "code": "CONFIG_INVALID", "error": message})),
+        )
+            .into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 async fn review_config(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -2923,7 +3064,7 @@ fn provider_view(
         "chatgptOauth": catalog.chatgpt_oauth,
         "status": catalog.status,
         "note": catalog.note,
-        "configured": settings.is_some_and(|settings| !settings.credential_ciphertext.is_empty()),
+        "configured": settings.is_some_and(|settings| !settings.credential_secret.is_empty()),
         "enabled": settings.is_some_and(|settings| settings.enabled),
         "isDefault": settings.is_some_and(|settings| settings.is_default),
         "model": settings.map(|settings| settings.model.clone()).unwrap_or_else(|| catalog.default_model.clone()),
@@ -2967,7 +3108,7 @@ fn configured_provider_view(
         "chatgptOauth": "NOT_APPLICABLE",
         "status": "CONFIGURED_CUSTOM",
         "note": "Operator-configured provider connection",
-        "configured": !settings.credential_ciphertext.is_empty(),
+        "configured": !settings.credential_secret.is_empty(),
         "enabled": settings.enabled,
         "isDefault": settings.is_default,
         "model": settings.model,
@@ -2995,7 +3136,7 @@ async fn subscription_funding_readiness(
         Some(settings) => match settings.provider_connection() {
             Ok(connection) => Some(factory_native::funding_status::ProviderFundingFacts {
                 connection,
-                configured: !settings.credential_ciphertext.is_empty(),
+                configured: !settings.credential_secret.is_empty(),
                 settings_revision: settings.revision,
             }),
             Err(error) => return api_error(error),
@@ -3033,7 +3174,7 @@ async fn subscription_funding_readiness(
             }
             let configured = settings
                 .as_ref()
-                .is_some_and(|settings| !settings.credential_ciphertext.is_empty());
+                .is_some_and(|settings| !settings.credential_secret.is_empty());
             let enabled = settings
                 .as_ref()
                 .map(|settings| settings.enabled)
@@ -3110,7 +3251,7 @@ async fn provider_settings_list(State(app): State<Arc<App>>) -> Response {
             "chatgptOauth": "NOT_APPLICABLE",
             "status": "CONFIGURED_CUSTOM",
             "note": "Operator-configured provider connection",
-            "configured": !settings.credential_ciphertext.is_empty(),
+            "configured": !settings.credential_secret.is_empty(),
             "enabled": settings.enabled,
             "isDefault": settings.is_default,
             "model": settings.model,
@@ -3201,14 +3342,7 @@ async fn update_provider_settings(
         )
             .into_response();
     }
-    let Some(master_key) = app.master_key.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"provider credential protection is not configured"})),
-        )
-            .into_response();
-    };
-    let encrypted = match input
+    let (credential_secret, credential_fingerprint) = match input
         .credential
         .as_deref()
         .filter(|value| !value.is_empty())
@@ -3217,25 +3351,20 @@ async fn update_provider_settings(
             if let Err(error) = factory_native::provider_catalog::validate_credential(credential) {
                 return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
             }
-            match master_key.encrypt(credential.as_bytes()) {
-                Ok(encrypted) => encrypted,
-                Err(error) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error": error})),
-                    )
-                        .into_response();
-                }
-            }
+            (
+                credential.to_owned(),
+                factory_native::secrets::credential_fingerprint(credential),
+            )
         }
         None => match existing.as_ref() {
-            Some(settings) if !settings.credential_ciphertext.is_empty() => {
-                factory_native::provider_secrets::EncryptedCredential {
-                    ciphertext: settings.credential_ciphertext.clone(),
-                    nonce: settings.credential_nonce.clone(),
-                    fingerprint: settings.credential_fingerprint.clone(),
-                }
-            }
+            Some(settings) if !settings.credential_secret.is_empty() => (
+                settings.credential_secret.clone(),
+                if settings.credential_fingerprint.is_empty() {
+                    factory_native::secrets::credential_fingerprint(&settings.credential_secret)
+                } else {
+                    settings.credential_fingerprint.clone()
+                },
+            ),
             _ => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -3252,9 +3381,8 @@ async fn update_provider_settings(
         model: input.model,
         base_url: input.base_url.trim_end_matches('/').to_owned(),
         auth_mode: "api_key".into(),
-        credential_ciphertext: encrypted.ciphertext,
-        credential_nonce: encrypted.nonce,
-        credential_fingerprint: encrypted.fingerprint,
+        credential_secret,
+        credential_fingerprint,
         enabled: input.enabled,
         is_default: input.is_default,
         max_turns: existing.as_ref().map(|value| value.max_turns).unwrap_or(4),
@@ -3345,7 +3473,7 @@ fn provider_credential_view(
 ) -> serde_json::Value {
     use factory_native::provider_catalog::ProviderCredentialSignal;
 
-    let configured = !settings.credential_ciphertext.is_empty();
+    let configured = !settings.credential_secret.is_empty();
     let (validation, detail) = match discovery.credential_signal {
         ProviderCredentialSignal::Rejected => (
             "REJECTED",
@@ -3382,7 +3510,7 @@ fn provider_inference_view() -> serde_json::Value {
 /// inference. The public OpenCode Go catalog is read without decrypting or
 /// sending the inference credential; a generic `{base}/models` request needs it.
 async fn discover_provider_catalog(
-    app: &Arc<App>,
+    _app: &Arc<App>,
     settings: &factory_native::db::ProviderSettingsRecord,
 ) -> Result<factory_native::provider_catalog::ProviderModelCatalogEntry, Response> {
     let connection = match settings.provider_connection() {
@@ -3394,33 +3522,17 @@ async fn discover_provider_catalog(
             .map(|endpoint| endpoint.requires_credential)
             .unwrap_or(false);
     let mut credential = String::new();
-    if requires_credential && !settings.credential_ciphertext.is_empty() {
-        let Some(master_key) = app.master_key.as_ref() else {
+    if requires_credential && !settings.credential_secret.is_empty() {
+        if factory_native::provider_catalog::validate_credential(&settings.credential_secret)
+            .is_err()
+        {
             return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error":"provider credential protection is not configured",
-                    "code":"CREDENTIAL_PROTECTION_UNAVAILABLE",
-                })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"stored credential is invalid"})),
             )
                 .into_response());
-        };
-        let plaintext = master_key
-            .decrypt(&settings.credential_ciphertext, &settings.credential_nonce)
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": error})),
-                )
-                    .into_response()
-            })?;
-        credential = String::from_utf8(plaintext).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"stored credential is not valid text"})),
-            )
-                .into_response()
-        })?;
+        }
+        credential = settings.credential_secret.clone();
         factory_native::telemetry::register_secret(&credential);
     }
     let allow_loopback_http = env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1");
@@ -3770,7 +3882,7 @@ async fn worker_provider_profile(
     );
     if !settings.enabled
         || !substantiated.iter().any(|model| model == &query.model)
-        || settings.credential_ciphertext.is_empty()
+        || settings.credential_secret.is_empty()
     {
         return (
             StatusCode::CONFLICT,
@@ -3778,24 +3890,14 @@ async fn worker_provider_profile(
         )
             .into_response();
     }
-    let Some(master_key) = app.master_key.as_ref() else {
+    if factory_native::provider_catalog::validate_credential(&settings.credential_secret).is_err() {
         return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"provider credential protection is not configured"})),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"stored provider credential is invalid"})),
         )
             .into_response();
-    };
-    let credential =
-        match master_key.decrypt(&settings.credential_ciphertext, &settings.credential_nonce) {
-            Ok(credential) => match String::from_utf8(credential) {
-                Ok(credential) => credential,
-                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            },
-            Err(error) => {
-                tracing::warn!(%error, "worker provider credential could not be decrypted");
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            }
-        };
+    }
+    let credential = settings.credential_secret.clone();
     factory_native::telemetry::register_secret(&credential);
     Json(json!({
         "provider": settings.provider,
@@ -5078,7 +5180,7 @@ fn github_connection_view(
 ) -> serde_json::Value {
     match record {
         Some(record) => {
-            let configured = record.enabled && !record.credential_ciphertext.is_empty();
+            let configured = record.enabled && !record.credential_secret.is_empty();
             json!({
                 "configured": configured,
                 "enabled": record.enabled,
@@ -5268,7 +5370,7 @@ async fn load_github_credential(
         }
         Err(error) => return Err(api_error(error)),
     };
-    if !record.enabled || record.credential_ciphertext.is_empty() {
+    if !record.enabled || record.credential_secret.is_empty() {
         return Err((
             StatusCode::CONFLICT,
             Json(json!({
@@ -5277,30 +5379,14 @@ async fn load_github_credential(
         )
             .into_response());
     }
-    let Some(master_key) = app.master_key.as_ref() else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "GitHub credential protection is not configured"})),
-        )
-            .into_response());
-    };
-    let credential =
-        match master_key.decrypt(&record.credential_ciphertext, &record.credential_nonce) {
-            Ok(credential) => credential,
-            Err(_) => {
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": "stored GitHub credential could not be decrypted"})),
-                )
-                    .into_response());
-            }
-        };
-    let token = match factory_native::telemetry::SecretValue::from_utf8(credential) {
+    let token = match factory_native::telemetry::SecretValue::from_utf8(
+        record.credential_secret.clone().into_bytes(),
+    ) {
         Ok(token) => token,
         Err(_) => {
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "stored GitHub credential is not valid text"})),
+                Json(json!({"error": "stored GitHub credential is invalid"})),
             )
                 .into_response());
         }
@@ -5326,13 +5412,6 @@ async fn put_github_connection(
     if let Err(error) = factory_native::github::validate_token(token.expose()) {
         return github_upstream_error(error);
     }
-    let Some(master_key) = app.master_key.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "GitHub credential protection is not configured"})),
-        )
-            .into_response();
-    };
     let user = match app.github.authenticated_user(token.expose()).await {
         Ok(user) => user,
         Err(error) => return github_upstream_error(error),
@@ -5347,20 +5426,10 @@ async fn put_github_connection(
                 .into_response();
         }
     };
-    let encrypted = match master_key.encrypt(token.expose().as_bytes()) {
-        Ok(encrypted) => encrypted,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "GitHub credential could not be encrypted"})),
-            )
-                .into_response();
-        }
-    };
     let saved = app
         .db
         .save_github_connection(
-            &encrypted,
+            token.expose(),
             &user.login,
             &user.scopes,
             user.scopes_reported,
@@ -9979,16 +10048,6 @@ async fn prepare_campaign_agent_roles(
         Ok(topology) => topology,
         Err(error) => return api_error(error),
     };
-    let Some(master_key) = app.master_key.clone() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "the per-role provider routes require a configured master key to decrypt their credentials",
-                "code": "AGENT_PROVIDER_CREDENTIAL_REQUIRED",
-            })),
-        )
-            .into_response();
-    };
     let policy = match policy_from_env("FACTORY_AGENT_MODEL", 128_000, 32_768, 1_000_000) {
         Ok(policy) => policy,
         Err(error) => return api_error(Error::Validation(error.to_string())),
@@ -10000,7 +10059,6 @@ async fn prepare_campaign_agent_roles(
         };
     let provider = factory_native::agent_runtime::provider::ConfiguredAgentProvider::new(
         app.db.clone(),
-        master_key,
         policy,
         global_policy,
         env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1"),
@@ -24684,7 +24742,7 @@ async fn load_subscription_route(
     Response,
 > {
     let settings = match app.db.provider_settings(provider).await {
-        Ok(settings) if settings.enabled && !settings.credential_ciphertext.is_empty() => settings,
+        Ok(settings) if settings.enabled && !settings.credential_secret.is_empty() => settings,
         Ok(_) => {
             return Err(api_error(Error::Forbidden(format!(
                 "provider {provider} is not configured and enabled"
@@ -24844,7 +24902,7 @@ async fn create_intake_subscription_admission(
     let reviewer_connection = match app.db.provider_settings(&reviewer.provider).await {
         Ok(settings)
             if settings.enabled
-                && !settings.credential_ciphertext.is_empty()
+                && !settings.credential_secret.is_empty()
                 && settings.provider_connection().is_ok_and(|connection| {
                     connection.funding.extra_usage
                         == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled
@@ -26104,20 +26162,10 @@ async fn probe_agent_model_capability(
             return api_error(error);
         }
     };
-    let Some(master_key) = app.master_key.as_ref() else {
-        let _ = app
-            .db
-            .revoke_agent_capability_probe_authorization(&authorization.authorization_id, &actor)
-            .await;
-        let _ = app
-            .db
-            .release_agent_capability_probe_lease(provider, model, &lease, &actor)
-            .await;
-        return api_error(Error::AgentRole(
-            factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
-        ));
-    };
-    if settings.credential_ciphertext.is_empty() || settings.credential_nonce.is_empty() {
+    if settings.credential_secret.is_empty()
+        || factory_native::provider_catalog::validate_credential(&settings.credential_secret)
+            .is_err()
+    {
         let _ = app
             .db
             .revoke_agent_capability_probe_authorization(&authorization.authorization_id, &actor)
@@ -26130,49 +26178,7 @@ async fn probe_agent_model_capability(
             factory_native::agent_roles::AgentRoleError::CapabilityProbeCredentialRequired,
         ));
     }
-    let credential =
-        match master_key.decrypt(&settings.credential_ciphertext, &settings.credential_nonce) {
-            Ok(credential) => credential,
-            Err(_) => {
-                let _ = app
-                    .db
-                    .revoke_agent_capability_probe_authorization(
-                        &authorization.authorization_id,
-                        &actor,
-                    )
-                    .await;
-                let _ = app
-                    .db
-                    .release_agent_capability_probe_lease(provider, model, &lease, &actor)
-                    .await;
-                return api_error(Error::AgentRole(
-                    factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
-                        "stored credential could not be decrypted".into(),
-                    ),
-                ));
-            }
-        };
-    let credential = match String::from_utf8(credential) {
-        Ok(credential) => credential,
-        Err(_) => {
-            let _ = app
-                .db
-                .revoke_agent_capability_probe_authorization(
-                    &authorization.authorization_id,
-                    &actor,
-                )
-                .await;
-            let _ = app
-                .db
-                .release_agent_capability_probe_lease(provider, model, &lease, &actor)
-                .await;
-            return api_error(Error::AgentRole(
-                factory_native::agent_roles::AgentRoleError::CapabilityProbeUnavailable(
-                    "stored credential is not valid text".into(),
-                ),
-            ));
-        }
-    };
+    let credential = settings.credential_secret.clone();
     factory_native::telemetry::register_secret(&credential);
     let config = factory_native::agent_capability_probe::CapabilityProbeConfig {
         provider: provider.into(),
@@ -26639,9 +26645,6 @@ async fn resolve_agent_tool_request(
 }
 
 async fn tool_replan_runner_available(app: &Arc<App>, campaign_id: &str) -> bool {
-    if app.master_key.is_none() {
-        return false;
-    }
     let Ok(Some(session)) = app.db.latest_agent_session(campaign_id, "planner").await else {
         return false;
     };
@@ -26672,14 +26675,12 @@ async fn tool_replan_runner_available(app: &Arc<App>, campaign_id: &str) -> bool
 fn configured_agent_provider(
     app: &Arc<App>,
 ) -> Option<factory_native::agent_runtime::provider::ConfiguredAgentProvider> {
-    let master_key = app.master_key.clone()?;
     let policy = policy_from_env("FACTORY_AGENT_MODEL", 128_000, 32_768, 1_000_000).ok()?;
     let global_policy =
         policy_from_env("FACTORY_MODEL_GLOBAL", 2_000_000, 100_000, 10_000_000).ok()?;
     Some(
         factory_native::agent_runtime::provider::ConfiguredAgentProvider::new(
             app.db.clone(),
-            master_key,
             policy,
             global_policy,
             env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1"),
@@ -26790,6 +26791,13 @@ mod tests {
     use axum::http::HeaderValue;
     use serde_json::Value;
     use std::sync::Mutex;
+
+    /// Placeholder for tests that previously constructed an encrypted
+    /// credential key. Local single-owner configuration stores secrets
+    /// directly; helper signatures accept this marker only to keep fixtures
+    /// simple and never pass it to production code.
+    #[derive(Clone)]
+    struct TestKey;
 
     #[test]
     fn v3_gateway_tools_are_intersected_with_the_declared_pack() {
@@ -27406,9 +27414,9 @@ mod tests {
             login: "octo".into(),
             scopes: vec!["repo".into()],
             scopes_reported: true,
-            credential_ciphertext: "ciphertext-only-value".into(),
-            credential_nonce: "nonce-only-value".into(),
+            credential_secret: "ciphertext-only-value".into(),
             credential_fingerprint: "0123456789abcdef".into(),
+            default_branch: "main".into(),
             enabled: true,
             revision: 2,
             verified_at: "2026-10-28T10:00:00Z".into(),
@@ -27421,11 +27429,10 @@ mod tests {
         assert!(serialized.contains("\"configured\":true"));
         assert!(!serialized.contains("ciphertext-only-value"));
         assert!(!serialized.contains("nonce-only-value"));
-        assert!(!serialized.contains("credential_ciphertext"));
+        assert!(!serialized.contains("credential_secret"));
         assert!(!serialized.contains("credential_nonce"));
         let revoked = factory_native::db::GitHubConnectionRecord {
-            credential_ciphertext: String::new(),
-            credential_nonce: String::new(),
+            credential_secret: String::new(),
             enabled: false,
             revoked_at: Some("2026-10-28T11:00:00Z".into()),
             ..record
@@ -27610,7 +27617,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -27706,7 +27712,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -27734,7 +27739,7 @@ mod tests {
         assert_eq!(connection["connection"]["enabled"], false);
         assert_eq!(connection["audit"].as_array().map(Vec::len), Some(0));
         let serialized = String::from_utf8_lossy(&body);
-        assert!(!serialized.contains("credential_ciphertext"));
+        assert!(!serialized.contains("credential_secret"));
         assert!(!serialized.contains("credential_nonce"));
         assert!(!serialized.contains("ghp_must_not_be_accepted"));
         let request = axum::http::Request::builder()
@@ -27846,23 +27851,15 @@ mod tests {
             )
             .await
             .unwrap();
-        let master_key_path = root.join("master.key");
-        std::fs::write(&master_key_path, "ab".repeat(32)).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&master_key_path, std::fs::Permissions::from_mode(0o600))
-                .unwrap();
-        }
-        let master_key =
-            factory_native::provider_secrets::ProviderSecretKey::from_file(&master_key_path)
-                .unwrap();
-        let encrypted = master_key
-            .encrypt(b"revoked-token-value-0123456789")
-            .unwrap();
-        db.save_github_connection(&encrypted, "acme-bot", &[], false, "test")
-            .await
-            .unwrap();
+        db.save_github_connection(
+            "revoked-token-value-0123456789",
+            "acme-bot",
+            &[],
+            false,
+            "test",
+        )
+        .await
+        .unwrap();
         db.revoke_github_connection("test").await.unwrap();
         let app = Arc::new(App {
             db,
@@ -27874,7 +27871,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: Some(master_key),
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: Some(root.clone()),
@@ -28145,7 +28141,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: Some(root.clone()),
@@ -28359,7 +28354,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -28580,7 +28574,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -28631,19 +28624,16 @@ mod tests {
     }
 
     async fn test_app(path: &Path) -> Arc<App> {
-        test_app_with_master_key(path, None).await
+        test_app_with_master_key_and_options(path, None, false, None).await
     }
 
-    async fn test_app_with_master_key(
-        path: &Path,
-        master_key: Option<factory_native::provider_secrets::ProviderSecretKey>,
-    ) -> Arc<App> {
-        test_app_with_master_key_and_options(path, master_key, false, None).await
+    async fn test_app_with_master_key(path: &Path, key: Option<TestKey>) -> Arc<App> {
+        test_app_with_master_key_and_options(path, key, false, None).await
     }
 
     async fn test_app_with_master_key_and_options(
         path: &Path,
-        master_key: Option<factory_native::provider_secrets::ProviderSecretKey>,
+        _key: Option<TestKey>,
         lead_autonomous_start: bool,
         projects_root: Option<PathBuf>,
     ) -> Arc<App> {
@@ -28657,7 +28647,6 @@ mod tests {
             lead_autonomous_start,
             model_gateway: None,
             tool_gateway: None,
-            master_key,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root,
@@ -28690,8 +28679,7 @@ mod tests {
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://provider.example/v1".into(),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: "ciphertext".into(),
-                    credential_nonce: "nonce".into(),
+                    credential_secret: "ciphertext".into(),
                     credential_fingerprint: "fingerprint".into(),
                     enabled: true,
                     is_default: true,
@@ -28900,24 +28888,11 @@ mod tests {
             axum::serve(listener, server).await.unwrap();
         });
 
-        let key_path = std::env::temp_dir().join(format!(
-            "factory-core-agent-probe-key-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::write(&key_path, "11".repeat(32)).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let key =
-            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
-        let encrypted = key.encrypt(b"test-credential-1234567890").unwrap();
         let path = std::env::temp_dir().join(format!(
             "factory-core-agent-probe-success-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let app = test_app_with_master_key(&path, Some(key)).await;
+        let app = test_app_with_master_key(&path, Some(TestKey)).await;
         app.db
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
@@ -28926,9 +28901,10 @@ mod tests {
                     model: "deepseek-v4.1-flash".into(),
                     base_url: format!("http://{address}/v1"),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: encrypted.ciphertext,
-                    credential_nonce: encrypted.nonce,
-                    credential_fingerprint: encrypted.fingerprint,
+                    credential_secret: "test-credential-1234567890".into(),
+                    credential_fingerprint: factory_native::secrets::credential_fingerprint(
+                        "test-credential-1234567890",
+                    ),
                     enabled: true,
                     is_default: true,
                     max_turns: 4,
@@ -29002,7 +28978,6 @@ mod tests {
                 && entry["verificationState"] == "VERIFIED"
         ));
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(key_path);
     }
 
     #[tokio::test]
@@ -29021,8 +28996,7 @@ mod tests {
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://provider.example/v1".into(),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: "ciphertext".into(),
-                    credential_nonce: "nonce".into(),
+                    credential_secret: "ciphertext".into(),
                     credential_fingerprint: "fingerprint".into(),
                     enabled: true,
                     is_default: true,
@@ -29355,7 +29329,6 @@ mod tests {
 
     #[tokio::test]
     async fn agent_tool_resolution_runs_the_planner_runner_over_http() {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tower::ServiceExt;
         let calls = std::sync::Arc::new(AtomicUsize::new(0));
@@ -29388,16 +29361,7 @@ mod tests {
             "factory-core-agent-tools-http-runner-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let key_path = std::env::temp_dir().join(format!(
-            "factory-core-agent-tools-http-key-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::write(&key_path, "b".repeat(64)).unwrap();
-        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let key =
-            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
-        let encrypted = key.encrypt(b"test-credential-1234567890").unwrap();
-        let app = test_app_with_master_key(&path, Some(key)).await;
+        let app = test_app_with_master_key(&path, Some(TestKey)).await;
         app.db
             .seed_agent_v3_bridge_fixture()
             .await
@@ -29416,9 +29380,10 @@ mod tests {
                     model: planner.model.clone(),
                     base_url: format!("http://{address}/v1"),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: encrypted.ciphertext,
-                    credential_nonce: encrypted.nonce,
-                    credential_fingerprint: encrypted.fingerprint,
+                    credential_secret: "test-credential-1234567890".into(),
+                    credential_fingerprint: factory_native::secrets::credential_fingerprint(
+                        "test-credential-1234567890",
+                    ),
                     enabled: true,
                     is_default: true,
                     max_turns: 4,
@@ -29514,26 +29479,16 @@ mod tests {
             factory_native::agent_handoff::HandoffState::Completed
         );
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(key_path);
     }
 
     #[tokio::test]
     async fn agent_tool_resolution_with_corrupt_provider_credential_escalates_http() {
-        use std::os::unix::fs::PermissionsExt;
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-agent-tools-corrupt-credential-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let key_path = std::env::temp_dir().join(format!(
-            "factory-core-agent-tools-key-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::write(&key_path, "a".repeat(64)).unwrap();
-        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let key =
-            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
-        let app = test_app_with_master_key(&path, Some(key)).await;
+        let app = test_app_with_master_key(&path, Some(TestKey)).await;
         app.db
             .seed_agent_v3_bridge_fixture()
             .await
@@ -29581,7 +29536,6 @@ mod tests {
         assert_eq!(body["request"]["state"], "ESCALATED");
         assert_eq!(body["request"]["reasonCode"], "REPLAN_RUNNER_UNAVAILABLE");
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(key_path);
     }
 
     #[tokio::test]
@@ -30405,7 +30359,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -30456,7 +30409,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -30751,7 +30703,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -30974,7 +30925,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -31253,8 +31203,7 @@ mod tests {
                         model: model.into(),
                         base_url: "https://provider.example/v1".into(),
                         auth_mode: "api_key".into(),
-                        credential_ciphertext: "ciphertext".into(),
-                        credential_nonce: "nonce".into(),
+                        credential_secret: "ciphertext".into(),
                         credential_fingerprint: "fingerprint".into(),
                         enabled: true,
                         is_default,
@@ -31867,7 +31816,6 @@ mod tests {
             lead_autonomous_start: false,
             model_gateway: None,
             tool_gateway: None,
-            master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
             projects_root: None,
@@ -32065,25 +32013,9 @@ mod tests {
     #[tokio::test]
     async fn provider_model_discovery_is_typed_and_real() {
         use factory_native::db::ProviderSettingsWrite;
-        use std::io::Write;
         use tower::ServiceExt;
 
         unsafe { std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1") };
-        let key_path = std::env::temp_dir().join(format!(
-            "factory-core-discovery-key-{}.txt",
-            uuid::Uuid::new_v4()
-        ));
-        let mut key_file = std::fs::File::create(&key_path).unwrap();
-        key_file.write_all("44".repeat(32).as_bytes()).unwrap();
-        drop(key_file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let key =
-            factory_native::provider_secrets::ProviderSecretKey::from_file(&key_path).unwrap();
-        let _ = std::fs::remove_file(key_path);
 
         let models = axum::Router::new().route(
             "/inference/go/v1/models",
@@ -32108,8 +32040,7 @@ mod tests {
             "factory-core-discovery-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let app = test_app_with_master_key(&path, Some(key.clone())).await;
-        let encrypted = key.encrypt(b"discovery-credential-123456").unwrap();
+        let app = test_app_with_master_key(&path, Some(TestKey)).await;
         app.db
             .save_provider_settings(
                 &ProviderSettingsWrite {
@@ -32118,9 +32049,10 @@ mod tests {
                     model: "deepseek-v4.1-flash".into(),
                     base_url: base_url.clone(),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: encrypted.ciphertext,
-                    credential_nonce: encrypted.nonce,
-                    credential_fingerprint: encrypted.fingerprint,
+                    credential_secret: "test-credential-1234567890".into(),
+                    credential_fingerprint: factory_native::secrets::credential_fingerprint(
+                        "test-credential-1234567890",
+                    ),
                     enabled: true,
                     is_default: true,
                     max_turns: 4,
@@ -32142,8 +32074,7 @@ mod tests {
                     model: "gpt-6-luna".into(),
                     base_url: "https://api.openai.com/v1".into(),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: "ciphertext".into(),
-                    credential_nonce: "nonce".into(),
+                    credential_secret: "ciphertext".into(),
                     credential_fingerprint: "fingerprint".into(),
                     enabled: false,
                     is_default: false,
@@ -32627,7 +32558,7 @@ mod tests {
         }
 
         async fn setup_with(
-            master_key: Option<&factory_native::provider_secrets::ProviderSecretKey>,
+            master_key: Option<&TestKey>,
             opencode_go_base_url: &str,
             opencode_base_url: &str,
             profile_content: factory_native::execution_profile::ExecutionProfileContent,
@@ -32652,7 +32583,7 @@ mod tests {
         }
 
         async fn setup_with_projects_root(
-            master_key: Option<&factory_native::provider_secrets::ProviderSecretKey>,
+            master_key: Option<&TestKey>,
             opencode_go_base_url: &str,
             opencode_base_url: &str,
             profile_content: factory_native::execution_profile::ExecutionProfileContent,
@@ -32728,21 +32659,19 @@ mod tests {
                     false,
                 ),
             ] {
-                let encrypted = match master_key {
-                    Some(key) => {
-                        let value = format!("{provider}-credential-1234567890");
-                        let encrypted = key.encrypt(value.as_bytes()).unwrap();
-                        factory_native::provider_secrets::EncryptedCredential {
-                            ciphertext: encrypted.ciphertext,
-                            nonce: encrypted.nonce,
-                            fingerprint: encrypted.fingerprint,
-                        }
-                    }
-                    None => factory_native::provider_secrets::EncryptedCredential {
-                        ciphertext: "ciphertext".into(),
-                        nonce: "nonce".into(),
-                        fingerprint: "fingerprint".into(),
-                    },
+                // A fixture created without a credential marker retains a
+                // configured-but-unusable placeholder (short non-secret); a
+                // fixture with one exercises the clear valid local credential
+                // path.
+                let credential_secret = if master_key.is_some() {
+                    format!("{provider}-credential-1234567890")
+                } else {
+                    "ciphertext".into()
+                };
+                let fingerprint = if master_key.is_some() {
+                    factory_native::secrets::credential_fingerprint(&credential_secret)
+                } else {
+                    "fingerprint".into()
                 };
                 app.db
                     .save_provider_settings(
@@ -32752,9 +32681,8 @@ mod tests {
                             model: model.into(),
                             base_url: base_url.into(),
                             auth_mode: "api_key".into(),
-                            credential_ciphertext: encrypted.ciphertext,
-                            credential_nonce: encrypted.nonce,
-                            credential_fingerprint: encrypted.fingerprint,
+                            credential_secret,
+                            credential_fingerprint: fingerprint,
                             enabled: true,
                             is_default,
                             max_turns: 4,
@@ -34387,45 +34315,13 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
-        fn master_key() -> factory_native::provider_secrets::ProviderSecretKey {
-            use std::io::Write;
-            let path = std::env::temp_dir().join(format!(
-                "factory-core-intake-master-key-{}.txt",
-                uuid::Uuid::new_v4()
-            ));
-            let mut file = std::fs::File::create(&path).unwrap();
-            file.write_all("33".repeat(32).as_bytes()).unwrap();
-            drop(file);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            let key =
-                factory_native::provider_secrets::ProviderSecretKey::from_file(&path).unwrap();
-            let _ = std::fs::remove_file(path);
-            key
+        fn master_key() -> TestKey {
+            TestKey
         }
 
         #[cfg(feature = "test-support")]
-        fn structured_lead_master_key() -> factory_native::provider_secrets::ProviderSecretKey {
-            use std::io::Write;
-            let path = std::env::temp_dir().join(format!(
-                "factory-core-planner-master-key-{}.txt",
-                uuid::Uuid::new_v4()
-            ));
-            let mut file = std::fs::File::create(&path).unwrap();
-            file.write_all("44".repeat(32).as_bytes()).unwrap();
-            drop(file);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            let key =
-                factory_native::provider_secrets::ProviderSecretKey::from_file(&path).unwrap();
-            let _ = std::fs::remove_file(path);
-            key
+        fn structured_lead_master_key() -> TestKey {
+            TestKey
         }
 
         #[cfg(feature = "test-support")]
@@ -34934,8 +34830,7 @@ mod tests {
                         model: "deepseek-v4.1-flash".into(),
                         base_url: url.clone(),
                         auth_mode: settings.auth_mode,
-                        credential_ciphertext: settings.credential_ciphertext,
-                        credential_nonce: settings.credential_nonce,
+                        credential_secret: settings.credential_secret,
                         credential_fingerprint: settings.credential_fingerprint,
                         enabled: true,
                         is_default: true,
@@ -35847,8 +35742,7 @@ mod tests {
                         model: settings.model.clone(),
                         base_url: settings.base_url.clone(),
                         auth_mode: settings.auth_mode.clone(),
-                        credential_ciphertext: settings.credential_ciphertext.clone(),
-                        credential_nonce: settings.credential_nonce.clone(),
+                        credential_secret: settings.credential_secret.clone(),
                         credential_fingerprint: settings.credential_fingerprint.clone(),
                         enabled: true,
                         is_default: true,
@@ -35897,8 +35791,7 @@ mod tests {
                             model: settings.model.clone(),
                             base_url: settings.base_url.clone(),
                             auth_mode: settings.auth_mode.clone(),
-                            credential_ciphertext: settings.credential_ciphertext.clone(),
-                            credential_nonce: settings.credential_nonce.clone(),
+                            credential_secret: settings.credential_secret.clone(),
                             credential_fingerprint: settings.credential_fingerprint.clone(),
                             enabled: true,
                             is_default: true,
@@ -36043,8 +35936,7 @@ mod tests {
                 model: settings.model.clone(),
                 base_url: settings.base_url.clone(),
                 auth_mode: settings.auth_mode.clone(),
-                credential_ciphertext: settings.credential_ciphertext.clone(),
-                credential_nonce: settings.credential_nonce.clone(),
+                credential_secret: settings.credential_secret.clone(),
                 credential_fingerprint: settings.credential_fingerprint.clone(),
                 enabled: false,
                 is_default: true,
@@ -37462,8 +37354,7 @@ mod tests {
                         model: settings.model.clone(),
                         base_url: settings.base_url.clone(),
                         auth_mode: settings.auth_mode.clone(),
-                        credential_ciphertext: settings.credential_ciphertext.clone(),
-                        credential_nonce: settings.credential_nonce.clone(),
+                        credential_secret: settings.credential_secret.clone(),
                         credential_fingerprint: settings.credential_fingerprint.clone(),
                         enabled: false,
                         is_default: true,
@@ -37632,8 +37523,7 @@ mod tests {
                         model: "deepseek-v4.1-flash".into(),
                         base_url: url.clone(),
                         auth_mode: settings.auth_mode,
-                        credential_ciphertext: settings.credential_ciphertext,
-                        credential_nonce: settings.credential_nonce,
+                        credential_secret: settings.credential_secret,
                         credential_fingerprint: settings.credential_fingerprint,
                         enabled: true,
                         is_default: true,
@@ -38560,8 +38450,7 @@ mod tests {
                         model: "reviewer-model".into(),
                         base_url: review_url.clone(),
                         auth_mode: opencode_settings.auth_mode,
-                        credential_ciphertext: opencode_settings.credential_ciphertext,
-                        credential_nonce: opencode_settings.credential_nonce,
+                        credential_secret: opencode_settings.credential_secret,
                         credential_fingerprint: opencode_settings.credential_fingerprint,
                         enabled: true,
                         is_default: false,
@@ -38777,7 +38666,6 @@ mod tests {
                 role.model = "acme-model".into();
             }
             let fixture = setup_with(Some(&key), &model_url, &model_url, content).await;
-            let encrypted = key.encrypt(b"acme-local-credential-1234567890").unwrap();
             fixture
                 .app
                 .db
@@ -38788,9 +38676,10 @@ mod tests {
                         model: "acme-model".into(),
                         base_url: model_url.clone(),
                         auth_mode: "api_key".into(),
-                        credential_ciphertext: encrypted.ciphertext,
-                        credential_nonce: encrypted.nonce,
-                        credential_fingerprint: encrypted.fingerprint,
+                        credential_secret: "acme-local-credential-1234567890".into(),
+                        credential_fingerprint: factory_native::secrets::credential_fingerprint(
+                            "acme-local-credential-1234567890",
+                        ),
                         enabled: true,
                         is_default: false,
                         max_turns: 4,
@@ -42405,11 +42294,7 @@ mod tests {
                 .app
                 .db
                 .save_github_connection(
-                    &factory_native::provider_secrets::EncryptedCredential {
-                        ciphertext: "ciphertext".into(),
-                        nonce: "nonce".into(),
-                        fingerprint: "fingerprint".into(),
-                    },
+                    "ciphertext-token-1234567890",
                     "octo",
                     &[],
                     false,
@@ -42570,11 +42455,7 @@ mod tests {
                 .app
                 .db
                 .save_github_connection(
-                    &factory_native::provider_secrets::EncryptedCredential {
-                        ciphertext: "ciphertext".into(),
-                        nonce: "nonce".into(),
-                        fingerprint: "fingerprint".into(),
-                    },
+                    "ciphertext-token-1234567890",
                     "octo",
                     &[],
                     false,
@@ -43311,24 +43192,8 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
-        fn environment_master_key() -> factory_native::provider_secrets::ProviderSecretKey {
-            use std::io::Write;
-            let path = std::env::temp_dir().join(format!(
-                "factory-core-environment-master-key-{}.txt",
-                uuid::Uuid::new_v4()
-            ));
-            let mut file = std::fs::File::create(&path).unwrap();
-            file.write_all("55".repeat(32).as_bytes()).unwrap();
-            drop(file);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            let key =
-                factory_native::provider_secrets::ProviderSecretKey::from_file(&path).unwrap();
-            let _ = std::fs::remove_file(path);
-            key
+        fn environment_master_key() -> TestKey {
+            TestKey
         }
 
         #[cfg(feature = "test-support")]
@@ -47515,8 +47380,7 @@ mod tests {
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://provider.example/v1".into(),
                     auth_mode: "api_key".into(),
-                    credential_ciphertext: "ciphertext".into(),
-                    credential_nonce: "nonce".into(),
+                    credential_secret: "ciphertext".into(),
                     credential_fingerprint: "fingerprint".into(),
                     enabled: true,
                     is_default: true,
@@ -48098,6 +47962,192 @@ mod tests {
 
         app.db.close().await;
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn portable_config_routes_roundtrip_redact_and_reject_atomically() {
+        use tower::ServiceExt;
+        let root = std::env::temp_dir().join(format!(
+            "factory-core-portable-config-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "fixture@example.invalid"],
+            vec!["config", "user.name", "Fixture"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(repo.join("README.md"), "fixture\n").unwrap();
+        for args in [vec!["add", "--all"], vec!["commit", "-qm", "base"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let commit = String::from_utf8(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let commit = commit.trim().to_owned();
+        let mut value: Value = serde_json::from_slice(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../factory.example.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        value["projects"][0]["repository"] = json!(repo.to_string_lossy());
+        value["projects"][0]["source"] = json!({
+            "kind": "local",
+            "url": "",
+            "defaultBranch": "main",
+            "baseCommit": commit,
+        });
+        value["providers"][0]["apiKey"] = json!("core-config-secret-1234567890");
+        value["integrations"]["github"] = json!({
+            "token": "ghp_coreconfigsecret1234567890",
+            "defaultBranch": "main",
+            "login": "octo",
+            "scopes": ["repo"],
+            "scopesReported": true,
+            "enabled": true,
+        });
+        let body = serde_json::to_vec(&value).unwrap();
+
+        let path = root.join("factory.sqlite");
+        let app = test_app_with_master_key_and_options(&path, None, false, None).await;
+        let router = build_router(app.clone());
+
+        let imported = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/config/import")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imported.status(), StatusCode::OK);
+        let imported_body = String::from_utf8(
+            axum::body::to_bytes(imported.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(imported_body.contains("\"imported\":true"));
+        assert!(!imported_body.contains("core-config-secret"));
+        assert!(!imported_body.contains("ghp_coreconfigsecret"));
+
+        let validated = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/config/validate")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(validated.status(), StatusCode::OK);
+        let validated_body = String::from_utf8(
+            axum::body::to_bytes(validated.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(validated_body.contains("\"valid\":true"));
+        assert!(!validated_body.contains("core-config-secret"));
+
+        let exported = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/config/export")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exported.status(), StatusCode::OK);
+        let exported_body = String::from_utf8(
+            axum::body::to_bytes(exported.into_body(), 2 * 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(exported_body.contains("core-config-secret-1234567890"));
+        assert!(exported_body.contains("ghp_coreconfigsecret1234567890"));
+
+        let mut invalid = value.clone();
+        invalid["unknownField"] = json!(true);
+        let rejected = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/config/import")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&invalid).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        let rejected_body = serde_json::from_slice::<Value>(
+            &axum::body::to_bytes(rejected.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rejected_body["code"], "CONFIG_UNKNOWN_FIELD");
+
+        for event in app.db.events().await.unwrap() {
+            assert!(!event.detail.contains("core-config-secret"));
+            assert!(!event.detail.contains("ghp_coreconfigsecret"));
+        }
+        app.db.close().await;
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

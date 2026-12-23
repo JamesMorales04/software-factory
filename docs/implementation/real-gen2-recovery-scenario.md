@@ -65,16 +65,16 @@ after review). It is development/UAT tooling, not the product install path.
   snapshot is opened with SQLite `immutable=1`, so a live writer would make the
   read inconsistent; the script refuses instead of guessing.
 - Copy allowlist: exactly one `provider_settings` row for `opencode-go` with the
-  schema's exact column list (ciphertext, nonce, fingerprint; no plaintext, no
-  other provider, no `provider_settings_audit`, no other table). The row is
-  read with a read-only SQLite connection and inserted into the fresh database
-  through the SQLite API; the destination is checkpointed with
+  schema's exact column list (local single-owner `credential_secret`,
+  fingerprint, metadata; no other provider/table). The row is read with a
+  read-only SQLite connection and inserted into the fresh database through the
+  SQLite API; the destination is checkpointed with
   `PRAGMA wal_checkpoint(TRUNCATE)` instead of deleting WAL/SHM files.
-- `master.key` is transferred volume-to-volume, 0600, 64 lowercase hex, never
-  printed or logged.
+- No `master.key` is created or transferred: local configuration has no master
+  key or encryption-at-rest layer. The portable `factory.local.json`
+  export/import path is the whole-configuration restore.
 - Destination operator/reviewer/verifier tokens and remaining keys are generated
-  by the canonical `factory-compose-init` service; none are copied. The
-  pre-installed `master.key` lets Core decrypt the provider credential.
+  by the canonical `factory-compose-init` service; none are copied.
 - On a fresh volume the one-shot `init`, `provider-bundle`,
   `dependency-bundle` and `environment-builder-bundle` services run **before**
   Core. Core waits for `/bundles/environment-builder.digest`; the script waits
@@ -83,13 +83,14 @@ after review). It is development/UAT tooling, not the product install path.
   and migration, stops Core, verifies the destination `provider_settings` table
   exists and copies the single row. A failed bundle or an unmigrated database
   aborts before any credential row is copied or the stack is started.
-- Preflight: exactly one configured/default `opencode-go` row, ciphertext and
-  fingerprint present, no plaintext credential column, `PRAGMA integrity_check`
-  ok, `FACTORY_LEAD_FIXTURE_ASSESSOR=0`, no test-support grants or seeds.
+- Preflight: exactly one configured/default `opencode-go` row, local credential
+  secret and fingerprint present, `PRAGMA integrity_check` ok,
+  `FACTORY_LEAD_FIXTURE_ASSESSOR=0`, no test-support grants or seeds.
 - Source volumes are never modified. The disposable copy is removed with
   `down -v` plus volume removal; only copies are destroyed.
-- `.containerignore` excludes `*.db`, `master.key`, `*.token` and `evidence/` so
-  no database, key or token enters a build context.
+- `.containerignore` excludes `*.db`, `*.token`, `factory.local.json`/local
+  variants and `evidence/` so no database, token or local secret enters a build
+  context.
 
 ### 3.1 UAT fixture and committed environment (Run3)
 

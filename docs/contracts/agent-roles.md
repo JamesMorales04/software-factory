@@ -331,7 +331,7 @@ requested names; it is not a grant.
   configured provider, records the Planner verdict, completes the handoff and
   marks the request `RESOLVED`; when `max_replans_before_escalation` is non-null
   (`null` = unlimited after W6), after that many replans the request
-  becomes `ESCALATED`. Without a master key, active Planner session or
+  becomes `ESCALATED`. Without a stored provider credential, active Planner session or
   executable Planner route, Core escalates immediately with
   `REPLAN_RUNNER_UNAVAILABLE`; a runner/model failure escalates with
   `REPLAN_RUNNER_FAILED`. Completion and request resolution are atomic, a

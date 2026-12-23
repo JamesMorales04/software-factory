@@ -65,7 +65,11 @@
       },
       "catalog": {
         "kind": "PROVIDER_BASE_URL"
-      }
+      },
+      "maxTurns": 4,
+      "maxInputTokens": 60000,
+      "maxOutputTokens": 32768,
+      "maxCostMicros": 500000
     }
   ],
   "executionProfiles": [
@@ -73,6 +77,7 @@
       "id": "default",
       "name": "Default",
       "description": "Example execution profile",
+      "category": "BALANCED",
       "roles": {
         "lead": {
           "provider": "example-openai-compatible",
@@ -120,16 +125,11 @@
       "source": {
         "kind": "git",
         "url": "https://github.com/example/example-project.git",
-        "defaultBranch": "main"
+        "defaultBranch": "main",
+        "baseCommit": ""
       },
       "allowedPaths": [
         "."
-      ],
-      "exclusions": [
-        "node_modules",
-        "dist",
-        "target",
-        "generated"
       ],
       "capabilities": [
         "repository-edit",
@@ -194,7 +194,15 @@
         "requiredArtifacts": [],
         "requiredReviewers": [],
         "maxPlanRepairAttempts": null
-      }
+      },
+      "excludedPaths": [
+        "node_modules",
+        "dist",
+        "target",
+        "generated"
+      ],
+      "id": "example-project",
+      "repository": "/path/to/example-project"
     }
   ],
   "tools": {
@@ -226,13 +234,63 @@
       "maxTtlSecs": 3600,
       "onMissingTool": "AUTO_GRANT_THEN_REPLAN"
     },
-    "catalogOverrides": [],
-    "mcpServers": []
+    "catalogOverrides": [
+      {
+        "toolId": "example-mcp.ping",
+        "sourceId": "example-mcp",
+        "capabilityClass": "MCP_READONLY",
+        "readOnly": true,
+        "sideEffects": false,
+        "toolKind": "MCP_TOOL",
+        "scopeRequirement": "NONE",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "defaultScope": {},
+        "roles": [
+          "implementer"
+        ],
+        "enabled": false
+      }
+    ],
+    "mcpServers": [
+      {
+        "id": "example-mcp",
+        "transport": "http",
+        "endpoint": "https://mcp.example.invalid/mcp",
+        "command": [],
+        "env": {},
+        "tokenEnv": "EXAMPLE_MCP_TOKEN",
+        "token": "REPLACE_WITH_MCP_TOKEN",
+        "allowLoopbackHttp": false,
+        "enabled": false
+      }
+    ],
+    "catalogSources": [
+      {
+        "sourceId": "example-mcp",
+        "sourceKind": "MCP_SERVER",
+        "displayName": "Example MCP source",
+        "sourceUri": "https://mcp.example.invalid/meta",
+        "trusted": false,
+        "reason": "Example placeholder"
+      }
+    ]
   },
   "integrations": {
     "github": {
       "token": "REPLACE_WITH_GITHUB_TOKEN",
-      "defaultBranch": "main"
+      "defaultBranch": "main",
+      "login": "",
+      "scopes": [],
+      "scopesReported": false,
+      "enabled": false
     },
     "tailscale": {
       "enabled": false,

@@ -67,8 +67,7 @@ async fn configure_provider(db: &Database) {
             model: "deepseek-v4.1-flash".into(),
             base_url: "https://provider.example/v1".into(),
             auth_mode: "api_key".into(),
-            credential_ciphertext: "ciphertext".into(),
-            credential_nonce: "nonce".into(),
+            credential_secret: "ciphertext".into(),
             credential_fingerprint: "fingerprint".into(),
             enabled: true,
             is_default: true,
@@ -150,10 +149,10 @@ async fn fixture(project: &str, repo: &str, repo_id: i64, auto_start: bool) -> F
     let now = Utc::now().to_rfc3339();
     sqlx::query::query(
         "INSERT INTO github_connections
-         (id,login,scopes_json,scopes_reported,credential_ciphertext,credential_nonce,
-          credential_fingerprint,enabled,revision,verified_at,revoked_at,rate_limited_until,
+         (id,login,scopes_json,scopes_reported,credential_secret,
+          credential_fingerprint,default_branch,enabled,revision,verified_at,revoked_at,rate_limited_until,
           created_at,updated_at)
-         VALUES ('default','octo','[]',1,'ciphertext','nonce','fingerprint',1,1,?1,NULL,NULL,?1,?1)",
+         VALUES ('default','octo','[]',1,'ciphertext','fingerprint','main',1,1,?1,NULL,NULL,?1,?1)",
     )
     .bind(&now)
     .execute(&db.pool)
