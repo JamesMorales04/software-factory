@@ -42,7 +42,8 @@
 |---|---|---|
 | SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | INTEGRADO (`15d87337`, fixtures `93f11aef`) | `skill_registry` 8/8, `knowledge` 11/11, `planning::skills` 11/11, `planning::skill_refresh` 6/6, `db::agentic_knowledge` 5/5; `bin/core.rs` pendiente de SA-5 |
 | SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | INTEGRADO (`627b8bad`, `8857d226`, `2f1cc09b`, `e5e3fb31`) | `cargo check --lib --bin factory-core --bin factory-reviewer` PASS; SA-5 reportó `agent_runtime` 146/146, `review_calls`/review tests 171/171 en `factory-core` test-support y `factory-reviewer` 1/1; `migration_skill_refresh` actualizado en `1013b95b`; huecos abiertos: metadata ledger, `ReviewReceipt` sin mode/route/schema, `reviewPlan` fuera del schema visible de Planner, Gate legacy no conectado a `validate_review_gate_receipts` |
-| SA-6 Worker cutover | SA-2, SA-5 | EN_EJECUCION |
+| SA-6 Worker cutover | SA-2, SA-5 | EN_EJECUCION (`/home/james/.cache/opencode/sf-sa6`, `rework/sa-6-worker`) |
+| SA-5b cierre contratos (receipt independiente, reviewPlan en schema, metadata ledger) | SA-5 | EN_EJECUCION (`/home/james/.cache/opencode/sf-sa5b`, `rework/sa-5b-contracts`) |
 | SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | INTEGRADO (`1d95789e`) | `npm run typecheck` PASS en rama integrada; SA-7 reportó `lint:typed` PASS, `lint` PASS y `npx vitest run` 614/614 con `Home.test.tsx` flaky intermitente; browser/a11y/Playwright `NOT_TESTED`; pendientes DTO/endpoints de SA-5 |
 | SA-8 Documentación/contratos | contrato Ola 0 | INTEGRADO (`0cee0045`) |
 
@@ -55,6 +56,7 @@
 | Rust tests | `cargo test -p factory-native --lib` y suites afectadas | PENDIENTE |
 | Office typecheck | `npm run typecheck` (en `office/`) | PENDIENTE |
 | Office tests | `npm run test` (en `office/`) | PENDIENTE |
+| E2E/auditoría cutover | `SA-9` (`/home/james/.cache/opencode/sf-sa9`, `rework/sa-9-verification`) — EN_EJECUCION | PENDIENTE |
 | Compose policy/scripts | `bash scripts/ci/quality-harness.sh` u equivalente aplicable | PENDIENTE |
 | Auditoría legacy | búsqueda de `semantic_reviewer`, `semanticReviewer`, `reviewer_*`, `supervisorPolicy.enabled`, prompts hardcodeados | PENDIENTE |
 
