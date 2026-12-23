@@ -760,9 +760,14 @@ class RealSchemaFailureTests(unittest.TestCase):
         self.db_dir.mkdir()
         self.db_path = self.db_dir / "factory.sqlite"
         connection = sqlite3.connect(self.db_path)
+        connection.execute("PRAGMA foreign_keys=ON")
         for migration in sorted((self.root / "migrations").glob("*.sql")):
-            connection.executescript(migration.read_text(encoding="utf-8"))
-        connection.commit()
+            # Core applies each migration inside a transaction so
+            # `PRAGMA defer_foreign_keys=ON` in 0123 can defer the controlled
+            # legacy-role remap. Mirror that boundary in this schema test.
+            connection.executescript(
+                "BEGIN;\n" + migration.read_text(encoding="utf-8") + "\nCOMMIT;"
+            )
         connection.close()
         token = Path(self.tmp.name) / "operator.token"
         token.write_text("token", encoding="utf-8")
