@@ -988,6 +988,11 @@ impl Database {
         provider: &str,
         model: &str,
     ) -> Result<(), Error> {
+        let is_default = self
+            .provider_settings(provider)
+            .await
+            .map(|settings| settings.is_default)
+            .unwrap_or(false);
         self.save_provider_settings(
             &super::ProviderSettingsWrite {
                 provider: provider.into(),
@@ -999,7 +1004,7 @@ impl Database {
                 credential_nonce: "nonce".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
-                is_default: false,
+                is_default,
                 max_turns: 4,
                 max_input_tokens: 100_000,
                 max_output_tokens: 32_768,

@@ -2571,6 +2571,13 @@ mod tests {
         )
         .await
         .unwrap();
+        if matches!(provider, "opencode-go" | "opencode") {
+            for role in ["lead", "implementer"] {
+                db.seed_agent_role_route_fixture(role, provider, model)
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     async fn fixture() -> (

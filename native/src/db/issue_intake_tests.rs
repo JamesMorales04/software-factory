@@ -69,6 +69,11 @@ async fn configure_provider(db: &Database) {
     )
     .await
     .unwrap();
+    for role in ["lead", "implementer"] {
+        db.seed_agent_role_route_fixture(role, "opencode-go", "deepseek-v4.1-flash")
+            .await
+            .unwrap();
+    }
 }
 
 struct Fixture {
