@@ -594,6 +594,18 @@ export const es: Catalog = {
   "environment.recompile.environmentSuccess":
     "Se compiló una nueva revisión del entorno. Requiere revisión del Lead antes de ejecutar.",
   "environment.recompile.error": "La recompilación falló.",
+  "environment.revisionState.title": "Revisión mutable del entorno",
+  "environment.revisionState.sequence": "Secuencia activa",
+  "environment.revisionState.hash": "SHA-256 de la revisión",
+  "environment.revisionState.installedTools": "Herramientas instaladas",
+  "environment.revisionState.noTools":
+    "No hay herramientas dinámicas instaladas.",
+  "environment.revisionState.dynamicTools": "Herramientas dinámicas",
+  "environment.revisionState.dynamicValue":
+    "{{enabled}} (instalación automática {{auto}}, máximo {{max}})",
+  "environment.revisionState.unlimited": "ilimitado",
+  "environment.revisionState.stale":
+    "La evidencia de un candidato de una revisión anterior del entorno está obsoleta y no puede aceptarse.",
   "environment.yes": "Sí",
   "environment.no": "No",
   "environment.detection.title": "Evidencia de detección",

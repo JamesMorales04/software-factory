@@ -814,6 +814,10 @@ struct QualityReceiptRequest {
     usage_known: bool,
     #[serde(default, rename = "oracleDigest")]
     oracle_digest: String,
+    #[serde(default, rename = "environmentRevisionSha256")]
+    environment_revision_sha256: String,
+    #[serde(default, rename = "environmentRevisionSeq")]
+    environment_revision_seq: u32,
 }
 
 #[tokio::main]
@@ -1994,6 +1998,7 @@ fn api_router(app: Arc<App>) -> Router {
             "/worker/provider_tool_event",
             post(worker_provider_tool_event),
         )
+        .route("/worker/install_tool", post(worker_install_tool))
         .route("/worker/tool_gateway", post(worker_tool_gateway))
         .route("/worker/provider_state", post(worker_provider_state))
         .route(
@@ -4749,6 +4754,7 @@ async fn configure_project(
                 license_policy,
                 active: true,
                 dependencies: None,
+                environment: None,
             },
         )
         .await
@@ -7781,6 +7787,7 @@ fn intake_allowed_tools(mechanism: &str, gateway_enabled: bool) -> Vec<String> {
             .map(|pack| pack.tools.clone())
             .unwrap_or_default();
         tools.push("run_command".into());
+        tools.push("install_tool".into());
         if gateway_enabled {
             tools.push("gateway_call".into());
         }
@@ -10801,6 +10808,255 @@ async fn worker_provider_active(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WorkerInstallToolRequest {
+    session_record_id: String,
+    worker_id: String,
+    generation: i64,
+    attempt_id: String,
+    call_id: String,
+    tool: factory_native::planning::environment_revision::InstallToolRequest,
+}
+
+async fn worker_install_tool(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<WorkerInstallToolRequest>,
+) -> Response {
+    if !worker_session_authorized(&app, &headers, &input.worker_id).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let grant = match app
+        .db
+        .assigned_provider_grant(
+            &input.worker_id,
+            &input.attempt_id,
+            input.generation,
+            now_ms,
+        )
+        .await
+    {
+        Ok(grant) => grant,
+        Err(error) => return api_error(error),
+    };
+    if !grant
+        .allowed_tools
+        .iter()
+        .any(|tool| tool == "install_tool")
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "install_tool is not authorized by this frozen assignment",
+                "code": "DYNAMIC_TOOL_NOT_GRANTED",
+            })),
+        )
+            .into_response();
+    }
+    if app
+        .db
+        .has_agent_v3_tool_pack(&grant.campaign_id)
+        .await
+        .unwrap_or(true)
+    {
+        let active_grants = app
+            .db
+            .agent_tool_grants(
+                Some(&grant.campaign_id),
+                Some(&input.attempt_id),
+                Some("ACTIVE"),
+                Some("install_tool"),
+            )
+            .await
+            .unwrap_or_default();
+        if active_grants.is_empty() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "a V3 install_tool call requires the exact active Core grant",
+                    "code": "AGENT_TOOL_GRANT_REQUIRED",
+                })),
+            )
+                .into_response();
+        }
+    }
+    let start = match app
+        .db
+        .begin_environment_tool_install(
+            &input.session_record_id,
+            &input.worker_id,
+            &input.attempt_id,
+            input.generation,
+            &input.call_id,
+            &input.tool,
+        )
+        .await
+    {
+        Ok(start) => start,
+        Err(error) => return api_error(error),
+    };
+    if let Some(replay) = start.replay {
+        if replay.status == "SUCCEEDED" {
+            let revision = match app
+                .db
+                .environment_revision_by_sha(&replay.result_revision_sha256)
+                .await
+            {
+                Ok(revision) => revision,
+                Err(error) => return api_error(error),
+            };
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "replayed": true,
+                    "revision": revision,
+                    "sequence": revision.seq,
+                    "revisionSha256": revision.revision_sha256,
+                })),
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": replay.error_message,
+                "code": replay.error_code,
+                "replayed": true,
+            })),
+        )
+            .into_response();
+    }
+    let (Some(base), Some(plan), Some(spec), Some(effective_policy)) = (
+        start.base_revision.as_ref(),
+        start.plan.as_ref(),
+        start.spec.as_ref(),
+        start.effective_license_policy.as_ref(),
+    ) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "tool install context is incomplete"})),
+        )
+            .into_response();
+    };
+    if base.base_plan_sha256 != plan.plan_sha256 || base.base_spec_sha256 != spec.spec_sha256 {
+        let _ = app
+            .db
+            .fail_environment_tool_install(
+                &start.install_id,
+                "ENVIRONMENT_HASH_MISMATCH",
+                "the base revision does not bind the Campaign plan/spec",
+            )
+            .await;
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "the base revision does not bind the Campaign plan/spec",
+                "code": "ENVIRONMENT_HASH_MISMATCH",
+            })),
+        )
+            .into_response();
+    }
+    let builder = app.environment_builder();
+    let repository = app
+        .db
+        .project_config(&start.project_id)
+        .await
+        .map(|config| std::path::PathBuf::from(config.repository))
+        .ok();
+    let installed = match builder
+        .install(spec, plan, &input.tool, repository.as_deref())
+        .await
+    {
+        Ok(tool) => tool,
+        Err(error) => {
+            let _ = app
+                .db
+                .fail_environment_tool_install(&start.install_id, error.code_str(), &error.message)
+                .await;
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": error.message,
+                    "code": error.code_str(),
+                })),
+            )
+                .into_response();
+        }
+    };
+    let fail = |code: &'static str, message: String| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error": message, "code": code})),
+        )
+            .into_response()
+    };
+    if let Err(error) = installed.validate() {
+        let _ = app
+            .db
+            .fail_environment_tool_install(&start.install_id, error.code_str(), &error.message)
+            .await;
+        return fail(error.code_str(), error.message);
+    }
+    if installed.request_sha256 != input.tool.request_sha256()
+        || installed.name != input.tool.package
+        || installed.attr != input.tool.attr()
+        || (!input.tool.version.is_empty()
+            && !factory_native::planning::environment::version_constraint_matches(
+                &input.tool.version,
+                &installed.version,
+            ))
+    {
+        let message = "installed tool metadata does not match the bounded request".to_owned();
+        let _ = app
+            .db
+            .fail_environment_tool_install(&start.install_id, "ENVIRONMENT_HASH_MISMATCH", &message)
+            .await;
+        return fail("ENVIRONMENT_HASH_MISMATCH", message);
+    }
+    if let Err(error) =
+        factory_native::planning::environment_revision::validate_installed_tool_license(
+            &installed,
+            effective_policy,
+        )
+    {
+        let _ = app
+            .db
+            .fail_environment_tool_install(&start.install_id, error.code, &error.message)
+            .await;
+        return fail(error.code, error.message);
+    }
+    match app
+        .db
+        .complete_environment_tool_install(&start.install_id, &installed)
+        .await
+    {
+        Ok(revision) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "replayed": false,
+                "revision": revision,
+                "sequence": revision.seq,
+                "revisionSha256": revision.revision_sha256,
+            })),
+        )
+            .into_response(),
+        Err(error) => {
+            let message = error.to_string();
+            let _ = app
+                .db
+                .fail_environment_tool_install(
+                    &start.install_id,
+                    "ENVIRONMENT_REVISION_STALE",
+                    &message,
+                )
+                .await;
+            fail("ENVIRONMENT_REVISION_STALE", message)
+        }
+    }
+}
+
 async fn worker_provider_tool_event(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -11351,6 +11607,8 @@ async fn quality_receipt(State(app): State<Arc<App>>, headers: HeaderMap, body: 
         principal_id: input.principal_id,
         reviewer_role: input.reviewer_role,
         oracle_digest: input.oracle_digest,
+        environment_revision_sha256: input.environment_revision_sha256,
+        environment_revision_seq: input.environment_revision_seq,
         action_spec_sha256: input.action_spec_sha256,
         commit_sha: input.commit_sha,
         tree_sha: input.tree_sha,
@@ -15342,6 +15600,43 @@ async fn environment_projection_for_request(
                 == factory_native::planning::environment::EnvironmentReviewerRole::Lead
         })
         .cloned();
+    let campaign_id = record.campaign_id.clone();
+    let environment_head = match campaign_id.as_deref() {
+        Some(campaign_id) => app
+            .db
+            .environment_head_projection_for_campaign(campaign_id)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let revisions = match campaign_id.as_deref() {
+        Some(campaign_id) => app
+            .db
+            .environment_revisions_for_campaign(campaign_id)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let active_revision = environment_head.as_ref().map(|head| head.revision.clone());
+    let dynamic_tools = app
+        .db
+        .project_config(&record.project_id)
+        .await
+        .ok()
+        .map(|config| config.environment.dynamic_tools);
+    let installed_tools = active_revision
+        .as_ref()
+        .map(|revision| revision.installed_tools.clone())
+        .unwrap_or_default();
+    let stale_revision = match campaign_id.as_deref() {
+        Some(campaign_id) => app
+            .db
+            .campaign_has_stale_environment_evidence(campaign_id)
+            .await
+            .unwrap_or(true),
+        None => false,
+    };
     Ok(json!({
         "required": action_required || stored.is_some(),
         "status": status,
@@ -15363,6 +15658,17 @@ async fn environment_projection_for_request(
         },
         "licenseInventory": plan.as_ref().map(|plan| plan.license_inventory.clone()),
         "blockers": blockers,
+        "environmentHead": environment_head,
+        "activeRevision": active_revision,
+        "currentRevisionSha256": environment_head
+            .as_ref()
+            .map(|head| head.current_revision_sha256.clone()),
+        "currentRevisionSequence": environment_head.as_ref().map(|head| head.current_sequence),
+        "revision": environment_head.as_ref().map(|head| head.revision.clone()),
+        "revisions": revisions,
+        "installedTools": installed_tools,
+        "dynamicTools": dynamic_tools,
+        "staleRevision": stale_revision,
     }))
 }
 
@@ -25027,6 +25333,22 @@ async fn quality_gate(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String
                     "final_source".into(),
                     serde_json::to_value(candidate.final_source).unwrap_or(serde_json::Value::Null),
                 );
+                object.insert(
+                    "environmentStale".into(),
+                    serde_json::Value::Bool(
+                        gate.reasons
+                            .iter()
+                            .any(|reason| reason.starts_with("ENVIRONMENT_REVISION_STALE")),
+                    ),
+                );
+                object.insert(
+                    "environmentRevisionSha256".into(),
+                    serde_json::Value::String(candidate.environment_revision_sha256.clone()),
+                );
+                object.insert(
+                    "environmentRevisionSeq".into(),
+                    serde_json::Value::from(candidate.environment_revision_seq),
+                );
             }
             if let Some(repair) = app
                 .db
@@ -31274,6 +31596,8 @@ mod tests {
                     license_policy: factory_native::lead::LicensePolicy::default(),
                     active: true,
                     dependencies: None,
+
+                    environment: None,
                 },
             )
             .await
@@ -32165,6 +32489,8 @@ mod tests {
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -41368,6 +41694,15 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
+            let (environment_revision_sha256, environment_revision_seq): (String, i64) =
+                sqlx::query_as::query_as(
+                    "SELECT current_revision_sha256,current_sequence FROM environment_heads
+                     WHERE scope_kind='CAMPAIGN' AND scope_id=?1",
+                )
+                .bind(&campaign_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
             let now = chrono::Utc::now().to_rfc3339();
             // This test isolates the Gate re-evaluation path; use one legacy
             // roleless reviewer requirement instead of the participant plan.
@@ -41387,8 +41722,9 @@ mod tests {
             .unwrap();
             sqlx::query::query(
                 "INSERT INTO candidates
-                 (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at)
-                 VALUES (?1,?2,?3,?4,?5,'worker-reeval',?6)",
+                 (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
+                  environment_revision_sha256,environment_revision_seq)
+                 VALUES (?1,?2,?3,?4,?5,'worker-reeval',?6,?7,?8)",
             )
             .bind(&candidate_id)
             .bind(&attempt_id)
@@ -41396,9 +41732,87 @@ mod tests {
             .bind("a".repeat(40))
             .bind("b".repeat(40))
             .bind(&now)
+            .bind(&environment_revision_sha256)
+            .bind(environment_revision_seq)
             .execute(&pool)
             .await
             .unwrap();
+            sqlx::query::query(
+                "INSERT INTO candidate_environment_revisions
+                 (candidate_id,revision_sha256,revision_seq,source,created_at)
+                 VALUES (?1,?2,?3,'CANDIDATE',?4)",
+            )
+            .bind(&candidate_id)
+            .bind(&environment_revision_sha256)
+            .bind(environment_revision_seq)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let (spec_json,): (String,) =
+                sqlx::query_as::query_as("SELECT spec_json FROM attempt_specs WHERE attempt_id=?1")
+                    .bind(&attempt_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let frozen_spec: factory_native::db::ActionSpec =
+                serde_json::from_str(&spec_json).unwrap();
+            sqlx::query::query(
+                "INSERT OR IGNORE INTO provider_sessions
+                 (session_record_id,attempt_id,worker_id,generation,provider,model,
+                  provider_mode,state,created_at,updated_at)
+                 VALUES ('fixture-env-session',?1,'worker-reeval',1,'opencode',
+                         'test/model','FIXTURE','COMPLETED',?2,?2)",
+            )
+            .bind(&attempt_id)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+            for (index, check) in frozen_spec.checks.iter().enumerate() {
+                let sequence = i64::try_from(index + 1).unwrap();
+                let call_id = format!("fixture-check-{index}");
+                let command_json = serde_json::to_string(&check.command).unwrap();
+                sqlx::query::query(
+                    "INSERT OR IGNORE INTO provider_tool_events
+                     (session_record_id,sequence,call_id,tool,decision,detail,created_at)
+                     VALUES ('fixture-env-session',?1,?2,'run_command','RESULT','fixture',?3)",
+                )
+                .bind(sequence)
+                .bind(&call_id)
+                .bind(&now)
+                .execute(&pool)
+                .await
+                .unwrap();
+                sqlx::query::query(
+                    "INSERT INTO execution_check_receipts
+                     (receipt_id,session_record_id,sequence,campaign_id,attempt_id,work_item_id,
+                      generation,call_id,check_id,suite,command_json,command_sha256,
+                      candidate_sha256,candidate_commit_sha,candidate_tree_sha,exit_code,
+                      expected_exit,outcome,result_sha256,created_at,
+                      environment_revision_sha256,environment_revision_seq)
+                     VALUES (?1,'fixture-env-session',?2,?3,?4,?4,1,?5,?6,?7,?8,?9,
+                             ?10,'','',?11,?11,'PASS',?12,?13,?14,?15)",
+                )
+                .bind(format!("fixture-env-receipt-{index}"))
+                .bind(sequence)
+                .bind(&campaign_id)
+                .bind(&attempt_id)
+                .bind(&call_id)
+                .bind(&check.id)
+                .bind(format!("check:{}", check.command.join("\u{0}")))
+                .bind(&command_json)
+                .bind(sha256_hex(&command_json))
+                .bind("e".repeat(64))
+                .bind(check.expect_exit)
+                .bind("f".repeat(64))
+                .bind(&now)
+                .bind(&environment_revision_sha256)
+                .bind(environment_revision_seq)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
             for (receipt_id, role, principal, findings) in [
                 (
                     "verifier-disposition-reeval",
@@ -41428,9 +41842,10 @@ mod tests {
                      (receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,
                       commit_sha,tree_sha,result,evidence,findings_json,mechanism,model_provider,
                       model_name,model_reservation_id,model_request_sha256,input_tokens,
-                      output_tokens,total_tokens,cost_micros,usage_known,received_at)
+                      output_tokens,total_tokens,cost_micros,usage_known,received_at,
+                      environment_revision_sha256,environment_revision_seq)
                      VALUES (?1,?2,?3,?4,'',?5,?6,?7,'PASS','EXECUTED',?8,?10,?11,
-                             ?12,?13,?14,?15,?15,?15,0,?15,?9)",
+                             ?12,?13,?14,?15,?15,?15,0,?15,?9,?16,?17)",
                 )
                 .bind(receipt_id)
                 .bind(&candidate_id)
@@ -41459,6 +41874,8 @@ mod tests {
                     String::new()
                 })
                 .bind(if model_backed { 1_i64 } else { 0_i64 })
+                .bind(&environment_revision_sha256)
+                .bind(environment_revision_seq)
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -42170,6 +42587,8 @@ mod tests {
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -43435,6 +43854,8 @@ mod tests {
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -43598,6 +44019,8 @@ mod tests {
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -43736,6 +44159,8 @@ mod tests {
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -43998,6 +44423,8 @@ mod tests {
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -44879,6 +45306,8 @@ mod tests {
                         license_policy: policy_a.clone(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -44959,6 +45388,8 @@ mod tests {
                         license_policy: policy_b.clone(),
                         active: true,
                         dependencies: None,
+
+                        environment: None,
                     },
                 )
                 .await
@@ -45521,6 +45952,8 @@ mod tests {
                     "actionSpecSha256": candidate.action_spec_sha256,
                     "commitSha": candidate.commit_sha,
                     "treeSha": candidate.tree_sha,
+                    "environmentRevisionSha256": candidate.environment_revision_sha256,
+                    "environmentRevisionSeq": candidate.environment_revision_seq,
                     "result": "PASS",
                     "evidence": "EXECUTED",
                     "findings": [],

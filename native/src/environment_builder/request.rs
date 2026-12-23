@@ -65,6 +65,14 @@ pub struct BuilderRequest {
     pub fetch_policy: Option<Value>,
     #[serde(default)]
     pub license_decisions: Option<Value>,
+    #[serde(default)]
+    pub install_tool: Option<Value>,
+    #[serde(default, rename = "toolStorePaths")]
+    pub tool_store_paths: Vec<String>,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
 }
 
 fn default_schema_version() -> u32 {

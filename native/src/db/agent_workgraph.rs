@@ -525,6 +525,9 @@ async fn insert_derived_v3_tool_pack_tx(
     if !spec.checks.is_empty() {
         allowed_tools.push("run_command".to_string());
     }
+    if spec.environment_required {
+        allowed_tools.push("install_tool".to_string());
+    }
     validate_v3_tool_pack(spec, &allowed_tools, &[], adopted_skills, &[])?;
     let allowed_json = serde_json::to_string(&allowed_tools)
         .map_err(|_| Error::Validation("agent V3 allowed tools".into()))?;
@@ -2669,6 +2672,9 @@ mod tests {
                     exit_code: Some(1),
                     candidate_commit_sha: None,
                     candidate_tree_sha: None,
+
+                    environment_revision_sha256: String::new(),
+                    environment_revision_seq: 0,
                 },
             )
             .await

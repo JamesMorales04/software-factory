@@ -286,6 +286,68 @@ export function EnvironmentPanel({
         </div>
       )}
 
+      {environment.activeRevision && (
+        <section
+          className="environment-revision-state"
+          aria-label={t("environment.revisionState.title")}
+        >
+          <h3 className="environment-heading">
+            {t("environment.revisionState.title")}
+          </h3>
+          {environment.staleRevision && (
+            <p className="ui-callout ui-callout--attention" role="status">
+              {t("environment.revisionState.stale")}
+            </p>
+          )}
+          <dl className="request-facts">
+            <div>
+              <dt>{t("environment.revisionState.sequence")}</dt>
+              <dd>{environment.activeRevision.seq}</dd>
+            </div>
+            <div>
+              <dt>{t("environment.revisionState.hash")}</dt>
+              <dd>
+                <code title={environment.activeRevision.revisionSha256}>
+                  {environment.activeRevision.revisionSha256}
+                </code>
+              </dd>
+            </div>
+            <div>
+              <dt>{t("environment.revisionState.installedTools")}</dt>
+              <dd>
+                {environment.activeRevision.installedTools.length === 0
+                  ? t("environment.revisionState.noTools")
+                  : environment.activeRevision.installedTools
+                      .map(
+                        (tool) =>
+                          `${tool.name} ${tool.version} (${tool.license})`,
+                      )
+                      .join("; ")}
+              </dd>
+            </div>
+            {environment.dynamicTools && (
+              <div>
+                <dt>{t("environment.revisionState.dynamicTools")}</dt>
+                <dd>
+                  {t("environment.revisionState.dynamicValue", {
+                    enabled: environment.dynamicTools.enabled
+                      ? t("environment.yes")
+                      : t("environment.no"),
+                    auto: environment.dynamicTools.autoInstall
+                      ? t("environment.yes")
+                      : t("environment.no"),
+                    max:
+                      environment.dynamicTools.maxToolInstalls === null
+                        ? t("environment.revisionState.unlimited")
+                        : String(environment.dynamicTools.maxToolInstalls),
+                  })}
+                </dd>
+              </div>
+            )}
+          </dl>
+        </section>
+      )}
+
       {environment.blockers.some((blocker) =>
         ["ENVIRONMENT_PIN_MISSING", "ENVIRONMENT_CONVENTIONS_MISSING"].includes(
           blocker.code,

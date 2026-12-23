@@ -217,6 +217,91 @@ describe("EnvironmentPanel", () => {
     expect(screen.getByText("No environment plan")).toBeTruthy();
   });
 
+  it("shows mutable environment revision, installed tools and stale state", () => {
+    const revision = {
+      schemaVersion: 1,
+      revisionId: "revision-2",
+      revisionSha256: "a".repeat(64),
+      seq: 1,
+      scopeKind: "CAMPAIGN",
+      scopeId: "campaign-1",
+      projectId: "project-1",
+      requestId: "request-1",
+      actionId: "action-1",
+      campaignId: "campaign-1",
+      parentRevisionSha256: "b".repeat(64),
+      basePlanSha256: plan.planSha256,
+      baseSpecSha256: "c".repeat(64),
+      installedTools: [
+        {
+          name: "ripgrep",
+          attr: "ripgrep",
+          versionConstraint: "14",
+          version: "14.1.0",
+          license: "MIT",
+          unfree: false,
+          storePath: `/nix/store/${"d".repeat(32)}-ripgrep`,
+          closureSha256: "e".repeat(64),
+          closurePaths: [`/nix/store/${"d".repeat(32)}-ripgrep`],
+          attribution: "ripgrep",
+          requestSha256: "f".repeat(64),
+          sandboxAttestation: {
+            nonRoot: true,
+            noSecrets: true,
+            noHostNetwork: true,
+            noHostSocket: true,
+            noHostMount: true,
+            sandbox: true,
+            impure: false,
+            boundedResources: true,
+          },
+        },
+      ],
+      licensePolicy: plan.licenseInventory.licensePolicy,
+      licensePolicySha256: plan.licenseInventory.policySha256,
+      licenseCatalogSha256: plan.licenseInventory.catalogSha256,
+      platform: "x86_64-linux",
+      nixVersion: "2.28.3",
+      devenvVersion: "1.11.2",
+      builderImage: plan.builder.image,
+      builderImageDigest: plan.builder.digest,
+      builderPolicyRevision: plan.builder.policyRevision,
+      sandboxAttestation: {
+        nonRoot: true,
+        noSecrets: true,
+        noHostNetwork: true,
+        noHostSocket: true,
+        noHostMount: true,
+        sandbox: true,
+        impure: false,
+        boundedResources: true,
+      },
+      createdAt: "2026-11-10T12:02:00Z",
+    };
+    renderPanel(
+      state({
+        activeRevision: revision,
+        currentRevisionSha256: revision.revisionSha256,
+        currentRevisionSequence: 1,
+        installedTools: revision.installedTools,
+        dynamicTools: {
+          enabled: true,
+          autoInstall: true,
+          licensePolicy: "project",
+          maxToolInstalls: null,
+        },
+        staleRevision: true,
+      }),
+    );
+    expect(screen.getByText("Mutable environment revision")).toBeTruthy();
+    expect(screen.getByText("ripgrep 14.1.0 (MIT)")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Candidate evidence from an older environment revision is stale and cannot be accepted.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("shows detection evidence, pins, license inventory and exact plan identity", () => {
     renderPanel(state());
     expect(screen.getByText("devenv.lock")).toBeTruthy();

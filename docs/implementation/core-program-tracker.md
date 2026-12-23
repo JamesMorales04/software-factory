@@ -23,7 +23,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | MERGED (PR #119) | `main` | projects policy fields | 6/6 CI checks green on `0da3a512`; Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS |
 | W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | REVIEW | `phase4/core-w3-tools-read-sandbox` / PR #120 | tools | Data-driven tool registry/catalog (`tool_kind`, `scope_requirement`) + read-only/workspace packs; read/list/grep/patch/delete/rename Supervisor ops with allowed/excluded/symlink/bounds enforcement; prompts/schemas/codex dynamic tools data-driven; migration `0117_tool_registry.sql`; focused lib/supervisor/worker tests pass (see W3 notes) |
 | W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | REVIEW | `phase4/core-w4-dependencies-knowledge` | projects[].dependencies | Shared `manifest_adapters` registry + committed-tree inventory; generic dependency plan NixProvided/VendorCache/BrokeredFetch/Both/Unsupported (no Cargo default); adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration `0118`; unit/worker/Core/lib tests + compose/reset checks per delivery note |
-| W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | PLANNED | — | environment.dynamicTools | — |
+| W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | REVIEW | `phase4/core-w5-mutable-environment` | environment.dynamicTools | Migration `0119`; DB/config/revision/projection/worker/Gate/builder/broker tests listed in W5 delivery log; real Nix/Podman install and browser acceptance NOT_TESTED |
 | W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | PLANNED | — | runtime, storage, progress, limits optional | — |
 | W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | PLANNED | — | full config schema | — |
 | W8 | Lead chat + Planner plan-consistency review, exceptions UI, full browser journey, config restore E2E, eval/traces | PLANNED | — | — | — |
@@ -146,6 +146,52 @@ legacy compatibility is not required.
   semantics across all adapter occurrences. See
   `docs/contracts/dependencies-knowledge.md`.
 
+## W5 implementation notes
+
+- Migration `0119_environment_revisions.sql` adds mutable `environment_heads`
+  (CAS pointer per `ACTION`/`CAMPAIGN` scope), append-only
+  `environment_revisions` (seq 0 base, canonical `revision_sha256`, parent,
+  base plan/spec hashes, ordered installed tool/store/closure metadata, frozen
+  license policy/hashes, builder/nix/devenv identity and attestation),
+  idempotent `environment_tool_installs` audit and
+  `candidate_environment_revisions`; it binds execution check receipts,
+  candidates and quality receipts to `environment_revision_sha256`/seq, adds
+  `project_configs.environment_dynamic_tools_json` and the `INSTALL_TOOL`
+  catalog/tool contract. Old immutable plan/spec/campaign-env/receipt tables
+  are untouched.
+- `ProjectConfig`/`NewProjectConfig` expose validated `environment.dynamicTools`
+  (`enabled=true`, `autoInstall=true`, `licensePolicy="project"` or explicit
+  narrow `{allowed,denied,allowUnfree}` snapshot, `maxToolInstalls=null`
+  unlimited) in the config hash, persistence, example config and Office types;
+  the active autonomy charter's optional `maxToolInstalls` is also enforced.
+- `install_tool` is a bounded data-driven tool (`package`, optional `attr`,
+  `version`, `reason`; expressions/URLs/store paths/network flags rejected),
+  included in derived V3/ordinary packs, prompts and schemas. Core
+  `POST /worker/install_tool` checks service auth, live Worker lease/provider
+  session/grant, dynamic policy/license/budget, records the idempotent request,
+  calls the digest-pinned builder install operation and atomically inserts the
+  new revision + CAS head + audit event + stale Gate invalidation; failures
+  leave the previous head and receipts unchanged and return a typed tool error.
+  The Worker keeps the same attempt/lease/session/generation, updates the
+  in-memory active revision, clears passed checks and reruns them.
+- Environment execution/check bindings and builder/broker check requests/
+  results carry the active revision hash/sequence and tool bin `PATH` overlay.
+  Core/worker/verifier reject stale/mismatched revision receipts; the Gate
+  requires environment-required candidates to match the active revision with
+  an executed PASS verifier receipt and PASS execution receipts for every
+  frozen check, allows revision-scoped verifier retries while preserving old
+  immutable rows, and explicitly blocks stale evidence with
+  `ENVIRONMENT_REVISION_STALE`. Explicit head rollback is audited.
+- Environment projection/readiness and Office types/panel include
+  `environmentHead`, `activeRevision`, `revisions[]`, installed tools, dynamic
+  policy and stale state.
+- Office environment revision panel component test and EN/ES copy updated;
+  real Chromium/Compose browser acceptance remains NOT_TESTED.
+- Verification: focused DB revisions tests (immutability/CAS/idempotency/
+  policy/budget/license/stale-Gate), project config dynamicTools test, test
+  builder install, broker request-shape test, worker `install_tool` parse +
+  check-clear/rerun test; see delivery log for command results.
+
 ## Open reconciliation items (W0 findings)
 
 - Decide/reconcile ADR-0034 historical V1/V2 read-only evidence against
@@ -180,4 +226,5 @@ legacy compatibility is not required.
 | 2026-12-22 | W1 | orchestrator | Verification pass: fixed fixture drift from adapter ids/autonomous profile requirements/metered funding, removed Core env default provider/model, added METERED campaign mode + regression, governance/hygiene/migrate/clippy/fmt PASS | `phase4/core-w1-provider-access` | full workspace CI pending |
 | 2026-12-23 | W1 | orchestrator | PR #118 merged to `main` (`85833c4c`); all 6 required checks green; duplicate push/edit workflow runs cleaned up and flaky Settings locale assertion stabilized in W2 | `main` / `phase4/core-w2-policy-taxonomy` | W1 closed; W2 PR #119 rebased on merge commit |
 | 2026-12-23 | W2 | orchestrator + subagents | W2 policy taxonomy, project license policy snapshots/builder validation, Office/docs/fixtures updates; PR #119 merged to `main` (`88bec78b`) with all 6 required checks green | `main` | full rootless Podman/Tailscale/live-provider not tested |
+| 2026-12-23 | W5 | subagent | Mutable environment head/revisions migration 0119, dynamicTools config, automatic bounded `install_tool` Core/Worker/builder/broker path, revision-aware checks and stale Gate revalidation, explicit rollback, projections/Office panel/copy, contracts/tracker/inventory/docs updated | `phase4/core-w5-mutable-environment` | focused DB/config/worker/builder/broker/Office tests; real Nix/Podman install, live Compose and browser revision states NOT_TESTED |
 | 2026-12-22 | W4 | subagent | Shared manifest adapter registry + committed-tree multi-manifest knowledge inventory; generic Nix-first/generic DependencyPlan and strategy selection; adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration 0118; contracts/example/tracker updated; tests added | `phase4/core-w4-dependencies-knowledge` | Core bin 173 pass; worker bin 59; supervisor bin 24; targeted lib modules (manifest_adapters 7, knowledge 5, dependencies 6, broker 10, service 9, stack 12, project_import 16, project_configs 8, agentic 18, planning 16, db/sqlite authorization + execution deps) pass; broker HTTP/podman/live tests pass; clippy -D warnings, fmt, check --workspace --tests, architecture/hygiene, reset-test-data, Office typecheck + 19 focused tests pass; real live registry acquisition, real Podman image build and browser Compose NOT_TESTED |

@@ -171,16 +171,16 @@ coupling. **Wave W1/W2/W6.**
 
 ## 7. Mutable EnvironmentSpec / install_tool gap
 
-- Frozen spec path: `planning/environment.rs` (`EnvironmentSpec`,
-  `freeze_environment_spec`, receipts, `select_check_execution` exact spec
-  binding), `db/environment.rs`, Core environment routes, runtime-broker build/
-  check/identity; migration `0076` immutable specs.
-- No `install_tool` execution today: `tools_to_install` only stored in charter/
-  plan summary; Nix packages static in plan/build.
-- No automatic stale-check re-execution on environment change.
-- Owners to coordinate: `planning/environment.rs`, `environment_builder/**`,
-  `runtime_broker.rs`, `db/environment.rs`, `worker.rs`/`verifier.rs`, Core
-  environment routes. **Wave W5.**
+**W5 resolved:** `EnvironmentSpec` stays immutable as the base, while
+`environment_heads` is a mutable CAS pointer per Action/Campaign scope to
+append-only `environment_revisions` (migration `0119`). Bounded `install_tool`
+runs automatically through Core `POST /worker/install_tool`, the Worker tool
+catalog/packs/prompts/schemas, the digest-pinned runtime broker and builder
+install operation within policy/license/budget controls, without pausing or
+restarting the attempt. Check/verifier/candidate/Gate receipts carry the exact
+revision; old evidence is stale and checks rerun against the active revision
+before final/Gate. Explicit rollback is audited. Real Nix/Podman install and
+browser revision states remain `NOT_TESTED`.
 
 ## 8. Portable configuration: export vs state
 

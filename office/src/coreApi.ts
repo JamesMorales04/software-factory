@@ -1709,6 +1709,21 @@ export interface DependencyPolicy {
   egressHosts: string[];
 }
 
+export type DynamicToolsLicensePolicy =
+  | "project"
+  | { allowed: string[]; denied: string[]; allowUnfree: boolean };
+
+export interface DynamicToolsConfig {
+  enabled: boolean;
+  autoInstall: boolean;
+  licensePolicy: DynamicToolsLicensePolicy;
+  maxToolInstalls: number | null;
+}
+
+export interface ProjectEnvironmentConfig {
+  dynamicTools: DynamicToolsConfig;
+}
+
 export interface ProjectConfig {
   projectId: string;
   revision: number;
@@ -1721,6 +1736,7 @@ export interface ProjectConfig {
   qualityProfile: QualityProfile;
   licensePolicy: LicensePolicy;
   dependencies?: DependencyPolicy;
+  environment?: ProjectEnvironmentConfig;
   active: boolean;
   updatedAt: string;
 }
@@ -1733,6 +1749,7 @@ export interface NewProjectConfig {
   qualityProfile?: QualityProfile;
   licensePolicy?: LicensePolicy;
   dependencies?: DependencyPolicy;
+  environment?: ProjectEnvironmentConfig;
   active: boolean;
 }
 
@@ -2428,6 +2445,66 @@ export interface EnvironmentSpecView {
   frozenAt: string;
 }
 
+export interface EnvironmentInstalledToolView {
+  name: string;
+  attr: string;
+  versionConstraint: string;
+  version: string;
+  license: string;
+  unfree: boolean;
+  storePath: string;
+  closureSha256: string;
+  closurePaths: string[];
+  attribution: string;
+  requestSha256: string;
+  sandboxAttestation: {
+    nonRoot: boolean;
+    noSecrets: boolean;
+    noHostNetwork: boolean;
+    noHostSocket: boolean;
+    noHostMount: boolean;
+    sandbox: boolean;
+    impure: boolean;
+    boundedResources: boolean;
+  };
+}
+
+export interface EnvironmentRevisionView {
+  schemaVersion: number;
+  revisionId: string;
+  revisionSha256: string;
+  seq: number;
+  scopeKind: string;
+  scopeId: string;
+  projectId: string;
+  requestId: string | null;
+  actionId: string;
+  campaignId: string | null;
+  parentRevisionSha256: string;
+  basePlanSha256: string;
+  baseSpecSha256: string;
+  installedTools: EnvironmentInstalledToolView[];
+  licensePolicy: LicensePolicy;
+  licensePolicySha256: string;
+  licenseCatalogSha256: string;
+  platform: string;
+  nixVersion: string;
+  devenvVersion: string;
+  builderImage: string;
+  builderImageDigest: string;
+  builderPolicyRevision: string;
+  sandboxAttestation: EnvironmentInstalledToolView["sandboxAttestation"];
+  createdAt: string;
+}
+
+export interface EnvironmentHeadView {
+  scopeKind: string;
+  scopeId: string;
+  currentSequence: number;
+  currentRevisionSha256: string;
+  revision: EnvironmentRevisionView;
+}
+
 export interface EnvironmentStateView {
   required: boolean;
   status: EnvironmentPlanStatus | string;
@@ -2446,6 +2523,15 @@ export interface EnvironmentStateView {
   };
   licenseInventory: EnvironmentLicenseInventoryView | null;
   blockers: EnvironmentBlockerView[];
+  environmentHead?: EnvironmentHeadView | null;
+  activeRevision?: EnvironmentRevisionView | null;
+  currentRevisionSha256?: string | null;
+  currentRevisionSequence?: number | null;
+  revision?: EnvironmentRevisionView | null;
+  revisions?: EnvironmentRevisionView[];
+  installedTools?: EnvironmentInstalledToolView[];
+  dynamicTools?: DynamicToolsConfig | null;
+  staleRevision?: boolean;
 }
 
 export interface PlanningReadinessView {

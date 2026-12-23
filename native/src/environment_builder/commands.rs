@@ -354,7 +354,8 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
                 format!("check working directory {} is missing", builder_check.cwd),
             ));
         }
-        let output = nix::run_check(
+        policy::validate_tool_store_paths(&request.tool_store_paths)?;
+        let output = nix::run_check_with_path(
             &check_workspace,
             &run_dir,
             &cwd,
@@ -364,6 +365,7 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
             &mut log,
             builder_check.expect_exit,
             Some(&budget),
+            &request.tool_store_paths,
         )?;
         budget.check()?;
         let passed = output.returncode == builder_check.expect_exit;
@@ -374,6 +376,8 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
             "checkId": check_id_value,
             "description": builder_check.description,
             "specSha256": get_str(&validated.spec, "specSha256"),
+            "environmentRevisionSha256": &request.environment_revision_sha256,
+            "environmentRevisionSeq": request.environment_revision_seq,
             "outputSha256": receipt.get("outputSha256").cloned().unwrap_or(Value::Null),
             "exitCode": output.returncode,
             "expectExit": builder_check.expect_exit,
@@ -1045,6 +1049,216 @@ pub fn build(args: &[String], forced_phase: Option<&str>) -> Result<(), Environm
         );
     }
     result
+}
+
+pub fn validate_install_cli(args: &[String]) -> Result<(), String> {
+    parse_operation_args(args)
+        .map(|_| ())
+        .map_err(|error| error.message)
+}
+
+/// Install one bounded nixpkgs package into the persistent realised store and
+/// emit deterministic tool metadata. The frozen plan/spec are validated
+/// unchanged; Core layers the result into a new immutable revision.
+pub fn install(args: &[String]) -> Result<(), EnvironmentError> {
+    let started = Instant::now();
+    let parsed = parse_operation_args(args)?;
+    let request = request::load_request(&parsed.request)?;
+    let source_workspace =
+        request::workspace(&request, parsed.workspace.as_deref().map(Path::new))?;
+    let run_dir = request::run_dir(&request, parsed.output.as_deref().map(Path::new))?;
+    (|| {
+        let validated = validate_request(&request, &source_workspace)?;
+        policy::validate_fetch_policy(&request, &validated.plan, "install")?;
+        let install_value = request.install_tool.as_ref().ok_or_else(|| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentSpecInvalid,
+                "the install request has no tool request",
+            )
+        })?;
+        let install_request: crate::planning::environment_revision::InstallToolRequest =
+            serde_json::from_value(install_value.clone()).map_err(|_| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                    "the install tool request is malformed",
+                )
+            })?;
+        install_request.validate().map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                error.message,
+            )
+        })?;
+        let policy_snapshot = policy::validate_spec_license_policy(&validated.spec)?;
+        let attr = install_request.attr().to_owned();
+        let pin = get_nixpkgs(&validated.plan)?;
+        let workspace = run_dir.join("install-workspace");
+        nix::prepare_workspace(&source_workspace, &workspace, true)?;
+        nix::write_environment_files(&workspace, &validated.files)?;
+        let network = request_network(&request)?;
+        let offline = network == "none";
+        let proxy = request.fetch_proxy.as_deref().filter(|_| !offline);
+        let environment =
+            nix::child_environment(&workspace, &run_dir, offline, &validated.resources, proxy);
+        let timeout = std::time::Duration::from_secs(u64::from(validated.resources.timeout_secs));
+        let mut log = BuildLog::new(&run_dir.join("install.log"))?;
+        // Realise the frozen environment first so its shared store cache is
+        // restored/verified before the package evaluation.
+        let _root = nix::realize_environment(
+            &workspace,
+            &run_dir,
+            offline,
+            &validated.resources,
+            timeout,
+            &mut log,
+            proxy,
+            None,
+        )?;
+        let expression = metadata::package_metadata_expression(
+            &pin,
+            &[(install_request.package.clone(), attr.clone())],
+        )?;
+        let observed = nix::nix_eval_json(
+            &expression,
+            &environment,
+            timeout,
+            &mut log,
+            EnvironmentBlockerCode::EnvironmentPinMissing,
+        )?;
+        let raw = observed
+            .as_array()
+            .and_then(|values| values.first())
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                    "the package metadata evaluation returned no metadata",
+                )
+            })?;
+        let version = raw
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let license = raw
+            .get("license")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let unfree = raw.get("unfree").and_then(Value::as_bool).ok_or_else(|| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                "package metadata has no unfree flag",
+            )
+        })?;
+        let store_path = raw
+            .get("storePath")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if version.is_empty() || !store_path.starts_with("/nix/store/") {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentPinMissing,
+                "the package metadata has no realised version/store path",
+            ));
+        }
+        if !install_request.version.is_empty()
+            && !metadata::version_constraint_matches(&install_request.version, &version)
+        {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentPinMissing,
+                format!(
+                    "package {} observed version {} does not satisfy {}",
+                    install_request.package, version, install_request.version
+                ),
+            ));
+        }
+        if unfree {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentUnfreeRequiresOwner,
+                format!(
+                    "package {} is unfree and dynamic tool installs require an exact owner override",
+                    install_request.package
+                ),
+            ));
+        }
+        policy::validate_license_expression(&license, &policy_snapshot)?;
+        // Realise the exact pinned package into the shared store. The
+        // installable is an exact pinned flake reference, never an expression
+        // or URL supplied by a caller.
+        let installable = format!("{pin}#{attr}");
+        nix::run_logged(
+            &[
+                "nix".to_owned(),
+                "build".to_owned(),
+                "--offline".to_owned(),
+                "--no-link".to_owned(),
+                "--print-out-paths".to_owned(),
+                "--extra-experimental-features".to_owned(),
+                "nix-command flakes".to_owned(),
+                installable,
+            ],
+            &workspace,
+            &environment,
+            timeout,
+            &mut log,
+            EnvironmentBlockerCode::EnvironmentBuildFailed,
+            offline,
+            &[],
+            None,
+        )?;
+        let manifest = nix::closure_manifest(std::slice::from_ref(&store_path))?;
+        let mut closure_paths: Vec<String> =
+            manifest.iter().map(|entry| entry.path.clone()).collect();
+        closure_paths.sort();
+        closure_paths.dedup();
+        let closure_sha256 = nix::closure_manifest_sha256(&manifest)?;
+        let attestation = receipt::observe_attestation(&validated.resources, true, true);
+        let tool = crate::planning::environment_revision::InstalledEnvironmentTool {
+            name: install_request.package.clone(),
+            attr,
+            version_constraint: install_request.version.clone(),
+            version: version.clone(),
+            license: license.clone(),
+            unfree,
+            store_path,
+            closure_sha256,
+            closure_paths,
+            attribution: format!(
+                "{} {} ({}) - installed from pinned nixpkgs {}",
+                install_request.package, version, license, pin
+            ),
+            request_sha256: install_request.request_sha256(),
+            sandbox_attestation: attestation,
+        };
+        tool.validate()?;
+        write_json(&run_dir.join("install-result.json"), &tool, 0o600).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot write the installed tool result: {error}"),
+            )
+        })?;
+        let evidence = json!({
+            "schemaVersion": super::util::SCHEMA_VERSION,
+            "status": "INSTALLED",
+            "specSha256": get_str(&validated.spec, "specSha256"),
+            "environmentRevision": tool.request_sha256,
+            "storePath": tool.store_path,
+            "durationMs": started.elapsed().as_millis() as u64,
+            "createdAt": now_rfc3339(),
+        });
+        write_json(&run_dir.join("builder-evidence.json"), &evidence, 0o600).ok();
+        println!(
+            "{}",
+            super::util::json_spaced_ascii(&tool).map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot serialize the installed tool result: {error}"),
+                )
+            })?
+        );
+        Ok(())
+    })()
 }
 
 fn get_nixpkgs(plan: &Value) -> Result<String, EnvironmentError> {

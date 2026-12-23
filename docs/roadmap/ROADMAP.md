@@ -492,7 +492,7 @@ Decision: `proposed`
 - Typed triage and StackProfile
 - Director, Operation Manager and portfolio concurrency
 - Planner, Spec Manager and frozen specs projected to issues and kanban
-- Agnostic environment compiler; conventions discovery, licensed Nix/devenv plan, Lead-model review, frozen EnvironmentSpec, Campaign/check binding, migration 0076 and Office environment panel
+- Agnostic environment compiler; conventions discovery, licensed Nix/devenv plan, Lead-model review, frozen EnvironmentSpec, Campaign/check binding, migration 0076 and Office environment panel; W5 mutable environment head/revisions, bounded automatic install_tool, revision-aware checks and stale Gate revalidation (migration 0119)
 - Explorer, Librarian, Context7 and temporary skills
 - Dynamic participant composition and cheap operations interpreter
 - Bounded repair from the exact candidate

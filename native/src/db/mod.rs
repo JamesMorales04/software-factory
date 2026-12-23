@@ -346,6 +346,10 @@ pub struct WorkerAssignment {
     /// Exact plan/spec/receipt used to select each check's builder image.
     #[serde(default)]
     pub environment_execution: Option<crate::planning::environment::EnvironmentExecutionBinding>,
+    /// Active immutable environment revision bound to this assignment.
+    #[serde(default)]
+    pub active_environment_revision:
+        Option<crate::planning::environment_revision::EnvironmentRevision>,
 }
 
 #[derive(Clone, Debug)]
@@ -420,6 +424,12 @@ pub const EVENT_KINDS: &[&str] = &[
     "delegation.reserved",
     "delegation.revoked",
     "environment.plan.recompiled",
+    "environment.revision_activated",
+    "environment.tool_install_requested",
+    "environment.tool_install_failed",
+    "environment.gate_evidence_stale",
+    "environment.stale_evidence_invalidated",
+    "environment.head_rolled_back",
     "execution_policy.granted",
     "github.connection_configured",
     "github.connection_revoked",
@@ -527,6 +537,10 @@ pub struct CandidateRecord {
     pub lineage: Vec<String>,
     #[serde(default)]
     pub final_source: crate::quality::CandidateFinalSource,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -548,6 +562,16 @@ pub struct CandidateInspection {
     /// every check's builder image from this record.
     #[serde(default)]
     pub environment_execution: Option<crate::planning::environment::EnvironmentExecutionBinding>,
+    /// Active immutable environment revision at inspection time.
+    #[serde(default)]
+    pub active_environment_revision:
+        Option<crate::planning::environment_revision::EnvironmentRevision>,
+    /// Effective candidate-bound environment revision (candidate snapshot or
+    /// later revision-scoped verifier revalidation).
+    #[serde(default)]
+    pub candidate_environment_revision_sha256: String,
+    #[serde(default)]
+    pub candidate_environment_revision_seq: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -690,6 +714,10 @@ pub struct QualityReceiptInput {
     /// for legacy Actions with no frozen oracle.
     #[serde(default)]
     pub oracle_digest: String,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
     pub action_spec_sha256: String,
     pub commit_sha: String,
     pub tree_sha: String,
@@ -728,6 +756,10 @@ pub struct QualityReceiptRecord {
     pub reviewer_role: Option<crate::planning::ReviewerRole>,
     #[serde(default)]
     pub oracle_digest: String,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
     pub action_spec_sha256: String,
     pub commit_sha: String,
     pub tree_sha: String,
@@ -1270,6 +1302,7 @@ mod execution_receipts;
 mod project_configs;
 pub use execution_receipts::{ExecutionCheckInput, ExecutionCheckReceiptRecord};
 mod environment;
+mod environment_revisions;
 pub use environment::{
     CampaignEnvironmentBinding, StoredEnvironmentPlan, StoredEnvironmentSpec,
     StoredIdentityFactsReceipt,
@@ -1279,6 +1312,9 @@ pub use environment::{
     TestEnvironmentBinding, apply_test_environment_binding,
     apply_test_environment_binding_if_enabled, test_environment_binding,
     test_environment_binding_opt_in,
+};
+pub use environment_revisions::{
+    EnvironmentInstallReplay, EnvironmentInstallStart, EnvironmentRevisionProjection,
 };
 mod provider_extra_usage;
 mod provider_sessions;

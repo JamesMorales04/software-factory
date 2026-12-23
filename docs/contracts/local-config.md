@@ -99,8 +99,21 @@ role refactor is tracked separately in `docs/implementation/core-program-tracker
 - `documentationBaseline` (`none`/preset/custom), `platforms[]`.
 - `charter`: `scopeSummary`, `excludedPaths`, `allowedExternalEffects`,
   `reservedActions`, `budgets` with `null` = unlimited, optionally visible in UI.
-- `environment.dynamicTools`: `enabled`, `autoInstall`, `licensePolicy`,
-  `maxToolInstalls` (null = unlimited).
+- `environment.dynamicTools`: validated deep partial object with defaults
+  `{ "enabled": true, "autoInstall": true, "licensePolicy": "project",
+  "maxToolInstalls": null }` (`null` = unlimited). `enabled=false` disables
+  `install_tool`; `autoInstall=false` allows the tool call to be reported but
+  Core refuses automatic installation with `DYNAMIC_TOOL_AUTO_INSTALL_DISABLED`.
+  `licensePolicy` is `"project"` (inherit the exact frozen base spec snapshot)
+  or an explicit `{ "allowed": string[], "denied": string[], "allowUnfree":
+  boolean }` snapshot; an explicit snapshot may narrow but never widen the
+  frozen project policy (`DYNAMIC_TOOL_POLICY_WIDENED`), and every identifier
+  is validated with the project license-policy rules. `maxToolInstalls` is an
+  optional non-negative count of successful installations per Campaign; the
+  more restrictive of this value and the active autonomy charter's optional
+  `maxToolInstalls` budget is enforced, while absent values are unlimited.
+  The field is covered by the project config hash and persisted in migration
+  `0119_environment_revisions.sql`.
 - `dependencies`: validated project dependency/knowledge policy
   `{ "mode": "AUTO", "adapters": [], "excludedAdapters": [], "manifestPaths": [], "ignoredPaths": [], "registries": [], "egressHosts": [] }`.
   `mode` is `AUTO` (default), `NIX_PROVIDED`, `VENDOR_CACHE` or

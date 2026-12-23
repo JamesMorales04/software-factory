@@ -34,6 +34,7 @@ pub enum ToolKind {
     DeleteFile,
     RenameFile,
     RunCommand,
+    InstallTool,
     GatewayCall,
     McpTool,
 }
@@ -49,6 +50,7 @@ impl ToolKind {
             Self::DeleteFile => "DELETE_FILE",
             Self::RenameFile => "RENAME_FILE",
             Self::RunCommand => "RUN_COMMAND",
+            Self::InstallTool => "INSTALL_TOOL",
             Self::GatewayCall => "GATEWAY_CALL",
             Self::McpTool => "MCP_TOOL",
         }
@@ -64,6 +66,7 @@ impl ToolKind {
             "DELETE_FILE" => Some(Self::DeleteFile),
             "RENAME_FILE" => Some(Self::RenameFile),
             "RUN_COMMAND" => Some(Self::RunCommand),
+            "INSTALL_TOOL" => Some(Self::InstallTool),
             "GATEWAY_CALL" => Some(Self::GatewayCall),
             "MCP_TOOL" => Some(Self::McpTool),
             _ => None,
@@ -77,7 +80,7 @@ impl ToolKind {
             Self::PatchFile => ToolEffect::Patch,
             Self::DeleteFile => ToolEffect::Delete,
             Self::RenameFile => ToolEffect::Rename,
-            Self::RunCommand => ToolEffect::Execute,
+            Self::RunCommand | Self::InstallTool => ToolEffect::Execute,
             Self::GatewayCall | Self::McpTool => ToolEffect::Gateway,
         }
     }
@@ -92,7 +95,7 @@ impl ToolKind {
             | Self::DeleteFile => ToolScopeRequirement::Path,
             Self::RenameFile => ToolScopeRequirement::RenamePaths,
             Self::RunCommand => ToolScopeRequirement::Argv,
-            Self::GatewayCall | Self::McpTool => ToolScopeRequirement::None,
+            Self::InstallTool | Self::GatewayCall | Self::McpTool => ToolScopeRequirement::None,
         }
     }
 
@@ -415,6 +418,11 @@ impl ToolDefinition {
                 false,
                 true,
             ),
+            ToolKind::InstallTool => (
+                self.capability_class == ToolCapabilityClass::ExecuteFrozen,
+                false,
+                true,
+            ),
             ToolKind::GatewayCall => (
                 matches!(
                     self.capability_class,
@@ -505,6 +513,17 @@ fn kind_schema(kind: ToolKind) -> Value {
                 "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 300}
             }
         }),
+        ToolKind::InstallTool => json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["package"],
+            "properties": {
+                "package": {"type": "string", "minLength": 1, "maxLength": 128},
+                "attr": {"type": "string", "minLength": 1, "maxLength": 128},
+                "version": {"type": "string", "minLength": 1, "maxLength": 64},
+                "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+            }
+        }),
         ToolKind::GatewayCall => json!({
             "type": "object",
             "additionalProperties": false,
@@ -535,6 +554,9 @@ fn kind_description(kind: ToolKind) -> &'static str {
             "Rename or move one authorized repository file within the allowed scope."
         }
         ToolKind::RunCommand => "Run one exact frozen acceptance check through the Supervisor.",
+        ToolKind::InstallTool => {
+            "Install one bounded nixpkgs package into the active environment revision within the frozen license policy."
+        }
         ToolKind::GatewayCall => {
             "Call one authorized MCP tool through Core. Never connect to an MCP server directly."
         }
@@ -636,6 +658,12 @@ pub fn builtin_registry() -> ToolRegistry {
         definition_for(
             "run_command",
             ToolKind::RunCommand,
+            ToolCapabilityClass::ExecuteFrozen,
+            true,
+        ),
+        definition_for(
+            "install_tool",
+            ToolKind::InstallTool,
             ToolCapabilityClass::ExecuteFrozen,
             true,
         ),

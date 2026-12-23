@@ -1,6 +1,6 @@
 //! Command-line entrypoint for the Rust environment builder.
 //!
-//! Implemented: `descriptor`, `self-test`, `resolve`, `build`, `fetch`, `check`.
+//! Implemented: `descriptor`, `self-test`, `resolve`, `build`, `fetch`, `check`, `install`.
 //! This binary is the builder image entrypoint since the 2026-11-25 cutover.
 
 use std::process::ExitCode;
@@ -15,7 +15,7 @@ use super::request;
 use super::util::{builder_error, json_spaced_ascii};
 
 const USAGE: &str =
-    "usage: factory-environment-builder <descriptor|self-test|resolve|build|fetch|check>";
+    "usage: factory-environment-builder <descriptor|self-test|resolve|build|fetch|check|install>";
 
 pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<String> = args.into_iter().collect();
@@ -78,6 +78,17 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
                 return ExitCode::from(2);
             }
             match commands::build(rest, Some("fetch")) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => report_error(&error),
+            }
+        }
+        "install" => {
+            if let Err(message) = commands::validate_install_cli(rest) {
+                eprintln!("{USAGE}");
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+            match commands::install(rest) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => report_error(&error),
             }

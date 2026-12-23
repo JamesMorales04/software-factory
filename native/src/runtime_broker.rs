@@ -12,6 +12,7 @@ use crate::execution::{BoundedOutput, ExecutionError};
 use crate::planning::environment::{
     EnvironmentBuildReceipt, EnvironmentPlan, EnvironmentResolution, EnvironmentSpec,
 };
+use crate::planning::environment_revision::{InstallToolRequest, InstalledEnvironmentTool};
 use crate::planning::identity_facts::{
     IdentityFact, IdentityFactsChallenge, IdentityFactsError, IdentityFactsManifest,
     IdentityFactsMode, IdentityFactsReceipt, MAX_IDENTITY_FACTS, closure_manifest_sha256,
@@ -432,6 +433,9 @@ pub struct ContainerStatus {
 pub enum EnvironmentBrokerOperation {
     Resolve,
     Build,
+    /// Install one bounded nixpkgs package into the persistent environment
+    /// store without mutating the frozen base spec.
+    InstallTool,
     /// Broker-owned observation of the realised store for one exact
     /// Core-issued identity-facts challenge. It never runs a builder phase and
     /// never accepts a manifest supplied by the caller.
@@ -444,6 +448,7 @@ pub enum EnvironmentBuildPhase {
     Resolve,
     Fetch,
     Build,
+    InstallTool,
     IdentityFacts,
 }
 
@@ -484,6 +489,10 @@ pub struct EnvironmentBrokerRequest {
     /// `IDENTITY_FACTS` operation; no builder phase may carry one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_facts: Option<IdentityFactsChallenge>,
+    /// Bounded dynamic tool request present exactly for an INSTALL_TOOL
+    /// operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_tool: Option<InstallToolRequest>,
 }
 
 impl EnvironmentBrokerRequest {
@@ -527,6 +536,29 @@ impl EnvironmentBrokerRequest {
                 return Err(
                     "only an identity-facts operation may carry an identity-facts challenge".into(),
                 );
+            }
+            (_, None) => {}
+        }
+        match (&self.operation, &self.install_tool) {
+            (EnvironmentBrokerOperation::InstallTool, Some(request)) => {
+                request.validate().map_err(|error| error.to_string())?;
+                if self.spec.is_none() {
+                    return Err("an install-tool operation requires the frozen spec".into());
+                }
+                if self.phase != Some(EnvironmentBuildPhase::InstallTool) {
+                    return Err("an install-tool operation requires its exact phase".into());
+                }
+                if self.identity_facts.is_some() {
+                    return Err(
+                        "an install-tool operation cannot carry an identity-facts challenge".into(),
+                    );
+                }
+            }
+            (EnvironmentBrokerOperation::InstallTool, None) => {
+                return Err("an install-tool operation requires a bounded tool request".into());
+            }
+            (_, Some(_)) => {
+                return Err("only an install-tool operation may carry a tool request".into());
             }
             (_, None) => {}
         }
@@ -653,6 +685,14 @@ pub struct EnvironmentCheckRequest {
     /// a revocation cancel a request that has not reached broker registration
     /// yet, without guessing a container name.
     pub check_token: String,
+    /// Exact active immutable environment revision this check runs against.
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
+    /// Additional pinned tool bin directories prepended to PATH.
+    #[serde(default)]
+    pub tool_store_paths: Vec<String>,
 }
 
 impl EnvironmentCheckRequest {
@@ -677,8 +717,46 @@ impl EnvironmentCheckRequest {
         if !is_valid_check_token(&self.check_token) {
             return Err("environment check token is invalid".into());
         }
+        if self.environment_revision_sha256.is_empty() {
+            if self.environment_revision_seq != 0 || !self.tool_store_paths.is_empty() {
+                return Err(
+                    "a check without an environment revision cannot carry a revision sequence or tool PATH overlay"
+                        .into(),
+                );
+            }
+        } else if self.environment_revision_sha256.len() != 64
+            || !self
+                .environment_revision_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err("environment check revision hash is invalid".into());
+        }
+        validate_tool_store_paths(&self.tool_store_paths)?;
         self.check.validate_shape()
     }
+}
+
+pub fn validate_tool_store_paths(paths: &[String]) -> Result<(), String> {
+    if paths.len() > 128 {
+        return Err("environment tool PATH overlay exceeds its bound".into());
+    }
+    let mut previous: Option<&str> = None;
+    for path in paths {
+        if !path.starts_with("/nix/store/")
+            || !path.ends_with("/bin")
+            || path.len() > 512
+            || path.chars().any(|c| c.is_whitespace() || c.is_control())
+            || path.contains("..")
+        {
+            return Err("environment tool PATH overlay contains an invalid store path".into());
+        }
+        if previous.is_some_and(|value| value >= path.as_str()) {
+            return Err("environment tool PATH overlay must be sorted and unique".into());
+        }
+        previous = Some(path);
+    }
+    Ok(())
 }
 
 pub fn is_valid_check_token(value: &str) -> bool {
@@ -699,6 +777,12 @@ pub struct EnvironmentCheckExecutionRequest {
     pub spec: EnvironmentSpec,
     pub receipt: EnvironmentBuildReceipt,
     pub check: EnvironmentCheckSpec,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
+    #[serde(default)]
+    pub tool_store_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +797,10 @@ pub enum EnvironmentCheckStatus {
 pub struct EnvironmentCheckResult {
     pub check_id: String,
     pub spec_sha256: String,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
     pub description: String,
     pub status: EnvironmentCheckStatus,
     pub exit_code: Option<i32>,
@@ -743,7 +831,13 @@ impl EnvironmentCheckResult {
             &request.check.description,
             &request.spec.spec_sha256,
             request.check.expect_exit,
-        )
+        )?;
+        if self.environment_revision_sha256 != request.environment_revision_sha256
+            || self.environment_revision_seq != request.environment_revision_seq
+        {
+            return Err("environment check result does not bind the requested revision".into());
+        }
+        Ok(())
     }
 
     pub fn validate_for_check(
@@ -846,6 +940,9 @@ pub struct EnvironmentBrokerResult {
     /// an `IDENTITY_FACTS` operation that observed at least one complete fact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_facts: Option<IdentityFactsReceipt>,
+    /// Builder-verified installed tool metadata. Present only for INSTALL_TOOL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_tool: Option<InstalledEnvironmentTool>,
     #[serde(default)]
     pub logs: String,
     #[serde(default)]
@@ -969,6 +1066,7 @@ pub fn environment_workspace_files(
 
 pub const ENVIRONMENT_BUILD_ROUTE: &str = "v1/environments/build";
 pub const ENVIRONMENT_RESOLVE_ROUTE: &str = "v1/environments/resolve";
+pub const ENVIRONMENT_INSTALL_ROUTE: &str = "v1/environments/install-tool";
 pub const ENVIRONMENT_IDENTITY_FACTS_ROUTE: &str = "v1/environments/identity-facts";
 pub const ENVIRONMENT_CHECK_ROUTE: &str = "v1/environments/check";
 pub const ENVIRONMENT_CHECK_CANCEL_ROUTE: &str = "v1/environments/check/cancel";
@@ -1214,6 +1312,7 @@ impl RuntimeBrokerClient {
         let route = match input.operation {
             EnvironmentBrokerOperation::Resolve => ENVIRONMENT_RESOLVE_ROUTE,
             EnvironmentBrokerOperation::Build => ENVIRONMENT_BUILD_ROUTE,
+            EnvironmentBrokerOperation::InstallTool => ENVIRONMENT_INSTALL_ROUTE,
             EnvironmentBrokerOperation::IdentityFacts => ENVIRONMENT_IDENTITY_FACTS_ROUTE,
         };
         let mut request = self
@@ -1249,6 +1348,7 @@ impl RuntimeBrokerClient {
             EnvironmentBrokerOperation::Build => {
                 input.phase.unwrap_or(EnvironmentBuildPhase::Build)
             }
+            EnvironmentBrokerOperation::InstallTool => EnvironmentBuildPhase::InstallTool,
             EnvironmentBrokerOperation::IdentityFacts => EnvironmentBuildPhase::IdentityFacts,
         };
         if result.operation != input.operation
