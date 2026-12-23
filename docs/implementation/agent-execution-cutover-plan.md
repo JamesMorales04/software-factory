@@ -32,19 +32,19 @@
 
 | Package | Rama/worktree | Estado | Evidencia |
 |---|---|---|---|
-| SA-1 prompts/skills code-owned | `rework/sa-1-prompts` / `/tmp/opencode/sf-sa1` | EN_EJECUCION | pendiente |
-| SA-2 output contracts/gateway | `rework/sa-2-outputs` / `/tmp/opencode/sf-sa2` | EN_EJECUCION | pendiente |
+| SA-1 prompts/skills code-owned | `rework/sa-1-prompts` / `/tmp/opencode/sf-sa1` | INTEGRADO (`c012d02d`) | `cargo test -p factory-native --lib agent_assets` → `15 passed; 0 failed` |
+| SA-2 output contracts/gateway | `rework/sa-2-outputs` / `/tmp/opencode/sf-sa2` | INTEGRADO (`267dec97`) | `output_contracts` 12/12, `model_gateway` 19/19, `model_output` 19/19 |
 | SA-3 topología/DB/config portable/0123 | `rework/sa-3-topology` / `/tmp/opencode/sf-sa3` | EN_EJECUCION | pendiente |
 
 ## Ola 2 — integración secuencial
 
 | Package | Depende de | Estado |
 |---|---|---|
-| SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | PENDIENTE |
+| SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | EN_EJECUCION |
 | SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | PENDIENTE |
 | SA-6 Worker cutover | SA-2, SA-5 | PENDIENTE |
 | SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | PENDIENTE |
-| SA-8 Documentación/contratos | contrato Ola 0 | PENDIENTE |
+| SA-8 Documentación/contratos | contrato Ola 0 | INTEGRADO (`0cee0045`) |
 
 ## Ola 3 — verificación
 
