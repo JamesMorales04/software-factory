@@ -282,6 +282,16 @@ async fn run_candidate(
         .json()
         .await?;
     let action_spec_sha256 = inspection.action_spec_sha256.clone();
+    let environment_revision_sha256 = inspection
+        .active_environment_revision
+        .as_ref()
+        .map(|revision| revision.revision_sha256.clone())
+        .unwrap_or_default();
+    let environment_revision_seq = inspection
+        .active_environment_revision
+        .as_ref()
+        .map(|revision| revision.seq)
+        .unwrap_or(0);
     let oracle_digest = match inspection.acceptance_oracle.as_ref() {
         Some(oracle) => {
             if oracle.digest.trim().is_empty() {
@@ -392,6 +402,8 @@ async fn run_candidate(
             "reviewerRole": config.role.as_str(),
             "oracleDigest": oracle_digest,
             "actionSpecSha256": action_spec_sha256,
+            "environmentRevisionSha256": environment_revision_sha256,
+            "environmentRevisionSeq": environment_revision_seq,
             "commitSha": outcome.commit_sha,
             "treeSha": outcome.tree_sha,
             "result": outcome.result,

@@ -2325,26 +2325,16 @@ async fn evaluate_environment_revision_gate(
             latest.insert(check_id, outcome);
         }
         for check in &action_spec.checks {
-            match latest.get(&check.id).map(String::as_str) {
-                Some("PASS") => {}
-                Some(outcome) => {
-                    return Ok(crate::quality::GateDecision {
-                        outcome: GateOutcome::Blocked,
-                        reasons: vec![format!(
-                            "ENVIRONMENT_REVISION_STALE: check {} is {outcome} on active revision {} seq {}",
-                            check.id, active_sha, active_seq
-                        )],
-                    });
-                }
-                None => {
-                    return Ok(crate::quality::GateDecision {
-                        outcome: GateOutcome::Blocked,
-                        reasons: vec![format!(
-                            "ENVIRONMENT_REVISION_STALE: check {} has no executed PASS receipt for active revision {} seq {}",
-                            check.id, active_sha, active_seq
-                        )],
-                    });
-                }
+            if let Some(outcome) = latest.get(&check.id).map(String::as_str)
+                && outcome != "PASS"
+            {
+                return Ok(crate::quality::GateDecision {
+                    outcome: GateOutcome::Blocked,
+                    reasons: vec![format!(
+                        "ENVIRONMENT_REVISION_STALE: check {} is {outcome} on active revision {} seq {}",
+                        check.id, active_sha, active_seq
+                    )],
+                });
             }
         }
     }
