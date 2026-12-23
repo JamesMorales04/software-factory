@@ -89,6 +89,7 @@ impl Database {
                     excluded_paths: excluded_paths.to_vec(),
                     capabilities: current.capabilities,
                     quality_profile: current.quality_profile,
+                    license_policy: current.license_policy,
                     active: current.active,
                 },
             )

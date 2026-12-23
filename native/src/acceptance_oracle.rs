@@ -9,7 +9,7 @@
 //! verifier/gate integration live in their own slices. Nothing here grants
 //! execution, review or merge authority.
 
-use crate::lead::{CheckKind, LeadError, QualityProfile, SpecCheck};
+use crate::lead::{LeadError, QualityPolicy, SpecCheck};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -52,7 +52,7 @@ pub struct AcceptanceOracle {
     pub request_id: Option<String>,
     pub base_commit: String,
     pub request_sha256: String,
-    pub quality_profile: QualityProfile,
+    pub quality_profile: QualityPolicy,
     pub source: OracleSource,
     pub checks: Vec<SpecCheck>,
     pub digest: String,
@@ -63,6 +63,7 @@ pub struct AcceptanceOracle {
 pub enum OracleError {
     Shape(String),
     MissingCheckKind(String),
+    MissingCheckTag(String),
     TrivialCheck(String),
     DigestMismatch,
 }
@@ -73,6 +74,12 @@ impl std::fmt::Display for OracleError {
             Self::Shape(message) => write!(formatter, "acceptance oracle shape: {message}"),
             Self::MissingCheckKind(kind) => {
                 write!(formatter, "acceptance oracle is missing a {kind} check")
+            }
+            Self::MissingCheckTag(tag) => {
+                write!(
+                    formatter,
+                    "acceptance oracle is missing a check tagged {tag}"
+                )
             }
             Self::TrivialCheck(check) => {
                 write!(formatter, "acceptance oracle check {check:?} is trivial")
@@ -100,7 +107,7 @@ impl AcceptanceOracle {
         request_id: Option<&str>,
         base_commit: &str,
         request_sha256: &str,
-        quality_profile: QualityProfile,
+        quality_profile: QualityPolicy,
         source: OracleSource,
         checks: Vec<SpecCheck>,
         created_at: &str,
@@ -172,17 +179,27 @@ impl AcceptanceOracle {
                 "an oracle must declare between 1 and 32 checks".into(),
             ));
         }
+        self.quality_profile.validate()?;
         crate::lead::validate_mixed_checks(&self.checks)?;
-        let present: BTreeSet<CheckKind> = self.checks.iter().map(|check| check.kind).collect();
-        for required in self.quality_profile.required_check_kinds() {
-            if !present.contains(required) {
-                return Err(OracleError::MissingCheckKind(format!("{required:?}")));
+        let present_kinds: BTreeSet<&str> = self
+            .checks
+            .iter()
+            .map(|check| check.kind.as_str())
+            .collect();
+        for required in &self.quality_profile.required_kinds {
+            if !present_kinds.contains(required.as_str()) {
+                return Err(OracleError::MissingCheckKind(required.clone()));
             }
         }
-        if !present.contains(&CheckKind::Functional) && !present.contains(&CheckKind::Browser) {
-            return Err(OracleError::MissingCheckKind(
-                "functional or browser".into(),
-            ));
+        let present_tags: BTreeSet<&str> = self
+            .checks
+            .iter()
+            .flat_map(|check| check.tags.iter().map(String::as_str))
+            .collect();
+        for required in &self.quality_profile.required_tags {
+            if !present_tags.contains(required.as_str()) {
+                return Err(OracleError::MissingCheckTag(required.clone()));
+            }
         }
         for check in &self.checks {
             if trivial_check_command(&check.command) {
@@ -275,12 +292,24 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lead::CheckKind;
 
-    fn check(id: &str, kind: CheckKind, command: &[&str], expect_exit: i32) -> SpecCheck {
+    fn generic_quality() -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        }
+    }
+
+    fn check(id: &str, kind: &str, command: &[&str], expect_exit: i32) -> SpecCheck {
         SpecCheck {
             id: id.into(),
-            kind,
+            kind: kind.into(),
+            tags: Vec::new(),
             description: format!("{id} check"),
             command: command.iter().map(|value| (*value).to_owned()).collect(),
             expect_exit,
@@ -292,17 +321,17 @@ mod tests {
 
     fn generic_checks() -> Vec<SpecCheck> {
         vec![
-            check("build", CheckKind::Build, &["cargo", "build"], 0),
-            check("test", CheckKind::Test, &["cargo", "test"], 0),
+            check("build", "build", &["cargo", "build"], 0),
+            check("test", "test", &["cargo", "test"], 0),
             check(
                 "functional",
-                CheckKind::Functional,
+                "functional",
                 &["cargo", "test", "acceptance"],
                 0,
             ),
             check(
                 "negative",
-                CheckKind::Negative,
+                "negative",
                 &["cargo", "test", "rejects_invalid"],
                 1,
             ),
@@ -317,7 +346,7 @@ mod tests {
             Some("request-1"),
             &"a".repeat(40),
             &"b".repeat(64),
-            QualityProfile::Generic,
+            generic_quality(),
             OracleSource::Owner,
             checks,
             "2026-12-21T00:00:00Z",
@@ -335,11 +364,58 @@ mod tests {
     #[test]
     fn missing_required_kind_is_rejected() {
         let mut checks = generic_checks();
-        checks.retain(|check| check.kind != CheckKind::Functional);
+        checks.retain(|check| check.kind != "functional");
         assert_eq!(
             oracle(checks).unwrap_err(),
-            OracleError::MissingCheckKind("Functional".into())
+            OracleError::MissingCheckKind("functional".into())
         );
+    }
+
+    #[test]
+    fn custom_check_kinds_and_tags_follow_configured_policy() {
+        let mut custom = check("smoke", "smoke", &["cargo", "test", "smoke"], 0);
+        custom.tags = vec!["security".into()];
+        let policy = QualityPolicy {
+            required_kinds: vec!["smoke".into()],
+            required_tags: vec!["security".into()],
+        };
+        let checks = vec![
+            custom,
+            check("negative", "negative", &["cargo", "test", "invalid"], 1),
+        ];
+        let oracle = AcceptanceOracle::new(
+            "action-1",
+            "project-1",
+            None,
+            None,
+            &"a".repeat(40),
+            &"b".repeat(64),
+            policy.clone(),
+            OracleSource::Owner,
+            checks,
+            "2026-12-21T00:00:00Z",
+        )
+        .unwrap();
+        oracle.validate().unwrap();
+
+        let missing_tag = vec![
+            check("smoke", "smoke", &["cargo", "test", "smoke"], 0),
+            check("negative", "negative", &["cargo", "test", "invalid"], 1),
+        ];
+        let error = AcceptanceOracle::new(
+            "action-1",
+            "project-1",
+            None,
+            None,
+            &"a".repeat(40),
+            &"b".repeat(64),
+            policy,
+            OracleSource::Owner,
+            missing_tag,
+            "2026-12-21T00:00:00Z",
+        )
+        .unwrap_err();
+        assert_eq!(error, OracleError::MissingCheckTag("security".into()));
     }
 
     #[test]
@@ -370,7 +446,7 @@ mod tests {
         checks.pop();
         checks.push(check(
             "negative",
-            CheckKind::Negative,
+            "negative",
             &["cargo", "test", "invalid"],
             0,
         ));

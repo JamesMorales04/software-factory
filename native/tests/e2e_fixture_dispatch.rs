@@ -469,8 +469,8 @@ fn v2_grant(
         objective_classes: vec![factory_native::lead::ObjectiveClass::Feature],
         allowed_paths: vec!["src".into()],
         capabilities: vec![
-            factory_native::lead::Capability::RepositoryEdit,
-            factory_native::lead::Capability::GenericToolchain,
+            "repository-edit".to_string(),
+            "generic-toolchain".to_string(),
         ],
         risk_classes: vec![factory_native::lead::RiskClass::R0],
         autonomous_start,
@@ -1898,7 +1898,7 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -2449,7 +2449,7 @@ async fn parallel_workgraph_reaches_accepted_on_integrated_candidate() {
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -2773,7 +2773,7 @@ async fn restarted_fanin_workgraph_reaches_accepted_on_integrated_base() {
         Some(json!({
             "expectedRevision":1,"allowedPaths":["src"],
             "capabilities":["repository-edit","generic-toolchain"],
-            "qualityProfile":"generic","active":true
+            "qualityProfile":{"requiredKinds":["build","test","functional","negative"],"requiredTags":[]},"active":true
         })),
     )
     .await
@@ -3215,7 +3215,7 @@ async fn failed_fanin_dependency_is_not_dispatched() {
         Some(json!({
             "expectedRevision":1,"allowedPaths":["src"],
             "capabilities":["repository-edit","generic-toolchain"],
-            "qualityProfile":"generic","active":true
+            "qualityProfile":{"requiredKinds":["build","test","functional","negative"],"requiredTags":[]},"active":true
         })),
     )
     .await
@@ -3517,7 +3517,7 @@ async fn failed_fanin_integration_propagates_without_dependent_dispatch() {
         Some(json!({
             "expectedRevision":1,"allowedPaths":["src"],
             "capabilities":["repository-edit","generic-toolchain"],
-            "qualityProfile":"generic","active":true
+            "qualityProfile":{"requiredKinds":["build","test","functional","negative"],"requiredTags":[]},"active":true
         })),
     )
     .await
@@ -4157,7 +4157,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -4918,7 +4918,7 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -5213,7 +5213,7 @@ async fn codex_real_executable_reaches_a_candidate_and_binds_upstream_requests()
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -5576,7 +5576,7 @@ async fn recovery_worker_cleans_an_orphaned_provider_session_after_restart() {
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -5891,7 +5891,7 @@ async fn worker_gateway_call_is_bound_to_the_live_lease_and_audited() {
             "expectedRevision": 1,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )
@@ -6192,7 +6192,7 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             "expectedRevision": 1,
             "allowedPaths": ["seed.txt"],
             "capabilities": ["repository-edit"],
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "active": true
         })),
     )

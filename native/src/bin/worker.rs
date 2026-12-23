@@ -7261,7 +7261,7 @@ mod tests {
     use factory_native::agentic::ContextPolicy;
     use factory_native::context::{ContextError, ContextFacts, ContextProbe};
     use factory_native::db::ExecutionCheckReceiptRecord;
-    use factory_native::lead::{CheckKind, SpecCheck};
+    use factory_native::lead::SpecCheck;
     use factory_native::planning::environment::{
         DEFAULT_PLATFORM, ENVIRONMENT_POLICY_REVISION, EnvironmentBuildReceipt,
         EnvironmentBuilderDescriptor, EnvironmentBuilderStatus, EnvironmentExecutionBinding,
@@ -8181,7 +8181,9 @@ mod tests {
     fn environment_bound_check(binding: &EnvironmentExecutionBinding) -> SpecCheck {
         SpecCheck {
             id: "build".into(),
-            kind: CheckKind::Build,
+            kind: "build".into(),
+
+            tags: Vec::new(),
             description: "frozen environment build".into(),
             command: vec!["cargo".into(), "build".into()],
             expect_exit: 0,
@@ -8316,7 +8318,9 @@ mod tests {
     async fn worker_executes_missing_frozen_checks_and_finalizes_without_extra_model_turn() {
         let check = SpecCheck {
             id: "build".into(),
-            kind: CheckKind::Build,
+            kind: "build".into(),
+
+            tags: Vec::new(),
             description: "cargo build".into(),
             command: vec!["cargo".into(), "build".into()],
             expect_exit: 0,
@@ -8365,7 +8369,9 @@ mod tests {
     fn stagnation_check() -> SpecCheck {
         SpecCheck {
             id: "build".into(),
-            kind: CheckKind::Build,
+            kind: "build".into(),
+
+            tags: Vec::new(),
             description: "cargo build".into(),
             command: vec!["cargo".into(), "build".into()],
             expect_exit: 0,
@@ -8587,7 +8593,9 @@ mod tests {
     async fn worker_never_executes_a_model_command_that_is_not_the_exact_frozen_argv() {
         let check = SpecCheck {
             id: "build".into(),
-            kind: CheckKind::Build,
+            kind: "build".into(),
+
+            tags: Vec::new(),
             description: "cargo build".into(),
             command: vec!["cargo".into(), "build".into()],
             expect_exit: 0,
@@ -8680,7 +8688,9 @@ mod tests {
     async fn worker_reruns_a_check_after_a_later_write_changes_the_candidate() {
         let check = SpecCheck {
             id: "build".into(),
-            kind: CheckKind::Build,
+            kind: "build".into(),
+
+            tags: Vec::new(),
             description: "cargo build".into(),
             command: vec!["cargo".into(), "build".into()],
             expect_exit: 0,
@@ -8736,7 +8746,9 @@ mod tests {
     async fn worker_feeds_failed_frozen_check_back_and_never_finalizes_failed_candidate() {
         let check = SpecCheck {
             id: "test".into(),
-            kind: CheckKind::Test,
+            kind: "test".into(),
+
+            tags: Vec::new(),
             description: "cargo test".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,
@@ -8832,7 +8844,9 @@ mod tests {
         let checks = vec![
             SpecCheck {
                 id: "build".into(),
-                kind: CheckKind::Build,
+                kind: "build".into(),
+
+                tags: Vec::new(),
                 description: "build".into(),
                 command: vec!["cargo".into(), "build".into()],
                 expect_exit: 0,
@@ -8842,7 +8856,9 @@ mod tests {
             },
             SpecCheck {
                 id: "negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".into(),
+
+                tags: Vec::new(),
                 description: "reject empty name".into(),
                 command: vec!["gym".into(), "member".into(), "add".into()],
                 expect_exit: 1,

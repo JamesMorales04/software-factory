@@ -724,8 +724,7 @@ mod tests {
     use super::*;
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
     use crate::lead::{
-        Capability, ObjectiveClass, ProviderRoute, RiskClass, StandingDelegation,
-        StandingDelegationV2,
+        ObjectiveClass, ProviderRoute, RiskClass, StandingDelegation, StandingDelegationV2,
     };
     use std::num::NonZeroU32;
 
@@ -776,7 +775,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit],
+            capabilities: vec!["repository-edit".to_string()],
             risk_classes: vec![RiskClass::R0, RiskClass::R1],
             autonomous_start: true,
             autonomous_risk_classes: vec![RiskClass::R0],
@@ -806,7 +805,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit],
+            capabilities: vec!["repository-edit".to_string()],
             risk_classes: vec![RiskClass::R0],
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),

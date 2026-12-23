@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::execution_policy::{OperationLimits, ProgressPolicy};
 use crate::execution_profile::ExecutionProfileContent;
 use crate::lead::{
-    Capability, LeadPlanProposal, LeadRequestProjectionState, ObjectiveClass, ProviderRoute,
-    RiskClass, StandingDelegationV2,
+    LeadPlanProposal, LeadRequestProjectionState, ObjectiveClass, ProviderRoute, RiskClass,
+    StandingDelegationV2,
 };
 
 /// Core-owned validity of one explicit execution-policy grant. This is a
@@ -272,7 +272,7 @@ pub struct IntakeExecutionScope {
     pub risk_class: RiskClass,
     pub route: ProviderRoute,
     pub allowed_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
+    pub capabilities: Vec<String>,
     pub max_parallel: u32,
     pub max_timeout_secs: u32,
     pub progress: ProgressPolicy,
@@ -356,8 +356,7 @@ mod tests {
         ReasoningEffort,
     };
     use crate::lead::{
-        CheckKind, ObjectiveClass, ProviderRoute, QualityProfile, SpecBudget, SpecCheck,
-        WorkUnitKind,
+        ObjectiveClass, ProviderRoute, QualityPolicy, SpecBudget, SpecCheck, WorkUnitKind,
     };
     use chrono::Utc;
     use std::num::NonZeroU32;
@@ -412,10 +411,23 @@ mod tests {
         }
     }
 
-    fn check(id: &str, kind: CheckKind, expect_exit: i32) -> SpecCheck {
+    fn generic_quality() -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        }
+    }
+
+    fn check(id: &str, kind: &str, expect_exit: i32) -> SpecCheck {
         SpecCheck {
             id: id.into(),
-            kind,
+            kind: kind.into(),
+            tags: Vec::new(),
             description: id.into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit,
@@ -435,9 +447,9 @@ mod tests {
             class: ObjectiveClass::Feature,
             assumptions: Vec::new(),
             risks: Vec::new(),
-            acceptance_criteria: vec![check("test", CheckKind::Test, 0)],
-            negative_cases: vec![check("negative", CheckKind::Negative, 1)],
-            quality_profile: QualityProfile::Generic,
+            acceptance_criteria: vec![check("test", "test", 0)],
+            negative_cases: vec![check("negative", "negative", 1)],
+            quality_profile: generic_quality(),
             risk_class: RiskClass::R0,
             budget: SpecBudget {
                 max_attempts: 2,
@@ -458,7 +470,7 @@ mod tests {
                 description: "unit".into(),
                 depends_on: Vec::new(),
                 allowed_paths: vec!["src".into()],
-                capabilities: vec![crate::lead::Capability::RepositoryEdit],
+                capabilities: vec!["repository-edit".into()],
                 acceptance_criteria: Vec::new(),
                 negative_cases: Vec::new(),
             }],
@@ -476,7 +488,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![crate::lead::Capability::RepositoryEdit],
+            capabilities: vec!["repository-edit".into()],
             risk_classes: vec![RiskClass::R0, RiskClass::R1],
             autonomous_start: true,
             autonomous_risk_classes: vec![RiskClass::R0, RiskClass::R1],

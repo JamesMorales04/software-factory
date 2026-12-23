@@ -348,7 +348,8 @@ mod tests {
     fn provider_commands_require_an_exact_frozen_check_match() {
         let checks = vec![SpecCheck {
             id: "functional".into(),
-            kind: crate::lead::CheckKind::Functional,
+            kind: "functional".into(),
+            tags: Vec::new(),
             description: "functional".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,

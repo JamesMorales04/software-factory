@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::execution_profile::ExecutionProfileContent;
 use crate::github::{GitHubIssue, GitHubLabel};
-use crate::lead::{Capability, ProjectConfig};
+use crate::lead::ProjectConfig;
 
 pub const MAX_BATCH_ISSUES: u32 = 20;
 pub const MAX_QUEUE_ATTEMPTS: u32 = 3;
@@ -68,7 +68,7 @@ pub struct IssueIntakePolicyRecord {
     pub profile_hash: String,
     pub project_config_hash: String,
     pub allowed_paths: Vec<String>,
-    pub capabilities: Vec<Capability>,
+    pub capabilities: Vec<String>,
     pub max_risk_class: String,
     pub max_issues: u32,
     pub max_concurrent: u32,
@@ -289,7 +289,7 @@ pub struct PolicyFacts<'a> {
     pub profile_hash: &'a str,
     pub project_config_hash: &'a str,
     pub allowed_paths: &'a [String],
-    pub capabilities: &'a [Capability],
+    pub capabilities: &'a [String],
     pub max_risk_class: &'a str,
 }
 
@@ -316,7 +316,7 @@ pub struct ProjectFacts<'a> {
     pub active: bool,
     pub config_hash: &'a str,
     pub allowed_paths: &'a [String],
-    pub capabilities: &'a [Capability],
+    pub capabilities: &'a [String],
     pub binding_repository_full_name: Option<&'a str>,
     pub binding_repository_github_id: Option<i64>,
     pub connection_present: bool,
@@ -469,8 +469,8 @@ pub fn evaluate_issue_intake_eligibility(
     {
         reasons.push("AUTHOR_ASSOCIATION_NOT_ACKNOWLEDGED".into());
     }
-    if policy.max_risk_class != "R0" {
-        reasons.push("RISK_CEILING_NOT_R0".into());
+    if !crate::lead::is_risk_class_token(policy.max_risk_class) {
+        reasons.push("RISK_CEILING_INVALID".into());
     }
     if batch.profile_revision_id != policy.profile_revision_id
         || batch.profile_hash != policy.profile_hash
@@ -484,7 +484,7 @@ pub fn evaluate_issue_intake_eligibility(
     if !project.profile_executable {
         reasons.push("PROFILE_NOT_EXECUTABLE".into());
     }
-    if policy.allowed_paths.is_empty() || policy.capabilities.is_empty() {
+    if policy.allowed_paths.is_empty() {
         reasons.push("EXECUTION_SCOPE_REQUIRED".into());
     }
     for path in policy.allowed_paths {
@@ -496,8 +496,8 @@ pub fn evaluate_issue_intake_eligibility(
         }
     }
     for capability in policy.capabilities {
-        if !project.capabilities.contains(capability) {
-            reasons.push(format!("CAPABILITY_NOT_ALLOWED:{capability:?}"));
+        if !project.capabilities.is_empty() && !project.capabilities.contains(capability) {
+            reasons.push(format!("CAPABILITY_NOT_ALLOWED:{capability}"));
         }
     }
     if batch.reserved_issues >= batch.max_issues {
@@ -573,7 +573,7 @@ pub fn policy_content_hash(policy: &IssueIntakePolicyRecord) -> String {
     let mut paths = policy.allowed_paths.clone();
     paths.sort();
     let mut capabilities = policy.capabilities.clone();
-    capabilities.sort_by_key(|capability| format!("{capability:?}"));
+    capabilities.sort();
     let mut payload = serde_json::json!({
         "schema": "factory-issue-intake-policy-v1",
         "projectId": policy.project_id,
@@ -721,7 +721,7 @@ pub fn validate_policy_terms(
     author_ids: &[i64],
     author_associations: &[String],
     allowed_paths: &[String],
-    capabilities: &[Capability],
+    capabilities: &[String],
     max_issues: u32,
     max_concurrent: u32,
     max_cost_micros_per_issue: u64,
@@ -804,10 +804,16 @@ pub fn validate_policy_terms(
     if allowed_paths.iter().any(|path| path_is_protected(path)) {
         return Err("ISSUE_POLICY_PROTECTED_PATH");
     }
-    if capabilities.is_empty()
-        || capabilities
+    if !project.capabilities.is_empty()
+        && capabilities
             .iter()
             .any(|capability| !project.capabilities.contains(capability))
+    {
+        return Err("ISSUE_POLICY_CAPABILITIES");
+    }
+    if capabilities
+        .iter()
+        .any(|capability| !crate::lead::is_taxonomy_token(capability))
     {
         return Err("ISSUE_POLICY_CAPABILITIES");
     }
@@ -850,7 +856,7 @@ mod tests {
             profile_hash: "a".repeat(64),
             project_config_hash: "b".repeat(64),
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit],
+            capabilities: vec!["repository-edit".into()],
             max_risk_class: "R0".into(),
             max_issues: 5,
             max_concurrent: 1,

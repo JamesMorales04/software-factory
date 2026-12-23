@@ -527,7 +527,7 @@ async fn import_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
                 "expectedRevision": revision,
                 "allowedPaths": ["src"],
                 "capabilities": ["repository-edit", "generic-toolchain"],
-                "qualityProfile": "generic",
+                "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
                 "active": true
             }),
         )
@@ -790,7 +790,7 @@ async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
             "objective": objective,
             "baseRevision": base_revision,
             "projectConfigHash": project_config_hash,
-            "qualityProfile": "generic",
+            "qualityProfile": {"requiredKinds": ["build", "test", "functional", "negative"], "requiredTags": []},
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
             "provider": "opencode",

@@ -3390,9 +3390,7 @@ mod tests {
 
     #[tokio::test]
     async fn delegation_revocation_fences_the_active_provider_session_and_lease() {
-        use crate::lead::{
-            Capability, ObjectiveClass, ProviderRoute, RiskClass, StandingDelegation,
-        };
+        use crate::lead::{ObjectiveClass, ProviderRoute, RiskClass, StandingDelegation};
 
         let (path, db, session) = active_turn_fixture(100).await;
         let mut grant = StandingDelegation {
@@ -3404,7 +3402,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Maintenance],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit, Capability::GenericToolchain],
+            capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
             risk_classes: vec![RiskClass::R0],
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),

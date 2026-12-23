@@ -2428,8 +2428,7 @@ mod tests {
         ReasoningEffort,
     };
     use crate::lead::{
-        ActionBinding, AssessmentInput, Capability, CheckKind, LeadRequestState, QualityProfile,
-        RiskClass, SpecCheck,
+        ActionBinding, AssessmentInput, LeadRequestState, QualityPolicy, RiskClass, SpecCheck,
     };
     use std::num::NonZeroU32;
     use std::path::PathBuf;
@@ -2541,8 +2540,17 @@ mod tests {
                     expected_revision: 1,
                     allowed_paths: vec!["src".into()],
                     excluded_paths: Vec::new(),
-                    capabilities: vec![Capability::RepositoryEdit],
-                    quality_profile: QualityProfile::Generic,
+                    capabilities: vec!["repository-edit".to_string()],
+                    quality_profile: QualityPolicy {
+                        required_kinds: vec![
+                            "build".into(),
+                            "test".into(),
+                            "functional".into(),
+                            "negative".into(),
+                        ],
+                        required_tags: Vec::new(),
+                    },
+                    license_policy: crate::lead::LicensePolicy::default(),
                     active: true,
                 },
             )
@@ -2612,7 +2620,8 @@ mod tests {
         vec![
             SpecCheck {
                 id: "build".into(),
-                kind: CheckKind::Build,
+                kind: "build".to_string(),
+                tags: Vec::new(),
                 description: "build".into(),
                 command: vec!["cargo".into(), "build".into()],
                 expect_exit: 0,
@@ -2622,7 +2631,8 @@ mod tests {
             },
             SpecCheck {
                 id: "test".into(),
-                kind: CheckKind::Test,
+                kind: "test".to_string(),
+                tags: Vec::new(),
                 description: "test".into(),
                 command: vec!["cargo".into(), "test".into()],
                 expect_exit: 0,
@@ -2632,7 +2642,8 @@ mod tests {
             },
             SpecCheck {
                 id: "functional".into(),
-                kind: CheckKind::Functional,
+                kind: "functional".to_string(),
+                tags: Vec::new(),
                 description: "functional".into(),
                 command: vec!["cargo".into(), "test".into(), "intake".into()],
                 expect_exit: 0,
@@ -2642,7 +2653,8 @@ mod tests {
             },
             SpecCheck {
                 id: "negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".to_string(),
+                tags: Vec::new(),
                 description: "negative".into(),
                 command: vec!["cargo".into(), "test".into(), "--bad".into()],
                 expect_exit: 1,
@@ -3572,7 +3584,16 @@ mod tests {
             allowed_paths: Vec::new(),
             excluded_paths: vec!["generated".into()],
             capabilities: Vec::new(),
-            quality_profile: QualityProfile::Generic,
+            quality_profile: QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
+            license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             updated_at: Utc::now().to_rfc3339(),
         };
@@ -4401,8 +4422,17 @@ mod tests {
                 expected_revision: config.revision,
                 allowed_paths: vec!["src".into()],
                 excluded_paths: Vec::new(),
-                capabilities: vec![Capability::RepositoryEdit],
-                quality_profile: QualityProfile::Generic,
+                capabilities: vec!["repository-edit".to_string()],
+                quality_profile: QualityPolicy {
+                    required_kinds: vec![
+                        "build".into(),
+                        "test".into(),
+                        "functional".into(),
+                        "negative".into(),
+                    ],
+                    required_tags: Vec::new(),
+                },
+                license_policy: crate::lead::LicensePolicy::default(),
                 active: false,
             },
         )

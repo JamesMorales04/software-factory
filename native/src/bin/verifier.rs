@@ -1748,7 +1748,6 @@ fn validated_core_url(raw: &str) -> Result<reqwest::Url, Box<dyn std::error::Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use factory_native::lead::CheckKind;
     use factory_native::planning::environment::{
         DEFAULT_PLATFORM, ENVIRONMENT_POLICY_REVISION, EnvironmentBuildReceipt,
         EnvironmentBuilderDescriptor, EnvironmentBuilderStatus, EnvironmentExecutionBinding,
@@ -1765,7 +1764,9 @@ mod tests {
     fn check(id: &str, command: Vec<&str>, expect_exit: i32) -> SpecCheck {
         SpecCheck {
             id: id.into(),
-            kind: CheckKind::Functional,
+            kind: "functional".into(),
+
+            tags: Vec::new(),
             description: id.into(),
             command: command.into_iter().map(str::to_owned).collect(),
             expect_exit,
@@ -1925,7 +1926,9 @@ mod tests {
     fn environment_bound_check(binding: &EnvironmentExecutionBinding) -> SpecCheck {
         SpecCheck {
             id: "test".into(),
-            kind: CheckKind::Functional,
+            kind: "functional".into(),
+
+            tags: Vec::new(),
             description: "frozen environment test".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,
@@ -2578,7 +2581,9 @@ mod tests {
         let checks = vec![
             SpecCheck {
                 id: "build".into(),
-                kind: CheckKind::Build,
+                kind: "build".into(),
+
+                tags: Vec::new(),
                 description: "build".into(),
                 command: vec!["cargo".into(), "build".into()],
                 expect_exit: 0,
@@ -2588,7 +2593,9 @@ mod tests {
             },
             SpecCheck {
                 id: "test".into(),
-                kind: CheckKind::Test,
+                kind: "test".into(),
+
+                tags: Vec::new(),
                 description: "test".into(),
                 command: vec!["cargo".into(), "test".into()],
                 expect_exit: 0,
@@ -2598,7 +2605,9 @@ mod tests {
             },
             SpecCheck {
                 id: "functional".into(),
-                kind: CheckKind::Functional,
+                kind: "functional".into(),
+
+                tags: Vec::new(),
                 description: "functional".into(),
                 command: vec!["cargo".into(), "test".into(), "acceptance".into()],
                 expect_exit: 0,
@@ -2608,7 +2617,9 @@ mod tests {
             },
             SpecCheck {
                 id: "negative".into(),
-                kind: CheckKind::Negative,
+                kind: "negative".into(),
+
+                tags: Vec::new(),
                 description: "negative".into(),
                 command: vec!["cargo".into(), "test".into(), "rejects".into()],
                 expect_exit: 1,
@@ -2624,7 +2635,15 @@ mod tests {
             None,
             &"d".repeat(40),
             &"e".repeat(64),
-            factory_native::lead::QualityProfile::Generic,
+            factory_native::lead::QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            },
             factory_native::acceptance_oracle::OracleSource::Owner,
             checks,
             "2026-12-22T00:00:00Z",

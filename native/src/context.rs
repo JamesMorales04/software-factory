@@ -787,7 +787,6 @@ fn contains_sensitive_content(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lead::CheckKind;
 
     fn facts() -> ContextFacts {
         ContextFacts {
@@ -809,7 +808,8 @@ mod tests {
     fn check(id: &str, description: &str) -> SpecCheck {
         SpecCheck {
             id: id.into(),
-            kind: CheckKind::Test,
+            kind: "test".into(),
+            tags: Vec::new(),
             description: description.into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,

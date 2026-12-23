@@ -405,10 +405,22 @@ fn visit_schema(schema: &Value, allowed: &[&str]) -> Result<(), ModelOutputError
 mod tests {
     use super::*;
     use crate::lead::{
-        AssessmentInput, Capability, Complexity, EffortEstimate, EffortStatus, Intent,
-        LeadAssessment, LeadPlanProposal, LeadWorkUnit, ObjectiveClass, ProviderRoute,
-        QualityProfile, RiskClass, SpecBudget, WorkUnitKind,
+        AssessmentInput, Complexity, EffortEstimate, EffortStatus, Intent, LeadAssessment,
+        LeadPlanProposal, LeadWorkUnit, ObjectiveClass, ProviderRoute, QualityPolicy, RiskClass,
+        SpecBudget, WorkUnitKind,
     };
+
+    fn generic_quality() -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: vec![
+                "build".into(),
+                "test".into(),
+                "functional".into(),
+                "negative".into(),
+            ],
+            required_tags: Vec::new(),
+        }
+    }
     use std::collections::BTreeSet;
 
     fn input() -> AssessmentInput {
@@ -481,7 +493,7 @@ mod tests {
             risks: Vec::new(),
             acceptance_criteria: Vec::new(),
             negative_cases: Vec::new(),
-            quality_profile: QualityProfile::Generic,
+            quality_profile: generic_quality(),
             risk_class: RiskClass::R0,
             budget: SpecBudget {
                 max_attempts: 1,
@@ -502,7 +514,7 @@ mod tests {
                 description: "Audit the change.".into(),
                 depends_on: Vec::new(),
                 allowed_paths: vec!["src".into()],
-                capabilities: vec![Capability::RepositoryEdit],
+                capabilities: vec!["repository-edit".into()],
                 acceptance_criteria: Vec::new(),
                 negative_cases: Vec::new(),
             }],
@@ -792,12 +804,12 @@ mod tests {
             language: "python".into(),
             framework: "fastapi".into(),
             summary: "deterministic fixture".into(),
-            required_capability: Capability::GenericToolchain,
+            required_capability: "generic-toolchain".to_string(),
         };
         crate::planning::stack::resolve_model_stack_selection(
             std::slice::from_ref(&option),
             &model,
-            &[Capability::GenericToolchain],
+            &["generic-toolchain".to_string()],
         )
         .unwrap();
         assert!(

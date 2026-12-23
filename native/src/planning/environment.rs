@@ -7151,7 +7151,8 @@ mod tests {
         let spec = freeze(&mut plan, &review);
         let check = SpecCheck {
             id: "test".into(),
-            kind: crate::lead::CheckKind::Test,
+            kind: "test".to_string(),
+            tags: Vec::new(),
             description: "test".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,
@@ -7184,7 +7185,8 @@ mod tests {
         let spec = freeze(&mut plan, &review);
         let check = SpecCheck {
             id: "test".into(),
-            kind: crate::lead::CheckKind::Test,
+            kind: "test".to_string(),
+            tags: Vec::new(),
             description: "test".into(),
             command: vec!["cargo".into(), "test".into()],
             expect_exit: 0,

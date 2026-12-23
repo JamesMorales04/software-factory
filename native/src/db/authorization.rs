@@ -1069,10 +1069,7 @@ fn required_cap(row: &sqlx_sqlite::SqliteRow, column: &str) -> Result<i64, Error
 mod tests {
     use super::*;
     use crate::execution_policy::{FundingPolicy, ProgressPolicy};
-    use crate::lead::{
-        Capability, CheckKind, ObjectiveClass, ProviderRoute, RiskClass, SpecCheck,
-        StandingDelegationV2,
-    };
+    use crate::lead::{ObjectiveClass, ProviderRoute, RiskClass, SpecCheck, StandingDelegationV2};
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
 
@@ -1125,7 +1122,8 @@ mod tests {
             excluded_paths: Vec::new(),
             checks: vec![SpecCheck {
                 id: "test".into(),
-                kind: CheckKind::Test,
+                kind: "test".to_string(),
+                tags: Vec::new(),
                 description: "test".into(),
                 command: vec!["cargo".into(), "test".into()],
                 expect_exit: 0,
@@ -1169,7 +1167,7 @@ mod tests {
             content_hash: String::new(),
             objective_classes: vec![ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
-            capabilities: vec![Capability::RepositoryEdit],
+            capabilities: vec!["repository-edit".to_string()],
             risk_classes: vec![RiskClass::R0],
             autonomous_start: false,
             autonomous_risk_classes: Vec::new(),

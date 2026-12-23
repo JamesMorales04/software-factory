@@ -8,8 +8,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lead::CheckKind;
-
 pub const VERIFICATION_CONTRACT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_REASON_LEN: usize = 500;
 
@@ -51,31 +49,34 @@ impl VerificationDimension {
         }
     }
 
-    /// Map to the check kind accepted by the quality gate. `Typecheck` has no
-    /// dedicated `CheckKind` and is represented through a build/lint check at
-    /// execution time.
-    pub fn to_check_kind(self) -> Option<CheckKind> {
+    /// Map to the open check-kind token accepted by the quality gate.
+    /// `Typecheck` has no dedicated token and is represented through a
+    /// build/lint check at execution time.
+    pub fn to_check_kind(self) -> Option<String> {
         match self {
-            Self::Build => Some(CheckKind::Build),
-            Self::Format => Some(CheckKind::Format),
-            Self::Lint => Some(CheckKind::Lint),
+            Self::Build => Some("build".to_string()),
+            Self::Format => Some("format".to_string()),
+            Self::Lint => Some("lint".to_string()),
             Self::Typecheck => None,
-            Self::Test => Some(CheckKind::Test),
-            Self::Functional => Some(CheckKind::Functional),
-            Self::Negative => Some(CheckKind::Negative),
-            Self::Browser => Some(CheckKind::Browser),
+            Self::Test => Some("test".to_string()),
+            Self::Functional => Some("functional".to_string()),
+            Self::Negative => Some("negative".to_string()),
+            Self::Browser => Some("browser".to_string()),
         }
     }
 
-    pub fn from_check_kind(kind: CheckKind) -> Self {
+    /// Known dimension mapping hint. Custom check kinds are accepted by Core
+    /// and simply have no built-in dimension projection.
+    pub fn from_check_kind(kind: &str) -> Option<Self> {
         match kind {
-            CheckKind::Build => Self::Build,
-            CheckKind::Format => Self::Format,
-            CheckKind::Lint => Self::Lint,
-            CheckKind::Test => Self::Test,
-            CheckKind::Functional => Self::Functional,
-            CheckKind::Negative => Self::Negative,
-            CheckKind::Browser => Self::Browser,
+            "build" => Some(Self::Build),
+            "format" => Some(Self::Format),
+            "lint" => Some(Self::Lint),
+            "test" => Some(Self::Test),
+            "functional" => Some(Self::Functional),
+            "negative" => Some(Self::Negative),
+            "browser" => Some(Self::Browser),
+            _ => None,
         }
     }
 }
@@ -406,13 +407,14 @@ mod tests {
         assert!(json.contains("\"schema_version\":1"));
         assert!(json.contains("\"all_findings_block\":true"));
         assert_eq!(
-            VerificationDimension::from_check_kind(CheckKind::Functional),
-            VerificationDimension::Functional
+            VerificationDimension::from_check_kind("functional"),
+            Some(VerificationDimension::Functional)
         );
+        assert_eq!(VerificationDimension::from_check_kind("custom-kind"), None);
         assert_eq!(VerificationDimension::Typecheck.to_check_kind(), None);
         assert_eq!(
             VerificationDimension::Test.to_check_kind(),
-            Some(CheckKind::Test)
+            Some("test".to_string())
         );
     }
 }
