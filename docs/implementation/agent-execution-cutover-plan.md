@@ -43,7 +43,7 @@
 | SA-4 Skill Registry/KnowledgeGap/SkillGap/0124 | Ola 1 | INTEGRADO (`15d87337`, fixtures `93f11aef`) | `skill_registry` 8/8, `knowledge` 11/11, `planning::skills` 11/11, `planning::skill_refresh` 6/6, `db::agentic_knowledge` 5/5; `bin/core.rs` pendiente de SA-5 |
 | SA-5 Agent Runtime/reviewer único/Core wiring | SA-1..SA-4 | EN_EJECUCION |
 | SA-6 Worker cutover | SA-2, SA-5 | PENDIENTE |
-| SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | EN_EJECUCION |
+| SA-7 Office/UI/tipos/fixtures | SA-3, SA-5 | INTEGRADO (`1d95789e`) | `npm run typecheck` PASS en rama integrada; SA-7 reportó `lint:typed` PASS, `lint` PASS y `npx vitest run` 614/614 con `Home.test.tsx` flaky intermitente; browser/a11y/Playwright `NOT_TESTED`; pendientes DTO/endpoints de SA-5 |
 | SA-8 Documentación/contratos | contrato Ola 0 | INTEGRADO (`0cee0045`) |
 
 ## Ola 3 — verificación
