@@ -1556,7 +1556,7 @@ class OrchestratorConsumerTests(unittest.TestCase):
             profile_fixture(executable=False),
             profile_fixture(roles={**profile_fixture()["roles"], "lead": {"provider": "other", "model": "x", "reasoning": "medium"}}),
             profile_fixture(autoStart={"enabled": False, "risk_classes": []}),
-            profile_fixture(progress={**profile_fixture()["progress"], "diagnoseAfterStagnantCheckpoints": 5}),
+            profile_fixture(progress={**profile_fixture()["progress"], "identicalFailureThreshold": 5}),
         ]
         for profile in variants:
             scenario = self.scenario()

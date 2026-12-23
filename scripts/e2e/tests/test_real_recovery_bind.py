@@ -250,7 +250,7 @@ class GrantTests(unittest.TestCase):
                 "maxTimeoutSecs": 600,
                 "maxParallel": 2,
                 "operations": profile["operations"],
-                "progress": {"diagnoseAfterStagnantCheckpoints": 2, "escalateAfterUnsuccessfulReplans": 1, "observationTimeoutSecs": 300},
+                "progress": {"enabled": True, "identicalFailureThreshold": 2, "noDeltaThreshold": 2, "action": "DIAGNOSE"},
                 "expiresAt": "2026-01-02T00:00:00Z",
             },
             "usage": {},

@@ -1475,9 +1475,10 @@ class Scenario:
                     "maxInFlightOperations": 2,
                 },
                 "progress": {
-                    "diagnoseAfterStagnantCheckpoints": 2,
-                    "escalateAfterUnsuccessfulReplans": 1,
-                    "observationTimeoutSecs": 300,
+                    "enabled": True,
+                    "identicalFailureThreshold": 2,
+                    "noDeltaThreshold": 2,
+                    "action": "DIAGNOSE",
                 },
                 "authorized_micros": self.args.authorized_micros,
             },
