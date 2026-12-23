@@ -1822,6 +1822,7 @@ mod tests {
             Ok(
                 factory_native::dependency_service::DependencyAcquireReceipt {
                     image: "localhost/software-factory-dependency:dev".into(),
+                    adapter: request.adapter.clone(),
                     lockfile_sha256: request.lockfile_sha256.clone(),
                     vendor_sha256: hex(b"vendor"),
                     vendor_entries: 1,
@@ -2585,6 +2586,7 @@ mod tests {
         let workspace_id = handle["workspaceId"].as_str().unwrap().to_owned();
         let capability = handle["capability"].as_str().unwrap().to_owned();
         let request = json!({
+            "adapter": "cargo",
             "workdir": ".",
             "lockfilePath": "Cargo.lock",
             "lockfileSha256": "a".repeat(64),

@@ -1,11 +1,11 @@
 //! Deterministic knowledge-gap detection, KnowledgePack identity and the
 //! temporary-skill trust gate.
 //!
-//! The Explorer inventories repository manifests deterministically. The
-//! Librarian may only navigate after a named library is evidenced by the
-//! request or StackProfile and is not already pinned in the repository. Model
-//! text never decides that a gap exists, and fetched documentation never grants
-//! tools or authority.
+//! The Explorer inventories repository manifests through the shared
+//! data-driven manifest adapter registry. The Librarian may only navigate after
+//! a named library is evidenced by the request or StackProfile and is not
+//! already pinned in the repository. Model text never decides that a gap
+//! exists, and fetched documentation never grants tools or authority.
 
 use std::collections::BTreeSet;
 
@@ -18,12 +18,59 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn default_one() -> u32 {
+    1
+}
+
+/// One library occurrence parsed from a committed manifest or lockfile.
+/// Duplicate exact rows are merged with an explicit `occurrences` count, while
+/// distinct manifests/sections remain separate rows and are never silently
+/// collapsed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestLibrary {
     pub name: String,
     pub version: Option<String>,
+    #[serde(default)]
+    pub version_constraint: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub adapter: String,
+    #[serde(default)]
+    pub ecosystem: String,
     pub manifest: String,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub provenance: String,
+    #[serde(default)]
+    pub evidence_ref: String,
+    #[serde(default = "default_one")]
+    pub occurrences: u32,
+}
+
+/// Manifest-level evidence including adapter, ecosystem, kind, content digest
+/// and provenance. Unsupported manifests are explicit records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestFile {
+    pub path: String,
+    pub adapter: String,
+    pub ecosystem: String,
+    pub kind: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub provenance: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorCacheEvidence {
+    pub adapter: String,
+    pub path: String,
+    pub committed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +79,20 @@ pub struct RepositoryInventory {
     pub manifests: Vec<String>,
     pub libraries: Vec<ManifestLibrary>,
     pub evidence_refs: Vec<String>,
+    #[serde(default)]
+    pub adapters: Vec<String>,
+    #[serde(default)]
+    pub manifest_records: Vec<ManifestFile>,
+    #[serde(default)]
+    pub unsupported_manifests: Vec<String>,
+    #[serde(default)]
+    pub vendor_cache: Vec<VendorCacheEvidence>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub skipped_entries: usize,
+    #[serde(default)]
+    pub provenance: String,
 }
 
 impl RepositoryInventory {
@@ -40,74 +101,41 @@ impl RepositoryInventory {
             .iter()
             .find(|library| library.name.eq_ignore_ascii_case(name))
     }
+
+    pub fn libraries_named(&self, name: &str) -> Vec<&ManifestLibrary> {
+        self.libraries
+            .iter()
+            .filter(|library| library.name.eq_ignore_ascii_case(name))
+            .collect()
+    }
+
+    pub fn is_pinned(&self, name: &str) -> bool {
+        self.libraries_named(name)
+            .iter()
+            .any(|library| library.pinned)
+    }
 }
 
-/// Parse the `[dependencies]`, `[dev-dependencies]` and
-/// `[build-dependencies]` sections of a Cargo manifest. This intentionally
-/// handles the plain `name = "version"` form deterministically and leaves more
-/// complex tables with an unknown version.
+/// Parse committed manifest contents through the shared adapter registry.
 pub fn parse_cargo_manifest(contents: &str, manifest: &str) -> Vec<ManifestLibrary> {
-    let mut libraries = Vec::new();
-    let mut in_dependencies = false;
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_dependencies = matches!(
-                trimmed,
-                "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]"
-            );
-            continue;
-        }
-        if !in_dependencies || trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((name, value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let name = name.trim().trim_matches('"');
-        if name.is_empty() {
-            continue;
-        }
-        let value = value.trim();
-        let version = if value.starts_with('"') {
-            value
-                .trim_matches('"')
-                .split(',')
-                .next()
-                .map(str::trim)
-                .filter(|version| !version.is_empty())
-                .map(str::to_owned)
-        } else {
-            None
-        };
-        libraries.push(ManifestLibrary {
-            name: name.to_owned(),
-            version,
-            manifest: manifest.to_owned(),
-        });
-    }
-    libraries
+    crate::manifest_adapters::scan_contents(&std::collections::BTreeMap::from([(
+        manifest.to_owned(),
+        contents.to_owned(),
+    )]))
+    .libraries
+    .into_iter()
+    .filter(|library| library.adapter == "cargo")
+    .collect()
 }
 
+/// Parse package.json through the shared adapter registry (manager selected
+/// from committed lockfile evidence when available).
 pub fn parse_package_json(contents: &str, manifest: &str) -> Vec<ManifestLibrary> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(contents) else {
-        return Vec::new();
-    };
-    let mut libraries = Vec::new();
-    for section in ["dependencies", "devDependencies", "peerDependencies"] {
-        let Some(object) = value.get(section).and_then(|value| value.as_object()) else {
-            continue;
-        };
-        for (name, version) in object {
-            libraries.push(ManifestLibrary {
-                name: name.clone(),
-                version: version.as_str().map(str::to_owned),
-                manifest: manifest.to_owned(),
-            });
-        }
-    }
-    libraries.sort_by(|left, right| left.name.cmp(&right.name));
-    libraries
+    crate::manifest_adapters::scan_contents(&std::collections::BTreeMap::from([(
+        manifest.to_owned(),
+        contents.to_owned(),
+    )]))
+    .libraries
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,8 +149,9 @@ pub struct KnowledgeGap {
 }
 
 /// A library is a knowledge gap only when it is explicitly evidenced by the
-/// objective or the semantic skill needs and is not already pinned in a
-/// repository manifest.
+/// objective or the semantic skill needs and has no pinned repository entry.
+/// Range/workspace/wildcard constraints are unpinned gaps; exact pins (or any
+/// pinned lockfile entry) suppress the gap.
 pub fn detect_knowledge_gap(
     inventory: &RepositoryInventory,
     objective: &str,
@@ -161,22 +190,40 @@ pub fn detect_knowledge_gap(
     if mentioned_in_skills {
         reasons.push("semantic skill needs request external library knowledge".into());
     }
-    let manifest_version = inventory
-        .library(library)
-        .and_then(|library| library.version.clone());
-    if let Some(version) = &manifest_version {
-        if version != "*" && !version.starts_with("workspace:") {
-            return Err(
-                "the library version is already pinned in the repository manifest; no knowledge gap"
-                    .into(),
-            );
-        }
-        reasons.push(format!(
-            "repository manifest contains an unpinned {} version",
-            library
+    let entries = inventory.libraries_named(library);
+    if entries.iter().any(|entry| entry.pinned) {
+        let pinned = entries
+            .iter()
+            .find(|entry| entry.pinned)
+            .expect("pinned entry exists");
+        return Err(format!(
+            "the library version is already pinned in {} via {} adapter; no knowledge gap",
+            pinned.manifest, pinned.adapter
         ));
-    } else {
+    }
+    let manifest_version = entries
+        .iter()
+        .find_map(|entry| entry.version.clone().filter(|version| !version.is_empty()));
+    if entries.is_empty() {
         reasons.push("the library is absent from known repository manifests".into());
+    } else {
+        for entry in &entries {
+            reasons.push(format!(
+                "repository manifest {} ({} adapter, {} section) has unpinned constraint `{}` ({} occurrence{})",
+                entry.manifest,
+                entry.adapter,
+                entry.section,
+                entry.version_constraint,
+                entry.occurrences,
+                if entry.occurrences == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    if !inventory.unsupported_manifests.is_empty() {
+        reasons.push(format!(
+            "repository has {} unsupported manifest(s) inventoried as generic evidence",
+            inventory.unsupported_manifests.len()
+        ));
     }
     Ok(KnowledgeGap {
         library: library.to_owned(),
@@ -423,10 +470,17 @@ mod tests {
         RepositoryInventory {
             manifests: vec!["Cargo.toml".into()],
             libraries: parse_cargo_manifest(
-                "[package]\nname=\"x\"\n[dependencies]\nserde = \"1\"\nchrono = \"*\"\n",
+                "[package]\nname=\"x\"\n[dependencies]\nserde = \"1.0.0\"\nchrono = \"*\"\n",
                 "Cargo.toml",
             ),
             evidence_refs: vec!["Cargo.toml".into()],
+            adapters: vec!["cargo".into()],
+            manifest_records: Vec::new(),
+            unsupported_manifests: Vec::new(),
+            vendor_cache: Vec::new(),
+            truncated: false,
+            skipped_entries: 0,
+            provenance: "test".into(),
         }
     }
 
@@ -543,5 +597,73 @@ mod tests {
         );
         assert_eq!(libraries.len(), 2);
         assert_eq!(libraries[0].name, "react");
+    }
+
+    #[test]
+    fn monorepo_gap_detection_uses_all_adapters_and_pinned_semantics() {
+        use crate::manifest_adapters::scan_contents;
+        let contents = std::collections::BTreeMap::from([
+            (
+                "Cargo.toml".to_string(),
+                "[workspace]\nmembers=[\"crates/app\"]\n[workspace.dependencies]\nserde = \"1.0.210\"\n".to_string(),
+            ),
+            (
+                "crates/app/Cargo.toml".to_string(),
+                "[package]\nname=\"app\"\nversion=\"0.1.0\"\n[dependencies]\ntokio = \"1\"\n".to_string(),
+            ),
+            (
+                "web/package.json".to_string(),
+                r#"{"dependencies":{"react":"18.3.1","vite":"^5.4.0"}}"#.to_string(),
+            ),
+            ("web/pnpm-lock.yaml".to_string(), "lockfileVersion: '9.0'\n".to_string()),
+            (
+                "service/pyproject.toml".to_string(),
+                "[project]\ndependencies = [\"requests==2.32.3\", \"fastapi>=0.115\"]\n".to_string(),
+            ),
+            (
+                "service/uv.lock".to_string(),
+                "[[package]]\nname = \"requests\"\nversion = \"2.32.3\"\n".to_string(),
+            ),
+            (
+                "go/go.mod".to_string(),
+                "module example.com/x\n\nrequire github.com/gin-gonic/gin v1.10.0\n".to_string(),
+            ),
+            ("devenv.nix".to_string(), "{ }\n".to_string()),
+        ]);
+        let inventory = scan_contents(&contents);
+        for (pinned, objective) in [
+            ("serde", "use serde"),
+            ("react", "use react"),
+            ("requests", "use requests"),
+            ("github.com/gin-gonic/gin", "use github.com/gin-gonic/gin"),
+        ] {
+            assert!(
+                detect_knowledge_gap(&inventory, objective, &[], pinned, "query").is_err(),
+                "{pinned} should be pinned in its manifest/lockfile"
+            );
+        }
+        for (unpinned, objective) in [
+            ("tokio", "use tokio"),
+            ("vite", "use vite"),
+            ("fastapi", "use fastapi"),
+        ] {
+            let gap = detect_knowledge_gap(&inventory, objective, &[], unpinned, "query")
+                .expect("unpinned range should be a gap");
+            assert!(
+                gap.reasons.iter().any(|reason| reason.contains("unpinned")),
+                "reasons: {:?}",
+                gap.reasons
+            );
+        }
+        let entry = inventory
+            .libraries
+            .iter()
+            .find(|library| library.name == "serde")
+            .unwrap();
+        assert_eq!(entry.adapter, "cargo");
+        assert_eq!(entry.manifest, "Cargo.toml");
+        assert_eq!(entry.section, "workspace.dependencies");
+        assert!(entry.pinned);
+        assert!(!entry.provenance.is_empty());
     }
 }

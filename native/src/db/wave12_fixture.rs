@@ -200,6 +200,7 @@ impl Database {
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             updated_at: now.into(),
+            dependencies: Default::default(),
         }
         .compute_hash();
         sqlx::query::query(
@@ -1289,6 +1290,7 @@ fn wave12_project_config(now: &str) -> crate::lead::ProjectConfig {
             required_tags: Vec::new(),
         },
         license_policy: crate::lead::LicensePolicy::default(),
+        dependencies: Default::default(),
         active: true,
         updated_at: now.into(),
     }

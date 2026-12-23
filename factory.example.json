@@ -161,6 +161,15 @@
           "licensePolicy": "project",
           "maxToolInstalls": null
         }
+      },
+      "dependencies": {
+        "mode": "AUTO",
+        "adapters": [],
+        "excludedAdapters": [],
+        "manifestPaths": [],
+        "ignoredPaths": [],
+        "registries": [],
+        "egressHosts": []
       }
     }
   ],

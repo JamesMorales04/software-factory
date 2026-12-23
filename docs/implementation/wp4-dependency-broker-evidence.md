@@ -17,6 +17,14 @@ this file.
 
 Branch: `factory/quality-wp4-dependency-broker`, baseline `bcb8b5b`.
 
+**W4 ADR-0051 update (2026-12-22):** the Cargo-only request/command/evidence
+shape described below has been generalized by the shared manifest adapter
+registry and generic dependency plan; see
+[`docs/contracts/dependencies-knowledge.md`](../contracts/dependencies-knowledge.md).
+The broker route, pinned image/egress boundary and atomic promotion remain,
+now adapter-driven with `adapter` on requests/receipts and trusted adapter
+command templates for Cargo, npm/pnpm/yarn/bun, Python and Go.
+
 ## Scope
 
 Wire dependency acquisition into a real bounded HTTP/Compose execution path

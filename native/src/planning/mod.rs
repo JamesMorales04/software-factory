@@ -38,7 +38,7 @@ pub const MAX_REFS: usize = 16;
 pub const MAX_CHECKS: usize = 32;
 pub const MAX_DOCS: usize = 32;
 pub const MAX_SKILLS: usize = 16;
-pub const MAX_DEPENDENCIES: usize = 64;
+pub const MAX_DEPENDENCIES: usize = 4096;
 
 fn bounded_text(name: &str, value: &str, max: usize) -> Result<(), String> {
     if value.trim().is_empty() || value.chars().count() > max || value.chars().any(char::is_control)
@@ -252,13 +252,40 @@ impl StackOption {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DependencyStrategy {
     NotRequired,
+    NixProvided,
     VendorCache,
     BrokeredFetch,
     Both,
+    Unsupported,
+}
+
+impl DependencyStrategy {
+    /// Only these strategies attach an acquisition/evidence requirement to the
+    /// trusted worker. NixProvided uses the frozen Nix/devenv environment and
+    /// Unsupported fails closed as an explicit dependency blocker instead of
+    /// claiming no dependencies.
+    pub fn requires_acquisition(self) -> bool {
+        matches!(
+            self,
+            Self::VendorCache | Self::BrokeredFetch | Self::Both | Self::Unsupported
+        )
+    }
+
+    pub fn requires_broker(self) -> bool {
+        matches!(self, Self::BrokeredFetch | Self::Both)
+    }
+
+    pub fn requires_vendor(self) -> bool {
+        matches!(self, Self::VendorCache | Self::Both)
+    }
+
+    pub fn uses_vendor(self) -> bool {
+        self.requires_vendor()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -274,6 +301,66 @@ pub struct DependencyItem {
     pub advisory_status: String,
     #[serde(default)]
     pub sbom_ref: String,
+    #[serde(default)]
+    pub adapter: String,
+    #[serde(default)]
+    pub manifest: String,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub version_constraint: String,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+impl Default for DependencyItem {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            version: String::new(),
+            source: String::new(),
+            license: "UNKNOWN".into(),
+            checksum: String::new(),
+            advisory_status: "NOT_CHECKED".into(),
+            sbom_ref: String::new(),
+            adapter: String::new(),
+            manifest: String::new(),
+            section: String::new(),
+            version_constraint: String::new(),
+            pinned: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DependencyManifestRecord {
+    pub path: String,
+    pub adapter: String,
+    #[serde(default)]
+    pub ecosystem: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DependencyAdapterInput {
+    pub adapter: String,
+    #[serde(default)]
+    pub manifests: Vec<String>,
+    #[serde(default)]
+    pub lockfile_path: String,
+    #[serde(default)]
+    pub lockfile_sha256: String,
+    #[serde(default)]
+    pub vendor_path: String,
+    #[serde(default)]
+    pub registry: String,
+    #[serde(default)]
+    pub allowed_registries: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -281,13 +368,37 @@ pub struct DependencyItem {
 pub struct DependencyPlan {
     pub strategy: DependencyStrategy,
     #[serde(default)]
+    pub adapter: String,
+    #[serde(default)]
+    pub adapters: Vec<String>,
+    #[serde(default)]
+    pub adapter_inputs: Vec<DependencyAdapterInput>,
+    #[serde(default)]
+    pub manifests: Vec<DependencyManifestRecord>,
+    #[serde(default)]
     pub items: Vec<DependencyItem>,
     #[serde(default)]
     pub cache_ref: String,
     #[serde(default)]
+    pub lockfile_path: String,
+    #[serde(default)]
+    pub lockfile_sha256: String,
+    #[serde(default)]
+    pub vendor_path: String,
+    #[serde(default)]
+    pub registry: String,
+    #[serde(default)]
+    pub allowed_registries: Vec<String>,
+    #[serde(default)]
     pub sbom_ref: String,
     #[serde(default)]
+    pub evidence_refs: Vec<String>,
+    #[serde(default)]
     pub owner_approval: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub skipped_entries: usize,
 }
 
 impl DependencyPlan {
@@ -295,30 +406,391 @@ impl DependencyPlan {
         if self.items.len() > MAX_DEPENDENCIES {
             return Err("dependency plan exceeds its item bound".into());
         }
-        for item in &self.items {
-            bounded_text("dependency name", &item.name, 200)?;
-            bounded_text("dependency version", &item.version, 100)?;
-            bounded_text("dependency source", &item.source, MAX_SHORT_CHARS)?;
-            bounded_text("dependency license", &item.license, 200)?;
-            if !item.checksum.is_empty() && !is_sha256(&item.checksum) {
-                return Err("dependency checksum must be SHA-256".into());
-            }
-        }
-        if matches!(self.strategy, DependencyStrategy::NotRequired) && !self.items.is_empty() {
-            return Err("a not-required dependency plan cannot list dependencies".into());
-        }
-        if matches!(
-            self.strategy,
-            DependencyStrategy::VendorCache | DependencyStrategy::Both
-        ) && self.cache_ref.trim().is_empty()
+        if self.adapters.len() > MAX_LIST_ITEMS
+            || self.adapter_inputs.len() > MAX_LIST_ITEMS
+            || self.manifests.len() > MAX_LIST_ITEMS * 4
+            || self.evidence_refs.len() > MAX_LIST_ITEMS * 4
         {
-            return Err("vendor/cache dependency plans require a cache reference".into());
+            return Err("dependency plan exceeds its list bound".into());
+        }
+        if self.skipped_entries > 1_000_000 {
+            return Err("dependency plan skipped count is outside its bound".into());
         }
         if !self.sbom_ref.is_empty() {
             bounded_text("dependency SBOM reference", &self.sbom_ref, MAX_SHORT_CHARS)?;
+            if !crate::manifest_adapters::is_safe_relative_path(&self.sbom_ref) {
+                return Err("dependency SBOM reference must be a safe relative path".into());
+            }
+        }
+        for adapter_id in [self.adapter.as_str()]
+            .into_iter()
+            .chain(self.adapters.iter().map(String::as_str))
+        {
+            if adapter_id.is_empty() {
+                if self.strategy == DependencyStrategy::NotRequired {
+                    continue;
+                }
+                return Err("dependency plan adapter is required".into());
+            }
+            bounded_text("dependency adapter", adapter_id, 64)?;
+            if !crate::manifest_adapters::is_known_adapter(adapter_id) {
+                return Err(format!("unknown dependency adapter `{adapter_id}`"));
+            }
+        }
+        for manifest in &self.manifests {
+            bounded_text("dependency manifest path", &manifest.path, MAX_SHORT_CHARS)?;
+            if !crate::manifest_adapters::is_safe_relative_path(&manifest.path) {
+                return Err("dependency manifest path must be safe and relative".into());
+            }
+            if !crate::manifest_adapters::is_known_adapter(&manifest.adapter) {
+                return Err(format!(
+                    "unknown dependency manifest adapter `{}`",
+                    manifest.adapter
+                ));
+            }
+            if !manifest.sha256.is_empty() && !is_sha256(&manifest.sha256) {
+                return Err("dependency manifest digest must be SHA-256".into());
+            }
+        }
+        for input in &self.adapter_inputs {
+            bounded_text("dependency adapter input", &input.adapter, 64)?;
+            if !crate::manifest_adapters::is_known_adapter(&input.adapter) {
+                return Err(format!("unknown dependency adapter `{}`", input.adapter));
+            }
+            bounded_list(
+                "dependency adapter manifests",
+                &input.manifests,
+                MAX_LIST_ITEMS,
+            )?;
+            for manifest in &input.manifests {
+                if !crate::manifest_adapters::is_safe_relative_path(manifest) {
+                    return Err("dependency adapter manifest path must be safe and relative".into());
+                }
+            }
+            if !input.lockfile_path.is_empty()
+                && !crate::manifest_adapters::is_safe_relative_path(&input.lockfile_path)
+            {
+                return Err("dependency adapter lockfile path must be safe and relative".into());
+            }
+            if !input.lockfile_sha256.is_empty() && !is_sha256(&input.lockfile_sha256) {
+                return Err("dependency adapter lockfile digest must be SHA-256".into());
+            }
+            if !input.vendor_path.is_empty()
+                && !crate::manifest_adapters::is_safe_relative_path(&input.vendor_path)
+            {
+                return Err("dependency adapter vendor path must be safe and relative".into());
+            }
+            if !input.registry.is_empty()
+                && !crate::manifest_adapters::is_safe_relative_path(&input.registry)
+                && validate_registry_token(&input.registry).is_err()
+            {
+                return Err("dependency adapter registry is invalid".into());
+            }
+            for registry in &input.allowed_registries {
+                validate_registry_token(registry)?;
+            }
+            if !input.registry.is_empty()
+                && !input.allowed_registries.is_empty()
+                && !crate::dependencies::registry_allowed(
+                    &input.registry,
+                    &input.allowed_registries,
+                )
+            {
+                return Err("dependency adapter registry is not allowlisted".into());
+            }
+        }
+        for path in &self.evidence_refs {
+            if !crate::manifest_adapters::is_safe_relative_path(path) {
+                return Err("dependency evidence reference must be a safe relative path".into());
+            }
+        }
+        for item in &self.items {
+            self.validate_item(item)?;
+        }
+        match self.strategy {
+            DependencyStrategy::NotRequired => {
+                if !self.items.is_empty()
+                    || !self.manifests.is_empty()
+                    || !self.adapter_inputs.is_empty()
+                    || !self.adapters.is_empty()
+                    || !self.adapter.is_empty()
+                    || !self.cache_ref.is_empty()
+                    || !self.lockfile_path.is_empty()
+                    || !self.vendor_path.is_empty()
+                    || !self.registry.is_empty()
+                {
+                    return Err("a not-required dependency plan cannot carry dependencies or acquisition inputs".into());
+                }
+            }
+            DependencyStrategy::NixProvided => {
+                if self.adapter != "nix" && !self.adapters.iter().any(|id| id == "nix") {
+                    return Err("a nix-provided dependency plan requires the nix adapter".into());
+                }
+                if !self.adapters.iter().all(|adapter| adapter == "nix") {
+                    return Err(
+                        "a nix-provided dependency plan cannot select another adapter".into(),
+                    );
+                }
+                if self.manifests.is_empty()
+                    || self
+                        .manifests
+                        .iter()
+                        .any(|manifest| manifest.adapter != "nix")
+                {
+                    return Err(
+                        "a nix-provided dependency plan requires committed nix/devenv manifests"
+                            .into(),
+                    );
+                }
+                if !self.cache_ref.is_empty()
+                    || !self.registry.is_empty()
+                    || !self.allowed_registries.is_empty()
+                {
+                    return Err("a nix-provided dependency plan cannot carry vendor or registry acquisition".into());
+                }
+                if self.items.iter().any(|item| item.adapter != "nix") {
+                    return Err(
+                        "a nix-provided dependency plan cannot list non-nix dependencies".into(),
+                    );
+                }
+                if self.evidence_refs.is_empty() {
+                    return Err(
+                        "a nix-provided dependency plan requires evidence references".into(),
+                    );
+                }
+            }
+            DependencyStrategy::Unsupported => {
+                if self.adapter != "generic" && !self.adapters.iter().any(|id| id == "generic") {
+                    return Err(
+                        "an unsupported dependency plan requires a generic evidence adapter".into(),
+                    );
+                }
+                if self.manifests.is_empty()
+                    || !self.manifests.iter().any(|manifest| {
+                        manifest.adapter == "generic" || manifest.kind == "unsupported"
+                    })
+                {
+                    return Err("an unsupported dependency plan requires explicit generic manifest evidence".into());
+                }
+                if !self.items.is_empty() {
+                    return Err(
+                        "an unsupported dependency plan cannot claim parsed dependencies".into(),
+                    );
+                }
+                if !self.cache_ref.is_empty()
+                    || !self.lockfile_path.is_empty()
+                    || !self.vendor_path.is_empty()
+                    || !self.registry.is_empty()
+                    || !self.allowed_registries.is_empty()
+                {
+                    return Err(
+                        "an unsupported dependency plan cannot carry acquisition inputs".into(),
+                    );
+                }
+                if self.evidence_refs.is_empty() {
+                    return Err(
+                        "an unsupported dependency plan requires evidence references".into(),
+                    );
+                }
+            }
+            DependencyStrategy::VendorCache
+            | DependencyStrategy::BrokeredFetch
+            | DependencyStrategy::Both => {
+                if self.adapter.is_empty()
+                    || !self.adapters.iter().any(|adapter| adapter == &self.adapter)
+                    || self.adapters.iter().any(|adapter| {
+                        !crate::manifest_adapters::is_known_adapter(adapter)
+                            || adapter == "nix"
+                            || adapter == "generic"
+                    })
+                {
+                    return Err("dependency plan requires a selected supported adapter".into());
+                }
+                if self.manifests.is_empty() {
+                    return Err("a dependency plan requires committed manifest evidence".into());
+                }
+                if self
+                    .manifests
+                    .iter()
+                    .any(|manifest| manifest.adapter == "nix" || manifest.adapter == "generic")
+                {
+                    return Err(
+                        "a dependency acquisition plan cannot contain nix or generic manifests"
+                            .into(),
+                    );
+                }
+                if self.adapter_inputs.is_empty() {
+                    return Err("a dependency plan requires per-adapter pinned inputs".into());
+                }
+                if !self
+                    .adapter_inputs
+                    .iter()
+                    .any(|input| input.adapter == self.adapter)
+                {
+                    return Err("primary dependency adapter has no pinned input".into());
+                }
+                for input in &self.adapter_inputs {
+                    if input.manifests.is_empty() || input.lockfile_path.is_empty() {
+                        return Err("dependency adapter input requires manifest and pinned lock/manifest paths".into());
+                    }
+                    if !is_sha256(&input.lockfile_sha256) {
+                        return Err(
+                            "dependency adapter input requires a SHA-256 pinned digest".into()
+                        );
+                    }
+                    if self.strategy.requires_broker()
+                        && (input.registry.is_empty() || input.allowed_registries.is_empty())
+                    {
+                        return Err(
+                            "brokered fetch requires an adapter registry and allowlist".into()
+                        );
+                    }
+                }
+                if !crate::manifest_adapters::is_safe_relative_path(&self.lockfile_path) {
+                    return Err("dependency lockfile path must be safe and relative".into());
+                }
+                if !is_sha256(&self.lockfile_sha256) {
+                    return Err("dependency lockfile digest must be SHA-256".into());
+                }
+                if !crate::manifest_adapters::is_safe_relative_path(&self.vendor_path) {
+                    return Err("dependency vendor path must be safe and relative".into());
+                }
+                if self.strategy.requires_vendor() {
+                    if self.cache_ref.trim().is_empty() {
+                        return Err(
+                            "vendor/cache dependency plans require a cache reference".into()
+                        );
+                    }
+                    if !crate::manifest_adapters::is_safe_relative_path(&self.cache_ref) {
+                        return Err("vendor cache reference must be a safe relative path".into());
+                    }
+                } else if !self.cache_ref.is_empty()
+                    && !crate::manifest_adapters::is_safe_relative_path(&self.cache_ref)
+                {
+                    return Err("vendor cache reference must be a safe relative path".into());
+                }
+                if !self.allowed_registries.is_empty() {
+                    for registry in &self.allowed_registries {
+                        validate_registry_token(registry)?;
+                    }
+                }
+                if self.strategy.requires_broker() {
+                    if self.registry.trim().is_empty() || self.allowed_registries.is_empty() {
+                        return Err("brokered fetch requires an explicit registry allowlist".into());
+                    }
+                    validate_registry_token(&self.registry)?;
+                    if !crate::dependencies::registry_allowed(
+                        &self.registry,
+                        &self.allowed_registries,
+                    ) {
+                        return Err("dependency registry is not allowlisted".into());
+                    }
+                    if !self.evidence_refs.is_empty()
+                        && !self
+                            .evidence_refs
+                            .iter()
+                            .any(|path| path == &self.lockfile_path)
+                    {
+                        return Err(
+                            "dependency plan evidence must reference the pinned lockfile/manifest"
+                                .into(),
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }
+
+    fn validate_item(&self, item: &DependencyItem) -> Result<(), String> {
+        bounded_text("dependency name", &item.name, 200)?;
+        bounded_text("dependency version", &item.version, 100)?;
+        bounded_text("dependency source", &item.source, MAX_SHORT_CHARS)?;
+        bounded_text("dependency license", &item.license, 200)?;
+        if !item.checksum.is_empty() && !is_sha256(&item.checksum) {
+            return Err("dependency checksum must be SHA-256".into());
+        }
+        if !item.advisory_status.is_empty() {
+            bounded_text("dependency advisory status", &item.advisory_status, 100)?;
+        }
+        if !item.sbom_ref.is_empty()
+            && !crate::manifest_adapters::is_safe_relative_path(&item.sbom_ref)
+        {
+            return Err("dependency SBOM reference must be a safe relative path".into());
+        }
+        if !item.adapter.is_empty() && !crate::manifest_adapters::is_known_adapter(&item.adapter) {
+            return Err(format!(
+                "unknown dependency item adapter `{}`",
+                item.adapter
+            ));
+        }
+        if !item.manifest.is_empty()
+            && !crate::manifest_adapters::is_safe_relative_path(&item.manifest)
+        {
+            return Err("dependency item manifest path must be safe and relative".into());
+        }
+        if !item.section.is_empty() {
+            bounded_text("dependency section", &item.section, MAX_SHORT_CHARS)?;
+        }
+        if !item.version_constraint.is_empty() {
+            bounded_text(
+                "dependency version constraint",
+                &item.version_constraint,
+                128,
+            )?;
+        }
+        if item.pinned && !item.adapter.is_empty() {
+            let constraint = if item.version_constraint.is_empty() {
+                item.version.as_str()
+            } else {
+                item.version_constraint.as_str()
+            };
+            if !crate::manifest_adapters::constraint_pinned(&item.adapter, constraint) {
+                return Err(
+                    "dependency pinned flag contradict not-exact version constraint".into(),
+                );
+            }
+        }
+        if let Some(approval) = self.owner_approval.as_deref() {
+            bounded_text("dependency owner approval", approval, MAX_SHORT_CHARS)?;
+        }
+        if is_unapproved_git_source(&item.source)
+            && self
+                .owner_approval
+                .as_deref()
+                .is_none_or(|v| v.trim().is_empty())
+        {
+            return Err("git dependency requires explicit owner approval".into());
+        }
+        Ok(())
+    }
+}
+
+fn is_unapproved_git_source(source: &str) -> bool {
+    let source = source.trim().to_ascii_lowercase();
+    source.starts_with("git+") || source.starts_with("git:") || source.starts_with("git=")
+}
+
+fn validate_registry_token(value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("dependency registry must be a bounded token".into());
+    }
+    let url = trimmed
+        .strip_prefix("registry+")
+        .or_else(|| trimmed.strip_prefix("sparse+"))
+        .unwrap_or(trimmed);
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|_| "dependency registry URL is invalid".to_string())?;
+        if parsed.username() != "" || parsed.password().is_some() || parsed.host_str().is_none() {
+            return Err("dependency registry URL is invalid".into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -402,10 +874,22 @@ impl Default for DependencyPlan {
     fn default() -> Self {
         Self {
             strategy: DependencyStrategy::NotRequired,
+            adapter: String::new(),
+            adapters: Vec::new(),
+            adapter_inputs: Vec::new(),
+            manifests: Vec::new(),
             items: Vec::new(),
             cache_ref: String::new(),
+            lockfile_path: String::new(),
+            lockfile_sha256: String::new(),
+            vendor_path: String::new(),
+            registry: String::new(),
+            allowed_registries: Vec::new(),
             sbom_ref: String::new(),
+            evidence_refs: Vec::new(),
             owner_approval: None,
+            truncated: false,
+            skipped_entries: 0,
         }
     }
 }

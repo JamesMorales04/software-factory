@@ -43,6 +43,7 @@ pub mod issues;
 pub mod knowledge;
 pub mod lead;
 pub mod lead_model;
+pub mod manifest_adapters;
 pub mod mcp_client;
 pub mod model_gateway;
 pub mod model_output;

@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 
+use crate::knowledge::RepositoryInventory;
 use crate::lead::{QualityPolicy, SpecCheck, validate_mixed_checks};
 
 const MAX_URL_BYTES: usize = 2048;
@@ -34,7 +35,6 @@ const CLONE_TIMEOUT: Duration = Duration::from_secs(300);
 const SYNC_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 const REV_PARSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PROJECT_NAME_CHARS: usize = 200;
-const MAX_MANIFESTS: usize = 120;
 const MAX_TREE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_TREE_ENTRIES: usize = 100_000;
@@ -788,6 +788,7 @@ pub struct ProjectDiscovery {
     pub suggested_capabilities: Vec<String>,
     pub suggested_checks: Vec<SpecCheck>,
     pub scanned_manifests: Vec<String>,
+    pub inventory: RepositoryInventory,
     pub truncated: bool,
     pub skipped_entries: usize,
     pub provenance: String,
@@ -819,36 +820,23 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
             "discovery base must be an exact commit id".into(),
         ));
     }
-    let tree = git_tree(repository, base_commit)?;
-    let mut manifests = Vec::new();
-    for path in &tree.paths {
-        if manifests.len() >= MAX_MANIFESTS {
-            break;
-        }
-        if is_manifest_path(path) {
-            manifests.push(path.clone());
-        }
-    }
-    manifests.sort();
-    manifests.dedup();
-    let mut contents: BTreeMap<String, String> = BTreeMap::new();
-    let mut skipped_entries = tree.skipped_entries;
-    for path in &manifests {
-        match git_blob(repository, base_commit, path) {
-            Ok(content) => {
-                contents.insert(path.clone(), content);
-            }
-            Err(_) => skipped_entries += 1,
-        }
-    }
+    // One shared committed-tree scan through the adapter registry powers both
+    // dependency/knowledge inventory and project discovery. Working-tree
+    // changes, host paths and symlink targets never contribute.
+    let scanned = crate::manifest_adapters::scan_committed_tree(repository, base_commit)
+        .map_err(ImportError::Discovery)?;
+    let contents = scanned.contents;
+    let inventory = scanned.inventory;
+    let skipped_entries = scanned.skipped_entries;
+    let truncated = scanned.truncated || inventory.truncated;
     let has = |name: &str| first_manifest(&contents, name).is_some();
     let has_suffix = |suffix: &str| {
         contents
             .keys()
             .any(|path| path.to_lowercase().ends_with(&suffix.to_lowercase()))
     };
-    let path_names = tree
-        .paths
+    let path_names = scanned
+        .all_paths
         .iter()
         .map(|path| path.to_lowercase())
         .collect::<Vec<_>>();
@@ -1039,8 +1027,9 @@ pub fn discover(repository: &Path, base_commit: &str) -> Result<ProjectDiscovery
         toolchains,
         suggested_capabilities,
         suggested_checks,
-        scanned_manifests: contents.keys().cloned().collect(),
-        truncated: tree.truncated,
+        scanned_manifests: inventory.manifests.clone(),
+        inventory,
+        truncated,
         skipped_entries,
         provenance: PROVENANCE.into(),
         scanned_at: Utc::now().to_rfc3339(),
@@ -1051,6 +1040,22 @@ pub(crate) struct TreeScan {
     pub(crate) paths: Vec<String>,
     pub(crate) truncated: bool,
     pub(crate) skipped_entries: usize,
+}
+
+/// Return the shared committed-tree knowledge inventory for a repository
+/// commit. Used by Core's explorer/knowledge endpoints.
+pub fn inventory_for_commit(
+    repository: &Path,
+    base_commit: &str,
+) -> Result<RepositoryInventory, ImportError> {
+    if !is_commit_id(base_commit) {
+        return Err(ImportError::Discovery(
+            "inventory base must be an exact commit id".into(),
+        ));
+    }
+    crate::manifest_adapters::scan_committed_tree(repository, base_commit)
+        .map(|scanned| scanned.inventory)
+        .map_err(ImportError::Discovery)
 }
 
 pub(crate) fn git_tree(repository: &Path, base_commit: &str) -> Result<TreeScan, ImportError> {
@@ -1192,54 +1197,6 @@ pub(crate) fn git_blob(
     }
     String::from_utf8(buffer)
         .map_err(|_| ImportError::Discovery("manifest is not valid UTF-8 text".into()))
-}
-
-fn is_manifest_path(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let lower = name.to_lowercase();
-    matches!(
-        lower.as_str(),
-        "cargo.toml"
-            | "cargo.lock"
-            | "package.json"
-            | "package-lock.json"
-            | "pnpm-lock.yaml"
-            | "yarn.lock"
-            | "bun.lockb"
-            | "bun.lock"
-            | "go.mod"
-            | "go.sum"
-            | "pyproject.toml"
-            | "setup.py"
-            | "setup.cfg"
-            | "requirements.txt"
-            | "pipfile"
-            | "pom.xml"
-            | "build.gradle"
-            | "build.gradle.kts"
-            | "composer.json"
-            | "gemfile"
-            | "gemfile.lock"
-            | "mix.exs"
-            | "pubspec.yaml"
-            | "package.swift"
-            | "cmakelists.txt"
-            | "dockerfile"
-            | "compose.yaml"
-            | "compose.yml"
-            | "docker-compose.yml"
-            | "rust-toolchain.toml"
-            | "rust-toolchain"
-            | "global.json"
-            | "playwright.config.ts"
-            | "playwright.config.js"
-            | "playwright.config.mjs"
-            | "cypress.config.ts"
-            | "cypress.config.js"
-    ) || lower.ends_with(".csproj")
-        || lower.ends_with(".fsproj")
-        || lower.ends_with(".vbproj")
-        || lower.ends_with(".sln")
 }
 
 fn check(id: &str, kind: &str, description: &str, command: &[&str]) -> SpecCheck {
@@ -2047,6 +2004,98 @@ mod tests {
             vec!["repository-edit".to_string()]
         );
         assert!(discovery.suggested_checks.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_inventory_includes_nested_manifests_from_the_base_commit() {
+        let root = fixture_root("nested-inventory");
+        let repository = root.join("checkout");
+        std::fs::create_dir_all(repository.join("web")).unwrap();
+        std::fs::create_dir_all(repository.join("service")).unwrap();
+        std::fs::create_dir_all(repository.join("go")).unwrap();
+        std::fs::write(
+            repository.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/app\"]\n[workspace.dependencies]\nserde = \"1.0.210\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repository.join("web/package.json"),
+            r#"{"dependencies":{"react":"18.3.1","vite":"^5.4.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repository.join("web/pnpm-lock.yaml"),
+            "lockfileVersion: '9.0'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repository.join("service/pyproject.toml"),
+            "[project]\ndependencies = [\"requests==2.32.3\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repository.join("service/uv.lock"),
+            "[[package]]\nname=\"requests\"\nversion=\"2.32.3\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repository.join("go/go.mod"),
+            "module example.com/x\n\nrequire github.com/gin-gonic/gin v1.10.0\n",
+        )
+        .unwrap();
+        std::fs::write(repository.join("devenv.nix"), "{ }\n").unwrap();
+        git(&repository, &["init", "-q"]);
+        git(
+            &repository,
+            &["config", "user.email", "fixture@example.com"],
+        );
+        git(&repository, &["config", "user.name", "Fixture"]);
+        git(&repository, &["add", "."]);
+        git(&repository, &["commit", "-q", "-m", "base"]);
+        let base = git(&repository, &["rev-parse", "HEAD"]);
+        // An uncommitted manifest is never inventory evidence.
+        std::fs::write(
+            repository.join("uncommitted/package.json"),
+            r#"{"dependencies":{"left-pad":"1.3.0"}}"#,
+        )
+        .unwrap_or_else(|_| {
+            std::fs::create_dir_all(repository.join("uncommitted")).unwrap();
+            std::fs::write(
+                repository.join("uncommitted/package.json"),
+                r#"{"dependencies":{"left-pad":"1.3.0"}}"#,
+            )
+            .unwrap();
+        });
+        let discovery = discover(&repository, &base).unwrap();
+        let inventory = &discovery.inventory;
+        assert!(inventory.adapters.contains(&"cargo".into()));
+        assert!(inventory.adapters.contains(&"pnpm".into()));
+        assert!(inventory.adapters.contains(&"python-uv".into()));
+        assert!(inventory.adapters.contains(&"go".into()));
+        assert!(inventory.adapters.contains(&"nix".into()));
+        assert!(inventory.libraries.iter().any(|library| {
+            library.name == "react"
+                && library.adapter == "pnpm"
+                && library.manifest == "web/package.json"
+                && library.pinned
+        }));
+        assert!(inventory.libraries.iter().any(|library| {
+            library.name == "vite" && library.adapter == "pnpm" && !library.pinned
+        }));
+        assert!(
+            !inventory
+                .libraries
+                .iter()
+                .any(|library| library.name == "left-pad")
+        );
+        assert!(
+            inventory
+                .manifest_records
+                .iter()
+                .all(|record| record.provenance.contains(&base))
+        );
+        assert_eq!(discovery.scanned_manifests, inventory.manifests);
         std::fs::remove_dir_all(root).unwrap();
     }
 

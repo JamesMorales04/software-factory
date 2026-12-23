@@ -1,25 +1,30 @@
 //! Credential-free dependency acquisition entrypoint.
 //!
 //! This binary runs inside the dedicated dependency image with only the
-//! workspace volume mounted. It validates the allowlisted registry and exact
-//! lockfile digest, runs `cargo fetch --locked`/`cargo vendor --locked` in a
-//! private staging directory, writes deterministic SBOM/license/advisory
-//! evidence, and promotes the vendor tree atomically. It never executes
-//! project build scripts and never receives provider, registry or cloud
-//! credentials.
+//! workspace volume mounted. It validates the selected adapter, the
+//! allowlisted registry and exact lockfile/manifest digest, runs the trusted
+//! adapter acquisition commands in a private staging directory, writes
+//! deterministic SBOM/license/advisory evidence, and promotes the vendor tree
+//! atomically. It never executes project build scripts or receives provider,
+//! registry or cloud credentials.
 
 use std::path::PathBuf;
 
-use factory_native::dependencies::{BrokeredFetch, DEFAULT_ALLOWED_REGISTRIES};
+use factory_native::dependencies::DEFAULT_ALLOWED_REGISTRIES;
 use factory_native::dependency_broker::{
-    self, ADVISORY_FILE, CargoEvidenceProducer, DependencyAcquisitionEvidence,
+    self, ADVISORY_FILE, AdapterEvidenceProducer, DependencyAcquisitionEvidence,
     DependencyAcquisitionRequest, DependencyEvidenceFile, EVIDENCE_DIR, LICENSE_FILE,
-    ProcessCommandRunner, SBOM_FILE,
+    ProcessCommandRunner, SBOM_FILE, validate_adapter_lockfile_sources,
 };
 use factory_native::dependency_service::DependencyAcquireReceipt;
+use factory_native::manifest_adapters::{
+    adapter as manifest_adapter, adapter_commands, is_known_adapter, is_safe_relative_path,
+    matches_adapter_lockfile, matches_adapter_manifest,
+};
 
 struct Args {
     root: PathBuf,
+    adapter: String,
     workdir: String,
     lockfile: String,
     lockfile_sha256: String,
@@ -51,45 +56,85 @@ fn fail(message: &str) -> ! {
 
 fn run() -> Result<DependencyAcquireReceipt, String> {
     let args = parse_args(std::env::args().skip(1))?;
-    let fetch = BrokeredFetch::new(
-        args.registry.clone(),
-        args.lockfile.clone(),
-        args.lockfile_sha256.clone(),
-        args.vendor.clone(),
-    );
-    fetch
-        .validate()
-        .map_err(|error| format!("dependency acquisition contract rejected: {error}"))?;
+    let adapter = manifest_adapter(&args.adapter)
+        .ok_or_else(|| format!("unknown dependency adapter `{}`", args.adapter))?;
+    if adapter.kind != "dependencies" {
+        return Err("dependency adapter does not support brokered acquisition".into());
+    }
+    if !is_known_adapter(&args.adapter) {
+        return Err("dependency adapter is unknown".into());
+    }
+    if !adapter.registries.iter().any(|candidate| {
+        factory_native::dependencies::registry_allowed(
+            &args.registry,
+            std::slice::from_ref(candidate),
+        )
+    }) {
+        return Err("dependency registry is not in the adapter allowlist".into());
+    }
     if !DEFAULT_ALLOWED_REGISTRIES
         .iter()
         .any(|registry| registry.trim().eq_ignore_ascii_case(args.registry.trim()))
     {
         return Err("dependency registry is not in the image allowlist".into());
     }
-    let allowed: Vec<String> = DEFAULT_ALLOWED_REGISTRIES
-        .iter()
-        .map(|registry| (*registry).to_string())
-        .collect();
+    if !is_safe_relative_path(&args.lockfile)
+        || !(matches_adapter_lockfile(adapter, &args.lockfile)
+            || matches_adapter_manifest(adapter, &args.lockfile))
+    {
+        return Err("--lockfile must be a safe adapter lockfile/manifest path".into());
+    }
+    if !is_safe_relative_path(&args.vendor) {
+        return Err("--vendor must be a safe relative path".into());
+    }
+    let (fetch_command, vendor_command, _) =
+        adapter_commands(&args.adapter, &args.lockfile, &args.vendor)?;
+    let allowed = adapter.registries.clone();
     let lockfile_path = lockfile_path(&args.root, &args.workdir, &args.lockfile)?;
     let lockfile = std::fs::read(&lockfile_path)
         .map_err(|error| format!("dependency lockfile is unavailable: {error}"))?;
-    dependency_broker::validate_lockfile_sources(&lockfile, &allowed)?;
-    let cargo = std::env::var("FACTORY_DEPENDENCY_CARGO")
-        .unwrap_or_else(|_| "/usr/local/cargo/bin/cargo".into());
+    validate_adapter_lockfile_sources(&args.adapter, &lockfile, &allowed)?;
+    let program_token = if adapter.program.is_empty() {
+        return Err("dependency adapter has no trusted tool program".into());
+    } else {
+        adapter.program.clone()
+    };
+    let program_path = std::env::var("FACTORY_DEPENDENCY_TOOL")
+        .or_else(|_| std::env::var("FACTORY_DEPENDENCY_CARGO"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            if program_token == "cargo" {
+                PathBuf::from("/usr/local/cargo/bin/cargo")
+            } else {
+                PathBuf::from(format!("/usr/local/bin/{program_token}"))
+            }
+        });
     let rustup_home = std::env::var("FACTORY_DEPENDENCY_RUSTUP_HOME")
-        .unwrap_or_else(|_| "/usr/local/rustup".into());
-    let runner = ProcessCommandRunner::new(PathBuf::from(cargo), PathBuf::from(rustup_home))
-        .map_err(|error| format!("dependency toolchain is unavailable: {error}"))?;
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("/usr/local/rustup")).filter(|path| path.is_dir()));
+    let runner = ProcessCommandRunner::for_adapter(
+        &args.adapter,
+        program_path,
+        if args.adapter == "cargo" {
+            rustup_home
+        } else {
+            None
+        },
+    )
+    .map_err(|error| format!("dependency toolchain is unavailable: {error}"))?;
     let request = DependencyAcquisitionRequest {
         root: args.root,
         workdir: args.workdir,
+        adapter: args.adapter.clone(),
         lockfile_path: args.lockfile,
         lockfile_sha256: args.lockfile_sha256,
         vendor_path: args.vendor,
-        fetch_command: vec!["cargo".into(), "fetch".into(), "--locked".into()],
-        vendor_command: fetch.vendor_command,
+        fetch_command,
+        vendor_command,
     };
-    let evidence = dependency_broker::acquire(&request, &runner, &CargoEvidenceProducer)
+    let evidence_producer = AdapterEvidenceProducer::new(args.adapter.clone())?;
+    let evidence = dependency_broker::acquire(&request, &runner, &evidence_producer)
         .map_err(|error| format!("dependency acquisition failed: {error}"))?;
     receipt(&request, &evidence)
 }
@@ -134,6 +179,7 @@ fn receipt(
     let (advisory_path, advisory_sha256) = file(ADVISORY_FILE)?;
     Ok(DependencyAcquireReceipt {
         image,
+        adapter: request.adapter.clone(),
         lockfile_sha256: evidence.lockfile_sha256.clone(),
         vendor_sha256: evidence.vendor_sha256.clone(),
         vendor_entries: evidence.vendor_entries,
@@ -160,12 +206,15 @@ where
 {
     let mut args = Args {
         root: PathBuf::from("/workspace"),
+        adapter: String::new(),
         workdir: ".".into(),
-        lockfile: "Cargo.lock".into(),
+        lockfile: String::new(),
         lockfile_sha256: String::new(),
         vendor: "vendor".into(),
-        registry: DEFAULT_ALLOWED_REGISTRIES[1].to_string(),
+        registry: DEFAULT_ALLOWED_REGISTRIES[0].to_string(),
     };
+    let mut adapter_set = false;
+    let mut lockfile_set = false;
     while let Some(argument) = arguments.next() {
         let mut value = || {
             arguments
@@ -174,13 +223,33 @@ where
         };
         match argument.as_str() {
             "--root" => args.root = PathBuf::from(value()?),
+            "--adapter" => {
+                args.adapter = value()?.trim().to_ascii_lowercase();
+                adapter_set = true;
+            }
             "--workdir" => args.workdir = value()?,
-            "--lockfile" => args.lockfile = value()?,
+            "--lockfile" => {
+                args.lockfile = value()?;
+                lockfile_set = true;
+            }
             "--lockfile-sha256" => args.lockfile_sha256 = value()?,
             "--vendor" => args.vendor = value()?,
             "--registry" => args.registry = value()?,
             other => return Err(format!("unsupported argument {other:?}")),
         }
+    }
+    if !adapter_set || !is_known_adapter(&args.adapter) {
+        return Err("--adapter must name a known dependency adapter".into());
+    }
+    if !lockfile_set {
+        let adapter = manifest_adapter(&args.adapter)
+            .ok_or_else(|| "unknown dependency adapter".to_string())?;
+        args.lockfile = adapter
+            .lockfiles
+            .first()
+            .or_else(|| adapter.manifest_files.first())
+            .cloned()
+            .ok_or_else(|| "adapter has no default lockfile".to_string())?;
     }
     if args.lockfile_sha256.len() != 64
         || !args
@@ -211,30 +280,88 @@ mod tests {
     }
 
     #[test]
-    fn arguments_are_strict() {
-        assert!(args(&["--lockfile-sha256", &"a".repeat(64)]).is_ok());
-        assert!(args(&["--lockfile-sha256", "short"]).is_err());
-        assert!(args(&["--unknown", "x"]).is_err());
-        assert!(args(&["--lockfile"]).is_err());
-        assert!(args(&["--root", "relative", "--lockfile-sha256", &"a".repeat(64)]).is_err());
+    fn arguments_are_strict_and_adapter_driven() {
+        assert!(
+            args(&[
+                "--adapter",
+                "cargo",
+                "--lockfile-sha256",
+                &"a".repeat(64),
+                "--lockfile",
+                "Cargo.lock",
+                "--registry",
+                "sparse+https://index.crates.io/",
+            ])
+            .is_ok()
+        );
+        assert!(
+            args(&[
+                "--adapter",
+                "pnpm",
+                "--lockfile-sha256",
+                &"a".repeat(64),
+                "--lockfile",
+                "pnpm-lock.yaml",
+            ])
+            .is_ok()
+        );
+        assert!(args(&["--lockfile-sha256", &"a".repeat(64)]).is_err());
+        assert!(args(&["--adapter", "unknown", "--lockfile-sha256", &"a".repeat(64)]).is_err());
+        assert!(args(&["--adapter", "cargo", "--lockfile-sha256", "short"]).is_err());
+        assert!(
+            args(&[
+                "--adapter",
+                "cargo",
+                "--lockfile-sha256",
+                &"a".repeat(64),
+                "--unknown",
+                "x"
+            ])
+            .is_err()
+        );
+        assert!(
+            args(&[
+                "--adapter",
+                "cargo",
+                "--lockfile-sha256",
+                &"a".repeat(64),
+                "--lockfile"
+            ])
+            .is_err()
+        );
+        assert!(
+            args(&[
+                "--adapter",
+                "cargo",
+                "--lockfile-sha256",
+                &"a".repeat(64),
+                "--root",
+                "relative"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
-    fn a_registry_outside_the_allowlist_is_rejected() {
+    fn a_registry_outside_the_adapter_allowlist_is_rejected() {
         let parsed = args(&[
+            "--adapter",
+            "cargo",
             "--lockfile-sha256",
             &"a".repeat(64),
+            "--lockfile",
+            "Cargo.lock",
             "--registry",
             "https://example.invalid/index",
         ])
         .unwrap();
-        let fetch = BrokeredFetch::new(
-            parsed.registry,
-            parsed.lockfile,
-            parsed.lockfile_sha256,
-            parsed.vendor,
+        let adapter = manifest_adapter(&parsed.adapter).unwrap();
+        assert!(
+            !adapter
+                .registries
+                .iter()
+                .any(|candidate| candidate == &parsed.registry)
         );
-        assert!(fetch.validate().is_err());
     }
 
     #[test]

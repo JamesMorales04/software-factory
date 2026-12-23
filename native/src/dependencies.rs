@@ -1,14 +1,11 @@
 //! Dependency planning, vendor/cache and brokered acquisition contracts.
 //!
-//! This module is a deterministic contract/builder layer. It validates
-//! dependency plans, builds exact command vectors, describes the brokered-fetch
-//! boundary and verifies a candidate workspace's lockfile, toolchain, vendor
-//! tree and Cargo source replacement. It never performs network or process I/O;
-//! Core owns execution, authorization and evidence persistence.
-//!
-//! Decision mechanism: `DETERMINISTIC`. Version, source, evidence and command
-//! validation are mechanical checks. A model may propose a dependency plan, but
-//! it cannot grant approval, skip evidence or execute a command.
+//! This module is a deterministic contract/builder layer over the shared
+//! manifest adapter registry. It validates generic dependency plans, builds
+//! exact trusted command vectors, describes the brokered-fetch boundary and
+//! verifies a candidate workspace's lockfile/manifest, vendor tree and
+//! evidence. It never performs network or process I/O; Core owns execution,
+//! authorization and evidence persistence.
 
 use std::io::Read;
 use std::path::Path;
@@ -19,27 +16,28 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::planning::{
-    DependencyItem as PlanningDependencyItem, DependencyPlan as PlanningDependencyPlan,
-    DependencyStrategy,
+use crate::manifest_adapters::{
+    self, DependencyPolicy, adapter as manifest_adapter, adapter_commands, build_dependency_plan,
+    is_known_adapter, is_safe_relative_path,
 };
+use crate::planning::{DependencyPlan as PlanningDependencyPlan, DependencyStrategy};
 
-/// Version of the dependency contract emitted by this module.
+/// Version of the dependency execution contract emitted by this module.
 pub const DEPENDENCY_SCHEMA_VERSION: u32 = 1;
 
-/// Registries a brokered fetch may contact unless the plan explicitly widens
-/// the allowlist in a reviewed Core policy. Matching normalizes the
-/// `registry+`/`sparse+` prefix and a trailing slash.
+/// Default registries across all supported adapters. Adapter-specific default
+/// registries come from the shared registry; this aggregate is used by runtime
+/// configuration when no narrower explicit allowlist is supplied. It is not a
+/// Cargo-only default.
 pub const DEFAULT_ALLOWED_REGISTRIES: &[&str] = &[
-    "https://github.com/rust-lang/crates.io-index",
+    "registry+https://github.com/rust-lang/crates.io-index",
     "sparse+https://index.crates.io/",
-];
-
-/// Commands that would mutate dependency state or reach the network. They are
-/// never valid in an offline check command.
-const ONLINE_COMMAND_TOKENS: &[&str] = &[
-    "fetch", "update", "add", "install", "publish", "search", "login", "logout", "owner", "yank",
-    "online",
+    "https://registry.npmjs.org/",
+    "https://registry.yarnpkg.com/",
+    "https://pypi.org/simple/",
+    "https://files.pythonhosted.org/",
+    "https://proxy.golang.org/",
+    "https://sum.golang.org/",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -48,10 +46,6 @@ pub enum DependencyError {
     Invalid(String),
     #[error("dependency evidence is missing `{0}`")]
     MissingEvidence(&'static str),
-    #[error("dependency `{name}` uses wildcard version `{version}`")]
-    WildcardVersion { name: String, version: String },
-    #[error("git dependency `{0}` requires explicit owner approval")]
-    UnapprovedGitDependency(String),
     #[error("dependency check is online: `{0}`")]
     OnlineCheck(String),
     #[error("dependency command is invalid: `{0}`")]
@@ -70,23 +64,20 @@ pub enum DependencyError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DependencyKind {
-    Rust,
-    Node,
-    Python,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DependencyAcquisition {
+    NotRequired,
+    NixProvided,
     VendorCache,
     BrokeredFetch,
     Both,
-    NotRequired,
+    Unsupported,
 }
 
 impl DependencyAcquisition {
+    pub fn requires_evidence(self) -> bool {
+        self.uses_vendor() || self.uses_broker()
+    }
+
     pub fn uses_vendor(self) -> bool {
         matches!(self, Self::VendorCache | Self::Both)
     }
@@ -100,9 +91,11 @@ impl From<DependencyStrategy> for DependencyAcquisition {
     fn from(strategy: DependencyStrategy) -> Self {
         match strategy {
             DependencyStrategy::NotRequired => Self::NotRequired,
+            DependencyStrategy::NixProvided => Self::NixProvided,
             DependencyStrategy::VendorCache => Self::VendorCache,
             DependencyStrategy::BrokeredFetch => Self::BrokeredFetch,
             DependencyStrategy::Both => Self::Both,
+            DependencyStrategy::Unsupported => Self::Unsupported,
         }
     }
 }
@@ -111,9 +104,11 @@ impl From<DependencyAcquisition> for DependencyStrategy {
     fn from(acquisition: DependencyAcquisition) -> Self {
         match acquisition {
             DependencyAcquisition::NotRequired => Self::NotRequired,
+            DependencyAcquisition::NixProvided => Self::NixProvided,
             DependencyAcquisition::VendorCache => Self::VendorCache,
             DependencyAcquisition::BrokeredFetch => Self::BrokeredFetch,
             DependencyAcquisition::Both => Self::Both,
+            DependencyAcquisition::Unsupported => Self::Unsupported,
         }
     }
 }
@@ -135,7 +130,7 @@ pub struct DependencyEvidence {
 
 impl DependencyEvidence {
     pub fn validate(&self, acquisition: DependencyAcquisition) -> Result<(), DependencyError> {
-        if acquisition == DependencyAcquisition::NotRequired {
+        if !acquisition.requires_evidence() {
             return Ok(());
         }
         validate_sha256("lockfile", &self.lockfile_sha256)?;
@@ -167,185 +162,358 @@ impl DependencyEvidence {
     }
 }
 
-/// One Rust dependency copied from the planning contract. The builder preserves
-/// the planning item identity so the evidence and the executed commands refer
-/// to the same dependency set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct RustDependency {
-    pub name: String,
-    pub version: String,
-    pub source: String,
-    pub license: String,
-    #[serde(default)]
-    pub checksum: String,
-    #[serde(default)]
-    pub advisory_status: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum VendorWriteMode {
+    Atomic,
+    InPlace,
 }
 
-impl From<&PlanningDependencyItem> for RustDependency {
-    fn from(item: &PlanningDependencyItem) -> Self {
-        Self {
-            name: item.name.clone(),
-            version: item.version.clone(),
-            source: item.source.clone(),
-            license: item.license.clone(),
-            checksum: item.checksum.clone(),
-            advisory_status: item.advisory_status.clone(),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CredentialMode {
+    None,
+    Ambient,
+}
+
+/// Trusted adapter acquisition contract. Command vectors are copied from the
+/// shared Core adapter registry; model/config data can only select a known
+/// adapter and validated paths, never arbitrary argv.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdapterAcquisitionContract {
+    pub adapter: String,
+    pub registry: String,
+    pub allowed_registries: Vec<String>,
+    pub lockfile_path: String,
+    pub lockfile_sha256: String,
+    pub vendor_path: String,
+    pub write_mode: VendorWriteMode,
+    pub credentials: CredentialMode,
+    pub execute_checks: bool,
+    pub fetch_command: Vec<String>,
+    pub vendor_command: Vec<String>,
+}
+
+impl AdapterAcquisitionContract {
+    pub fn new(planning: &PlanningDependencyPlan) -> Result<Self, DependencyError> {
+        let (fetch_command, vendor_command, _registries) = adapter_commands(
+            &planning.adapter,
+            &planning.lockfile_path,
+            &planning.vendor_path,
+        )
+        .map_err(DependencyError::Invalid)?;
+        Ok(Self {
+            adapter: planning.adapter.clone(),
+            registry: planning.registry.clone(),
+            allowed_registries: planning.allowed_registries.clone(),
+            lockfile_path: planning.lockfile_path.clone(),
+            lockfile_sha256: planning.lockfile_sha256.clone(),
+            vendor_path: planning.vendor_path.clone(),
+            write_mode: VendorWriteMode::Atomic,
+            credentials: CredentialMode::None,
+            execute_checks: false,
+            fetch_command,
+            vendor_command,
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), DependencyError> {
+        if !is_known_adapter(&self.adapter) {
+            return Err(DependencyError::Invalid(format!(
+                "unknown dependency adapter `{}`",
+                self.adapter
+            )));
         }
+        if self.registry.trim().is_empty() {
+            return Err(DependencyError::Invalid(
+                "brokered fetch registry is required".into(),
+            ));
+        }
+        if self.allowed_registries.is_empty()
+            || self
+                .allowed_registries
+                .iter()
+                .any(|registry| registry.trim().is_empty())
+        {
+            return Err(DependencyError::Invalid(
+                "brokered fetch requires a non-empty registry allowlist".into(),
+            ));
+        }
+        if !registry_allowed(&self.registry, &self.allowed_registries) {
+            return Err(DependencyError::RegistryNotAllowlisted(
+                self.registry.clone(),
+            ));
+        }
+        if !is_safe_relative_path(&self.lockfile_path) {
+            return Err(DependencyError::Invalid(
+                "lockfile/manifest path must be a safe relative path".into(),
+            ));
+        }
+        validate_sha256("lockfile", &self.lockfile_sha256)?;
+        if !is_safe_relative_path(&self.vendor_path) {
+            return Err(DependencyError::Invalid(
+                "vendor path must be a safe relative path".into(),
+            ));
+        }
+        if self.write_mode != VendorWriteMode::Atomic {
+            return Err(DependencyError::NonAtomicVendorWrite);
+        }
+        if self.credentials != CredentialMode::None {
+            return Err(DependencyError::CredentialsNotAllowed);
+        }
+        if self.execute_checks {
+            return Err(DependencyError::Invalid(
+                "brokered fetch may not execute checks".into(),
+            ));
+        }
+        let (expected_fetch, expected_vendor, _) =
+            adapter_commands(&self.adapter, &self.lockfile_path, &self.vendor_path)
+                .map_err(DependencyError::Invalid)?;
+        if !command_eq(&self.fetch_command, &expected_fetch) {
+            return Err(DependencyError::InvalidCommand(
+                "fetch command must match the trusted adapter template".into(),
+            ));
+        }
+        if !command_eq(&self.vendor_command, &expected_vendor) {
+            return Err(DependencyError::InvalidCommand(
+                "vendor command must match the trusted adapter template".into(),
+            ));
+        }
+        for command in [&self.fetch_command, &self.vendor_command] {
+            if command.is_empty()
+                || command.iter().any(|token| {
+                    token.is_empty() || token.len() > 512 || token.chars().any(char::is_control)
+                })
+            {
+                return Err(DependencyError::InvalidCommand(
+                    "dependency command contains an empty or unsafe token".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fetch_command(&self) -> &[String] {
+        &self.fetch_command
+    }
+
+    pub fn vendor_command(&self) -> &[String] {
+        &self.vendor_command
     }
 }
 
-impl RustDependency {
-    pub fn validate(&self, owner_approval: Option<&str>) -> Result<(), DependencyError> {
-        if self.name.trim().is_empty()
-            || self.version.trim().is_empty()
-            || self.source.trim().is_empty()
-            || self.license.trim().is_empty()
-            || self.advisory_status.trim().is_empty()
-        {
+/// Generic dependency execution plan. Old Cargo-specific shapes (`kind`/`rust`
+/// fields or Cargo-only commands) are rejected by `deny_unknown_fields` and
+/// adapter command validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DependencyPlan {
+    pub schema_version: u32,
+    pub planning: PlanningDependencyPlan,
+    pub adapter: String,
+    #[serde(default)]
+    pub ecosystem: String,
+    pub acquisition: DependencyAcquisition,
+    pub evidence: DependencyEvidence,
+    #[serde(default)]
+    pub contract: Option<AdapterAcquisitionContract>,
+    #[serde(default)]
+    pub lockfile_path: String,
+    #[serde(default)]
+    pub vendor_path: String,
+}
+
+impl DependencyPlan {
+    pub fn from_planning(
+        planning: &PlanningDependencyPlan,
+        evidence: DependencyEvidence,
+        contract: Option<AdapterAcquisitionContract>,
+    ) -> Result<Self, DependencyError> {
+        let adapter = planning.adapter.clone();
+        let ecosystem = manifest_adapter(&adapter)
+            .map(|adapter| adapter.ecosystem.clone())
+            .unwrap_or_else(|| "unknown".into());
+        let plan = Self {
+            schema_version: DEPENDENCY_SCHEMA_VERSION,
+            planning: planning.clone(),
+            adapter,
+            ecosystem,
+            acquisition: planning.strategy.into(),
+            evidence,
+            contract,
+            lockfile_path: planning.lockfile_path.clone(),
+            vendor_path: planning.vendor_path.clone(),
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    pub fn commands(&self) -> Option<&AdapterAcquisitionContract> {
+        self.contract.as_ref()
+    }
+
+    pub fn validate(&self) -> Result<(), DependencyError> {
+        if self.schema_version != DEPENDENCY_SCHEMA_VERSION {
+            return Err(DependencyError::Invalid(
+                "unsupported dependency schema version".into(),
+            ));
+        }
+        self.planning.validate().map_err(DependencyError::Invalid)?;
+        if self.adapter != self.planning.adapter {
+            return Err(DependencyError::Invalid(
+                "dependency plan adapter must match the planning adapter".into(),
+            ));
+        }
+        if !is_known_adapter(&self.adapter) {
             return Err(DependencyError::Invalid(format!(
-                "dependency `{}` requires name, version, source, license and advisory evidence",
-                self.name
+                "unknown dependency adapter `{}`",
+                self.adapter
             )));
         }
-        if self.version.contains('*') {
-            return Err(DependencyError::WildcardVersion {
-                name: self.name.clone(),
-                version: self.version.clone(),
-            });
+        if self.acquisition != DependencyAcquisition::from(self.planning.strategy) {
+            return Err(DependencyError::Invalid(
+                "dependency acquisition must match the planning strategy".into(),
+            ));
         }
-        if is_git_source(&self.source) {
-            if !is_approved(owner_approval) {
-                return Err(DependencyError::UnapprovedGitDependency(self.name.clone()));
+        if self.acquisition == DependencyAcquisition::NotRequired {
+            if !self.planning.items.is_empty() || self.contract.is_some() {
+                return Err(DependencyError::Invalid(
+                    "a not-required dependency plan cannot carry acquisition contracts".into(),
+                ));
             }
-        } else if !is_local_source(&self.source) {
-            validate_sha256("dependency checksum", &self.checksum)?;
+            return Ok(());
+        }
+        if matches!(
+            self.acquisition,
+            DependencyAcquisition::NixProvided | DependencyAcquisition::Unsupported
+        ) {
+            if self.contract.is_some() {
+                return Err(DependencyError::Invalid(
+                    "a non-acquiring dependency plan cannot carry an acquisition contract".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.evidence.validate(self.acquisition)?;
+        if self.lockfile_path != self.planning.lockfile_path
+            || self.vendor_path != self.planning.vendor_path
+        {
+            return Err(DependencyError::Invalid(
+                "dependency execution paths must match the planning contract".into(),
+            ));
+        }
+        if self.evidence.lockfile_sha256 != self.planning.lockfile_sha256 {
+            return Err(DependencyError::EvidenceMismatch(
+                "lockfile digest differs from planning".into(),
+            ));
+        }
+        let contract = self.contract.as_ref().ok_or_else(|| {
+            DependencyError::Invalid(
+                "dependency acquisition requires a trusted adapter contract".into(),
+            )
+        })?;
+        contract.validate()?;
+        if contract.adapter != self.planning.adapter {
+            return Err(DependencyError::Invalid(
+                "dependency contract adapter must match the planning adapter".into(),
+            ));
+        }
+        if contract.lockfile_path != self.planning.lockfile_path {
+            return Err(DependencyError::Invalid(
+                "dependency contract lockfile must match the planning contract".into(),
+            ));
+        }
+        if contract.lockfile_sha256 != self.planning.lockfile_sha256 {
+            return Err(DependencyError::Invalid(
+                "dependency contract lockfile digest must match the planning contract".into(),
+            ));
+        }
+        if contract.vendor_path != self.planning.vendor_path {
+            return Err(DependencyError::Invalid(
+                "dependency contract vendor path must match the planning contract".into(),
+            ));
+        }
+        if contract.registry != self.planning.registry {
+            return Err(DependencyError::Invalid(
+                "dependency contract registry must match the planning contract".into(),
+            ));
+        }
+        if !self.acquisition.uses_broker() && contract.credentials != CredentialMode::None {
+            return Err(DependencyError::CredentialsNotAllowed);
         }
         Ok(())
     }
 }
 
-/// Exact, deterministic command vectors for the Rust dependency lifecycle.
-/// Acquisition commands may reach the network; every check command is offline
-/// or uses an explicitly bounded local data source. The exact vectors below are
-/// the approved policy: deny uses `--offline`, audit uses `--no-fetch`, SBOM is
-/// lockfile-only, and vet uses `--locked --frozen`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct RustDependencyCommands {
-    pub vendor: Vec<String>,
-    pub build: Vec<String>,
-    pub test: Vec<String>,
-    pub frozen: Vec<String>,
-    pub deny: Vec<String>,
-    pub audit: Vec<String>,
-    pub sbom: Vec<String>,
-    pub vet: Option<Vec<String>>,
+/// Build a frozen execution plan from the generic planning contract. Evidence
+/// hashes are placeholders until acquisition produces candidate-bound evidence;
+/// the pinned lock/manifest digest is already computed from the committed tree
+/// by Core planning.
+pub fn from_frozen_planning(
+    planning: &PlanningDependencyPlan,
+    sbom_ref: &str,
+) -> Result<Option<DependencyPlan>, DependencyError> {
+    planning.validate().map_err(DependencyError::Invalid)?;
+    if planning.strategy == DependencyStrategy::NotRequired {
+        return Ok(None);
+    }
+    let zero = "0".repeat(64);
+    let acquisition = DependencyAcquisition::from(planning.strategy);
+    let adapter = manifest_adapter(&planning.adapter)
+        .ok_or_else(|| DependencyError::Invalid("unknown dependency adapter".into()))?;
+    let _ = adapter;
+    let evidence = DependencyEvidence {
+        lockfile_sha256: if planning.lockfile_sha256.is_empty() {
+            zero.clone()
+        } else {
+            planning.lockfile_sha256.clone()
+        },
+        vendor_sha256: zero.clone(),
+        sbom_ref: if sbom_ref.trim().is_empty() {
+            if planning.sbom_ref.trim().is_empty() {
+                "artifacts/sbom.json".into()
+            } else {
+                planning.sbom_ref.clone()
+            }
+        } else {
+            sbom_ref.into()
+        },
+        sbom_sha256: zero.clone(),
+        license_report_ref: "artifacts/licenses.json".into(),
+        license_report_sha256: zero.clone(),
+        advisory_report_ref: "artifacts/advisories.json".into(),
+        advisory_report_sha256: zero,
+    };
+    let contract = if acquisition.requires_evidence() {
+        Some(AdapterAcquisitionContract::new(planning)?)
+    } else {
+        None
+    };
+    let plan = DependencyPlan {
+        schema_version: DEPENDENCY_SCHEMA_VERSION,
+        planning: planning.clone(),
+        adapter: planning.adapter.clone(),
+        ecosystem: manifest_adapter(&planning.adapter)
+            .map(|adapter| adapter.ecosystem.clone())
+            .unwrap_or_else(|| "unknown".into()),
+        acquisition,
+        evidence,
+        contract,
+        lockfile_path: planning.lockfile_path.clone(),
+        vendor_path: planning.vendor_path.clone(),
+    };
+    plan.validate()?;
+    Ok(Some(plan))
 }
 
-impl RustDependencyCommands {
-    pub fn for_paths(vendor_path: &str, vet_required: bool) -> Self {
-        Self {
-            vendor: vec![
-                "cargo".into(),
-                "vendor".into(),
-                "--locked".into(),
-                vendor_path.into(),
-            ],
-            build: vec![
-                "cargo".into(),
-                "build".into(),
-                "--locked".into(),
-                "--offline".into(),
-            ],
-            test: vec![
-                "cargo".into(),
-                "test".into(),
-                "--locked".into(),
-                "--offline".into(),
-            ],
-            frozen: vec!["cargo".into(), "check".into(), "--frozen".into()],
-            deny: vec![
-                "cargo".into(),
-                "deny".into(),
-                "--offline".into(),
-                "check".into(),
-            ],
-            audit: vec!["cargo".into(), "audit".into(), "--no-fetch".into()],
-            sbom: vec![
-                "cargo".into(),
-                "cyclonedx".into(),
-                "--format".into(),
-                "json".into(),
-            ],
-            vet: vet_required.then(|| {
-                vec![
-                    "cargo".into(),
-                    "vet".into(),
-                    "--locked".into(),
-                    "--frozen".into(),
-                ]
-            }),
-        }
-    }
-
-    pub fn validate(&self, vendor_path: &str, vet_required: bool) -> Result<(), DependencyError> {
-        if !command_eq(&self.vendor, &["cargo", "vendor", "--locked", vendor_path]) {
-            return Err(DependencyError::InvalidCommand(format!(
-                "vendor command must be `cargo vendor --locked {vendor_path}`"
-            )));
-        }
-
-        let expected = Self::for_paths(vendor_path, vet_required);
-        for (name, actual, expected_command, require_offline) in [
-            ("build", &self.build, &expected.build, true),
-            ("test", &self.test, &expected.test, true),
-            ("frozen", &self.frozen, &expected.frozen, true),
-            ("deny", &self.deny, &expected.deny, true),
-            ("audit", &self.audit, &expected.audit, false),
-            ("sbom", &self.sbom, &expected.sbom, false),
-        ] {
-            validate_check_command(name, actual, require_offline)?;
-            if actual != expected_command {
-                return Err(DependencyError::InvalidCommand(format!(
-                    "{name} command must be `{}`",
-                    expected_command.join(" ")
-                )));
-            }
-        }
-
-        match (&self.vet, vet_required) {
-            (None, true) => Err(DependencyError::InvalidCommand(
-                "cargo vet is required".into(),
-            )),
-            (Some(command), _) => {
-                validate_check_command("vet", command, true)?;
-                if !command_eq(command, &["cargo", "vet", "--locked", "--frozen"]) {
-                    return Err(DependencyError::InvalidCommand(
-                        "vet command must be `cargo vet`".into(),
-                    ));
-                }
-                Ok(())
-            }
-            (None, false) => Ok(()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct RustDependencyPlan {
-    pub manifest_path: String,
-    pub lockfile_path: String,
-    pub toolchain_path: String,
-    pub vendor_path: String,
-    pub cargo_config_path: String,
-    pub source_replacement: String,
-    pub dependencies: Vec<RustDependency>,
-    #[serde(default)]
-    pub vet_required: bool,
-    pub commands: RustDependencyCommands,
+/// Build a generic planning plan from a committed-tree inventory and project
+/// policy through the shared adapter registry.
+pub fn plan_from_inventory(
+    inventory: &crate::knowledge::RepositoryInventory,
+    policy: &DependencyPolicy,
+) -> Result<PlanningDependencyPlan, DependencyError> {
+    build_dependency_plan(inventory, policy).map_err(DependencyError::Invalid)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,50 +524,62 @@ pub struct DependencyWorkspaceEvidence {
     pub source_replacement: String,
 }
 
-impl RustDependencyPlan {
-    /// Candidate-bound verification that the workspace actually contains the
-    /// lockfile, toolchain, vendor tree and Cargo source replacement the plan
-    /// claims. This is read-only and fails closed on missing or unsafe paths.
+impl DependencyPlan {
+    /// Candidate-bound verification that the workspace contains the planned
+    /// lockfile/manifests and vendor tree. Read-only and fails closed on
+    /// missing or unsafe paths.
     pub fn validate_workspace(
         &self,
         root: &Path,
     ) -> Result<DependencyWorkspaceEvidence, DependencyError> {
-        self.validate(None)?;
-        let root = AnchoredWorkspace::open(root)?;
-        for (name, relative) in [
-            ("manifest", &self.manifest_path),
-            ("lockfile", &self.lockfile_path),
-            ("toolchain", &self.toolchain_path),
-            ("cargo config", &self.cargo_config_path),
-        ] {
-            if !root.is_file(relative)? {
+        self.validate()?;
+        if !self.acquisition.requires_evidence() {
+            return Ok(DependencyWorkspaceEvidence {
+                lockfile_sha256: String::new(),
+                vendor_sha256: String::new(),
+                source_replacement: String::new(),
+            });
+        }
+        let root_handle = AnchoredWorkspace::open(root)?;
+        for manifest in &self.planning.manifests {
+            if !root_handle.is_file(&manifest.path)? {
                 return Err(DependencyError::Workspace(format!(
-                    "{name} is missing: {relative}"
+                    "manifest is missing: {}",
+                    manifest.path
                 )));
             }
         }
-        if !root.is_dir(&self.vendor_path)? {
+        if !root_handle.is_file(&self.lockfile_path)? {
+            return Err(DependencyError::Workspace(format!(
+                "lockfile/manifest is missing: {}",
+                self.lockfile_path
+            )));
+        }
+        if self.acquisition.uses_vendor() && !root_handle.is_dir(&self.vendor_path)? {
             return Err(DependencyError::Workspace(format!(
                 "vendor directory is missing: {}",
                 self.vendor_path
             )));
         }
-        let config = root.read_to_string(&self.cargo_config_path, "cargo config")?;
-        let replacement = parse_cargo_source_replacement(&config, &self.vendor_path)?;
-        let lockfile = root.read(&self.lockfile_path, "lockfile")?;
+        let lockfile = root_handle.read(&self.lockfile_path, "lockfile")?;
         let lockfile_sha256 = hex_sha256(&lockfile);
-        let vendor = root.open_dir(&self.vendor_path, "vendor directory")?;
-        let vendor_sha256 = hash_tree(&vendor)?;
+        let vendor_sha256 = if self.acquisition.uses_vendor() {
+            let vendor = root_handle.open_dir(&self.vendor_path, "vendor directory")?;
+            hash_tree(&vendor)?
+        } else {
+            String::new()
+        };
         Ok(DependencyWorkspaceEvidence {
             lockfile_sha256,
             vendor_sha256,
-            source_replacement: format!("crates-io -> {replacement} -> {}", self.vendor_path),
+            source_replacement: format!(
+                "{}:{} -> {}",
+                self.adapter, self.lockfile_path, self.vendor_path
+            ),
         })
     }
 
     /// Verify the candidate workspace against persisted supply-chain evidence.
-    /// The lockfile, vendor tree, SBOM, license report and advisory report must
-    /// exist under the candidate root and match the recorded SHA-256 digests.
     pub fn validate_workspace_evidence(
         &self,
         root: &Path,
@@ -407,7 +587,7 @@ impl RustDependencyPlan {
         acquisition: DependencyAcquisition,
     ) -> Result<DependencyWorkspaceEvidence, DependencyError> {
         evidence.validate(acquisition)?;
-        if acquisition == DependencyAcquisition::NotRequired {
+        if !acquisition.requires_evidence() {
             return Ok(DependencyWorkspaceEvidence {
                 lockfile_sha256: String::new(),
                 vendor_sha256: String::new(),
@@ -418,7 +598,7 @@ impl RustDependencyPlan {
         if workspace.lockfile_sha256 != evidence.lockfile_sha256 {
             return Err(DependencyError::EvidenceMismatch("lockfile".into()));
         }
-        if workspace.vendor_sha256 != evidence.vendor_sha256 {
+        if acquisition.uses_vendor() && workspace.vendor_sha256 != evidence.vendor_sha256 {
             return Err(DependencyError::EvidenceMismatch("vendor".into()));
         }
         let root = AnchoredWorkspace::open(root)?;
@@ -444,44 +624,8 @@ impl RustDependencyPlan {
     }
 }
 
-/// Parse the minimal Cargo source-replacement shape the plan requires. The
-/// parser is deliberately strict: duplicate sections/keys, unsupported syntax
-/// and a replacement that does not resolve to the planned vendor directory all
-/// fail closed.
-fn parse_cargo_source_replacement(
-    config: &str,
-    expected_vendor: &str,
-) -> Result<String, DependencyError> {
-    let sections = crate::toml_config::parse_strict_string_tables(config)
-        .map_err(|error| DependencyError::Workspace(error.message().to_string()))?;
-    let crates_io = sections.get("source.crates-io").ok_or_else(|| {
-        DependencyError::Workspace("Cargo config does not define [source.crates-io]".into())
-    })?;
-    let replacement = crates_io.get("replace-with").ok_or_else(|| {
-        DependencyError::Workspace("Cargo config does not replace crates.io".into())
-    })?;
-    let target = sections
-        .get(&format!("source.{replacement}"))
-        .ok_or_else(|| {
-            DependencyError::Workspace("Cargo config replacement source is not defined".into())
-        })?;
-    let directory = target.get("directory").ok_or_else(|| {
-        DependencyError::Workspace("Cargo config replacement source has no directory".into())
-    })?;
-    if directory != expected_vendor {
-        return Err(DependencyError::Workspace(
-            "Cargo config replacement directory does not match the planned vendor path".into(),
-        ));
-    }
-    Ok(replacement.clone())
-}
-
 /// Read-only view of a candidate workspace anchored at an already-opened
-/// directory handle.
-///
-/// `cap-std` resolves every relative path from the directory handle, so a
-/// symlink swapped in after validation cannot redirect a read outside the
-/// candidate. This reduces pathname race exposure; it is **not** process,
+/// directory handle. This reduces pathname race exposure; it is not process,
 /// credential or OS isolation.
 struct AnchoredWorkspace {
     root: Dir,
@@ -518,12 +662,6 @@ impl AnchoredWorkspace {
             .map_err(|error| DependencyError::Workspace(format!("{label}: {error}")))
     }
 
-    fn read_to_string(&self, relative: &str, label: &str) -> Result<String, DependencyError> {
-        self.root
-            .read_to_string(Self::path(relative)?)
-            .map_err(|error| DependencyError::Workspace(format!("{label}: {error}")))
-    }
-
     fn open_dir(&self, relative: &str, label: &str) -> Result<Dir, DependencyError> {
         self.root
             .open_dir(Self::path(relative)?)
@@ -550,6 +688,11 @@ fn collect_files(
     prefix: &str,
     entries: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), DependencyError> {
+    if entries.len() > 200_000 {
+        return Err(DependencyError::Workspace(
+            "vendor tree exceeds its entry bound".into(),
+        ));
+    }
     let mut children = directory
         .entries()
         .map_err(|error| DependencyError::Workspace(format!("vendor directory: {error}")))?
@@ -593,519 +736,6 @@ fn collect_files(
 fn hex_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-impl RustDependencyPlan {
-    pub fn new(dependencies: Vec<RustDependency>) -> Self {
-        let vendor_path = "vendor".to_string();
-        Self {
-            manifest_path: "Cargo.toml".into(),
-            lockfile_path: "Cargo.lock".into(),
-            toolchain_path: "rust-toolchain.toml".into(),
-            vendor_path: vendor_path.clone(),
-            cargo_config_path: ".cargo/config.toml".into(),
-            source_replacement: default_source_replacement(&vendor_path),
-            dependencies,
-            vet_required: false,
-            commands: RustDependencyCommands::for_paths(&vendor_path, false),
-        }
-    }
-
-    pub fn with_vendor_path(mut self, vendor_path: impl Into<String>) -> Self {
-        let vendor_path = vendor_path.into();
-        self.vendor_path = vendor_path.clone();
-        self.source_replacement = default_source_replacement(&vendor_path);
-        self.commands = RustDependencyCommands::for_paths(&vendor_path, self.vet_required);
-        self
-    }
-
-    pub fn with_source_replacement(mut self, source_replacement: impl Into<String>) -> Self {
-        self.source_replacement = source_replacement.into();
-        self
-    }
-
-    pub fn with_vet_required(mut self, vet_required: bool) -> Self {
-        self.vet_required = vet_required;
-        self.commands = RustDependencyCommands::for_paths(&self.vendor_path, vet_required);
-        self
-    }
-
-    pub fn commands(&self) -> &RustDependencyCommands {
-        &self.commands
-    }
-
-    pub fn validate(&self, owner_approval: Option<&str>) -> Result<(), DependencyError> {
-        validate_required_path("manifest", &self.manifest_path, "Cargo.toml")?;
-        validate_required_path("lockfile", &self.lockfile_path, "Cargo.lock")?;
-        validate_required_path("toolchain", &self.toolchain_path, "rust-toolchain.toml")?;
-        validate_required_path("cargo config", &self.cargo_config_path, "config.toml")?;
-        if !is_safe_relative_path(&self.vendor_path) {
-            return Err(DependencyError::Invalid(
-                "vendor path must be a safe relative path".into(),
-            ));
-        }
-        validate_source_replacement(&self.source_replacement, &self.vendor_path)?;
-        for dependency in &self.dependencies {
-            dependency.validate(owner_approval)?;
-        }
-        self.commands.validate(&self.vendor_path, self.vet_required)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum VendorWriteMode {
-    Atomic,
-    InPlace,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CredentialMode {
-    None,
-    Ambient,
-}
-
-/// Network-enabled acquisition boundary. It is intentionally credential-free,
-/// registry-allowlisted, lockfile-bound and check-free. The vendor write is
-/// modeled as atomic so an aborted fetch cannot leave a half-written tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct BrokeredFetch {
-    pub registry: String,
-    pub allowed_registries: Vec<String>,
-    pub lockfile_path: String,
-    pub lockfile_sha256: String,
-    pub vendor_path: String,
-    pub write_mode: VendorWriteMode,
-    pub credentials: CredentialMode,
-    pub execute_checks: bool,
-    pub fetch_command: Vec<String>,
-    pub vendor_command: Vec<String>,
-}
-
-impl BrokeredFetch {
-    pub fn new(
-        registry: impl Into<String>,
-        lockfile_path: impl Into<String>,
-        lockfile_sha256: impl Into<String>,
-        vendor_path: impl Into<String>,
-    ) -> Self {
-        let vendor_path = vendor_path.into();
-        Self {
-            registry: registry.into(),
-            allowed_registries: DEFAULT_ALLOWED_REGISTRIES
-                .iter()
-                .map(|registry| (*registry).to_string())
-                .collect(),
-            lockfile_path: lockfile_path.into(),
-            lockfile_sha256: lockfile_sha256.into(),
-            vendor_command: vec![
-                "cargo".into(),
-                "vendor".into(),
-                "--locked".into(),
-                vendor_path.clone(),
-            ],
-            vendor_path,
-            write_mode: VendorWriteMode::Atomic,
-            credentials: CredentialMode::None,
-            execute_checks: false,
-            fetch_command: vec!["cargo".into(), "fetch".into(), "--locked".into()],
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), DependencyError> {
-        if self.registry.trim().is_empty() {
-            return Err(DependencyError::Invalid(
-                "brokered fetch registry is required".into(),
-            ));
-        }
-        if self.allowed_registries.is_empty()
-            || self
-                .allowed_registries
-                .iter()
-                .any(|registry| registry.trim().is_empty())
-        {
-            return Err(DependencyError::Invalid(
-                "brokered fetch requires a non-empty registry allowlist".into(),
-            ));
-        }
-        if !registry_allowed(&self.registry, &self.allowed_registries) {
-            return Err(DependencyError::RegistryNotAllowlisted(
-                self.registry.clone(),
-            ));
-        }
-
-        validate_required_path("lockfile", &self.lockfile_path, "Cargo.lock")?;
-        validate_sha256("lockfile", &self.lockfile_sha256)?;
-        if !is_safe_relative_path(&self.vendor_path) {
-            return Err(DependencyError::Invalid(
-                "vendor path must be a safe relative path".into(),
-            ));
-        }
-        if self.write_mode != VendorWriteMode::Atomic {
-            return Err(DependencyError::NonAtomicVendorWrite);
-        }
-        if self.credentials != CredentialMode::None {
-            return Err(DependencyError::CredentialsNotAllowed);
-        }
-        if self.execute_checks {
-            return Err(DependencyError::Invalid(
-                "brokered fetch may not execute checks".into(),
-            ));
-        }
-        if !command_eq(&self.fetch_command, &["cargo", "fetch", "--locked"]) {
-            return Err(DependencyError::InvalidCommand(
-                "fetch command must be `cargo fetch --locked`".into(),
-            ));
-        }
-        if !command_eq(
-            &self.vendor_command,
-            &["cargo", "vendor", "--locked", self.vendor_path.as_str()],
-        ) {
-            return Err(DependencyError::InvalidCommand(format!(
-                "vendor command must be `cargo vendor --locked {}`",
-                self.vendor_path
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// A dependency plan that preserves the existing planning contract and adds the
-/// deterministic execution/evidence detail WP4 needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DependencyPlan {
-    pub schema_version: u32,
-    pub planning: PlanningDependencyPlan,
-    pub kind: DependencyKind,
-    pub acquisition: DependencyAcquisition,
-    pub evidence: DependencyEvidence,
-    #[serde(default)]
-    pub rust: Option<RustDependencyPlan>,
-    #[serde(default)]
-    pub brokered_fetch: Option<BrokeredFetch>,
-}
-
-impl DependencyPlan {
-    pub fn from_planning(
-        planning: &PlanningDependencyPlan,
-        kind: DependencyKind,
-        evidence: DependencyEvidence,
-        brokered_fetch: Option<BrokeredFetch>,
-    ) -> Result<Self, DependencyError> {
-        let mut builder = DependencyPlanBuilder::new(planning, kind, evidence);
-        if let Some(fetch) = brokered_fetch {
-            builder = builder.brokered_fetch(fetch);
-        }
-        builder.build()
-    }
-
-    pub fn commands(&self) -> Option<&RustDependencyCommands> {
-        self.rust.as_ref().map(RustDependencyPlan::commands)
-    }
-
-    pub fn validate(&self) -> Result<(), DependencyError> {
-        if self.schema_version != DEPENDENCY_SCHEMA_VERSION {
-            return Err(DependencyError::Invalid(
-                "unsupported dependency schema version".into(),
-            ));
-        }
-        self.planning.validate().map_err(DependencyError::Invalid)?;
-        if self.acquisition != DependencyAcquisition::from(self.planning.strategy) {
-            return Err(DependencyError::Invalid(
-                "dependency acquisition must match the planning strategy".into(),
-            ));
-        }
-        if self.acquisition == DependencyAcquisition::NotRequired {
-            if !self.planning.items.is_empty() {
-                return Err(DependencyError::Invalid(
-                    "a not-required dependency plan cannot list dependencies".into(),
-                ));
-            }
-            if self.rust.is_some() || self.brokered_fetch.is_some() {
-                return Err(DependencyError::Invalid(
-                    "a not-required dependency plan cannot carry acquisition contracts".into(),
-                ));
-            }
-            return Ok(());
-        }
-
-        self.evidence.validate(self.acquisition)?;
-        for item in &self.planning.items {
-            validate_planning_item(item, self.planning.owner_approval.as_deref())?;
-        }
-
-        match self.kind {
-            DependencyKind::Rust => {
-                let rust = self.rust.as_ref().ok_or_else(|| {
-                    DependencyError::Invalid(
-                        "a Rust dependency plan requires a RustDependencyPlan".into(),
-                    )
-                })?;
-                rust.validate(self.planning.owner_approval.as_deref())?;
-                validate_rust_items_match(&self.planning.items, &rust.dependencies)?;
-
-                if self.acquisition.uses_broker() {
-                    let fetch = self.brokered_fetch.as_ref().ok_or_else(|| {
-                        DependencyError::Invalid(
-                            "brokered fetch acquisition requires a BrokeredFetch contract".into(),
-                        )
-                    })?;
-                    fetch.validate()?;
-                    if fetch.lockfile_path != rust.lockfile_path {
-                        return Err(DependencyError::Invalid(
-                            "brokered fetch lockfile must match the Rust plan".into(),
-                        ));
-                    }
-                    if fetch.lockfile_sha256 != self.evidence.lockfile_sha256 {
-                        return Err(DependencyError::Invalid(
-                            "brokered fetch lockfile hash must match the dependency evidence"
-                                .into(),
-                        ));
-                    }
-                    if fetch.vendor_path != rust.vendor_path {
-                        return Err(DependencyError::Invalid(
-                            "brokered fetch vendor path must match the Rust plan".into(),
-                        ));
-                    }
-                } else if self.brokered_fetch.is_some() {
-                    return Err(DependencyError::Invalid(
-                        "a vendor-cache plan must not carry a brokered fetch contract".into(),
-                    ));
-                }
-            }
-            DependencyKind::Node | DependencyKind::Python | DependencyKind::Other => {
-                if self.rust.is_some() {
-                    return Err(DependencyError::Invalid(
-                        "only a Rust dependency plan may carry Rust commands".into(),
-                    ));
-                }
-                if self.brokered_fetch.is_some() {
-                    return Err(DependencyError::Invalid(
-                        "the brokered fetch contract is Rust-specific".into(),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Build a frozen execution plan from the planning contract. Planning evidence
-/// hashes are placeholders (`0` repeated) until the acquisition produces the
-/// candidate-bound evidence; a brokered strategy requires the exact frozen
-/// lockfile digest supplied by the caller.
-pub fn from_frozen_planning(
-    planning: &PlanningDependencyPlan,
-    kind: DependencyKind,
-    lockfile_sha256: Option<&str>,
-    vendor_path: &str,
-    sbom_ref: &str,
-) -> Result<Option<DependencyPlan>, DependencyError> {
-    if planning.strategy == DependencyStrategy::NotRequired {
-        return Ok(None);
-    }
-    let broker = matches!(
-        planning.strategy,
-        DependencyStrategy::BrokeredFetch | DependencyStrategy::Both
-    );
-    let lockfile_sha256 = match (broker, lockfile_sha256) {
-        (true, None) => {
-            return Err(DependencyError::Invalid(
-                "a brokered dependency plan requires a frozen Cargo.lock digest".into(),
-            ));
-        }
-        (_, Some(value)) => {
-            validate_sha256("lockfile", value)?;
-            value.to_owned()
-        }
-        (false, None) => "0".repeat(64),
-    };
-    let zero = "0".repeat(64);
-    let evidence = DependencyEvidence {
-        lockfile_sha256: lockfile_sha256.clone(),
-        vendor_sha256: zero.clone(),
-        sbom_ref: if sbom_ref.trim().is_empty() {
-            "artifacts/sbom.json".into()
-        } else {
-            sbom_ref.into()
-        },
-        sbom_sha256: zero.clone(),
-        license_report_ref: "artifacts/licenses.json".into(),
-        license_report_sha256: zero.clone(),
-        advisory_report_ref: "artifacts/advisories.json".into(),
-        advisory_report_sha256: zero,
-    };
-    let rust = RustDependencyPlan::new(planning.items.iter().map(RustDependency::from).collect())
-        .with_vendor_path(vendor_path);
-    let fetch = broker.then(|| {
-        BrokeredFetch::new(
-            DEFAULT_ALLOWED_REGISTRIES[1],
-            "Cargo.lock",
-            lockfile_sha256,
-            vendor_path,
-        )
-    });
-    let mut builder = DependencyPlanBuilder::new(planning, kind, evidence).rust(rust);
-    if let Some(fetch) = fetch {
-        builder = builder.brokered_fetch(fetch);
-    }
-    builder.build().map(Some)
-}
-
-pub struct DependencyPlanBuilder<'a> {
-    planning: &'a PlanningDependencyPlan,
-    kind: DependencyKind,
-    evidence: DependencyEvidence,
-    rust: Option<RustDependencyPlan>,
-    brokered_fetch: Option<BrokeredFetch>,
-}
-
-impl<'a> DependencyPlanBuilder<'a> {
-    pub fn new(
-        planning: &'a PlanningDependencyPlan,
-        kind: DependencyKind,
-        evidence: DependencyEvidence,
-    ) -> Self {
-        Self {
-            planning,
-            kind,
-            evidence,
-            rust: None,
-            brokered_fetch: None,
-        }
-    }
-
-    pub fn rust(mut self, rust: RustDependencyPlan) -> Self {
-        self.rust = Some(rust);
-        self
-    }
-
-    pub fn brokered_fetch(mut self, brokered_fetch: BrokeredFetch) -> Self {
-        self.brokered_fetch = Some(brokered_fetch);
-        self
-    }
-
-    pub fn build(self) -> Result<DependencyPlan, DependencyError> {
-        let rust = self.rust.or_else(|| {
-            (self.kind == DependencyKind::Rust
-                && self.planning.strategy != DependencyStrategy::NotRequired)
-                .then(|| {
-                    RustDependencyPlan::new(
-                        self.planning
-                            .items
-                            .iter()
-                            .map(RustDependency::from)
-                            .collect(),
-                    )
-                })
-        });
-        let plan = DependencyPlan {
-            schema_version: DEPENDENCY_SCHEMA_VERSION,
-            planning: self.planning.clone(),
-            kind: self.kind,
-            acquisition: self.planning.strategy.into(),
-            evidence: self.evidence,
-            rust,
-            brokered_fetch: self.brokered_fetch,
-        };
-        plan.validate()?;
-        Ok(plan)
-    }
-}
-
-fn validate_planning_item(
-    item: &PlanningDependencyItem,
-    owner_approval: Option<&str>,
-) -> Result<(), DependencyError> {
-    if item.name.trim().is_empty()
-        || item.version.trim().is_empty()
-        || item.source.trim().is_empty()
-        || item.license.trim().is_empty()
-        || item.advisory_status.trim().is_empty()
-    {
-        return Err(DependencyError::Invalid(format!(
-            "dependency `{}` requires name, version, source, license and advisory evidence",
-            item.name
-        )));
-    }
-    if item.version.contains('*') {
-        return Err(DependencyError::WildcardVersion {
-            name: item.name.clone(),
-            version: item.version.clone(),
-        });
-    }
-    if is_git_source(&item.source) && !is_approved(owner_approval) {
-        return Err(DependencyError::UnapprovedGitDependency(item.name.clone()));
-    }
-    Ok(())
-}
-
-fn validate_rust_items_match(
-    items: &[PlanningDependencyItem],
-    dependencies: &[RustDependency],
-) -> Result<(), DependencyError> {
-    let expected: Vec<RustDependency> = items.iter().map(RustDependency::from).collect();
-    if expected != dependencies {
-        return Err(DependencyError::Invalid(
-            "Rust dependency plan must mirror the planning dependency items".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_check_command(
-    name: &str,
-    command: &[String],
-    require_offline: bool,
-) -> Result<(), DependencyError> {
-    if command.first().map(String::as_str) != Some("cargo") {
-        return Err(DependencyError::InvalidCommand(format!(
-            "{name} must invoke cargo"
-        )));
-    }
-    if command.iter().any(|token| is_online_token(token)) {
-        return Err(DependencyError::OnlineCheck(command.join(" ")));
-    }
-    if require_offline {
-        let offline = command
-            .iter()
-            .any(|token| token == "--offline" || token == "--frozen" || token == "--no-fetch");
-        if !offline {
-            return Err(DependencyError::OnlineCheck(command.join(" ")));
-        }
-    }
-    Ok(())
-}
-
-fn is_online_token(token: &str) -> bool {
-    ONLINE_COMMAND_TOKENS.contains(&token.trim_start_matches('-'))
-}
-
-fn validate_required_path(
-    field: &'static str,
-    value: &str,
-    expected_file: &str,
-) -> Result<(), DependencyError> {
-    if !is_safe_relative_path(value) || !has_file_name(value, expected_file) {
-        return Err(DependencyError::Invalid(format!(
-            "{field} path must be a safe relative path ending in {expected_file}"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_source_replacement(
-    source_replacement: &str,
-    vendor_path: &str,
-) -> Result<(), DependencyError> {
-    parse_cargo_source_replacement(source_replacement, vendor_path).map_err(|_| {
-        DependencyError::Invalid(
-            "source replacement must map crates-io to the vendor directory".into(),
-        )
-    })?;
-    Ok(())
-}
 
 fn validate_sha256(field: &'static str, value: &str) -> Result<(), DependencyError> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1116,54 +746,12 @@ fn validate_sha256(field: &'static str, value: &str) -> Result<(), DependencyErr
     Ok(())
 }
 
-fn is_safe_relative_path(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 512
-        && !value.starts_with('/')
-        && !value.starts_with('\\')
-        && !value.contains(':')
-        && !value.contains('"')
-        && !value.contains('\'')
-        && value.chars().all(|character| !character.is_control())
-        && value
-            .split(['/', '\\'])
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-}
-
-fn has_file_name(value: &str, expected: &str) -> bool {
-    value.rsplit(['/', '\\']).next() == Some(expected)
-}
-
-fn is_approved(owner_approval: Option<&str>) -> bool {
-    owner_approval.is_some_and(|approval| !approval.trim().is_empty())
-}
-
-fn is_git_source(source: &str) -> bool {
-    let source = source.trim().to_ascii_lowercase();
-    source.starts_with("git+")
-        || source.starts_with("git:")
-        || source.starts_with("git=")
-        || source.starts_with("git ")
-        || source.contains("git =")
-        || source.contains("git=")
-}
-
-fn is_local_source(source: &str) -> bool {
-    let source = source.trim().to_ascii_lowercase();
-    source.starts_with("path+")
-        || source.starts_with("path:")
-        || source.starts_with("path=")
-        || source == "workspace"
-        || source.starts_with("workspace+")
+fn command_eq(command: &[String], expected: &[String]) -> bool {
+    command == expected
 }
 
 fn normalize_registry(value: &str) -> String {
-    let value = value.trim();
-    let value = value
-        .strip_prefix("registry+")
-        .or_else(|| value.strip_prefix("sparse+"))
-        .unwrap_or(value);
-    value.trim_end_matches('/').to_ascii_lowercase()
+    manifest_adapters::normalize_registry(value)
 }
 
 /// Whether a registry reference matches one of the explicitly allowed
@@ -1177,58 +765,11 @@ pub fn registry_allowed(registry: &str, allowed: &[String]) -> bool {
             .any(|candidate| normalize_registry(candidate) == registry)
 }
 
-fn command_eq(command: &[String], expected: &[&str]) -> bool {
-    command.len() == expected.len()
-        && command
-            .iter()
-            .zip(expected)
-            .all(|(actual, expected)| actual.as_str() == *expected)
-}
-
-fn default_source_replacement(vendor_path: &str) -> String {
-    format!(
-        "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"{vendor_path}\"\n"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn planning_item() -> PlanningDependencyItem {
-        PlanningDependencyItem {
-            name: "serde".into(),
-            version: "1.0.226".into(),
-            source: "registry+https://github.com/rust-lang/crates.io-index".into(),
-            license: "MIT OR Apache-2.0".into(),
-            checksum: "a".repeat(64),
-            advisory_status: "no-known-advisories".into(),
-            sbom_ref: "artifacts/sbom.json".into(),
-        }
-    }
-
-    fn planning_plan(strategy: DependencyStrategy) -> PlanningDependencyPlan {
-        let items = if strategy == DependencyStrategy::NotRequired {
-            Vec::new()
-        } else {
-            vec![planning_item()]
-        };
-        PlanningDependencyPlan {
-            strategy,
-            items,
-            cache_ref: if strategy == DependencyStrategy::NotRequired {
-                String::new()
-            } else {
-                "vendor".into()
-            },
-            sbom_ref: if strategy == DependencyStrategy::NotRequired {
-                String::new()
-            } else {
-                "artifacts/sbom.json".into()
-            },
-            owner_approval: None,
-        }
-    }
+    use crate::manifest_adapters::{DependencyPolicy, scan_contents};
+    use std::collections::BTreeMap;
 
     fn evidence() -> DependencyEvidence {
         DependencyEvidence {
@@ -1243,552 +784,208 @@ mod tests {
         }
     }
 
-    fn rust_plan() -> RustDependencyPlan {
-        RustDependencyPlan::new(vec![RustDependency::from(&planning_item())])
+    fn tree(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+            .collect()
+    }
+
+    fn plan_for(contents: &[(&str, &str)], policy: &DependencyPolicy) -> DependencyPlan {
+        let inventory = scan_contents(&tree(contents));
+        let planning = plan_from_inventory(&inventory, policy).unwrap();
+        from_frozen_planning(&planning, "artifacts/sbom.json")
+            .unwrap()
+            .expect("acquisition plan")
     }
 
     #[test]
-    fn workspace_evidence_requires_lock_toolchain_vendor_and_source_replacement() {
-        let root = std::env::temp_dir().join(format!("factory-deps-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join(".cargo")).unwrap();
-        std::fs::create_dir_all(root.join("vendor")).unwrap();
-        std::fs::write(root.join("Cargo.toml"), "[package]\nname=\"x\"\n").unwrap();
-        std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        std::fs::write(root.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
-        std::fs::write(
-            root.join(".cargo/config.toml"),
-            "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n",
-        )
-        .unwrap();
-        std::fs::create_dir_all(root.join("artifacts")).unwrap();
-        std::fs::write(root.join("vendor/dep.txt"), "crate").unwrap();
-        std::fs::write(root.join("artifacts/sbom.json"), "sbom").unwrap();
-        std::fs::write(root.join("artifacts/licenses.json"), "licenses").unwrap();
-        std::fs::write(root.join("artifacts/advisories.json"), "advisories").unwrap();
-        let workspace = RustDependencyPlan::new(Vec::new())
-            .validate_workspace(&root)
+    fn nix_plan_is_nix_provided_without_broker_or_cargo() {
+        let inventory = scan_contents(&tree(&[
+            ("flake.nix", "{ }\n"),
+            ("flake.lock", "{\"nodes\":{\"root\":{\"inputs\":{}}}}\n"),
+            ("devenv.nix", "{ }\n"),
+        ]));
+        let planning = plan_from_inventory(&inventory, &DependencyPolicy::default()).unwrap();
+        assert_eq!(planning.strategy, DependencyStrategy::NixProvided);
+        let plan = from_frozen_planning(&planning, "artifacts/sbom.json")
+            .unwrap()
             .unwrap();
-        assert_eq!(workspace.lockfile_sha256.len(), 64);
-        assert_eq!(workspace.vendor_sha256.len(), 64);
-        // Pin the exact vendor hash input: relative name, NUL, bytes, NUL.
-        assert_eq!(workspace.vendor_sha256, hex_sha256(b"dep.txt\0crate\0"));
-        let mut evidence = DependencyEvidence {
-            lockfile_sha256: workspace.lockfile_sha256.clone(),
-            vendor_sha256: workspace.vendor_sha256.clone(),
-            sbom_ref: "artifacts/sbom.json".into(),
-            sbom_sha256: hex_sha256(b"sbom"),
-            license_report_ref: "artifacts/licenses.json".into(),
-            license_report_sha256: hex_sha256(b"licenses"),
-            advisory_report_ref: "artifacts/advisories.json".into(),
-            advisory_report_sha256: hex_sha256(b"advisories"),
-        };
-        RustDependencyPlan::new(Vec::new())
-            .validate_workspace_evidence(&root, &evidence, DependencyAcquisition::VendorCache)
-            .unwrap();
-        evidence.vendor_sha256 = "d".repeat(64);
-        assert!(matches!(
-            RustDependencyPlan::new(Vec::new()).validate_workspace_evidence(
-                &root,
-                &evidence,
-                DependencyAcquisition::VendorCache
-            ),
-            Err(DependencyError::EvidenceMismatch(_))
-        ));
-        std::fs::remove_file(root.join("Cargo.lock")).unwrap();
-        assert!(
-            RustDependencyPlan::new(Vec::new())
-                .validate_workspace(&root)
-                .is_err()
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn anchored_reads_reject_symlink_escapes_and_vendor_links() {
-        use std::os::unix::fs::symlink;
-
-        let root = std::env::temp_dir().join(format!("factory-deps-{}", uuid::Uuid::new_v4()));
-        let outside =
-            std::env::temp_dir().join(format!("factory-deps-outside-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join(".cargo")).unwrap();
-        std::fs::create_dir_all(root.join("vendor")).unwrap();
-        std::fs::create_dir_all(root.join("artifacts")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(root.join("Cargo.toml"), "[package]\nname=\"x\"\n").unwrap();
-        std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        std::fs::write(root.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
-        std::fs::write(
-            root.join(".cargo/config.toml"),
-            "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n",
-        )
-        .unwrap();
-        std::fs::write(root.join("vendor/dep.txt"), "crate").unwrap();
-        std::fs::write(root.join("artifacts/sbom.json"), "sbom").unwrap();
-        std::fs::write(root.join("artifacts/licenses.json"), "licenses").unwrap();
-        std::fs::write(root.join("artifacts/advisories.json"), "advisories").unwrap();
-        std::fs::write(outside.join("secret.json"), "outside").unwrap();
-        symlink(&outside, root.join("artifacts/linked")).unwrap();
-
-        let workspace = RustDependencyPlan::new(Vec::new())
-            .validate_workspace(&root)
-            .unwrap();
-        let plan = RustDependencyPlan::new(Vec::new());
-        let escaped = DependencyEvidence {
-            lockfile_sha256: workspace.lockfile_sha256.clone(),
-            vendor_sha256: workspace.vendor_sha256.clone(),
-            sbom_ref: "artifacts/linked/secret.json".into(),
-            sbom_sha256: hex_sha256(b"outside"),
-            license_report_ref: "artifacts/licenses.json".into(),
-            license_report_sha256: hex_sha256(b"licenses"),
-            advisory_report_ref: "artifacts/advisories.json".into(),
-            advisory_report_sha256: hex_sha256(b"advisories"),
-        };
-        assert!(matches!(
-            plan.validate_workspace_evidence(&root, &escaped, DependencyAcquisition::VendorCache),
-            Err(DependencyError::Workspace(_))
-        ));
-
-        symlink(outside.join("secret.json"), root.join("vendor/escape.txt")).unwrap();
-        assert!(matches!(
-            plan.validate_workspace(&root),
-            Err(DependencyError::Workspace(_))
-        ));
-
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(outside);
-    }
-
-    #[test]
-    fn cargo_source_replacement_rejects_wrong_or_ambiguous_targets() {
-        let valid = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n";
-        assert_eq!(
-            parse_cargo_source_replacement(valid, "vendor").unwrap(),
-            "vendored-sources"
-        );
-        let wrong_directory = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"elsewhere\"\n";
-        assert!(parse_cargo_source_replacement(wrong_directory, "vendor").is_err());
-        let missing_target = "[source.crates-io]\nreplace-with = \"missing\"\n";
-        assert!(parse_cargo_source_replacement(missing_target, "vendor").is_err());
-        let duplicate = "[source.crates-io]\nreplace-with = \"a\"\nreplace-with = \"b\"\n";
-        assert!(parse_cargo_source_replacement(duplicate, "vendor").is_err());
-    }
-
-    fn brokered_fetch() -> BrokeredFetch {
-        BrokeredFetch::new(
-            "registry+https://github.com/rust-lang/crates.io-index",
-            "Cargo.lock",
-            "b".repeat(64),
-            "vendor",
-        )
-    }
-
-    fn plan(strategy: DependencyStrategy) -> DependencyPlan {
-        let planning = planning_plan(strategy);
-        let fetch = matches!(
-            strategy,
-            DependencyStrategy::BrokeredFetch | DependencyStrategy::Both
-        )
-        .then(brokered_fetch);
-        DependencyPlan::from_planning(&planning, DependencyKind::Rust, evidence(), fetch)
-            .expect("valid plan")
-    }
-
-    #[test]
-    fn valid_rust_plan_builds_exact_offline_commands() {
-        let plan = plan(DependencyStrategy::VendorCache);
-        assert!(plan.validate().is_ok());
-        assert_eq!(plan.acquisition, DependencyAcquisition::VendorCache);
-        assert_eq!(
-            plan.planning,
-            planning_plan(DependencyStrategy::VendorCache)
-        );
-
-        let commands = plan.commands().expect("rust commands");
-        assert_eq!(
-            commands.vendor,
-            vec!["cargo", "vendor", "--locked", "vendor"]
-        );
-        assert_eq!(
-            commands.build,
-            vec!["cargo", "build", "--locked", "--offline"]
-        );
-        assert_eq!(
-            commands.test,
-            vec!["cargo", "test", "--locked", "--offline"]
-        );
-        assert_eq!(commands.frozen, vec!["cargo", "check", "--frozen"]);
-        assert_eq!(commands.deny, vec!["cargo", "deny", "--offline", "check"]);
-        assert_eq!(commands.audit, vec!["cargo", "audit", "--no-fetch"]);
-        assert_eq!(
-            commands.sbom,
-            vec!["cargo", "cyclonedx", "--format", "json"]
-        );
-        assert_eq!(commands.vet, None);
-    }
-
-    #[test]
-    fn builder_derives_the_default_rust_plan_from_planning_items() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-        let plan = DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-            .build()
-            .expect("default rust plan");
-        assert_eq!(
-            plan.commands().expect("rust commands").build,
-            vec!["cargo", "build", "--locked", "--offline"]
-        );
-        assert_eq!(
-            plan.rust.expect("rust plan").dependencies,
-            vec![RustDependency::from(&planning_item())]
-        );
-    }
-
-    #[test]
-    fn optional_cargo_vet_builds_a_deterministic_command() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-        let rust = rust_plan().with_vet_required(true);
-        let plan = DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-            .rust(rust)
-            .build()
-            .expect("valid plan with vet");
-        assert_eq!(
-            plan.commands().expect("rust commands").vet,
-            Some(vec![
-                "cargo".into(),
-                "vet".into(),
-                "--locked".into(),
-                "--frozen".into(),
-            ])
-        );
-    }
-
-    #[test]
-    fn rust_plan_requires_lockfile_and_toolchain() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-
-        let mut rust = rust_plan();
-        rust.lockfile_path = String::new();
-        assert!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-                .rust(rust)
-                .build()
-                .is_err()
-        );
-
-        let mut rust = rust_plan();
-        rust.toolchain_path = "rust-toolchain".into();
-        assert!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-                .rust(rust)
-                .build()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn rust_plan_requires_vendor_path_and_source_replacement() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-
-        let mut rust = rust_plan();
-        rust.vendor_path = String::new();
-        assert!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-                .rust(rust)
-                .build()
-                .is_err()
-        );
-
-        let mut rust = rust_plan();
-        rust.source_replacement = "[source.crates-io]\nreplace-with = \"missing\"\n".into();
-        assert!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-                .rust(rust)
-                .build()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn missing_lockfile_vendor_and_sbom_evidence_are_rejected() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-
-        let mut missing_lockfile = evidence();
-        missing_lockfile.lockfile_sha256.clear();
-        assert!(matches!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, missing_lockfile, None),
-            Err(DependencyError::Invalid(_))
-        ));
-
-        let mut missing_vendor = evidence();
-        missing_vendor.vendor_sha256.clear();
-        assert!(matches!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, missing_vendor, None),
-            Err(DependencyError::Invalid(_))
-        ));
-
-        let mut missing_brokered_vendor = evidence();
-        missing_brokered_vendor.vendor_sha256.clear();
-        assert!(matches!(
-            DependencyPlan::from_planning(
-                &planning_plan(DependencyStrategy::BrokeredFetch),
-                DependencyKind::Rust,
-                missing_brokered_vendor,
-                Some(brokered_fetch())
-            ),
-            Err(DependencyError::Invalid(_))
-        ));
-
-        let mut missing_sbom = evidence();
-        missing_sbom.sbom_ref.clear();
-        assert_eq!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, missing_sbom, None)
-                .expect_err("missing sbom"),
-            DependencyError::MissingEvidence("sbom")
-        );
-
-        let mut missing_license = evidence();
-        missing_license.license_report_ref.clear();
-        assert_eq!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, missing_license, None)
-                .expect_err("missing license"),
-            DependencyError::MissingEvidence("license")
-        );
-
-        let mut missing_advisory = evidence();
-        missing_advisory.advisory_report_ref.clear();
-        assert_eq!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, missing_advisory, None)
-                .expect_err("missing advisory"),
-            DependencyError::MissingEvidence("advisory")
-        );
-    }
-
-    #[test]
-    fn wildcard_versions_are_rejected() {
-        let mut planning = planning_plan(DependencyStrategy::VendorCache);
-        planning.items[0].version = "1.*".into();
-        assert!(matches!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, evidence(), None),
-            Err(DependencyError::WildcardVersion { .. })
-        ));
-    }
-
-    #[test]
-    fn git_dependencies_require_explicit_owner_approval() {
-        let mut planning = planning_plan(DependencyStrategy::VendorCache);
-        planning.items[0].source = "git+https://github.com/example/repo".into();
-        planning.items[0].checksum.clear();
-
-        assert!(matches!(
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, evidence(), None),
-            Err(DependencyError::UnapprovedGitDependency(name)) if name == "serde"
-        ));
-
-        planning.owner_approval = Some("owner-1".into());
-        let approved =
-            DependencyPlan::from_planning(&planning, DependencyKind::Rust, evidence(), None)
-                .expect("approved git dependency");
-        assert!(approved.validate().is_ok());
-    }
-
-    #[test]
-    fn online_check_commands_are_rejected() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-
-        let mut rust = rust_plan();
-        rust.commands.build = vec!["cargo".into(), "build".into()];
-        assert!(matches!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-                .rust(rust)
-                .build(),
-            Err(DependencyError::OnlineCheck(_))
-        ));
-
-        let mut rust = rust_plan();
-        rust.commands.audit = vec!["cargo".into(), "update".into()];
-        assert!(matches!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Rust, evidence())
-                .rust(rust)
-                .build(),
-            Err(DependencyError::OnlineCheck(_))
-        ));
-    }
-
-    #[test]
-    fn brokered_fetch_requires_allowlist_lockfile_and_atomic_write() {
-        let valid = brokered_fetch();
-        assert!(valid.validate().is_ok());
-        assert_eq!(valid.fetch_command, vec!["cargo", "fetch", "--locked"]);
-        assert_eq!(
-            valid.vendor_command,
-            vec!["cargo", "vendor", "--locked", "vendor"]
-        );
-
-        let mut unlisted = brokered_fetch();
-        unlisted.registry = "https://example.invalid/index".into();
-        assert!(matches!(
-            unlisted.validate(),
-            Err(DependencyError::RegistryNotAllowlisted(_))
-        ));
-
-        let mut missing_lockfile = brokered_fetch();
-        missing_lockfile.lockfile_path = "Cargo.toml".into();
-        assert!(missing_lockfile.validate().is_err());
-
-        let mut missing_hash = brokered_fetch();
-        missing_hash.lockfile_sha256.clear();
-        assert!(missing_hash.validate().is_err());
-
-        let mut non_atomic = brokered_fetch();
-        non_atomic.write_mode = VendorWriteMode::InPlace;
-        assert_eq!(
-            non_atomic.validate().expect_err("non-atomic"),
-            DependencyError::NonAtomicVendorWrite
-        );
-
-        let mut unlocked = brokered_fetch();
-        unlocked.fetch_command = vec!["cargo".into(), "fetch".into()];
-        assert!(unlocked.validate().is_err());
-    }
-
-    #[test]
-    fn brokered_fetch_rejects_credentials_and_check_execution() {
-        let mut credentialed = brokered_fetch();
-        credentialed.credentials = CredentialMode::Ambient;
-        assert_eq!(
-            credentialed.validate().expect_err("credentials"),
-            DependencyError::CredentialsNotAllowed
-        );
-
-        let mut checks = brokered_fetch();
-        checks.execute_checks = true;
-        assert!(matches!(
-            checks.validate(),
-            Err(DependencyError::Invalid(message)) if message.contains("checks")
-        ));
-    }
-
-    #[test]
-    fn both_acquisition_requires_matching_broker_contract() {
-        let plan = plan(DependencyStrategy::Both);
-        assert!(plan.validate().is_ok());
-        assert!(plan.brokered_fetch.is_some());
-
-        let mut fetch = brokered_fetch();
-        fetch.vendor_path = "cache".into();
-        fetch.vendor_command = vec![
-            "cargo".into(),
-            "vendor".into(),
-            "--locked".into(),
-            "cache".into(),
-        ];
-        assert!(matches!(
-            DependencyPlan::from_planning(
-                &planning_plan(DependencyStrategy::Both),
-                DependencyKind::Rust,
-                evidence(),
-                Some(fetch)
-            ),
-            Err(DependencyError::Invalid(_))
-        ));
-    }
-
-    #[test]
-    fn not_required_plan_needs_no_evidence_or_commands() {
-        let plan = DependencyPlan::from_planning(
-            &planning_plan(DependencyStrategy::NotRequired),
-            DependencyKind::Rust,
-            DependencyEvidence {
-                lockfile_sha256: String::new(),
-                vendor_sha256: String::new(),
-                sbom_ref: String::new(),
-                sbom_sha256: String::new(),
-                license_report_ref: String::new(),
-                license_report_sha256: String::new(),
-                advisory_report_ref: String::new(),
-                advisory_report_sha256: String::new(),
-            },
-            None,
-        )
-        .expect("not-required plan");
-        assert!(plan.validate().is_ok());
-        assert!(plan.rust.is_none());
+        assert_eq!(plan.acquisition, DependencyAcquisition::NixProvided);
+        assert!(plan.contract.is_none());
+        assert!(!plan.acquisition.uses_broker());
+        assert!(!plan.acquisition.uses_vendor());
         assert!(plan.commands().is_none());
     }
 
     #[test]
-    fn frozen_planning_converts_to_an_execution_plan_or_blocks() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-        let plan = from_frozen_planning(
-            &planning,
-            DependencyKind::Rust,
-            None,
-            "vendor",
-            "artifacts/sbom.json",
-        )
-        .unwrap()
-        .expect("vendor plan");
-        assert_eq!(plan.acquisition, DependencyAcquisition::VendorCache);
-        assert!(plan.brokered_fetch.is_none());
-        assert_eq!(plan.rust.as_ref().expect("rust plan").vendor_path, "vendor");
-
-        let broker = planning_plan(DependencyStrategy::BrokeredFetch);
-        assert!(
-            from_frozen_planning(
-                &broker,
-                DependencyKind::Rust,
-                None,
-                "vendor",
-                "artifacts/sbom.json"
-            )
-            .is_err()
+    fn node_python_and_go_use_their_own_adapter_templates_not_cargo() {
+        let node = plan_for(
+            &[
+                ("web/package.json", r#"{"dependencies":{"react":"18.3.1"}}"#),
+                ("web/pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+            ],
+            &DependencyPolicy::default(),
         );
-        let plan = from_frozen_planning(
-            &broker,
-            DependencyKind::Rust,
-            Some(&"a".repeat(64)),
-            "vendor",
-            "artifacts/sbom.json",
-        )
-        .unwrap()
-        .expect("brokered plan");
-        assert_eq!(plan.acquisition, DependencyAcquisition::BrokeredFetch);
-        assert_eq!(
-            plan.brokered_fetch
-                .as_ref()
-                .expect("fetch contract")
-                .lockfile_sha256,
-            "a".repeat(64)
+        assert_eq!(node.adapter, "pnpm");
+        assert_eq!(node.acquisition, DependencyAcquisition::BrokeredFetch);
+        let node_contract = node.contract.as_ref().unwrap();
+        assert_eq!(node_contract.fetch_command[0], "pnpm");
+        assert!(
+            !node_contract
+                .fetch_command
+                .iter()
+                .any(|token| token == "cargo")
         );
 
+        let python = plan_for(
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\ndependencies = [\"requests==2.32.3\"]\n",
+                ),
+                (
+                    "uv.lock",
+                    "[[package]]\nname=\"requests\"\nversion=\"2.32.3\"\n",
+                ),
+            ],
+            &DependencyPolicy::default(),
+        );
+        assert_eq!(python.adapter, "python-uv");
+        let python_contract = python.contract.as_ref().unwrap();
+        assert_eq!(python_contract.fetch_command[0], "uv");
         assert!(
-            from_frozen_planning(
-                &planning_plan(DependencyStrategy::NotRequired),
-                DependencyKind::Rust,
-                None,
-                "vendor",
-                ""
-            )
-            .unwrap()
-            .is_none()
+            python_contract
+                .allowed_registries
+                .iter()
+                .any(|r| r.contains("pypi"))
+        );
+
+        let go = plan_for(
+            &[(
+                "go.mod",
+                "module example.com/x\n\nrequire github.com/gin-gonic/gin v1.10.0\n",
+            )],
+            &DependencyPolicy::default(),
+        );
+        assert_eq!(go.adapter, "go");
+        let go_contract = go.contract.as_ref().unwrap();
+        assert_eq!(go_contract.fetch_command, vec!["go", "mod", "download"]);
+        assert!(
+            go_contract
+                .allowed_registries
+                .iter()
+                .any(|r| r.contains("golang"))
         );
     }
 
     #[test]
-    fn non_rust_plans_reject_rust_commands_and_brokers() {
-        let planning = planning_plan(DependencyStrategy::VendorCache);
-        assert!(matches!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Node, evidence())
-                .rust(rust_plan())
-                .build(),
-            Err(DependencyError::Invalid(_))
-        ));
+    fn unsupported_manifest_is_explicit_and_never_not_required() {
+        let inventory = scan_contents(&tree(&[("pom.xml", "<project/>\n")]));
+        let planning = plan_from_inventory(&inventory, &DependencyPolicy::default()).unwrap();
+        assert_eq!(planning.strategy, DependencyStrategy::Unsupported);
+        assert!(!planning.manifests.is_empty());
+        let plan = from_frozen_planning(&planning, "artifacts/sbom.json")
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.acquisition, DependencyAcquisition::Unsupported);
+        assert!(!plan.acquisition.requires_evidence());
+        assert!(!plan.acquisition.uses_broker());
+        assert!(plan.planning.strategy.requires_acquisition());
+    }
 
-        assert!(matches!(
-            DependencyPlanBuilder::new(&planning, DependencyKind::Python, evidence())
-                .brokered_fetch(brokered_fetch())
-                .build(),
-            Err(DependencyError::Invalid(_))
+    #[test]
+    fn generic_validation_rejects_old_shapes_unsafe_paths_and_commands() {
+        let legacy = serde_json::json!({
+            "schemaVersion": 1,
+            "kind": "RUST",
+            "acquisition": "BROKERED_FETCH",
+            "evidence": evidence(),
+            "rust": { "manifestPath": "Cargo.toml" },
+            "brokeredFetch": { "fetchCommand": ["cargo", "fetch"] }
+        });
+        assert!(serde_json::from_value::<DependencyPlan>(legacy).is_err());
+
+        let plan = plan_for(
+            &[
+                ("Cargo.toml", "[dependencies]\nserde = \"1.0.210\"\n"),
+                (
+                    "Cargo.lock",
+                    "version = 4\n[[package]]\nname=\"serde\"\nversion=\"1.0.210\"\n",
+                ),
+            ],
+            &DependencyPolicy::default(),
+        );
+        let mut unsafe_path = plan.clone();
+        unsafe_path.planning.lockfile_path = "../Cargo.lock".into();
+        assert!(unsafe_path.validate().is_err());
+
+        let mut bad_command = plan.clone();
+        bad_command.contract.as_mut().unwrap().fetch_command =
+            vec!["sh".into(), "-c".into(), "x".into()];
+        assert!(bad_command.validate().is_err());
+
+        let mut bad_evidence = plan.clone();
+        bad_evidence.evidence.sbom_ref = "../sbom.json".into();
+        assert!(bad_evidence.validate().is_err());
+    }
+
+    #[test]
+    fn registry_allowlisting_normalizes_prefixes_but_not_wildcards() {
+        let allowed = vec![
+            "sparse+https://index.crates.io/".into(),
+            "https://registry.npmjs.org/".into(),
+        ];
+        assert!(registry_allowed(
+            "registry+https://index.crates.io",
+            &allowed
         ));
+        assert!(registry_allowed("https://registry.npmjs.org", &allowed));
+        assert!(!registry_allowed("https://example.invalid/index", &allowed));
+    }
+
+    #[test]
+    fn workspace_validation_checks_paths_and_vendor_tree() {
+        let root = std::env::temp_dir().join(format!(
+            "factory-dependencies-workspace-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(root.join("vendor/serde")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[dependencies]\nserde = \"1.0.210\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname=\"serde\"\nversion=\"1.0.210\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("vendor/serde/lib.rs"), "pub fn x() {}\n").unwrap();
+        let plan = plan_for(
+            &[
+                ("Cargo.toml", "[dependencies]\nserde = \"1.0.210\"\n"),
+                (
+                    "Cargo.lock",
+                    "version = 4\n[[package]]\nname=\"serde\"\nversion=\"1.0.210\"\n",
+                ),
+                ("vendor/serde/lib.rs", "pub fn x() {}\n"),
+            ],
+            &DependencyPolicy::default(),
+        );
+        let workspace = plan.validate_workspace(&root).unwrap();
+        assert_eq!(workspace.lockfile_sha256.len(), 64);
+        assert_eq!(workspace.vendor_sha256.len(), 64);
+        let mut mismatched = evidence();
+        mismatched.lockfile_sha256 = "a".repeat(64);
+        assert!(
+            plan.validate_workspace_evidence(
+                &root,
+                &mismatched,
+                DependencyAcquisition::BrokeredFetch
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

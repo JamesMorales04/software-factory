@@ -64,6 +64,7 @@ impl DependencyAcquirer for FixtureAcquirer {
             let broker_request = DependencyAcquisitionRequest {
                 root: self.root.clone(),
                 workdir: request.workdir.clone(),
+                adapter: request.adapter.clone(),
                 lockfile_path: request.lockfile_path.clone(),
                 lockfile_sha256: request.lockfile_sha256.clone(),
                 vendor_path: request.vendor_path.clone(),
@@ -98,6 +99,7 @@ impl DependencyAcquirer for FixtureAcquirer {
             let (advisory_path, advisory_sha256) = file(ADVISORY_FILE)?;
             Ok(DependencyAcquireReceipt {
                 image: image.to_owned(),
+                adapter: request.adapter.clone(),
                 lockfile_sha256: evidence.lockfile_sha256,
                 vendor_sha256: evidence.vendor_sha256,
                 vendor_entries: evidence.vendor_entries,
@@ -154,6 +156,7 @@ fn wire(root: &Path) -> DependencyAcquireWireRequest {
     DependencyAcquireWireRequest {
         volume: VOLUME.into(),
         container: CONTAINER.into(),
+        adapter: "cargo".into(),
         workdir: ".".into(),
         lockfile_path: "Cargo.lock".into(),
         lockfile_sha256: hex(&lockfile),

@@ -1,16 +1,14 @@
 //! Atomic dependency acquisition boundary.
 //!
-//! The broker runs a credential-free, allowlisted `cargo fetch`/`cargo vendor`
-//! in a private staging directory inside the workspace. A trusted evidence
-//! producer writes the SBOM, license and advisory inventory into the staging
-//! vendor tree before a single rename promotes the whole tree, so vendor and
-//! evidence become visible together. An aborted or failed acquisition leaves
-//! the previous vendor tree intact and removes its staging directory.
-//!
-//! This module is deliberately separate from the pure planning contract. Core
-//! owns authorization and evidence persistence; the broker owns the process and
-//! filesystem boundary. It never executes project build scripts: `cargo fetch`
-//! and `cargo vendor` parse manifests and download/vendor sources only.
+//! The broker runs a credential-free, allowlisted adapter acquisition
+//! (`cargo`, `npm`, `pnpm`, `yarn`, `bun`, `python`/`uv`/`poetry`/`pipenv`,
+//! `go`) in a private staging directory inside the workspace. Commands come
+//! only from the trusted shared adapter registry; request data cannot supply
+//! arbitrary argv. A trusted evidence producer writes the SBOM, license and
+//! advisory inventory into the staging vendor tree before a single rename
+//! promotes the whole tree, so vendor and evidence become visible together.
+//! An aborted or failed acquisition leaves the previous vendor tree intact and
+//! removes its staging directory.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,9 +49,10 @@ pub enum DependencyBrokerError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencyAcquisitionRequest {
     pub root: PathBuf,
-    /// Workspace-relative directory that contains the Cargo project. Empty and
-    /// `.` refer to the workspace root.
+    /// Workspace-relative directory that contains the dependency project.
+    /// Empty and `.` refer to the workspace root.
     pub workdir: String,
+    pub adapter: String,
     pub lockfile_path: String,
     pub lockfile_sha256: String,
     pub vendor_path: String,
@@ -98,75 +97,136 @@ pub trait CommandRunner {
     fn run_in(&self, argv: &[String], cwd: &Path, cargo_home: &Path) -> Result<(), String>;
 }
 
-/// Trusted process runner. The broker must construct it from trusted
-/// configuration: `cargo` is an absolute approved binary and `rustup_home` is
-/// the pinned toolchain home. No ambient PATH or rustup selection is reused.
+/// Trusted process runner. The broker constructs it from trusted adapter
+/// configuration: the program path is an absolute approved binary (for the
+/// cargo adapter, `cargo` plus the pinned `rustup_home`). No ambient PATH or
+/// toolchain selection is reused.
 pub struct ProcessCommandRunner {
-    cargo: PathBuf,
-    rustup_home: PathBuf,
+    program_token: String,
+    program: PathBuf,
+    rustup_home: Option<PathBuf>,
+    adapter: String,
 }
 
 impl ProcessCommandRunner {
+    /// Cargo convenience constructor kept for trusted callers/tests.
     pub fn new(cargo: PathBuf, rustup_home: PathBuf) -> Result<Self, DependencyBrokerError> {
-        if !cargo.is_absolute() || !cargo.is_file() {
-            return Err(DependencyBrokerError::Invalid(
-                "cargo binary must be an absolute existing file".into(),
-            ));
+        Self::for_adapter("cargo", cargo, Some(rustup_home))
+    }
+
+    /// Build a runner for one adapter from an absolute approved tool binary.
+    pub fn for_adapter(
+        adapter_id: &str,
+        program: PathBuf,
+        rustup_home: Option<PathBuf>,
+    ) -> Result<Self, DependencyBrokerError> {
+        let adapter = crate::manifest_adapters::adapter(adapter_id).ok_or_else(|| {
+            DependencyBrokerError::Invalid(format!("unknown dependency adapter `{adapter_id}`"))
+        })?;
+        if adapter.kind != "dependencies" || adapter.program.is_empty() {
+            return Err(DependencyBrokerError::Invalid(format!(
+                "dependency adapter `{adapter_id}` has no trusted tool binary"
+            )));
         }
-        if !rustup_home.is_absolute() || !rustup_home.is_dir() {
+        if !program.is_absolute() || !program.is_file() {
+            return Err(DependencyBrokerError::Invalid(format!(
+                "{} tool binary must be an absolute existing file",
+                adapter.program
+            )));
+        }
+        if let Some(home) = &rustup_home
+            && (!home.is_absolute() || !home.is_dir())
+        {
             return Err(DependencyBrokerError::Invalid(
                 "rustup home must be an absolute existing directory".into(),
             ));
         }
-        Ok(Self { cargo, rustup_home })
+        Ok(Self {
+            program_token: adapter.program.clone(),
+            program,
+            rustup_home,
+            adapter: adapter.id.clone(),
+        })
     }
 }
 
 impl CommandRunner for ProcessCommandRunner {
     fn run(&self, argv: &[String], cwd: &Path) -> Result<(), String> {
-        let cargo_home =
-            std::env::temp_dir().join(format!("factory-cargo-home-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&cargo_home).map_err(|error| format!("cargo home: {error}"))?;
-        let result = self.run_in(argv, cwd, &cargo_home);
-        let _ = std::fs::remove_dir_all(&cargo_home);
+        let home = std::env::temp_dir().join(format!(
+            "factory-{}-home-{}",
+            self.adapter,
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&home).map_err(|error| format!("tool home: {error}"))?;
+        let result = self.run_in(argv, cwd, &home);
+        let _ = std::fs::remove_dir_all(&home);
         result
     }
 
-    fn run_in(&self, argv: &[String], cwd: &Path, cargo_home: &Path) -> Result<(), String> {
+    fn run_in(&self, argv: &[String], cwd: &Path, tool_home: &Path) -> Result<(), String> {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| "empty dependency command".to_string())?;
-        if program != "cargo" {
-            return Err("the dependency broker only runs the approved cargo binary".into());
+        if program != &self.program_token {
+            return Err(format!(
+                "the dependency broker only runs the approved {} binary for adapter {}",
+                self.program_token, self.adapter
+            ));
         }
         // The broker network namespace and egress policy own registry
         // allowlisting. This process still scrubs the ambient environment so a
-        // provider, registry or cloud credential cannot leak into Cargo.
+        // provider, registry or cloud credential cannot leak into the tool.
         let path = self
-            .cargo
+            .program
             .parent()
             .map(|parent| format!("{}:/usr/bin:/bin", parent.display()))
             .unwrap_or_else(|| "/usr/bin:/bin".into());
-        let stdout_path = cargo_home.join("cargo-stdout.log");
-        let stderr_path = cargo_home.join("cargo-stderr.log");
+        let stdout_path = tool_home.join("dependency-stdout.log");
+        let stderr_path = tool_home.join("dependency-stderr.log");
         let stdout = std::fs::File::create(&stdout_path)
-            .map_err(|error| format!("cargo stdout log: {error}"))?;
+            .map_err(|error| format!("command stdout log: {error}"))?;
         let stderr = std::fs::File::create(&stderr_path)
-            .map_err(|error| format!("cargo stderr log: {error}"))?;
-        let mut child = Command::new(&self.cargo)
+            .map_err(|error| format!("command stderr log: {error}"))?;
+        let mut command = Command::new(&self.program);
+        command
             .args(args)
             .current_dir(cwd)
             .env_clear()
             .env("PATH", path)
             .env("HOME", std::env::temp_dir())
-            .env("RUSTUP_HOME", &self.rustup_home)
-            .env("CARGO_HOME", cargo_home)
-            .env("CARGO_NET_OFFLINE", "false")
-            .env("CARGO_TERM_COLOR", "never")
+            .env("TMPDIR", std::env::temp_dir());
+        if let Some(rustup_home) = &self.rustup_home {
+            command
+                .env("RUSTUP_HOME", rustup_home)
+                .env("CARGO_HOME", tool_home)
+                .env("CARGO_NET_OFFLINE", "false")
+                .env("CARGO_TERM_COLOR", "never");
+        }
+        if self.adapter.starts_with("python") {
+            command
+                .env("PIP_NO_INPUT", "1")
+                .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .env("VIRTUAL_ENV", tool_home);
+        }
+        if matches!(self.adapter.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
+            command
+                .env("npm_config_cache", tool_home.join("npm-cache"))
+                .env("npm_config_update_notifier", "false")
+                .env("YARN_CACHE_FOLDER", tool_home.join("yarn-cache"));
+        }
+        if self.adapter == "go" {
+            command
+                .env("GOPATH", tool_home.join("go"))
+                .env("GOMODCACHE", tool_home.join("go/pkg/mod"))
+                .env("GOCACHE", tool_home.join("go-build"))
+                .env("GOTOOLCHAIN", "local");
+        }
+        let mut child = command
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
             .spawn()
-            .map_err(|error| format!("{}: {error}", self.cargo.display()))?;
+            .map_err(|error| format!("{}: {error}", self.program.display()))?;
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -174,20 +234,20 @@ impl CommandRunner for ProcessCommandRunner {
                 Ok(None) => {}
                 Err(error) => {
                     let _ = child.kill();
-                    return Err(format!("cargo wait: {error}"));
+                    return Err(format!("command wait: {error}"));
                 }
             }
             if started.elapsed() > COMMAND_TIMEOUT {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("cargo command exceeded its timeout".into());
+                return Err("dependency command exceeded its timeout".into());
             }
             for path in [&stdout_path, &stderr_path] {
                 let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
                 if size > MAX_COMMAND_OUTPUT_BYTES {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("cargo command output exceeded its bound".into());
+                    return Err("dependency command output exceeded its bound".into());
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -195,7 +255,7 @@ impl CommandRunner for ProcessCommandRunner {
         for path in [&stdout_path, &stderr_path] {
             let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
             if size > MAX_COMMAND_OUTPUT_BYTES {
-                return Err("cargo command output exceeded its bound".into());
+                return Err("dependency command output exceeded its bound".into());
             }
         }
         if !status.success() {
@@ -257,21 +317,34 @@ fn resolve_workdir(root: &Path, value: &str) -> Result<PathBuf, DependencyBroker
 }
 
 fn validate_commands(request: &DependencyAcquisitionRequest) -> Result<(), DependencyBrokerError> {
-    if request.fetch_command != ["cargo", "fetch", "--locked"] {
+    if !crate::manifest_adapters::is_known_adapter(&request.adapter) {
+        return Err(DependencyBrokerError::Invalid(format!(
+            "unknown dependency adapter `{}`",
+            request.adapter
+        )));
+    }
+    let (expected_fetch, expected_vendor, registries) = crate::manifest_adapters::adapter_commands(
+        &request.adapter,
+        &request.lockfile_path,
+        &request.vendor_path,
+    )
+    .map_err(DependencyBrokerError::Invalid)?;
+    if registries.is_empty() {
         return Err(DependencyBrokerError::Invalid(
-            "fetch command must be `cargo fetch --locked`".into(),
+            "dependency adapter does not support brokered acquisition".into(),
         ));
     }
-    let expected_vendor = [
-        "cargo".to_string(),
-        "vendor".to_string(),
-        "--locked".to_string(),
-        request.vendor_path.clone(),
-    ];
+    if request.fetch_command != expected_fetch {
+        return Err(DependencyBrokerError::Invalid(format!(
+            "fetch command must be the trusted {} adapter template",
+            request.adapter
+        )));
+    }
     if request.vendor_command != expected_vendor {
-        return Err(DependencyBrokerError::Invalid(
-            "vendor command must be `cargo vendor --locked <vendor>`".into(),
-        ));
+        return Err(DependencyBrokerError::Invalid(format!(
+            "vendor command must be the trusted {} adapter template",
+            request.adapter
+        )));
     }
     if request.lockfile_sha256.len() != 64
         || !request
@@ -446,10 +519,16 @@ pub fn acquire(
         cleanup();
         return Err(DependencyBrokerError::CommandFailed(error));
     }
-    let mut vendor_command = request.vendor_command.clone();
-    if let Some(last) = vendor_command.last_mut() {
-        *last = staging_vendor.to_string_lossy().to_string();
-    }
+    let staging_vendor_string = staging_vendor.to_string_lossy().to_string();
+    let vendor_command = crate::manifest_adapters::adapter_vendor_command_with_vendor(
+        &request.adapter,
+        &request.lockfile_path,
+        &staging_vendor_string,
+    )
+    .map_err(|error| {
+        cleanup();
+        DependencyBrokerError::Invalid(error)
+    })?;
     if let Err(error) = runner.run_in(&vendor_command, &workdir, &cargo_home) {
         cleanup();
         return Err(DependencyBrokerError::CommandFailed(error));
@@ -525,28 +604,80 @@ pub struct CargoEvidenceProducer;
 
 impl EvidenceProducer for CargoEvidenceProducer {
     fn produce(&self, context: &EvidenceContext<'_>) -> Result<(), String> {
-        let lockfile_path = context.workspace.join(context.lockfile_path);
-        let lockfile = std::fs::read(&lockfile_path)
-            .map_err(|error| format!("cannot read lockfile for evidence: {error}"))?;
-        let lockfile_sha256 = sha256_hex(&lockfile);
-        let packages = parse_cargo_lock(&lockfile)?;
-        let directory = context.vendor.join(EVIDENCE_DIR);
-        std::fs::create_dir_all(&directory)
-            .map_err(|error| format!("cannot create evidence directory: {error}"))?;
-        write_json(
-            &directory.join(SBOM_FILE),
-            &sbom_document(&lockfile_sha256, &packages),
-        )?;
-        write_json(
-            &directory.join(LICENSE_FILE),
-            &license_document(&lockfile_sha256, &packages, context.vendor),
-        )?;
-        write_json(
-            &directory.join(ADVISORY_FILE),
-            &advisory_document(&lockfile_sha256, &packages),
-        )?;
-        Ok(())
+        produce_adapter_evidence("cargo", context)
     }
+}
+
+/// Generic adapter-driven deterministic evidence producer. It reads only the
+/// pinned lock/manifest and the vendored tree; it never executes project code.
+/// License fields are `UNKNOWN` unless evidence is parsed from vendored
+/// metadata, and advisory status is explicitly `NOT_CHECKED`.
+#[derive(Debug, Clone)]
+pub struct AdapterEvidenceProducer {
+    pub adapter: String,
+}
+
+impl AdapterEvidenceProducer {
+    pub fn new(adapter: impl Into<String>) -> Result<Self, String> {
+        let adapter = adapter.into();
+        let def = crate::manifest_adapters::adapter(&adapter)
+            .ok_or_else(|| format!("unknown dependency adapter `{adapter}`"))?;
+        if def.kind != "dependencies" {
+            return Err(format!(
+                "adapter `{adapter}` does not produce dependency evidence"
+            ));
+        }
+        Ok(Self { adapter })
+    }
+}
+
+impl EvidenceProducer for AdapterEvidenceProducer {
+    fn produce(&self, context: &EvidenceContext<'_>) -> Result<(), String> {
+        produce_adapter_evidence(&self.adapter, context)
+    }
+}
+
+fn produce_adapter_evidence(adapter: &str, context: &EvidenceContext<'_>) -> Result<(), String> {
+    let lockfile_path = context.workspace.join(context.lockfile_path);
+    let lockfile = std::fs::read(&lockfile_path)
+        .map_err(|error| format!("cannot read lockfile/manifest for evidence: {error}"))?;
+    let lockfile_sha256 = sha256_hex(&lockfile);
+    let packages = if adapter == "cargo" {
+        parse_cargo_lock(&lockfile)?
+    } else {
+        let text = std::str::from_utf8(&lockfile)
+            .map_err(|_| "dependency lockfile/manifest is not UTF-8".to_string())?;
+        crate::manifest_adapters::parse_file_libraries(
+            adapter,
+            text,
+            context.lockfile_path,
+            context.lockfile_path,
+        )
+        .into_iter()
+        .map(|library| CargoPackage {
+            name: library.name,
+            version: library.version.unwrap_or_else(|| "unknown".into()),
+            checksum: None,
+            source: Some(format!("adapter:{adapter}")),
+        })
+        .collect::<Vec<_>>()
+    };
+    let directory = context.vendor.join(EVIDENCE_DIR);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("cannot create evidence directory: {error}"))?;
+    write_json(
+        &directory.join(SBOM_FILE),
+        &adapter_sbom_document(adapter, &lockfile_sha256, &packages),
+    )?;
+    write_json(
+        &directory.join(LICENSE_FILE),
+        &adapter_license_document(adapter, &lockfile_sha256, &packages, context.vendor),
+    )?;
+    write_json(
+        &directory.join(ADVISORY_FILE),
+        &adapter_advisory_document(adapter, &lockfile_sha256, &packages),
+    )?;
+    Ok(())
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
@@ -621,22 +752,54 @@ pub fn validate_lockfile_sources(
     lockfile: &[u8],
     allowed_registries: &[String],
 ) -> Result<(), String> {
-    for package in parse_cargo_lock(lockfile)? {
-        let Some(source) = package.source else {
-            continue;
-        };
-        let normalized = source.trim().to_ascii_lowercase();
-        if normalized.starts_with("git+") {
-            return Err(format!(
-                "git dependency `{}` is not supported by brokered acquisition",
-                package.name
-            ));
+    validate_adapter_lockfile_sources("cargo", lockfile, allowed_registries)
+}
+
+/// Validate registry sources recorded by an adapter lockfile against an
+/// explicit allowlist. Cargo lockfiles carry per-package source URLs; for
+/// other adapters the explicit registry allowlist is still validated by the
+/// acquisition service and any git-shaped source URLs in text are rejected.
+pub fn validate_adapter_lockfile_sources(
+    adapter: &str,
+    lockfile: &[u8],
+    allowed_registries: &[String],
+) -> Result<(), String> {
+    if adapter == "cargo" {
+        for package in parse_cargo_lock(lockfile)? {
+            let Some(source) = package.source else {
+                continue;
+            };
+            let normalized = source.trim().to_ascii_lowercase();
+            if normalized.starts_with("git+") {
+                return Err(format!(
+                    "git dependency `{}` is not supported by brokered acquisition",
+                    package.name
+                ));
+            }
+            if !crate::dependencies::registry_allowed(&source, allowed_registries) {
+                return Err(format!(
+                    "dependency `{}` uses a non-allowlisted source `{source}`",
+                    package.name
+                ));
+            }
         }
-        if !crate::dependencies::registry_allowed(&source, allowed_registries) {
-            return Err(format!(
-                "dependency `{}` uses a non-allowlisted source `{source}`",
-                package.name
-            ));
+        return Ok(());
+    }
+    if allowed_registries.is_empty()
+        || allowed_registries
+            .iter()
+            .any(|registry| registry.trim().is_empty())
+    {
+        return Err("dependency registry allowlist must not be empty".into());
+    }
+    if let Ok(text) = std::str::from_utf8(lockfile) {
+        for line in text.lines() {
+            let lower = line.trim().to_ascii_lowercase();
+            if lower.contains("git+") || lower.contains("git =") || lower.contains("git=") {
+                return Err(format!(
+                    "git dependency source is not supported by brokered acquisition for adapter `{adapter}`"
+                ));
+            }
         }
     }
     Ok(())
@@ -676,7 +839,22 @@ fn parse_toml_string(value: &str) -> Option<String> {
     Some(value[1..value.len() - 1].to_string())
 }
 
-fn sbom_document(lockfile_sha256: &str, packages: &[CargoPackage]) -> serde_json::Value {
+fn adapter_purl(adapter: &str, name: &str, version: &str) -> String {
+    let ecosystem = match adapter {
+        "cargo" => "cargo",
+        "npm" | "pnpm" | "yarn" | "bun" => "npm",
+        "go" => "golang",
+        adapter if adapter.starts_with("python") => "pypi",
+        _ => "generic",
+    };
+    format!("pkg:{ecosystem}/{name}@{version}")
+}
+
+fn adapter_sbom_document(
+    adapter: &str,
+    lockfile_sha256: &str,
+    packages: &[CargoPackage],
+) -> serde_json::Value {
     let components: Vec<serde_json::Value> = packages
         .iter()
         .map(|package| {
@@ -684,7 +862,7 @@ fn sbom_document(lockfile_sha256: &str, packages: &[CargoPackage]) -> serde_json
                 "type": "library",
                 "name": package.name,
                 "version": package.version,
-                "purl": format!("pkg:cargo/{}@{}", package.name, package.version),
+                "purl": adapter_purl(adapter, &package.name, &package.version),
             });
             if let Some(checksum) = &package.checksum {
                 component["hashes"] = serde_json::json!([
@@ -707,21 +885,32 @@ fn sbom_document(lockfile_sha256: &str, packages: &[CargoPackage]) -> serde_json
                     "version": env!("CARGO_PKG_VERSION")
                 }]
             },
-            "properties": [{
-                "name": "factory:lockfileSha256",
-                "value": lockfile_sha256
-            }]
+            "properties": [
+                {
+                    "name": "factory:lockfileSha256",
+                    "value": lockfile_sha256
+                },
+                {
+                    "name": "factory:dependencyAdapter",
+                    "value": adapter
+                }
+            ]
         },
         "components": components
     })
 }
 
-fn license_document(
+fn adapter_license_document(
+    adapter: &str,
     lockfile_sha256: &str,
     packages: &[CargoPackage],
     vendor: &Path,
 ) -> serde_json::Value {
-    let licenses = vendored_licenses(vendor);
+    let licenses = if adapter == "cargo" {
+        vendored_licenses(vendor)
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let entries: Vec<serde_json::Value> = packages
         .iter()
         .map(|package| {
@@ -733,17 +922,23 @@ fn license_document(
                 "name": package.name,
                 "version": package.version,
                 "license": license,
+                "status": if license == "UNKNOWN" { "UNKNOWN" } else { "DECLARED" },
             })
         })
         .collect();
     serde_json::json!({
         "schemaVersion": 1,
+        "adapter": adapter,
         "lockfileSha256": lockfile_sha256,
         "packages": entries
     })
 }
 
-fn advisory_document(lockfile_sha256: &str, packages: &[CargoPackage]) -> serde_json::Value {
+fn adapter_advisory_document(
+    adapter: &str,
+    lockfile_sha256: &str,
+    packages: &[CargoPackage],
+) -> serde_json::Value {
     let entries: Vec<serde_json::Value> = packages
         .iter()
         .map(|package| {
@@ -755,6 +950,7 @@ fn advisory_document(lockfile_sha256: &str, packages: &[CargoPackage]) -> serde_
         .collect();
     serde_json::json!({
         "schemaVersion": 1,
+        "adapter": adapter,
         "lockfileSha256": lockfile_sha256,
         "database": "not-configured",
         "status": "NOT_CHECKED",
@@ -885,6 +1081,7 @@ mod tests {
         DependencyAcquisitionRequest {
             root: root.to_path_buf(),
             workdir: String::new(),
+            adapter: "cargo".into(),
             lockfile_path: "Cargo.lock".into(),
             lockfile_sha256: sha256_hex(lockfile),
             vendor_path: "vendor".into(),
@@ -1102,6 +1299,82 @@ mod tests {
             std::fs::read(root.join("vendor").join(EVIDENCE_DIR).join(SBOM_FILE)).unwrap(),
             std::fs::read(root.join("vendor").join(EVIDENCE_DIR).join(SBOM_FILE)).unwrap()
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn non_cargo_adapter_uses_trusted_template_and_adapter_evidence() {
+        struct NpmRunner;
+        impl CommandRunner for NpmRunner {
+            fn run(&self, argv: &[String], cwd: &Path) -> Result<(), String> {
+                self.run_in(argv, cwd, &std::env::temp_dir())
+            }
+            fn run_in(&self, argv: &[String], _cwd: &Path, _home: &Path) -> Result<(), String> {
+                if argv.first().map(String::as_str) != Some("npm") {
+                    return Err("unexpected program".into());
+                }
+                if argv.iter().any(|token| token == "install") {
+                    let vendor = argv.last().unwrap();
+                    std::fs::create_dir_all(vendor).unwrap();
+                    std::fs::write(Path::new(vendor).join("index.js"), "module.exports = {};")
+                        .unwrap();
+                }
+                Ok(())
+            }
+        }
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let package = r#"{"dependencies":{"react":"18.3.1"}}"#;
+        let lock = r#"{"name":"fixture","lockfileVersion":3,"packages":{"":{"name":"fixture"},"node_modules/react":{"version":"18.3.1"}}}"#;
+        std::fs::write(root.join("package.json"), package).unwrap();
+        std::fs::write(root.join("package-lock.json"), lock).unwrap();
+        let (fetch, vendor, _) =
+            crate::manifest_adapters::adapter_commands("npm", "package-lock.json", "node_modules")
+                .unwrap();
+        let request = DependencyAcquisitionRequest {
+            root: root.clone(),
+            workdir: ".".into(),
+            adapter: "npm".into(),
+            lockfile_path: "package-lock.json".into(),
+            lockfile_sha256: sha256_hex(lock.as_bytes()),
+            vendor_path: "node_modules".into(),
+            fetch_command: fetch,
+            vendor_command: vendor,
+        };
+        let evidence = acquire(
+            &request,
+            &NpmRunner,
+            &AdapterEvidenceProducer::new("npm").unwrap(),
+        )
+        .unwrap();
+        assert!(evidence.staging_cleaned);
+        assert!(root.join("node_modules/index.js").is_file());
+        let sbom: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join("node_modules").join(EVIDENCE_DIR).join(SBOM_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sbom["metadata"]["properties"][1]["value"], "npm");
+        assert_eq!(sbom["components"][0]["purl"], "pkg:npm/react@18.3.1");
+        let licenses: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                root.join("node_modules")
+                    .join(EVIDENCE_DIR)
+                    .join(LICENSE_FILE),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(licenses["packages"][0]["license"], "UNKNOWN");
+        let advisories: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                root.join("node_modules")
+                    .join(EVIDENCE_DIR)
+                    .join(ADVISORY_FILE),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(advisories["status"], "NOT_CHECKED");
         let _ = std::fs::remove_dir_all(root);
     }
 }

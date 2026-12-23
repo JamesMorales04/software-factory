@@ -4,6 +4,7 @@ use crate::lead::{
     LicensePolicy, ProjectConfig, QualityPolicy, validate_repository_paths,
     validate_taxonomy_tokens,
 };
+use crate::manifest_adapters::DependencyPolicy;
 use chrono::Utc;
 use sqlx_sqlite::SqliteConnection;
 
@@ -23,6 +24,8 @@ pub struct NewProjectConfig {
     pub quality_profile: QualityPolicy,
     #[serde(default)]
     pub license_policy: LicensePolicy,
+    #[serde(default)]
+    pub dependencies: Option<DependencyPolicy>,
     pub active: bool,
 }
 
@@ -53,6 +56,11 @@ impl Database {
             .license_policy
             .validate()
             .map_err(|error| Error::Validation(error.to_string()))?;
+        if let Some(dependencies) = &input.dependencies {
+            dependencies
+                .validate()
+                .map_err(|error| Error::Validation(error.to_string()))?;
+        }
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let current = load_project_config(&mut transaction, project_id).await?;
@@ -84,6 +92,9 @@ impl Database {
         next.capabilities = input.capabilities.clone();
         next.quality_profile = input.quality_profile.clone();
         next.license_policy = input.license_policy.clone();
+        if let Some(dependencies) = &input.dependencies {
+            next.dependencies = dependencies.clone();
+        }
         next.active = input.active;
         next.updated_at = Utc::now().to_rfc3339();
         next.config_hash = next.compute_hash();
@@ -382,6 +393,7 @@ impl Database {
                     capabilities: Vec::new(),
                     quality_profile: QualityPolicy::default(),
                     license_policy: LicensePolicy::default(),
+                    dependencies: DependencyPolicy::default(),
                     active: true,
                     updated_at: Utc::now().to_rfc3339(),
                 };
@@ -414,7 +426,7 @@ pub(super) async fn load_project_config(
     let row = sqlx::query::query(
         "SELECT project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
                 excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
-                active,updated_at
+                dependencies_json,active,updated_at
          FROM project_configs WHERE project_id=?1",
     )
     .bind(project_id)
@@ -431,6 +443,7 @@ pub(super) async fn load_project_config(
     let active: i64 = row.try_get("active")?;
     let quality: String = row.try_get("quality_policy_json")?;
     let license: String = row.try_get("license_policy_json")?;
+    let dependencies: String = row.try_get("dependencies_json")?;
     let excluded_paths = if excluded.trim().is_empty() {
         Vec::new()
     } else {
@@ -453,6 +466,12 @@ pub(super) async fn load_project_config(
             .map_err(|_| Error::Invalid("stored project quality policy"))?,
         license_policy: serde_json::from_str(&license)
             .map_err(|_| Error::Invalid("stored project license policy"))?,
+        dependencies: if dependencies.trim().is_empty() {
+            DependencyPolicy::default()
+        } else {
+            serde_json::from_str(&dependencies)
+                .map_err(|_| Error::Invalid("stored project dependency policy"))?
+        },
         active: active == 1,
         updated_at: row.try_get("updated_at")?,
     };
@@ -462,6 +481,10 @@ pub(super) async fn load_project_config(
         .map_err(|error| Error::Validation(error.to_string()))?;
     config
         .license_policy
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    config
+        .dependencies
         .validate()
         .map_err(|error| Error::Validation(error.to_string()))?;
     validate_taxonomy_tokens("capabilities", &config.capabilities)
@@ -488,12 +511,14 @@ async fn write_project_config(
         .map_err(|_| Error::Invalid("project quality policy encoding"))?;
     let license = serde_json::to_string(&config.license_policy)
         .map_err(|_| Error::Invalid("project license policy encoding"))?;
+    let dependencies = serde_json::to_string(&config.dependencies)
+        .map_err(|_| Error::Invalid("project dependency policy encoding"))?;
     sqlx::query::query(
         "INSERT INTO project_configs
          (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
           excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
-          active,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+          dependencies_json,active,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(project_id) DO UPDATE SET
            revision=excluded.revision,config_hash=excluded.config_hash,
            repository=excluded.repository,base_commit=excluded.base_commit,
@@ -502,6 +527,7 @@ async fn write_project_config(
            capabilities_json=excluded.capabilities_json,
            quality_policy_json=excluded.quality_policy_json,
            license_policy_json=excluded.license_policy_json,
+           dependencies_json=excluded.dependencies_json,
            active=excluded.active,updated_at=excluded.updated_at",
     )
     .bind(&config.project_id)
@@ -514,6 +540,7 @@ async fn write_project_config(
     .bind(capabilities)
     .bind(quality)
     .bind(license)
+    .bind(dependencies)
     .bind(i64::from(config.active))
     .bind(&config.updated_at)
     .execute(&mut *transaction)
@@ -805,6 +832,7 @@ mod tests {
             },
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
+            dependencies: None,
         };
         let next = db.update_project_config("project", &update).await.unwrap();
         assert_eq!(next.revision, 2);
@@ -817,6 +845,67 @@ mod tests {
             db.update_project_config("project", &update).await,
             Err(Error::Conflict(_))
         ));
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn dependency_policy_is_validated_hashed_and_round_trips() {
+        let (path, db, _candidate) = fixture().await;
+        let initial = db.project_config("project").await.unwrap();
+        assert_eq!(initial.dependencies.mode, "AUTO");
+        assert!(initial.dependencies.registries.is_empty());
+        let updated = db
+            .update_project_config(
+                "project",
+                &NewProjectConfig {
+                    expected_revision: initial.revision,
+                    allowed_paths: initial.allowed_paths.clone(),
+                    excluded_paths: initial.excluded_paths.clone(),
+                    capabilities: initial.capabilities.clone(),
+                    quality_profile: initial.quality_profile.clone(),
+                    license_policy: initial.license_policy.clone(),
+                    dependencies: Some(crate::manifest_adapters::DependencyPolicy {
+                        mode: "BROKERED_FETCH".into(),
+                        adapters: vec!["pnpm".into()],
+                        excluded_adapters: vec!["cargo".into()],
+                        manifest_paths: vec!["web".into()],
+                        ignored_paths: vec!["vendor".into()],
+                        registries: vec!["https://registry.npmjs.org/".into()],
+                        egress_hosts: vec!["registry.npmjs.org:443".into()],
+                    }),
+                    active: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.dependencies.mode, "BROKERED_FETCH");
+        assert_ne!(updated.config_hash, initial.config_hash);
+        assert_eq!(updated.config_hash, updated.compute_hash());
+        let loaded = db.project_config("project").await.unwrap();
+        assert_eq!(loaded.dependencies.adapters, vec!["pnpm"]);
+        assert_eq!(
+            loaded.dependencies.egress_hosts,
+            vec!["registry.npmjs.org:443"]
+        );
+
+        let mut invalid = updated.clone();
+        invalid.dependencies.mode = "CARGO_ONLY".into();
+        let invalid_input = NewProjectConfig {
+            expected_revision: loaded.revision,
+            allowed_paths: invalid.allowed_paths,
+            excluded_paths: invalid.excluded_paths,
+            capabilities: invalid.capabilities,
+            quality_profile: invalid.quality_profile,
+            license_policy: invalid.license_policy,
+            dependencies: Some(invalid.dependencies),
+            active: true,
+        };
+        assert!(
+            db.update_project_config("project", &invalid_input)
+                .await
+                .is_err()
+        );
         db.close().await;
         let _ = std::fs::remove_file(path);
     }
@@ -840,6 +929,7 @@ mod tests {
             },
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
+            dependencies: None,
         };
         assert!(matches!(
             db.update_project_config("project", &invalid).await,
@@ -933,6 +1023,7 @@ mod tests {
                     quality_profile: QualityPolicy::default(),
                     license_policy: LicensePolicy::default(),
                     active: true,
+                    dependencies: None,
                 },
             )
             .await

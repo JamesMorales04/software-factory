@@ -4748,6 +4748,7 @@ async fn configure_project(
                 quality_profile: quality_profile.clone(),
                 license_policy,
                 active: true,
+                dependencies: None,
             },
         )
         .await
@@ -14018,27 +14019,6 @@ async fn ensure_planning_workflow(
     Ok(run_id)
 }
 
-fn repository_file_sha256(
-    repository: &std::path::Path,
-    base_commit: &str,
-    path: &str,
-) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let output = std::process::Command::new("git")
-        .args([
-            "-C",
-            repository.to_str()?,
-            "show",
-            &format!("{base_commit}:{path}"),
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(format!("{:x}", Sha256::digest(&output.stdout)))
-}
-
 /// The builder image is Factory infrastructure, not a project toolchain. WP1-B
 /// supplies the image/digest; an absent value is a truthful unavailable builder,
 /// not a language-image fallback.
@@ -15497,21 +15477,11 @@ async fn attach_dependency_plan(
     app: &App,
     record: &factory_native::db::IntakeRequestRecord,
     stack: &factory_native::planning::StackDecision,
-    repository: &std::path::Path,
-    base_commit: &str,
+    _repository: &std::path::Path,
+    _base_commit: &str,
 ) -> Result<(), PlanningCompileFailure> {
-    use factory_native::planning::DependencyStrategy;
-    let lockfile_sha256 = repository_file_sha256(repository, base_commit, "Cargo.lock");
-    let vendor_path = if stack.dependency_plan.cache_ref.trim().is_empty() {
-        "vendor"
-    } else {
-        stack.dependency_plan.cache_ref.as_str()
-    };
     let execution_plan = match factory_native::dependencies::from_frozen_planning(
         &stack.dependency_plan,
-        factory_native::dependencies::DependencyKind::Rust,
-        lockfile_sha256.as_deref(),
-        vendor_path,
         &stack.dependency_plan.sbom_ref,
     ) {
         Ok(plan) => plan,
@@ -15523,7 +15493,7 @@ async fn attach_dependency_plan(
             }));
         }
     };
-    let dependencies_required = stack.dependency_plan.strategy != DependencyStrategy::NotRequired;
+    let dependencies_required = stack.dependency_plan.strategy.requires_acquisition();
     if let Err(error) = app
         .db
         .set_action_dependency_plan(
@@ -15730,7 +15700,6 @@ async fn compile_stack_decision(
     config: &factory_native::lead::ProjectConfig,
     attach_dependencies: bool,
 ) -> Result<CompiledStackDecision, PlanningCompileFailure> {
-    use factory_native::planning::DependencyStrategy;
     let repository = std::path::PathBuf::from(&config.repository);
     let (mut stack, stack_profile, environment_proposal) = if detected.languages.is_empty() {
         let options = factory_native::planning::stack::selection_options(&record.objective);
@@ -15784,15 +15753,24 @@ async fn compile_stack_decision(
         };
         (stack, detected.clone(), None)
     };
-    let lockfile_sha256 = repository_file_sha256(&repository, &config.base_commit, "Cargo.lock");
-    if stack.dependency_plan.strategy == DependencyStrategy::VendorCache
-        && !repository.join("vendor").is_dir()
-        && lockfile_sha256.is_some()
-    {
-        // A repository with a lockfile but no committed vendor tree can use
-        // the brokered fetch; the frozen lockfile digest binds the request.
-        stack.dependency_plan.strategy = DependencyStrategy::BrokeredFetch;
-    }
+    let scanned =
+        factory_native::manifest_adapters::scan_committed_tree(&repository, &config.base_commit)
+            .map_err(|error| {
+                PlanningCompileFailure::Conflict(PlanningCompileConflict {
+                    code: "DEPENDENCY_PLAN_INVALID",
+                    message: format!("the committed dependency inventory is unavailable: {error}"),
+                    options: None,
+                })
+            })?;
+    stack.dependency_plan =
+        factory_native::dependencies::plan_from_inventory(&scanned.inventory, &config.dependencies)
+            .map_err(|error| {
+                PlanningCompileFailure::Conflict(PlanningCompileConflict {
+                    code: "DEPENDENCY_PLAN_INVALID",
+                    message: format!("the committed dependency plan is invalid: {error}"),
+                    options: None,
+                })
+            })?;
     stack
         .validate(lane)
         .map_err(|error| PlanningCompileFailure::Internal(Error::Validation(error)))?;
@@ -19800,68 +19778,26 @@ async fn explorer_inventory(
     app: &App,
     project: &factory_native::db::Project,
 ) -> Result<factory_native::knowledge::RepositoryInventory, Response> {
-    let project_id = project.id.clone();
-    let repository = PathBuf::from(project.repository.clone());
-    let identity = project.identity.clone();
-    let base_commit = project.base_commit.clone();
-    let manifests = ["Cargo.toml", "package.json"];
-    let mut inventories = Vec::new();
-    for manifest in manifests {
-        let project_id = project_id.clone();
-        let repository = repository.clone();
-        let identity = identity.clone();
-        let base_commit = base_commit.clone();
-        let path = manifest.to_owned();
-        let result = tokio::task::spawn_blocking(move || {
-            factory_native::project_files::read_project_file(
-                &project_id,
-                &repository,
-                &identity,
-                &base_commit,
-                None,
-                &path,
-            )
-        })
-        .await;
-        let Ok(Ok(projection)) = result else {
-            continue;
-        };
-        let Some(content) = projection.content else {
-            continue;
-        };
-        let libraries = if manifest.ends_with(".toml") {
-            factory_native::knowledge::parse_cargo_manifest(&content, manifest)
-        } else {
-            factory_native::knowledge::parse_package_json(&content, manifest)
-        };
-        inventories.push((manifest.to_owned(), libraries));
-    }
-    let mut library_map = BTreeMap::new();
-    for (manifest, libraries) in &inventories {
-        for library in libraries {
-            library_map
-                .entry(library.name.to_ascii_lowercase())
-                .or_insert_with(|| library.clone());
-        }
-        let _ = manifest;
-    }
-    let mut libraries = library_map.into_values().collect::<Vec<_>>();
-    libraries.sort_by(|left, right| left.name.cmp(&right.name));
-    let manifests = inventories
-        .iter()
-        .map(|(manifest, _)| manifest.clone())
-        .collect::<Vec<_>>();
-    let evidence_refs = if manifests.is_empty() {
-        vec!["repository manifest inventory unavailable".into()]
-    } else {
-        manifests.clone()
-    };
     let _ = app;
-    Ok(factory_native::knowledge::RepositoryInventory {
-        manifests,
-        libraries,
-        evidence_refs,
+    let repository = PathBuf::from(&project.repository);
+    let base_commit = project.base_commit.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        factory_native::project_import::inventory_for_commit(&repository, &base_commit)
     })
+    .await;
+    match result {
+        Ok(Ok(inventory)) => Ok(inventory),
+        Ok(Err(error)) => Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": format!("repository inventory failed: {error}")})),
+        )
+            .into_response()),
+        Err(error) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("repository inventory task failed: {error}")})),
+        )
+            .into_response()),
+    }
 }
 
 async fn get_agentic_knowledge(
@@ -31337,6 +31273,7 @@ mod tests {
                     },
                     license_policy: factory_native::lead::LicensePolicy::default(),
                     active: true,
+                    dependencies: None,
                 },
             )
             .await
@@ -32227,6 +32164,7 @@ mod tests {
                         },
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -42231,6 +42169,7 @@ mod tests {
                         quality_profile: config.quality_profile,
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -43495,6 +43434,7 @@ mod tests {
                         },
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -43657,6 +43597,7 @@ mod tests {
                         },
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -43794,6 +43735,7 @@ mod tests {
                         },
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -44055,6 +43997,7 @@ mod tests {
                         },
                         license_policy: factory_native::lead::LicensePolicy::default(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -44221,18 +44164,39 @@ mod tests {
                 ))
                 .await;
             let record = fixture.app.db.intake_request(&intake_id).await.unwrap();
-            let planning = factory_native::planning::DependencyPlan {
-                strategy: factory_native::planning::DependencyStrategy::VendorCache,
-                items: Vec::new(),
-                cache_ref: "vendor".into(),
-                sbom_ref: "artifacts/sbom.json".into(),
-                owner_approval: None,
-            };
+            let mut planning = factory_native::planning::DependencyPlan::default();
+            planning.strategy = factory_native::planning::DependencyStrategy::VendorCache;
+            planning.adapter = "cargo".into();
+            planning.adapters = vec!["cargo".into()];
+            planning.adapter_inputs = vec![factory_native::planning::DependencyAdapterInput {
+                adapter: "cargo".into(),
+                manifests: vec!["Cargo.toml".into()],
+                lockfile_path: "Cargo.lock".into(),
+                lockfile_sha256: "0".repeat(64),
+                vendor_path: "vendor".into(),
+                registry: "registry+https://github.com/rust-lang/crates.io-index".into(),
+                allowed_registries: vec![
+                    "registry+https://github.com/rust-lang/crates.io-index".into(),
+                ],
+            }];
+            planning.manifests = vec![factory_native::planning::DependencyManifestRecord {
+                path: "Cargo.toml".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "manifest".into(),
+                sha256: "a".repeat(64),
+            }];
+            planning.cache_ref = "vendor".into();
+            planning.lockfile_path = "Cargo.lock".into();
+            planning.lockfile_sha256 = "0".repeat(64);
+            planning.vendor_path = "vendor".into();
+            planning.registry = "registry+https://github.com/rust-lang/crates.io-index".into();
+            planning.allowed_registries =
+                vec!["registry+https://github.com/rust-lang/crates.io-index".into()];
+            planning.sbom_ref = "artifacts/sbom.json".into();
+            planning.evidence_refs = vec!["Cargo.lock".into()];
             let dependency_plan = factory_native::dependencies::from_frozen_planning(
                 &planning,
-                factory_native::dependencies::DependencyKind::Rust,
-                None,
-                "vendor",
                 "artifacts/sbom.json",
             )
             .unwrap()
@@ -44914,6 +44878,7 @@ mod tests {
                         quality_profile: quality_profile.clone(),
                         license_policy: policy_a.clone(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -44993,6 +44958,7 @@ mod tests {
                         quality_profile: quality_profile.clone(),
                         license_policy: policy_b.clone(),
                         active: true,
+                        dependencies: None,
                     },
                 )
                 .await
@@ -45599,6 +45565,129 @@ mod tests {
             let _ = std::fs::remove_file(fixture.path);
             let _ = std::fs::remove_dir_all(fixture.repository);
             let _ = std::fs::remove_dir_all(workspace_root);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn core_knowledge_inventory_reads_committed_multi_manifest_tree() {
+            let fixture = setup().await;
+            let root = std::env::temp_dir().join(format!(
+                "factory-core-w4-inventory-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let repository = root.join("checkout");
+            std::fs::create_dir_all(repository.join("web")).unwrap();
+            std::fs::create_dir_all(repository.join("service")).unwrap();
+            std::fs::create_dir_all(repository.join("go")).unwrap();
+            std::fs::write(
+                repository.join("Cargo.toml"),
+                "[workspace]\nmembers=[]\n[workspace.dependencies]\nserde = \"1.0.210\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                repository.join("web/package.json"),
+                r#"{"dependencies":{"react":"18.3.1","vite":"^5.4.0"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                repository.join("web/pnpm-lock.yaml"),
+                "lockfileVersion: '9.0'\n",
+            )
+            .unwrap();
+            std::fs::write(
+                repository.join("service/pyproject.toml"),
+                "[project]\ndependencies = [\"requests==2.32.3\", \"fastapi>=0.115\"]\n",
+            )
+            .unwrap();
+            std::fs::write(
+                repository.join("service/uv.lock"),
+                "[[package]]\nname = \"requests\"\nversion = \"2.32.3\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                repository.join("go/go.mod"),
+                "module example.com/x\n\nrequire github.com/gin-gonic/gin v1.10.0\n",
+            )
+            .unwrap();
+            std::fs::write(repository.join("devenv.nix"), "{ }\n").unwrap();
+            let git = |args: &[&str]| {
+                let output = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repository)
+                    .args(args)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            };
+            git(&["init", "-q"]);
+            git(&["config", "user.email", "fixture@example.com"]);
+            git(&["config", "user.name", "Fixture"]);
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", "base"]);
+            let base = git(&["rev-parse", "HEAD"]);
+            let project = fixture
+                .app
+                .db
+                .register_project(&repository, "w4-knowledge-inventory")
+                .await
+                .unwrap();
+            let inventory = crate::explorer_inventory(&fixture.app, &project)
+                .await
+                .expect("committed inventory");
+            for adapter in ["cargo", "pnpm", "python-uv", "go", "nix"] {
+                assert!(
+                    inventory.adapters.contains(&adapter.to_string()),
+                    "{adapter}"
+                );
+            }
+            assert!(
+                inventory
+                    .manifests
+                    .contains(&"web/package.json".to_string())
+            );
+            assert!(inventory.manifests.contains(&"service/uv.lock".to_string()));
+            assert!(
+                inventory
+                    .manifest_records
+                    .iter()
+                    .all(|record| { record.provenance.contains(&base) })
+            );
+            assert!(inventory.libraries.iter().any(|library| {
+                library.name == "react"
+                    && library.adapter == "pnpm"
+                    && library.manifest == "web/package.json"
+                    && library.pinned
+            }));
+            assert!(inventory.libraries.iter().any(|library| {
+                library.name == "vite" && library.adapter == "pnpm" && !library.pinned
+            }));
+            assert!(inventory.libraries.iter().any(|library| {
+                library.name == "requests" && library.adapter == "python-uv" && library.pinned
+            }));
+            assert!(inventory.libraries.iter().any(|library| {
+                library.name == "github.com/gin-gonic/gin" && library.adapter == "go"
+            }));
+            // Working-tree-only manifest is not inventory evidence.
+            std::fs::write(
+                repository.join("web/extra.json"),
+                r#"{"dependencies":{"left-pad":"1.3.0"}}"#,
+            )
+            .unwrap();
+            let repeated = crate::explorer_inventory(&fixture.app, &project)
+                .await
+                .expect("repeated committed inventory");
+            assert_eq!(inventory, repeated);
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+            let _ = std::fs::remove_dir_all(root);
         }
     }
 

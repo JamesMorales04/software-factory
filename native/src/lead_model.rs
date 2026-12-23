@@ -661,6 +661,7 @@ mod tests {
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             updated_at: "2026-11-16T00:00:00Z".into(),
+            dependencies: Default::default(),
         };
         let action = ActionBinding {
             id: "action-1".into(),

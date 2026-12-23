@@ -669,6 +669,8 @@ pub struct ProjectConfig {
     pub quality_profile: QualityPolicy,
     #[serde(default)]
     pub license_policy: LicensePolicy,
+    #[serde(default)]
+    pub dependencies: crate::manifest_adapters::DependencyPolicy,
     pub active: bool,
     pub updated_at: String,
 }
@@ -685,6 +687,7 @@ struct ProjectConfigContent<'a> {
     capabilities: &'a [String],
     quality_profile: &'a QualityPolicy,
     license_policy: &'a LicensePolicy,
+    dependencies: &'a crate::manifest_adapters::DependencyPolicy,
     active: bool,
 }
 
@@ -700,6 +703,7 @@ impl ProjectConfig {
             capabilities: &self.capabilities,
             quality_profile: &self.quality_profile,
             license_policy: &self.license_policy,
+            dependencies: &self.dependencies,
             active: self.active,
         };
         let raw = serde_json::to_vec(&content).expect("project config is serializable");
@@ -3104,6 +3108,7 @@ mod tests {
             license_policy: LicensePolicy::default(),
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
+            dependencies: Default::default(),
         };
         config.config_hash = config.compute_hash();
         let action = ActionBinding {

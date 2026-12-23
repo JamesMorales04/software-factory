@@ -41,6 +41,10 @@ use crate::dependencies::registry_allowed;
 use crate::dependency_broker::{
     ADVISORY_FILE, EVIDENCE_DIR, LICENSE_FILE, MAX_VENDOR_ENTRIES, SBOM_FILE,
 };
+use crate::manifest_adapters::{
+    adapter as manifest_adapter, adapter_commands, matches_adapter_lockfile,
+    matches_adapter_manifest,
+};
 
 pub const DEPENDENCY_ACQUIRE_ROUTE: &str = "/v1/dependencies/acquire";
 pub const MAX_DEPENDENCY_BODY_BYTES: usize = 64 * 1024;
@@ -64,6 +68,7 @@ pub enum DependencyAcquireError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DependencyAcquireRequest {
+    pub adapter: String,
     pub workdir: String,
     pub lockfile_path: String,
     pub lockfile_sha256: String,
@@ -88,6 +93,7 @@ impl DependencyAcquireRequest {
 pub struct DependencyAcquireWireRequest {
     pub volume: String,
     pub container: String,
+    pub adapter: String,
     pub workdir: String,
     pub lockfile_path: String,
     pub lockfile_sha256: String,
@@ -99,6 +105,7 @@ pub struct DependencyAcquireWireRequest {
 impl DependencyAcquireWireRequest {
     pub fn request(&self) -> DependencyAcquireRequest {
         DependencyAcquireRequest {
+            adapter: self.adapter.clone(),
             workdir: self.workdir.clone(),
             lockfile_path: self.lockfile_path.clone(),
             lockfile_sha256: self.lockfile_sha256.clone(),
@@ -117,6 +124,7 @@ impl DependencyAcquireWireRequest {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DependencyAcquireReceipt {
     pub image: String,
+    pub adapter: String,
     pub lockfile_sha256: String,
     pub vendor_sha256: String,
     pub vendor_entries: usize,
@@ -264,6 +272,11 @@ impl DependencyService {
                 "receipt image does not match the configured dependency image".into(),
             ));
         }
+        if receipt.adapter != input.adapter {
+            return Err(DependencyAcquireError::InvalidReceipt(
+                "receipt adapter does not match the request adapter".into(),
+            ));
+        }
         if receipt.lockfile_sha256 != input.lockfile_sha256 {
             return Err(DependencyAcquireError::InvalidReceipt(
                 "receipt lockfile digest does not match the request".into(),
@@ -379,13 +392,25 @@ fn validate_request_fields(
 /// Shape validation shared by the Supervisor and the broker. Registry
 /// allowlisting is a broker policy and remains separate.
 pub fn validate_request_shape(request: &DependencyAcquireRequest) -> Result<(), String> {
+    let adapter_id = request.adapter.trim().to_ascii_lowercase();
+    let Some(adapter) = manifest_adapter(&adapter_id) else {
+        return Err("dependency adapter is unknown".into());
+    };
+    if adapter.kind != "dependencies" {
+        return Err("dependency adapter does not support brokered acquisition".into());
+    }
+    adapter_commands(&adapter_id, &request.lockfile_path, &request.vendor_path)
+        .map_err(|error| format!("dependency adapter request is invalid: {error}"))?;
     if !safe_workdir(&request.workdir) {
         return Err("dependency workdir is unsafe".into());
     }
     if !is_safe_relative_path(&request.lockfile_path)
-        || !request.lockfile_path.ends_with("Cargo.lock")
+        || !(matches_adapter_lockfile(adapter, &request.lockfile_path)
+            || matches_adapter_manifest(adapter, &request.lockfile_path))
     {
-        return Err("dependency lockfile path is unsafe".into());
+        return Err(
+            "dependency lockfile/manifest path is unsafe or not valid for the adapter".into(),
+        );
     }
     if !is_safe_relative_path(&request.vendor_path) {
         return Err("dependency vendor path is unsafe".into());
@@ -774,7 +799,7 @@ pub fn dependency_command_args(
         format!("--network={egress_network}"),
         "--read-only".into(),
         "--tmpfs=/tmp:rw,noexec,nosuid,size=1g".into(),
-        "--tmpfs=/cargo-home:rw,nodev,nosuid,size=4g".into(),
+        "--tmpfs=/tool-home:rw,nodev,nosuid,size=4g".into(),
         "--cap-drop=all".into(),
         "--security-opt=no-new-privileges".into(),
         "--ulimit=fsize=67108864".into(),
@@ -784,10 +809,11 @@ pub fn dependency_command_args(
         "--workdir=/workspace".into(),
         "--env=HOME=/tmp".into(),
         "--env=TMPDIR=/tmp".into(),
-        "--env=CARGO_HOME=/cargo-home".into(),
+        "--env=CARGO_HOME=/tool-home".into(),
         "--env=CARGO_NET_OFFLINE=false".into(),
         "--env=CARGO_TERM_COLOR=never".into(),
         "--env=RUSTUP_HOME=/usr/local/rustup".into(),
+        format!("--env=FACTORY_DEPENDENCY_ADAPTER={}", request.adapter),
         format!("--env=FACTORY_DEPENDENCY_IMAGE={image}"),
         format!("--env=HTTPS_PROXY={egress_proxy_url}"),
         format!("--env=HTTP_PROXY={egress_proxy_url}"),
@@ -797,6 +823,8 @@ pub fn dependency_command_args(
         format!("--env=FACTORY_DEPENDENCY_EGRESS_PROXY={egress_proxy_url}"),
         format!("--volume={volume}:/workspace:rw"),
         image.into(),
+        "--adapter".into(),
+        request.adapter.clone(),
         "--workdir".into(),
         workdir.into(),
         "--lockfile".into(),
@@ -881,6 +909,7 @@ mod tests {
         DependencyAcquireWireRequest {
             volume: "factory-ws-123e4567-e89b-12d3-a456-426614174000".into(),
             container: "factory-deps-123e4567-e89b-12d3-a456-426614174000".into(),
+            adapter: "cargo".into(),
             workdir: "project".into(),
             lockfile_path: "Cargo.lock".into(),
             lockfile_sha256: "a".repeat(64),
@@ -893,6 +922,7 @@ mod tests {
     fn receipt() -> DependencyAcquireReceipt {
         DependencyAcquireReceipt {
             image: "localhost/software-factory-dependency:dev".into(),
+            adapter: "cargo".into(),
             lockfile_sha256: "a".repeat(64),
             vendor_sha256: "b".repeat(64),
             vendor_entries: 4,
@@ -997,6 +1027,7 @@ mod tests {
         assert!(joined.contains("--env=HTTPS_PROXY=http://10.90.0.1:18080"));
         assert!(joined.contains("--env=ALL_PROXY=http://10.90.0.1:18080"));
         assert!(joined.contains("--env=CARGO_HTTP_PROXY=http://10.90.0.1:18080"));
+        assert!(joined.contains("--env=FACTORY_DEPENDENCY_ADAPTER=cargo"));
         assert!(joined.contains("--env=NO_PROXY="));
         for forbidden in [
             "--privileged",
@@ -1025,11 +1056,15 @@ mod tests {
             .iter()
             .filter(|argument| argument.starts_with("--env="))
             .collect();
-        assert_eq!(env.len(), 13);
+        assert_eq!(env.len(), 14);
         assert!(env.iter().all(|entry| !entry.contains("TOKEN")));
         assert!(
             args.windows(2)
                 .any(|pair| pair[0] == "--lockfile" && pair[1] == "Cargo.lock")
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--adapter" && pair[1] == "cargo")
         );
         assert!(args.iter().any(|argument| {
             argument == "--name=factory-deps-123e4567-e89b-12d3-a456-426614174000"
@@ -1158,5 +1193,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn adapter_request_shape_and_receipt_bind_the_selected_adapter() {
+        let service = service();
+        let mut node = wire_request();
+        node.adapter = "pnpm".into();
+        node.lockfile_path = "pnpm-lock.yaml".into();
+        node.registry = "https://registry.npmjs.org/".into();
+        node.vendor_path = "node_modules".into();
+        assert!(service.validate(&node).is_ok());
+        let mut wrong_path = node.clone();
+        wrong_path.lockfile_path = "Cargo.lock".into();
+        assert!(service.validate(&wrong_path).is_err());
+        let mut unknown = wire_request();
+        unknown.adapter = "unknown-adapter".into();
+        assert!(service.validate(&unknown).is_err());
+        let mut generic = wire_request();
+        generic.adapter = "generic".into();
+        generic.lockfile_path = "pom.xml".into();
+        assert!(service.validate(&generic).is_err());
+        let node_receipt = DependencyAcquireReceipt {
+            image: "localhost/software-factory-dependency:dev".into(),
+            adapter: "pnpm".into(),
+            lockfile_sha256: node.lockfile_sha256.clone(),
+            vendor_sha256: "b".repeat(64),
+            vendor_entries: 4,
+            sbom_path: "node_modules/.factory-supply-chain/sbom.cdx.json".into(),
+            sbom_sha256: "c".repeat(64),
+            license_path: "node_modules/.factory-supply-chain/licenses.json".into(),
+            license_sha256: "d".repeat(64),
+            advisory_path: "node_modules/.factory-supply-chain/advisories.json".into(),
+            advisory_sha256: "e".repeat(64),
+            staging_cleaned: true,
+        };
+        assert!(service.validate_receipt(&node, &node_receipt).is_ok());
+        let mut wrong_adapter = receipt();
+        wrong_adapter.adapter = "pnpm".into();
+        assert!(
+            service
+                .validate_receipt(&wire_request(), &wrong_adapter)
+                .is_err()
+        );
     }
 }
