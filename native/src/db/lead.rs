@@ -6168,6 +6168,7 @@ mod tests {
                 max_cost_micros: 10_000,
             },
             global_policy: None,
+            execution_metadata: Default::default(),
         }
     }
 

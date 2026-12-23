@@ -1004,7 +1004,7 @@ pub const MAX_REVIEW_PLAN_EVIDENCE_REFS: usize = 16;
 /// One required reviewer specialization declared by the Planner with its
 /// rationale and evidence. It is advisory input; Core computes the mandatory
 /// floor and rejects any plan below it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReviewPlanSpecialization {
     pub specialization: crate::agent_roles::ReviewerSpecialization,
@@ -1017,7 +1017,7 @@ pub struct ReviewPlanSpecialization {
 /// the deterministic floor from lane, assurance, risk, project policy,
 /// check/quality-profile tags and code-owned security/schema/public-contract
 /// rules; Owner policy may harden the floor only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReviewPlan {
     pub required_specializations: Vec<ReviewPlanSpecialization>,

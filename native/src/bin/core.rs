@@ -12286,6 +12286,7 @@ async fn model_call(
                 system_prompt: &input.system_prompt,
                 user_prompt: &input.user_prompt,
                 max_output_tokens: input.max_output_tokens,
+                execution_metadata: Default::default(),
             },
         )
         .await
@@ -14640,6 +14641,7 @@ impl LeadModelCall<'_> {
             system_prompt: self.system_prompt,
             user_prompt: self.user_prompt,
             max_output_tokens,
+            execution_metadata: Default::default(),
         }
     }
 }
@@ -17879,12 +17881,15 @@ JSON Schema:
             match factory_native::model_output::decode_work_graph(result.content.as_bytes()) {
                 Ok(model) => {
                     match factory_native::agentic::validate_work_graph(
-                        &model,
+                        &model.graph(),
                         &config.allowed_paths,
                     ) {
                         Ok(graph) => break (graph, result),
                         Err(error) => PlannerWorkGraphFailure::graph_invalid(error),
                     }
+                }
+                Err(factory_native::model_output::ModelOutputError::Domain(detail)) => {
+                    PlannerWorkGraphFailure::graph_invalid(detail)
                 }
                 Err(error) => PlannerWorkGraphFailure::output_invalid(error),
             };
@@ -32797,7 +32802,7 @@ mod tests {
             router.clone().oneshot(disabled).await.unwrap().status(),
             StatusCode::CONFLICT
         );
-        for role in ["semantic_reviewer", "lead", "agent"] {
+        for role in ["lead", "agent"] {
             let request = axum::http::Request::builder()
                 .method("POST")
                 .uri("/model/calls")
@@ -39839,8 +39844,25 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
+        fn planner_review_plan_model() -> factory_native::planning::ReviewPlan {
+            factory_native::planning::ReviewPlan {
+                required_specializations: factory_native::agent_roles::ReviewerSpecialization::ALL
+                    .into_iter()
+                    .map(
+                        |specialization| factory_native::planning::ReviewPlanSpecialization {
+                            specialization,
+                            rationale: format!("review {}", specialization.as_str()),
+                            evidence_refs: vec!["fixture:spec:1".into()],
+                        },
+                    )
+                    .collect(),
+                requested_mode: factory_native::execution_profile::ReviewMode::Independent,
+            }
+        }
+
+        #[cfg(feature = "test-support")]
         fn planner_model_content() -> String {
-            serde_json::to_string(&factory_native::agentic::WorkGraphModel {
+            serde_json::to_string(&factory_native::agentic::PlannerWorkGraphModel {
                 units: vec![factory_native::agentic::PlannedWorkUnit {
                     id: "endpoint".into(),
                     title: "Implement the bounded endpoint".into(),
@@ -39851,13 +39873,14 @@ mod tests {
                 }],
                 assumptions: Vec::new(),
                 risks: Vec::new(),
+                review_plan: planner_review_plan_model(),
             })
             .unwrap()
         }
 
         #[cfg(feature = "test-support")]
         fn planner_shared_path_model_content() -> String {
-            serde_json::to_string(&factory_native::agentic::WorkGraphModel {
+            serde_json::to_string(&factory_native::agentic::PlannerWorkGraphModel {
                 units: vec![
                     factory_native::agentic::PlannedWorkUnit {
                         id: "comment-commands".into(),
@@ -39878,6 +39901,7 @@ mod tests {
                 ],
                 assumptions: Vec::new(),
                 risks: Vec::new(),
+                review_plan: planner_review_plan_model(),
             })
             .unwrap()
         }
@@ -40366,7 +40390,7 @@ mod tests {
                 let repair_prompt = calls[1]["messages"][1]["content"].as_str().unwrap();
                 assert!(
                     repair_prompt.contains(
-                        "The previous WorkGraph was rejected by Core: model output is not valid JSON"
+                        "The previous WorkGraph was rejected by Core: model output does not satisfy the schema: invalid JSON"
                     ),
                     "{repair_prompt}"
                 );

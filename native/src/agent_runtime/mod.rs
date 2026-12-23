@@ -35,7 +35,7 @@ use crate::agent_roles::{
 };
 use crate::agentic::{
     AgenticTriageModel, Assurance, ChangeRoute, FrozenSpec, SpecDraftModel, TriageDecision,
-    TriageSignals, ValidatedWorkGraph, WorkGraphModel, compile_spec, merge_model_decision, triage,
+    TriageSignals, ValidatedWorkGraph, compile_spec, merge_model_decision, triage,
     validate_work_graph,
 };
 use crate::db::{AgentHandoffRecord, AgentLease, AgentSession, Database, NewRoleUsage};
@@ -126,6 +126,23 @@ impl RoleExecutionMetadata {
         self.reviewer_specialization
             .map(|specialization| specialization.as_str().to_owned())
             .unwrap_or_default()
+    }
+
+    pub fn model_call_metadata(&self) -> crate::execution_policy::ModelCallExecutionMetadata {
+        crate::execution_policy::ModelCallExecutionMetadata {
+            role_definition_revision: self.role_definition_revision,
+            route_revision: self.route_revision,
+            prompt_bundle_revision: self.prompt_bundle_revision.clone(),
+            prompt_bundle_sha256: self.prompt_bundle_sha256.clone(),
+            skill_revisions_json: serde_json::to_string(&self.skill_revisions)
+                .unwrap_or_else(|_| "[]".into()),
+            skill_hashes_json: serde_json::to_string(&self.skill_hashes)
+                .unwrap_or_else(|_| "[]".into()),
+            schema_id: self.schema_id.clone(),
+            schema_sha256: self.schema_sha256.clone(),
+            reviewer_mode: self.reviewer_mode_str(),
+            reviewer_specialization: self.reviewer_specialization_str(),
+        }
     }
 }
 /// Core-owned protected paths that are never writable by a role, regardless of
@@ -576,23 +593,13 @@ impl AgentRuntime {
                 route.route.max_output_tokens,
             )
             .await?;
-        let mut value: serde_json::Value = match serde_json::from_slice(response.content.as_bytes()) {
-            Ok(value) => value,
-            Err(error) => {
-                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
-                return Err(AgentRuntimeError::OutputInvalid {
-                    schema: "factory.work_graph.v1".into(),
-                    detail: format!("model output is not valid JSON: {error}"),
-                });
-            }
-        };
-        let review_plan_value = value
-            .as_object_mut()
-            .and_then(|object| object.remove("reviewPlan"));
-        let review_plan = match review_plan_value {
-            Some(value) => match serde_json::from_value::<crate::planning::ReviewPlan>(value) {
-                Ok(plan) => plan,
+        let output: crate::agentic::PlannerWorkGraphModel =
+            match output_contracts::decode_typed::<crate::agentic::PlannerWorkGraphModel>(
+                "planner",
+                "work-graph",
+                response.content.as_bytes(),
+            ) {
+                Ok(output) => output,
                 Err(error) => {
                     self.record_usage(
                         route,
@@ -603,22 +610,21 @@ impl AgentRuntime {
                         &metadata,
                     )
                     .await?;
-                    return Err(AgentRuntimeError::ReviewPlan {
-                        code: "REVIEW_PLAN_INCOMPLETE",
-                        detail: format!("reviewPlan is invalid: {error}"),
+                    let detail = error.to_string();
+                    if detail.contains("reviewPlan") {
+                        return Err(AgentRuntimeError::ReviewPlan {
+                            code: "REVIEW_PLAN_INCOMPLETE",
+                            detail,
+                        });
+                    }
+                    return Err(AgentRuntimeError::OutputInvalid {
+                        schema: "factory.work_graph.v1".into(),
+                        detail,
                     });
                 }
-            },
-            None => {
-                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
-                return Err(AgentRuntimeError::ReviewPlan {
-                    code: "REVIEW_PLAN_INCOMPLETE",
-                    detail: "the Planner output omits reviewPlan".into(),
-                });
-            }
-        };
+            };
         let floor_input = review_floor_input_from_handoff(&handoff);
+        let review_plan = output.review_plan.clone();
         crate::planning::route::validate_planner_review_plan(&review_plan, &floor_input).map_err(
             |error| {
                 let code = error.code();
@@ -628,27 +634,7 @@ impl AgentRuntime {
                 }
             },
         )?;
-        let graph_bytes = serde_json::to_vec(&value).map_err(|error| {
-            AgentRuntimeError::OutputInvalid {
-                schema: "factory.work_graph.v1".into(),
-                detail: error.to_string(),
-            }
-        })?;
-        let model: WorkGraphModel = match output_contracts::decode_typed::<WorkGraphModel>(
-            "planner",
-            "work-graph",
-            &graph_bytes,
-        ) {
-            Ok(model) => model,
-            Err(error) => {
-                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
-                    .await?;
-                return Err(AgentRuntimeError::OutputInvalid {
-                    schema: "factory.work_graph.v1".into(),
-                    detail: error.to_string(),
-                });
-            }
-        };
+        let model = output.graph();
         let graph = match validate_work_graph(&model, &allowed_paths) {
             Ok(graph) => graph,
             Err(detail) => {
@@ -689,7 +675,7 @@ impl AgentRuntime {
         self.record_usage(route, context, "plan", "COMPLETED", &response, &metadata)
             .await?;
         Ok(PlannerRun {
-            model,
+            model: output,
             graph,
             review_plan,
             route: route.evidence(),
@@ -1167,6 +1153,7 @@ impl AgentRuntime {
             schema_sha256: metadata.schema_sha256.clone(),
             reviewer_mode: metadata.reviewer_mode_str(),
             reviewer_specialization: metadata.reviewer_specialization_str(),
+            execution_metadata: metadata.model_call_metadata(),
         };
         provider.complete(request).await.map_err(Into::into)
     }
@@ -1213,7 +1200,7 @@ pub struct TriageRun {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannerRun {
-    pub model: WorkGraphModel,
+    pub model: crate::agentic::PlannerWorkGraphModel,
     pub graph: ValidatedWorkGraph,
     pub review_plan: crate::planning::ReviewPlan,
     pub route: RouteEvidence,
@@ -1273,10 +1260,10 @@ pub fn validate_output_for_schema(
             }
         }
         "factory.work_graph.v1" => {
-            let model: WorkGraphModel =
+            let output: crate::agentic::PlannerWorkGraphModel =
                 output_contracts::decode_typed("planner", "work-graph", output_json.as_bytes())
                     .map_err(|error| error.to_string())?;
-            let graph = validate_work_graph(&model, allowed_paths)?;
+            let graph = validate_work_graph(&output.graph(), allowed_paths)?;
             for unit in &graph.units {
                 for path in &unit.paths {
                     if forbidden_paths.iter().any(|forbidden| {
@@ -1772,7 +1759,7 @@ mod tests {
         SupervisorInterventionMode,
     };
     use crate::agentic::Assurance;
-    use crate::agentic::{PlannedWorkUnit, SpecRequirementDraft, StackProfile};
+    use crate::agentic::{PlannedWorkUnit, SpecRequirementDraft, StackProfile, WorkGraphModel};
     use crate::db::NewAgentSession;
     use crate::lead::RiskClass;
     use crate::model_output::decode_agentic_triage;
@@ -2627,10 +2614,15 @@ mod tests {
 
     #[test]
     fn verdict_validation_rejects_forbidden_parent_and_exact_paths() {
-        let graph = r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src/secret/deep"],"acceptance":["passes"]}],"assumptions":[],"risks":[]}"#;
+        let mut graph: serde_json::Value = serde_json::from_str(
+            r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src/secret/deep"],"acceptance":["passes"]}],"assumptions":[],"risks":[]}"#,
+        )
+        .unwrap();
+        graph["reviewPlan"] = review_plan_json();
+        let graph = serde_json::to_string(&graph).unwrap();
         let error = validate_output_for_schema(
             "factory.work_graph.v1",
-            graph,
+            &graph,
             &["native/src".into()],
             &["native/src/secret".into()],
             1,
@@ -2641,10 +2633,15 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("forbidden"), "{error}");
-        let exact = r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src/secret"],"acceptance":["passes"]}],"assumptions":[],"risks":[]}"#;
+        let mut exact: serde_json::Value = serde_json::from_str(
+            r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src/secret"],"acceptance":["passes"]}],"assumptions":[],"risks":[]}"#,
+        )
+        .unwrap();
+        exact["reviewPlan"] = review_plan_json();
+        let exact = serde_json::to_string(&exact).unwrap();
         let error = validate_output_for_schema(
             "factory.work_graph.v1",
-            exact,
+            &exact,
             &["native/src/secret".into()],
             &["native/src/secret".into()],
             1,

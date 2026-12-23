@@ -1092,6 +1092,41 @@ pub struct WorkGraphModel {
     pub risks: Vec<String>,
 }
 
+/// Exact `factory.work_graph.v1` Planner output. The WorkGraph is always
+/// accompanied by the mandatory `reviewPlan`; Core decodes the whole object in
+/// one schema/domain pass and then validates the review plan against the
+/// deterministic floor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PlannerWorkGraphModel {
+    pub units: Vec<PlannedWorkUnit>,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub risks: Vec<String>,
+    pub review_plan: crate::planning::ReviewPlan,
+}
+
+impl PlannerWorkGraphModel {
+    pub fn graph(&self) -> WorkGraphModel {
+        WorkGraphModel {
+            units: self.units.clone(),
+            assumptions: self.assumptions.clone(),
+            risks: self.risks.clone(),
+        }
+    }
+}
+
+impl From<PlannerWorkGraphModel> for WorkGraphModel {
+    fn from(model: PlannerWorkGraphModel) -> Self {
+        WorkGraphModel {
+            units: model.units,
+            assumptions: model.assumptions,
+            risks: model.risks,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidatedWorkGraph {

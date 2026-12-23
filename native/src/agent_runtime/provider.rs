@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use crate::agent_roles::AgentThinking;
 use crate::db::ModelCallPolicy;
+use crate::execution_policy::ModelCallExecutionMetadata;
 use crate::model_gateway::{ModelCallRequest, ModelGateway, ModelGatewayConfig, ModelGatewayError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,7 @@ pub struct AgentProviderRequest {
     pub schema_sha256: String,
     pub reviewer_mode: String,
     pub reviewer_specialization: String,
+    pub execution_metadata: ModelCallExecutionMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,6 +257,7 @@ impl AgentProvider for GatewayAgentProvider {
                     system_prompt: &request.system_prompt,
                     user_prompt: &request.user_prompt,
                     max_output_tokens: u64::from(request.max_output_tokens),
+                    execution_metadata: request.execution_metadata.clone(),
                 },
             )
             .await;

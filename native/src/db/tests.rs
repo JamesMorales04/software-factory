@@ -4413,6 +4413,7 @@ fn model_call_input(
         estimated_cost_micros: estimated_cost,
         policy,
         global_policy: None,
+        execution_metadata: Default::default(),
     }
 }
 
@@ -4895,12 +4896,11 @@ async fn many_model_call_reservations_and_legacy_rows_do_not_overflow_accounting
     let records = db.model_calls_for_scope(scope).await.unwrap();
     assert_eq!(records.len(), 8);
 
-    // The semantic reviewer uses the same reservation path and ceiling as every
-    // other role.
+    // Every model-call role uses the same reservation path and ceiling.
     let mut reviewer = model_call_input(&format!("{:064x}", 900), scope, 100, 50, 500, policy);
-    reviewer.role = ModelCallRole::SemanticReviewer;
-    reviewer.principal_id = "reviewer".into();
-    reviewer.purpose = "semantic_review".into();
+    reviewer.role = ModelCallRole::Evaluation;
+    reviewer.principal_id = "evaluator".into();
+    reviewer.purpose = "evaluation".into();
     reviewer.global_policy = Some(policy);
     let ModelCallDecision::Reserved(grant) = db.authorize_model_call(&reviewer).await.unwrap()
     else {

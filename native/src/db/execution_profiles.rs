@@ -124,6 +124,18 @@ pub async fn prepare_legacy_profiles(pool: &SqlitePool) -> Result<(), Error> {
         }
     }
 
+    let has_schema_version: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT name FROM pragma_table_info('execution_profile_revisions')
+         WHERE name='schema_version'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if has_schema_version.is_none() {
+        // Pre-0034 databases do not have the column yet; the SQL migrations
+        // add it and the 0123 topology migration asserts the final shape.
+        return Ok(());
+    }
+
     let mut transaction = pool.begin().await?;
     let legacy_rows = sqlx::query::query(
         "SELECT revision_id,content_json,schema_version

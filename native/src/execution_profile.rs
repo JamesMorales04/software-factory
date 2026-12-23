@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -65,7 +66,7 @@ impl ExecutionProfileCategory {
 /// Reviewer execution mode. `INDEPENDENT` requires one session, principal and
 /// receipt per required specialization; `COMBINED` uses one session with the
 /// required specialization skills and one combined receipt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReviewMode {
     Combined,

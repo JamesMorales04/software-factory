@@ -8,6 +8,7 @@
 
 use super::*;
 
+pub use crate::execution_policy::ModelCallExecutionMetadata;
 use crate::execution_policy::{
     InferenceRole, InferenceSettlement, ReserveInferenceInput, SubscriptionFundingRefusal,
     UsdMicros, check_model_call_technical_ceilings,
@@ -39,7 +40,6 @@ fn model_call_settlement_digest(
 fn model_call_ledger_role(role: ModelCallRole) -> InferenceRole {
     match role {
         ModelCallRole::Lead => InferenceRole::Lead,
-        ModelCallRole::SemanticReviewer => InferenceRole::SemanticReviewer,
         ModelCallRole::Evaluation => InferenceRole::Evaluation,
         // Per-role agent calls are auxiliary consumers of the same campaign
         // envelope. The role identity is retained in `purpose` and `role_usage`.
@@ -111,21 +111,6 @@ async fn model_call_funding(
             .await?;
             Ok(ModelCallFunding::Subscription)
         }
-        ModelCallRole::SemanticReviewer => {
-            let campaign: Option<(String,)> = sqlx::query_as::query_as(
-                "SELECT r.campaign_id FROM candidates cd
-                 JOIN attempts a ON a.id=cd.attempt_id
-                 JOIN runs r ON r.id=a.run_id
-                 WHERE cd.id=?1",
-            )
-            .bind(objective_id)
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some((campaign_id,)) = campaign else {
-                return Err(Error::NotFound);
-            };
-            campaign_requirement_to_funding(connection, &campaign_id, provider, model).await
-        }
         ModelCallRole::Evaluation => {
             let campaign: Option<(String,)> = sqlx::query_as::query_as(
                 "SELECT r.campaign_id FROM candidates cd
@@ -196,10 +181,10 @@ async fn campaign_requirement_to_funding(
 #[serde(rename_all = "snake_case")]
 pub enum ModelCallRole {
     Lead,
-    SemanticReviewer,
     Evaluation,
-    /// A per-role agent call (triage, planner, spec manager, supervisor). The
-    /// exact role is recorded in `purpose` and `role_usage`.
+    /// A per-role agent call (triage, planner, spec manager, reviewer,
+    /// operation manager, implementer, repairer). The exact role is recorded in
+    /// `purpose` and `role_usage`.
     Agent,
 }
 
@@ -207,7 +192,6 @@ impl ModelCallRole {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Lead => "LEAD",
-            Self::SemanticReviewer => "SEMANTIC_REVIEWER",
             Self::Evaluation => "EVALUATION",
             Self::Agent => "AGENT",
         }
@@ -216,7 +200,6 @@ impl ModelCallRole {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "LEAD" => Some(Self::Lead),
-            "SEMANTIC_REVIEWER" => Some(Self::SemanticReviewer),
             "EVALUATION" => Some(Self::Evaluation),
             "AGENT" => Some(Self::Agent),
             _ => None,
@@ -250,6 +233,8 @@ pub struct NewModelCallAuthorization {
     pub policy: ModelCallPolicy,
     #[serde(default)]
     pub global_policy: Option<ModelCallPolicy>,
+    #[serde(default)]
+    pub execution_metadata: ModelCallExecutionMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -717,6 +702,7 @@ impl Database {
                     scope_sha256,
                     worker_id: None,
                     generation: None,
+                    execution_metadata: input.execution_metadata.clone(),
                 };
                 let reserved = super::inference_ledger::reserve_inference_in_tx(
                     &mut transaction,
@@ -1718,70 +1704,6 @@ impl Database {
                     }
                 }
             }
-            ModelCallRole::SemanticReviewer => {
-                let row: Option<(String, String, String, Option<String>, String)> =
-                    sqlx::query_as::query_as(
-                        "SELECT ac.project_id,cd.implementer_id,c.status,e.profile_revision_id,
-                                COALESCE(ca.provider,'') || '|' || COALESCE(ca.model,'')
-                         FROM candidates cd
-                         JOIN attempts a ON a.id=cd.attempt_id
-                         JOIN runs r ON r.id=a.run_id
-                         JOIN campaigns c ON c.id=r.campaign_id
-                         JOIN actions ac ON ac.id=c.action_id
-                         LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
-                         LEFT JOIN lead_start_evidence e ON e.campaign_id=c.id
-                         WHERE cd.id=?1",
-                    )
-                    .bind(&input.objective_id)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-                let Some((
-                    project_id,
-                    implementer_id,
-                    campaign_status,
-                    profile_revision_id,
-                    legacy_route,
-                )) = row
-                else {
-                    return Err(Error::NotFound);
-                };
-                if project_id != input.project_id
-                    || input.scope_id != input.objective_id
-                    || campaign_status != "AUTHORIZED"
-                {
-                    return Err(Error::Forbidden(
-                        "review model call is not bound to an authorized candidate campaign".into(),
-                    ));
-                }
-                if input.principal_id == implementer_id {
-                    return Err(Error::Forbidden(
-                        "implementer cannot request an independent review".into(),
-                    ));
-                }
-                // The single canonical reviewer route (optionally overridden
-                // per specialization) is the only review route source. The
-                // legacy authorization route remains only when no configured
-                // reviewer route exists yet.
-                let route =
-                    match super::agent_roles::load_current_role_route(transaction, "reviewer")
-                        .await?
-                    {
-                        Some(route) if !route.provider.is_empty() => (route.provider, route.model),
-                        _ => {
-                            if let Some((provider, model)) = legacy_route.split_once('|') {
-                                (provider.to_owned(), model.to_owned())
-                            } else {
-                                let _ = profile_revision_id;
-                                (String::new(), String::new())
-                            }
-                        }
-                    };
-                if !route.0.is_empty() && (route.0 != input.provider || route.1 != input.model) {
-                    return Err(Error::Forbidden(
-                        "review model call route differs from the frozen reviewer route".into(),
-                    ));
-                }
-            }
             ModelCallRole::Evaluation => {
                 if input.scope_id != input.objective_id {
                     return Err(Error::Forbidden(
@@ -1841,6 +1763,10 @@ fn validate_model_call_authorization(input: &NewModelCallAuthorization) -> Resul
     if !is_sha256(&input.request_sha256) {
         return Err(Error::Invalid("model call request digest"));
     }
+    input
+        .execution_metadata
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
     if input.estimated_input_tokens == 0 || input.estimated_cost_micros == 0 {
         return Err(Error::Invalid("model call budget request"));
     }
@@ -2211,6 +2137,7 @@ mod tests {
                 max_cost_micros: 1_000,
             },
             global_policy: None,
+            execution_metadata: ModelCallExecutionMetadata::default(),
         }
     }
 
@@ -2232,8 +2159,8 @@ mod tests {
     fn every_model_call_role_uses_the_same_technical_ceiling() {
         for role in [
             ModelCallRole::Lead,
-            ModelCallRole::SemanticReviewer,
             ModelCallRole::Evaluation,
+            ModelCallRole::Agent,
         ] {
             let mut input = evaluation_input("ceiling-scope");
             input.role = role;

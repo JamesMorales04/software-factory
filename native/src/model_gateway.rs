@@ -81,6 +81,7 @@ pub struct ModelCallRequest<'a> {
     pub system_prompt: &'a str,
     pub user_prompt: &'a str,
     pub max_output_tokens: u64,
+    pub execution_metadata: crate::execution_policy::ModelCallExecutionMetadata,
 }
 
 /// Requested provider response format for a structured model call.
@@ -285,7 +286,6 @@ impl ModelGateway {
     pub fn role_policy(&self, role: ModelCallRole) -> ModelCallPolicy {
         match role {
             ModelCallRole::Lead => self.config.lead_policy,
-            ModelCallRole::SemanticReviewer => self.config.reviewer_policy,
             ModelCallRole::Evaluation => self.config.evaluation_policy,
             ModelCallRole::Agent => self.config.agent_policy,
         }
@@ -385,6 +385,7 @@ impl ModelGateway {
                 estimated_cost_micros,
                 policy,
                 global_policy: Some(self.config.global_policy),
+                execution_metadata: request.execution_metadata.clone(),
             })
             .await?;
         let grant = match decision {
@@ -675,6 +676,11 @@ fn validate_request(request: &ModelCallRequest<'_>) -> Result<(), ModelGatewayEr
     {
         return Err(ModelGatewayError::Invalid("model prompt".into()));
     }
+    if let Err(error) = request.execution_metadata.validate() {
+        return Err(ModelGatewayError::Invalid(format!(
+            "model call execution metadata: {error}"
+        )));
+    }
     Ok(())
 }
 
@@ -690,7 +696,8 @@ fn request_digest(config: &ModelGatewayConfig, request: &ModelCallRequest<'_>) -
         "model": config.model,
         "maxOutputTokens": request.max_output_tokens,
         "system": request.system_prompt,
-        "user": request.user_prompt
+        "user": request.user_prompt,
+        "executionMetadata": request.execution_metadata,
     }))
     .expect("model call digest is serializable");
     sha256_hex(&canonical)
@@ -717,6 +724,21 @@ fn resolve_structured_contract(
         return Err(StructuredModelCallError::Contract(format!(
             "schema digest mismatch for {}: request {} does not match contract {}",
             contract.schema_id, request.schema_sha256, contract.schema_sha256
+        )));
+    }
+    let metadata = &request.call.execution_metadata;
+    if !metadata.schema_id.is_empty() && metadata.schema_id != contract.schema_id {
+        return Err(StructuredModelCallError::Contract(format!(
+            "execution metadata schema id {} does not match {}",
+            metadata.schema_id, contract.schema_id
+        )));
+    }
+    if !metadata.schema_sha256.is_empty()
+        && metadata.schema_sha256 != contract.schema_sha256
+    {
+        return Err(StructuredModelCallError::Contract(format!(
+            "execution metadata schema digest does not match {}",
+            contract.schema_id
         )));
     }
     if crate::output_contracts::schema_sha256(&contract.schema) != contract.schema_sha256 {
@@ -954,6 +976,7 @@ mod tests {
             system_prompt: "",
             user_prompt: "prompt",
             max_output_tokens: 10,
+            execution_metadata: crate::execution_policy::ModelCallExecutionMetadata::default(),
         };
         assert!(validate_request(&request).is_err());
         assert!(!gateway.config.credential.is_empty());
@@ -982,6 +1005,7 @@ mod tests {
             system_prompt: "Return JSON.",
             user_prompt: "prompt",
             max_output_tokens: 0,
+            execution_metadata: crate::execution_policy::ModelCallExecutionMetadata::default(),
         };
         assert!(validate_request(&request).is_ok());
     }
@@ -1013,6 +1037,7 @@ mod tests {
                 system_prompt: "Return JSON.",
                 user_prompt: "prompt",
                 max_output_tokens: 100,
+                execution_metadata: crate::execution_policy::ModelCallExecutionMetadata::default(),
             },
             role,
             action,
@@ -1097,6 +1122,26 @@ mod tests {
         assert_ne!(digest, gateway.structured_request_sha256(&other));
         assert!(!gateway.request_sha256(&first.call).is_empty());
         assert_ne!(gateway.request_sha256(&first.call), digest);
+
+        let mut with_metadata = structured_request(
+            "digest-scope",
+            contract.role,
+            contract.action,
+            &contract.schema_sha256,
+            StructuredResponseMode::JsonObject,
+            StructuredOutputCapability::JSON_OBJECT,
+        );
+        with_metadata.call.execution_metadata.route_revision = 9;
+        with_metadata.call.execution_metadata.schema_id = contract.schema_id.into();
+        with_metadata.call.execution_metadata.schema_sha256 = contract.schema_sha256.clone();
+        assert_ne!(
+            gateway.request_sha256(&first.call),
+            gateway.request_sha256(&with_metadata.call)
+        );
+        assert_ne!(
+            digest,
+            gateway.structured_request_sha256(&with_metadata)
+        );
     }
 }
 
@@ -1263,6 +1308,7 @@ mod integration_tests {
             system_prompt: "Return JSON.",
             user_prompt: prompt,
             max_output_tokens: 100,
+            execution_metadata: crate::execution_policy::ModelCallExecutionMetadata::default(),
         }
     }
 

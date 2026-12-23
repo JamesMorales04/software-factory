@@ -811,7 +811,6 @@ pub enum ContinuationDecision {
 pub enum InferenceRole {
     Lead,
     Implementer,
-    SemanticReviewer,
     Evaluation,
     /// Auxiliary model work. Per-role agent calls use this stable ledger role;
     /// the exact role is retained in the call purpose and `role_usage`.
@@ -819,10 +818,9 @@ pub enum InferenceRole {
 }
 
 impl InferenceRole {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Lead,
         Self::Implementer,
-        Self::SemanticReviewer,
         Self::Evaluation,
         Self::Auxiliary,
     ];
@@ -831,10 +829,118 @@ impl InferenceRole {
         match self {
             Self::Lead => "LEAD",
             Self::Implementer => "IMPLEMENTER",
-            Self::SemanticReviewer => "SEMANTIC_REVIEWER",
             Self::Evaluation => "EVALUATION",
             Self::Auxiliary => "AUXILIARY",
         }
+    }
+}
+
+/// Exact execution metadata recorded with each inference reservation and
+/// ledger event: role-definition/route revisions, frozen prompt bundle
+/// revision/hash, skill revision/hash lists, output schema id/hash and
+/// reviewer mode/specialization. Defaults are safe for non-role evaluation
+/// calls; role sessions populate every field from the frozen bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", default)]
+pub struct ModelCallExecutionMetadata {
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions_json: String,
+    pub skill_hashes_json: String,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
+}
+
+impl Default for ModelCallExecutionMetadata {
+    fn default() -> Self {
+        Self {
+            role_definition_revision: 1,
+            route_revision: 1,
+            prompt_bundle_revision: String::new(),
+            prompt_bundle_sha256: String::new(),
+            skill_revisions_json: "[]".into(),
+            skill_hashes_json: "[]".into(),
+            schema_id: String::new(),
+            schema_sha256: String::new(),
+            reviewer_mode: String::new(),
+            reviewer_specialization: String::new(),
+        }
+    }
+}
+
+impl ModelCallExecutionMetadata {
+    pub fn validate(&self) -> Result<(), ExecutionPolicyError> {
+        if self.role_definition_revision == 0 || self.route_revision == 0 {
+            return Err(ExecutionPolicyError::Invalid(
+                "execution metadata revisions must be positive".into(),
+            ));
+        }
+        for (name, value, max) in [
+            ("prompt_bundle_revision", self.prompt_bundle_revision.as_str(), 256),
+            ("schema_id", self.schema_id.as_str(), 128),
+        ] {
+            if value.chars().count() > max || value.chars().any(char::is_control) {
+                return Err(ExecutionPolicyError::Invalid(format!(
+                    "execution metadata {name} is invalid"
+                )));
+            }
+        }
+        for (name, value) in [
+            ("prompt_bundle_sha256", self.prompt_bundle_sha256.as_str()),
+            ("schema_sha256", self.schema_sha256.as_str()),
+        ] {
+            if !value.is_empty() && !is_sha256(value) {
+                return Err(ExecutionPolicyError::Invalid(format!(
+                    "execution metadata {name} is not a lowercase SHA-256"
+                )));
+            }
+        }
+        for (name, raw) in [
+            ("skill_revisions_json", self.skill_revisions_json.as_str()),
+            ("skill_hashes_json", self.skill_hashes_json.as_str()),
+        ] {
+            let values: Vec<String> = serde_json::from_str(raw).map_err(|_| {
+                ExecutionPolicyError::Invalid(format!(
+                    "execution metadata {name} is not a JSON string array"
+                ))
+            })?;
+            if values.len() > 64
+                || values
+                    .iter()
+                    .any(|value| value.is_empty() || value.len() > 256 || value.chars().any(char::is_control))
+            {
+                return Err(ExecutionPolicyError::Invalid(format!(
+                    "execution metadata {name} entries are invalid"
+                )));
+            }
+        }
+        if !matches!(self.reviewer_mode.as_str(), "" | "COMBINED" | "INDEPENDENT") {
+            return Err(ExecutionPolicyError::Invalid(
+                "execution metadata reviewer_mode is invalid".into(),
+            ));
+        }
+        if !matches!(
+            self.reviewer_specialization.as_str(),
+            "" | "functional"
+                | "architecture"
+                | "code_quality"
+                | "security"
+                | "testing"
+                | "operability"
+        ) {
+            return Err(ExecutionPolicyError::Invalid(
+                "execution metadata reviewer_specialization is invalid".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -882,6 +988,8 @@ pub struct ReserveInferenceInput {
     /// calls legitimately have no Worker lease.
     pub worker_id: Option<String>,
     pub generation: Option<i64>,
+    #[serde(default)]
+    pub execution_metadata: ModelCallExecutionMetadata,
 }
 
 impl ReserveInferenceInput {
@@ -935,6 +1043,7 @@ impl ReserveInferenceInput {
                 ));
             }
         }
+        self.execution_metadata.validate()?;
         Ok(())
     }
 }
@@ -961,6 +1070,7 @@ pub struct InferenceReservation {
     pub upper_bound_micros: UsdMicros,
     pub settled_micros: Option<UsdMicros>,
     pub expires_at_ms: i64,
+    pub execution_metadata: ModelCallExecutionMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1179,6 +1289,7 @@ mod tests {
             scope_sha256: "d".repeat(64),
             worker_id: Some("worker-1".into()),
             generation: Some(3),
+            execution_metadata: ModelCallExecutionMetadata::default(),
         };
         assert!(input.validate().is_ok());
         let mut bad = input.clone();
@@ -1187,6 +1298,53 @@ mod tests {
         let mut empty = input;
         empty.envelope_id = " ".into();
         assert!(empty.validate().is_err());
+    }
+
+    #[test]
+    fn execution_metadata_defaults_are_safe_and_malformed_values_fail_closed() {
+        let metadata = ModelCallExecutionMetadata::default();
+        metadata.validate().unwrap();
+        assert!(metadata.is_default());
+
+        let mut bad_digest = metadata.clone();
+        bad_digest.prompt_bundle_sha256 = "not-a-digest".into();
+        assert!(bad_digest.validate().is_err());
+
+        let mut bad_mode = metadata.clone();
+        bad_mode.reviewer_mode = "AUTO".into();
+        assert!(bad_mode.validate().is_err());
+
+        let mut bad_skills = metadata.clone();
+        bad_skills.skill_revisions_json = "not-json".into();
+        assert!(bad_skills.validate().is_err());
+
+        let mut bad_revision = metadata.clone();
+        bad_revision.route_revision = 0;
+        assert!(bad_revision.validate().is_err());
+
+        let mut input = ReserveInferenceInput {
+            envelope_id: "envelope".into(),
+            operation_id: "operation".into(),
+            idempotency_key: "idempotency".into(),
+            request_sha256: "a".repeat(64),
+            role: InferenceRole::Auxiliary,
+            principal_id: "principal".into(),
+            parent_operation_id: None,
+            provider: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+            pricing_revision: "models.dev@1".into(),
+            pricing_snapshot_json: "{}".into(),
+            upper_bound_micros: UsdMicros::new(1_000).unwrap(),
+            expires_at_ms: 2_000,
+            authorization_revision: 1,
+            scope_sha256: "b".repeat(64),
+            worker_id: None,
+            generation: None,
+            execution_metadata: metadata,
+        };
+        input.validate().unwrap();
+        input.execution_metadata.reviewer_specialization = "unknown".into();
+        assert!(input.validate().is_err());
     }
 
     #[test]
@@ -1227,6 +1385,7 @@ mod tests {
             scope_sha256: "d".repeat(64),
             worker_id: Some("worker-1".into()),
             generation: Some(3),
+            execution_metadata: ModelCallExecutionMetadata::default(),
         };
         assert!(input.validate().is_ok());
         input.authorization_revision = 0;
@@ -1245,7 +1404,7 @@ mod tests {
 
     #[test]
     fn all_inference_roles_are_attributed() {
-        assert_eq!(InferenceRole::ALL.len(), 5);
+        assert_eq!(InferenceRole::ALL.len(), 4);
         assert_eq!(InferenceRole::Auxiliary.as_str(), "AUXILIARY");
     }
 

@@ -215,6 +215,7 @@ pub async fn assess(
                 system_prompt: "Return strict JSON only. Model output is advisory and grants no authority.",
                 user_prompt: &prompt,
                 max_output_tokens: 0,
+                execution_metadata: Default::default(),
             },
         )
         .await
@@ -307,6 +308,7 @@ pub async fn review_environment(
                     "Return strict JSON only. A Lead review is a recorded planning decision, not execution authority.",
                 user_prompt: &prompt,
                 max_output_tokens: 0,
+                execution_metadata: Default::default(),
             },
         )
         .await
@@ -422,6 +424,7 @@ fn license_evidence_review_call<'a>(
         system_prompt: "Return strict JSON only. The licence review is evidence, never authority; Core verifies and persists.",
         user_prompt,
         max_output_tokens: 0,
+        execution_metadata: Default::default(),
     }
 }
 

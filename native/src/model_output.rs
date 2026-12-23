@@ -190,16 +190,13 @@ pub fn work_graph_schema_sha256() -> String {
     registered_schema_sha256("planner", "work-graph")
 }
 
-/// Schema-validate a Planner proposal. Core validates graph semantics
-/// separately with `agentic::validate_work_graph`.
-pub fn decode_work_graph(raw: &[u8]) -> Result<crate::agentic::WorkGraphModel, ModelOutputError> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let schema = work_graph_schema();
-    let validator = jsonschema::validator_for(&schema)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
-    validator
-        .validate(&value)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
+/// Schema-validate and decode a Planner proposal, including the mandatory
+/// `reviewPlan`. Core validates the deterministic floor separately with the
+/// frozen handoff facts.
+pub fn decode_work_graph(
+    raw: &[u8],
+) -> Result<crate::agentic::PlannerWorkGraphModel, ModelOutputError> {
+    let value = decode_registered_output("planner", "work-graph", raw)?;
     serde_json::from_value(value).map_err(ModelOutputError::Json)
 }
 
@@ -610,8 +607,11 @@ mod tests {
     fn fixture_planner_payload_passes_schema_and_domain() {
         let raw = include_bytes!("../fixtures/model-phases/planner.json");
         let model = decode_work_graph(raw).unwrap();
-        crate::agentic::validate_work_graph(&model, &["src".to_string()]).unwrap();
-        assert!(crate::agentic::validate_work_graph(&model, &["other".to_string()]).is_err());
+        assert!(!model.review_plan.required_specializations.is_empty());
+        crate::agentic::validate_work_graph(&model.graph(), &["src".to_string()]).unwrap();
+        assert!(
+            crate::agentic::validate_work_graph(&model.graph(), &["other".to_string()]).is_err()
+        );
     }
 
     #[test]

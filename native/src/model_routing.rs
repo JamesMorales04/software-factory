@@ -178,8 +178,7 @@ impl<'a> RoleGatewayFactory<'a> {
     ) -> Result<ModelGateway, RouteError> {
         let (call_role, core_policy) = match role {
             ExecutionRole::Lead => (ModelCallRole::Lead, self.caps.lead),
-            ExecutionRole::Reviewer => (ModelCallRole::SemanticReviewer, self.caps.reviewer),
-            ExecutionRole::Implementer => {
+            ExecutionRole::Reviewer | ExecutionRole::Implementer => {
                 return Err(RouteError::NotAGatewayRole {
                     role: role.as_str().into(),
                 });
@@ -562,6 +561,7 @@ mod integration_tests {
             system_prompt: "Return JSON.",
             user_prompt: "prompt",
             max_output_tokens: 2_000,
+            execution_metadata: Default::default(),
         }
     }
 
@@ -639,23 +639,17 @@ mod integration_tests {
             "review-credential-1234567890"
         );
 
-        let reviewer = factory
+        // Reviewer execution belongs to the canonical agent runtime sessions,
+        // never to a profile-era one-shot gateway role.
+        let error = factory
             .for_role(
                 ExecutionRole::Reviewer,
                 &route("opencode", "reviewer-model"),
                 &operations(),
             )
             .await
-            .unwrap();
-        assert_eq!(reviewer.provider(), "opencode");
-        assert_eq!(reviewer.model(), "reviewer-model");
-        assert_eq!(reviewer.bound_role(), Some(ModelCallRole::SemanticReviewer));
-        assert!(matches!(
-            reviewer
-                .call(&db, request(ModelCallRole::Lead, "wrong-role"))
-                .await,
-            Err(ModelGatewayError::Invalid(_))
-        ));
+            .expect_err("the legacy one-shot reviewer gateway is removed");
+        assert_eq!(error.code(), "MODEL_ROLE_NOT_GATEWAY");
 
         // Evaluation is a real Core model role with no profile row. It uses
         // the same factory and the same provider credential boundary.

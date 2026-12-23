@@ -24,12 +24,13 @@ use crate::agent_runtime::review_fleet::{
     ReviewEvidence, ReviewEvidenceRef, ReviewFinding, ReviewReceipt, ReviewResult, ReviewSeverity,
 };
 use crate::agent_runtime::supervisor::SupervisorModelOutput;
-use crate::agentic::{AgenticTriageModel, SpecDraftModel, WorkGraphModel};
+use crate::agentic::{AgenticTriageModel, PlannerWorkGraphModel, SpecDraftModel, WorkGraphModel};
 use crate::lead::is_safe_relative_path;
 use crate::planning::environment::{ENVIRONMENT_SCHEMA_VERSION, EnvironmentLeadReviewModel};
 use crate::planning::license_decision::LicenseDecisionReview;
 use crate::planning::stack::StackSelectionModel;
 use crate::planning::{FindingStatus, ReviewerRole};
+pub use crate::execution_profile::ReviewMode;
 
 /// Stable contract error code for every invalid structured model output,
 /// unknown contract, schema failure or domain failure.
@@ -255,13 +256,6 @@ pub struct PlanConsistencyModel {
     #[serde(default)]
     #[schemars(length(max = 32))]
     pub evidence_refs: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ReviewMode {
-    Combined,
-    Independent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -499,7 +493,7 @@ fn generated_schema(schema_id: &str) -> Value {
     let schema = match schema_id {
         SCHEMA_ROUTING_DECISION => schema_for!(LeadRouteOutput),
         SCHEMA_TRIAGE_DECISION => schema_for!(AgenticTriageModel),
-        SCHEMA_WORK_GRAPH => schema_for!(WorkGraphModel),
+        SCHEMA_WORK_GRAPH => schema_for!(PlannerWorkGraphModel),
         SCHEMA_PLAN_CONSISTENCY => schema_for!(PlanConsistencyModel),
         SCHEMA_STACK_ARCHITECTURE => schema_for!(StackSelectionModel),
         SCHEMA_ENVIRONMENT_REVIEW => schema_for!(EnvironmentLeadReviewModel),
@@ -875,8 +869,18 @@ fn validate_triage_domain(model: &AgenticTriageModel) -> Result<(), String> {
 }
 
 fn decode_work_graph(value: &Value, contract: &OutputContract) -> Result<(), OutputContractError> {
-    let model: WorkGraphModel = decode_typed_value(value, contract)?;
-    validate_work_graph_domain(&model).map_err(|detail| domain_err(contract.schema_id, detail))
+    let model: PlannerWorkGraphModel = decode_typed_value(value, contract)?;
+    validate_planner_work_graph_domain(&model)
+        .map_err(|detail| domain_err(contract.schema_id, detail))
+}
+
+fn validate_planner_work_graph_domain(model: &PlannerWorkGraphModel) -> Result<(), String> {
+    validate_work_graph_domain(&model.graph())?;
+    model
+        .review_plan
+        .validate_structure()
+        .map_err(|error| format!("reviewPlan: {error}"))?;
+    Ok(())
 }
 
 fn validate_work_graph_domain(model: &WorkGraphModel) -> Result<(), String> {
@@ -1756,19 +1760,41 @@ mod tests {
         }
     }
 
+    fn valid_review_plan() -> crate::planning::ReviewPlan {
+        crate::planning::ReviewPlan {
+            required_specializations: crate::agent_roles::ReviewerSpecialization::ALL
+                .into_iter()
+                .map(|specialization| crate::planning::ReviewPlanSpecialization {
+                    specialization,
+                    rationale: format!("review {}", specialization.as_str()),
+                    evidence_refs: vec!["spec:1".into()],
+                })
+                .collect(),
+            requested_mode: ReviewMode::Independent,
+        }
+    }
+
     fn valid_review_receipt() -> ReviewReceipt {
+        let contract = contract_for(SCHEMA_REVIEW_RECEIPT);
         ReviewReceipt {
             schema: SCHEMA_REVIEW_RECEIPT.into(),
             receipt_id: "receipt-1".into(),
             campaign_id: "campaign-1".into(),
             operation_id: "operation-1".into(),
+            reviewer_mode: ReviewMode::Independent,
             reviewer_role: ReviewerRole::Functional,
             reviewer_session_id: "session-1".into(),
             reviewer_principal_id: "principal-1".into(),
             candidate_sha: "a".repeat(40),
             spec_revision: 1,
             work_graph_revision: 1,
+            route: ReviewRouteEvidence {
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                route_revision: 1,
+            },
             bundle_sha256: "b".repeat(64),
+            schema_sha256: contract.schema_sha256.clone(),
             result: ReviewResult::Pass,
             evidence: ReviewEvidence::Executed,
             evidence_refs: vec![ReviewEvidenceRef {
@@ -1857,7 +1883,7 @@ mod tests {
                 unknowns: Vec::new(),
             })
             .unwrap(),
-            SCHEMA_WORK_GRAPH => serde_json::to_value(WorkGraphModel {
+            SCHEMA_WORK_GRAPH => serde_json::to_value(PlannerWorkGraphModel {
                 units: vec![PlannedWorkUnit {
                     id: "unit-1".into(),
                     title: "bounded change".into(),
@@ -1868,6 +1894,7 @@ mod tests {
                 }],
                 assumptions: vec!["the repository is available".into()],
                 risks: Vec::new(),
+                review_plan: valid_review_plan(),
             })
             .unwrap(),
             SCHEMA_PLAN_CONSISTENCY => serde_json::to_value(PlanConsistencyModel {
@@ -2119,8 +2146,12 @@ mod tests {
     fn typed_decode_and_encode_round_trip() {
         let payload = valid_payload(SCHEMA_WORK_GRAPH);
         let raw = serde_json::to_vec(&payload).unwrap();
-        let graph: WorkGraphModel = decode_typed("planner", "work-graph", &raw).unwrap();
+        let graph: PlannerWorkGraphModel = decode_typed("planner", "work-graph", &raw).unwrap();
         assert_eq!(graph.units[0].id, "unit-1");
+        assert_eq!(
+            graph.review_plan.requested_mode,
+            ReviewMode::Independent
+        );
         let encoded = encode_output("planner", "work-graph", &graph).unwrap();
         decode_output("planner", "work-graph", &encoded).unwrap();
     }
@@ -2345,6 +2376,117 @@ mod tests {
                 "reviewer",
                 "combined-review",
                 &serde_json::to_vec(&open_pass).unwrap()
+            ),
+            Err(OutputContractError::Domain { .. })
+        ));
+    }
+
+    #[test]
+    fn work_graph_contract_requires_structural_review_plan() {
+        let payload = valid_payload(SCHEMA_WORK_GRAPH);
+        let raw = serde_json::to_vec(&payload).unwrap();
+        decode_output("planner", "work-graph", &raw).unwrap();
+
+        let mut missing = payload.clone();
+        missing.as_object_mut().unwrap().remove("reviewPlan");
+        assert!(matches!(
+            decode_output(
+                "planner",
+                "work-graph",
+                &serde_json::to_vec(&missing).unwrap()
+            ),
+            Err(OutputContractError::Schema { .. })
+        ));
+
+        let mut empty = payload.clone();
+        empty["reviewPlan"]["requiredSpecializations"] = serde_json::json!([]);
+        assert!(matches!(
+            decode_output(
+                "planner",
+                "work-graph",
+                &serde_json::to_vec(&empty).unwrap()
+            ),
+            Err(OutputContractError::Domain { .. })
+        ));
+
+        let mut duplicate = payload;
+        duplicate["reviewPlan"]["requiredSpecializations"] =
+            serde_json::json!([{
+                "specialization": "functional",
+                "rationale": "behavior",
+                "evidenceRefs": ["spec:1"]
+            }, {
+                "specialization": "functional",
+                "rationale": "behavior again",
+                "evidenceRefs": ["spec:1"]
+            }]);
+        assert!(matches!(
+            decode_output(
+                "planner",
+                "work-graph",
+                &serde_json::to_vec(&duplicate).unwrap()
+            ),
+            Err(OutputContractError::Domain { .. })
+        ));
+    }
+
+    #[test]
+    fn independent_review_receipt_binds_mode_route_and_schema_digest() {
+        let receipt = valid_review_receipt();
+        let raw = serde_json::to_vec(&receipt).unwrap();
+        decode_output("reviewer", "review", &raw).unwrap();
+
+        let mut combined_mode = receipt.clone();
+        combined_mode.reviewer_mode = ReviewMode::Combined;
+        assert!(matches!(
+            decode_output(
+                "reviewer",
+                "review",
+                &serde_json::to_vec(&combined_mode).unwrap()
+            ),
+            Err(OutputContractError::Domain { .. })
+        ));
+
+        let mut wrong_digest = receipt.clone();
+        wrong_digest.schema_sha256 = "0".repeat(64);
+        assert!(matches!(
+            decode_output(
+                "reviewer",
+                "review",
+                &serde_json::to_vec(&wrong_digest).unwrap()
+            ),
+            Err(OutputContractError::Domain { .. })
+        ));
+
+        let mut wrong_route = receipt.clone();
+        wrong_route.route.route_revision = 0;
+        assert!(matches!(
+            decode_output(
+                "reviewer",
+                "review",
+                &serde_json::to_vec(&wrong_route).unwrap()
+            ),
+            Err(OutputContractError::Schema { .. })
+        ));
+
+        let mut wrong_provider = receipt.clone();
+        wrong_provider.route.provider = " ".into();
+        assert!(matches!(
+            decode_output(
+                "reviewer",
+                "review",
+                &serde_json::to_vec(&wrong_provider).unwrap()
+            ),
+            Err(OutputContractError::Domain { .. })
+        ));
+
+        let mut wrong_identity = receipt;
+        wrong_identity.reviewer_session_id = " ".into();
+        assert!(matches!(
+            decode_output(
+                "reviewer",
+                "review",
+                &serde_json::to_vec(&wrong_identity).unwrap()
             ),
             Err(OutputContractError::Domain { .. })
         ));

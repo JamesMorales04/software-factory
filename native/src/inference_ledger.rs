@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::execution_policy::{
     EnvelopeState, ExecutionPolicyError, InferenceLedgerError, InferenceReservation, InferenceRole,
-    InferenceSettlement, ReservationState, ReserveInferenceInput, SpendingBreakdown,
-    SpendingStatus, UsdMicros,
+    InferenceSettlement, ModelCallExecutionMetadata, ReservationState, ReserveInferenceInput,
+    SpendingBreakdown, SpendingStatus, UsdMicros,
 };
 
 impl From<ExecutionPolicyError> for InferenceLedgerError {
@@ -386,6 +386,7 @@ pub struct InferenceReservationRecord {
     pub settlement_sha256: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub execution_metadata: ModelCallExecutionMetadata,
 }
 
 impl InferenceReservationRecord {
@@ -410,6 +411,7 @@ impl InferenceReservationRecord {
             upper_bound_micros: self.upper_bound_micros,
             settled_micros: self.settled_micros,
             expires_at_ms: self.expires_at_ms,
+            execution_metadata: self.execution_metadata.clone(),
         }
     }
 }
@@ -464,7 +466,7 @@ pub fn validate_reserve_input(input: &ReserveInferenceInput) -> Result<(), Infer
     }
     if matches!(
         input.role,
-        InferenceRole::Lead | InferenceRole::SemanticReviewer
+        InferenceRole::Lead | InferenceRole::Evaluation | InferenceRole::Auxiliary
     ) && input.worker_id.is_some()
     {
         return Err(InferenceLedgerError::Invalid(
@@ -691,7 +693,6 @@ pub fn parse_role(value: &str) -> Result<InferenceRole, InferenceLedgerError> {
     match value {
         "LEAD" => Ok(InferenceRole::Lead),
         "IMPLEMENTER" => Ok(InferenceRole::Implementer),
-        "SEMANTIC_REVIEWER" => Ok(InferenceRole::SemanticReviewer),
         "EVALUATION" => Ok(InferenceRole::Evaluation),
         "AUXILIARY" => Ok(InferenceRole::Auxiliary),
         _ => Err(InferenceLedgerError::Invalid(
@@ -930,7 +931,7 @@ mod tests {
             "2026-10-28T00:00:00Z",
         )
         .unwrap();
-        assert_eq!(status.by_role.len(), 5);
+        assert_eq!(status.by_role.len(), 4);
         assert_eq!(status.by_provider.len(), 2);
         assert_eq!(
             status
@@ -938,7 +939,7 @@ mod tests {
                 .iter()
                 .map(|role| role.settled_micros.get())
                 .sum::<u64>(),
-            250
+            200
         );
         assert_eq!(status.by_role[0].key, "LEAD");
     }
@@ -963,6 +964,7 @@ mod tests {
             scope_sha256: "b".repeat(64),
             worker_id: None,
             generation: None,
+            execution_metadata: ModelCallExecutionMetadata::default(),
         };
         assert!(validate_reserve_input(&input).is_ok());
         input.upper_bound_micros = UsdMicros::ZERO;
