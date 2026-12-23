@@ -12,14 +12,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-REVIEWER_SERVICES = {
-    "reviewer-functional",
-    "reviewer-architecture",
-    "reviewer-code-quality",
-    "reviewer-security",
-    "reviewer-testing",
-    "reviewer-operability",
-}
+REVIEWER_SERVICES = {"reviewer"}
 # Core's full control listener binds only these factory-control/factory-egress
 # aliases. The plain `core` service name is attached to both networks and can
 # resolve to an address where the control listener is not bound.
@@ -33,12 +26,7 @@ CONFIG_VOLUMES = {
     "supervisor": "factory-config-supervisor",
     "worker": "factory-config-worker",
     "verifier": "factory-config-verifier",
-    "reviewer-functional": "factory-config-reviewer-functional",
-    "reviewer-architecture": "factory-config-reviewer-architecture",
-    "reviewer-code-quality": "factory-config-reviewer-code-quality",
-    "reviewer-security": "factory-config-reviewer-security",
-    "reviewer-testing": "factory-config-reviewer-testing",
-    "reviewer-operability": "factory-config-reviewer-operability",
+    "reviewer": "factory-config-reviewer",
 }
 # Profile-gated one-shot jobs are not part of the steady-state stack, but they
 # still need explicit credential, mount, network and privilege rules.
@@ -53,46 +41,16 @@ EXPECTED_NETWORKS = {
     "supervisor": {"factory-control"},
     "worker": {"factory-control", "factory-egress"},
     "verifier": {"factory-control"},
-    # Reviewers own dedicated Codex ChatGPT credentials and need outbound
-    # access to the official App Server auth/review endpoints.
-    "reviewer-functional": {"factory-control", "factory-egress"},
-    "reviewer-architecture": {"factory-control", "factory-egress"},
-    "reviewer-code-quality": {"factory-control", "factory-egress"},
-    "reviewer-security": {"factory-control", "factory-egress"},
-    "reviewer-testing": {"factory-control", "factory-egress"},
-    "reviewer-operability": {"factory-control", "factory-egress"},
+    # The single reviewer service is read-only and needs bounded egress for
+    # Core-mediated source/licence review; specializations are Core sessions
+    # and skills, not separate processes or credentials.
+    "reviewer": {"factory-control", "factory-egress"},
     "runtime": {"factory-control", "factory-egress"},
 }
 REVIEWER_IDENTITIES = {
-    "reviewer-functional": (
-        "/config/reviewer-functional.token",
-        "reviewer-functional-process",
-        "FUNCTIONAL",
-    ),
-    "reviewer-architecture": (
-        "/config/reviewer-architecture.token",
-        "reviewer-architecture-process",
-        "ARCHITECTURE",
-    ),
-    "reviewer-code-quality": (
-        "/config/reviewer-code-quality.token",
-        "reviewer-code-quality-process",
-        "CODE_QUALITY",
-    ),
-    "reviewer-security": (
-        "/config/reviewer-security.token",
-        "reviewer-security-process",
-        "SECURITY",
-    ),
-    "reviewer-testing": (
-        "/config/reviewer-testing.token",
-        "reviewer-testing-process",
-        "TESTING",
-    ),
-    "reviewer-operability": (
-        "/config/reviewer-operability.token",
-        "reviewer-operability-process",
-        "OPERABILITY",
+    "reviewer": (
+        "/config/reviewer.token",
+        "reviewer-process",
     ),
 }
 ALLOWED_RUNTIME_CAPS = {
@@ -358,16 +316,12 @@ def main(path: str) -> int:
                     f"{name}: networks {sorted(actual_networks)} do not match {sorted(expected_networks)}"
                 )
             if name in REVIEWER_IDENTITIES:
-                token_file, principal, role = REVIEWER_IDENTITIES[name]
+                token_file, principal = REVIEWER_IDENTITIES[name]
                 environment = service.get("environment") or {}
                 if environment.get("FACTORY_REVIEWER_TOKEN_FILE") != token_file:
                     fail(f"{name}: must read its own reviewer token file")
                 if environment.get("FACTORY_REVIEWER_PRINCIPAL") != principal:
                     fail(f"{name}: must use its own reviewer principal")
-                if environment.get("FACTORY_REVIEWER_ROLE") != role:
-                    fail(f"{name}: must use its assigned reviewer role")
-                if environment.get("FACTORY_REVIEW_MECHANISM") not in {"AUTO", "MANUAL"}:
-                    fail(f"{name}: reviewer mechanism must be explicit")
                 if any(
                     key.upper().endswith(("TOKEN", "KEY", "SECRET"))
                     and str(value or "").strip()

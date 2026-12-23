@@ -2,12 +2,14 @@
 
 The profile created by the operator-lane pre-run binding and the profile the
 scenario consumes must be the same object. This module is the single source of
-the execution-relevant fields; it mirrors the canonical deterministic profile
-in ``scripts/e2e/compose_intake.py`` (routes, technical operation limits and
-deterministic progress supervision) and deliberately carries no turns,
-attempts, cumulative tokens or monetary cap.
+the execution-relevant fields; it mirrors the canonical policy-only profile in
+``scripts/e2e/compose_intake.py`` (policy fields, technical operation limits,
+deterministic progress supervision and reviewer hardening) and deliberately
+carries no role routes, turns, attempts, cumulative tokens or monetary cap.
 
-The helpers are pure: no network, no filesystem, no environment access.
+Model routes live only in ``agents.routes``; an execution profile is
+policy-only. The helpers are pure: no network, no filesystem, no environment
+access.
 """
 
 from __future__ import annotations
@@ -15,7 +17,10 @@ from __future__ import annotations
 from typing import Any
 
 CATEGORY = "BALANCED"
-REASONING = "medium"
+REVIEW_POLICY = {
+    "minimumMode": "COMBINED",
+    "requiredSpecializations": [],
+}
 
 OPERATIONS: dict[str, int] = {
     "modelRequestTimeoutSecs": 300,
@@ -32,9 +37,6 @@ PROGRESS: dict[str, int] = {
     "observationTimeoutSecs": 300,
 }
 
-ROLES = ("lead", "implementer", "semanticReviewer")
-ROLE_FIELDS = ("provider", "model", "reasoning")
-
 
 def canonical_profile(
     *,
@@ -46,15 +48,18 @@ def canonical_profile(
     """Build the POST /execution-profiles payload accepted by Core.
 
     ``auto_start`` is the snake_case request field; Core serializes it as
-    ``autoStart`` with ``riskClasses`` in the projection.
+    ``autoStart`` with ``riskClasses`` in the projection. The profile is
+    policy-only: ``agents.routes`` (owned by Core/provider config) is the only
+    route source, so ``provider``/``model`` are validated by the caller against
+    the deployed role routes and never embedded in profile content.
     """
 
-    role = {"provider": provider, "model": model, "reasoning": REASONING}
+    del provider, model
     return {
         "name": name,
         "description": description,
         "category": CATEGORY,
-        "roles": {role_name: dict(role) for role_name in ROLES},
+        "review_policy": dict(REVIEW_POLICY),
         "operations": dict(OPERATIONS),
         "progress": dict(PROGRESS),
         "auto_start": {"enabled": False, "risk_classes": []},
@@ -71,13 +76,14 @@ def _observed_auto_start(profile: dict[str, Any]) -> dict[str, Any]:
     return {"enabled": auto.get("enabled"), "riskClasses": risk}
 
 
-def _observed_roles(profile: dict[str, Any]) -> dict[str, Any]:
-    roles = profile.get("roles") or {}
-    observed: dict[str, Any] = {}
-    for role_name in ROLES:
-        route = roles.get(role_name) or {}
-        observed[role_name] = {field: route.get(field) for field in ROLE_FIELDS}
-    return observed
+def _observed_review_policy(profile: dict[str, Any]) -> Any:
+    policy = profile.get("reviewPolicy")
+    if isinstance(policy, dict):
+        return {
+            "minimumMode": policy.get("minimumMode"),
+            "requiredSpecializations": policy.get("requiredSpecializations"),
+        }
+    return policy
 
 
 def _observed_operations(profile: dict[str, Any]) -> dict[str, Any]:
@@ -93,16 +99,10 @@ def _observed_progress(profile: dict[str, Any]) -> dict[str, Any]:
 def expected_contract(*, provider: str, model: str) -> dict[str, Any]:
     """The execution-relevant contract in the projection's camelCase shape."""
 
+    del provider, model
     return {
         "category": CATEGORY,
-        "roles": _observed_roles(
-            canonical_profile(
-                name="",
-                description="",
-                provider=provider,
-                model=model,
-            )
-        ),
+        "reviewPolicy": dict(REVIEW_POLICY),
         "operations": dict(OPERATIONS),
         "progress": dict(PROGRESS),
         "autoStart": {"enabled": False, "riskClasses": []},
@@ -114,7 +114,7 @@ def observed_contract(profile: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "category": profile.get("category"),
-        "roles": _observed_roles(profile),
+        "reviewPolicy": _observed_review_policy(profile),
         "operations": _observed_operations(profile),
         "progress": _observed_progress(profile),
         "autoStart": _observed_auto_start(profile),
@@ -126,17 +126,22 @@ def profile_mismatches(
 ) -> list[str]:
     """Return the execution-relevant fields that differ from the canonical one.
 
-    ``executable`` must be true: a profile whose implementer route is not
-    configured is not admissible. Name and description are display-only and are
-    not part of the contract.
+    ``executable`` must be true: a profile whose role route is not configured
+    is not admissible. Name and description are display-only and are not part of
+    the contract. A profile carrying ``roles`` or ``semanticReviewer`` is not
+    the canonical policy-only shape and is rejected explicitly.
     """
 
     expected = expected_contract(provider=provider, model=model)
     observed = observed_contract(profile)
     problems = [
-        field for field in ("category", "roles", "operations", "progress", "autoStart")
+        field
+        for field in ("category", "reviewPolicy", "operations", "progress", "autoStart")
         if observed.get(field) != expected[field]
     ]
+    for legacy in ("roles", "semanticReviewer", "semantic_reviewer"):
+        if legacy in profile:
+            problems.append(legacy)
     if profile.get("executable") is not True:
         problems.append("executable")
     return problems

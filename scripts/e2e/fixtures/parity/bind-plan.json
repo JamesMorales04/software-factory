@@ -28,13 +28,13 @@
     {
       "request": {
         "body": {
-          "auto_start": {
-            "enabled": false,
-            "risk_classes": []
-          },
-          "category": "BALANCED",
-          "description": "Pre-run binding for the real generation-2 recovery scenario; the canonical deterministic profile; no turns, attempts, cumulative tokens or monetary cap",
           "name": "Real recovery e2e-recovery",
+          "description": "Pre-run binding for the real generation-2 recovery scenario; the canonical deterministic profile; no turns, attempts, cumulative tokens or monetary cap",
+          "category": "BALANCED",
+          "review_policy": {
+            "minimumMode": "COMBINED",
+            "requiredSpecializations": []
+          },
           "operations": {
             "maxGenerationTokens": 32768,
             "maxInFlightOperations": 2,
@@ -48,22 +48,9 @@
             "escalateAfterUnsuccessfulReplans": 1,
             "observationTimeoutSecs": 300
           },
-          "roles": {
-            "implementer": {
-              "model": "deepseek-v4.1-flash",
-              "provider": "opencode-go",
-              "reasoning": "medium"
-            },
-            "lead": {
-              "model": "deepseek-v4.1-flash",
-              "provider": "opencode-go",
-              "reasoning": "medium"
-            },
-            "semanticReviewer": {
-              "model": "deepseek-v4.1-flash",
-              "provider": "opencode-go",
-              "reasoning": "medium"
-            }
+          "auto_start": {
+            "enabled": false,
+            "risk_classes": []
           }
         },
         "method": "POST",

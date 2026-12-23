@@ -1251,9 +1251,9 @@ async fn drive_fixture_campaign_to_candidate(
         format!("{base_url}/campaigns/{campaign_id}/authorize"),
         Some(v2_fixture_authorization(
             &format!("{suffix}-auth"),
-            "semantic-review-delegation",
-            "semantic-review-e2e",
-            "deterministic semantic review fixture",
+            "deterministic-review-delegation",
+            "deterministic-review-e2e",
+            "deterministic review fixture",
         )),
     )
     .await;
@@ -1281,7 +1281,7 @@ async fn drive_fixture_campaign_to_candidate(
     assert!(attempt["id"].is_string());
 
     let worker_log = File::create(
-        std::env::temp_dir().join(format!("factory-semantic-review-worker-{suffix}.log")),
+        std::env::temp_dir().join(format!("factory-deterministic-review-worker-{suffix}.log")),
     )
     .unwrap();
     let worker_status = Command::new(env!("CARGO_BIN_EXE_factory-worker"))
@@ -1430,8 +1430,7 @@ async fn admit_test_campaign(database: &Path, campaign_id: &str) {
 
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_reject_malformed_output()
- {
+async fn reviewer_process_is_deterministic_and_never_calls_the_model_gateway() {
     use axum::{Router, routing::post};
     use std::sync::{Arc, Mutex};
 
@@ -1449,6 +1448,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
             "usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"cost_micros":25}
         }))
     }
+
     let model_content = Arc::new(Mutex::new(String::new()));
     let model_calls = Arc::new(Mutex::new(0));
     let model_app = Router::new()
@@ -1464,7 +1464,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     });
 
     let root = std::env::temp_dir().join(format!(
-        "factory-e2e-semantic-review-{}-{}",
+        "factory-e2e-deterministic-review-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1475,17 +1475,19 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     let repository = root.join("repo");
     std::fs::create_dir(&repository).unwrap();
     git(&repository, &["init", "-q"]);
-    git(&repository, &["config", "user.name", "Semantic Review E2E"]);
     git(
         &repository,
-        &["config", "user.email", "semantic-review@example.invalid"],
+        &["config", "user.name", "Deterministic Review E2E"],
     );
-    std::fs::write(
-        repository.join("seed.txt"),
-        "seed
-",
-    )
-    .unwrap();
+    git(
+        &repository,
+        &[
+            "config",
+            "user.email",
+            "deterministic-review@example.invalid",
+        ],
+    );
+    std::fs::write(repository.join("seed.txt"), "seed\n").unwrap();
     git(&repository, &["add", "seed.txt"]);
     git(&repository, &["commit", "-qm", "seed"]);
 
@@ -1503,21 +1505,12 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
         .build()
         .unwrap();
     wait_healthy(&client, &base_url, &mut core).await;
-    operator(
-        &client,
-        reqwest::Method::PUT,
-        format!("{base_url}/settings/runtime"),
-        Some(json!({
-            "semanticReviewEnabled": true
-        })),
-    )
-    .await;
 
     let project: Value = operator(
         &client,
         reqwest::Method::POST,
         format!("{base_url}/projects"),
-        Some(json!({"repository": repository, "idempotency_key": "semantic-review-project"})),
+        Some(json!({"repository": repository, "idempotency_key": "deterministic-review-project"})),
     )
     .await
     .json()
@@ -1548,8 +1541,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
         FIXTURE_IMAGE,
         "first",
         "Add the bounded fixture content.",
-        "fixture candidate
-",
+        "fixture candidate\n",
     )
     .await;
     run_fixture_verifier(
@@ -1581,14 +1573,25 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     )
     .await;
     admit_test_campaign(&database, &first.campaign_id).await;
+
+    let calls_before = *model_calls.lock().unwrap();
+    // A legacy mechanism selector in the process environment must have no
+    // effect: the reviewer process is deterministic and never renders a prompt
+    // or calls `/model/calls` or the model gateway.
     run_reviewer_with(
         &root,
         &base_url,
         &first.candidate_id,
-        "semantic-reviewer-model",
+        "reviewer-process",
         "reviewer-first.log",
         Some("MODEL"),
     );
+    assert_eq!(
+        *model_calls.lock().unwrap(),
+        calls_before,
+        "reviewer process must not call the model gateway"
+    );
+
     let gate: Value = operator(
         &client,
         reqwest::Method::GET,
@@ -1621,186 +1624,21 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
         .unwrap()
         .clone();
     assert_eq!(reviewer["result"], "PASS");
-    assert_eq!(reviewer["mechanism"], "MODEL");
-    assert_eq!(reviewer["model_provider"], "opencode");
-    assert_eq!(reviewer["model_name"], "deepseek-v4.1-flash");
-    assert_eq!(reviewer["input_tokens"], 10);
-    assert_eq!(reviewer["output_tokens"], 20);
-    assert_eq!(reviewer["total_tokens"], 30);
-    assert_eq!(reviewer["cost_micros"], 25);
-    assert_eq!(reviewer["usage_known"], true);
-    let reservation_id = reviewer["model_reservation_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert_eq!(reviewer["mechanism"], "DETERMINISTIC");
+    assert_eq!(reviewer["commit_sha"], first.commit_sha);
+    assert_eq!(reviewer["tree_sha"], first.tree_sha);
+    assert_eq!(reviewer["model_reservation_id"], "");
+
     let ledger = factory_native::db::Database::open(&database).await.unwrap();
     let calls = ledger
         .model_calls_for_scope(&first.candidate_id)
         .await
         .unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].reservation_id, reservation_id);
-    assert_eq!(calls[0].state, "SETTLED");
-    assert_eq!(
-        calls[0].role,
-        factory_native::db::ModelCallRole::SemanticReviewer
-    );
-    assert_eq!(calls[0].input_tokens, 10);
-    assert_eq!(calls[0].output_tokens, 20);
-    assert_eq!(calls[0].cost_micros, 25);
-    ledger.close().await;
-
-    let second = drive_fixture_campaign_to_candidate(
-        &client,
-        &base_url,
-        &project_id,
-        &supervisor_url,
-        FIXTURE_IMAGE,
-        "second",
-        "Add a second bounded fixture content.",
-        "fixture candidate two
-",
-    )
-    .await;
-    run_fixture_verifier(
-        &root,
-        &base_url,
-        &second.candidate_id,
-        "verifier-process",
-        "second",
-        FIXTURE_IMAGE,
-    )
-    .await;
-    *model_content.lock().unwrap() = r#"{"verdict":"approve"}"#.into();
-    admit_test_campaign(&database, &second.campaign_id).await;
-    run_reviewer_with(
-        &root,
-        &base_url,
-        &second.candidate_id,
-        "semantic-reviewer-model",
-        "reviewer-second.log",
-        Some("MODEL"),
-    );
-    let gate: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!("{base_url}/quality/candidates/{}/gate", second.candidate_id),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_ne!(gate["outcome"], "ACCEPTED", "{gate}");
-    let receipts: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!(
-            "{base_url}/quality/candidates/{}/receipts",
-            second.candidate_id
-        ),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    let reviewer = receipts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|receipt| receipt["role"] == "reviewer")
-        .unwrap()
-        .clone();
-    assert_eq!(reviewer["result"], "FAIL");
-    assert_eq!(reviewer["mechanism"], "MODEL");
     assert!(
-        reviewer["findings"]
-            .as_array()
-            .is_some_and(|findings| !findings.is_empty())
+        calls.is_empty(),
+        "deterministic reviewer must not create a model call reservation"
     );
-    assert_eq!(*model_calls.lock().unwrap(), 2);
-
-    let third = drive_fixture_campaign_to_candidate(
-        &client,
-        &base_url,
-        &project_id,
-        &supervisor_url,
-        FIXTURE_IMAGE,
-        "third",
-        "Add a third bounded fixture content.",
-        "fixture candidate three
-",
-    )
-    .await;
-    run_fixture_verifier(
-        &root,
-        &base_url,
-        &third.candidate_id,
-        "verifier-process",
-        "third",
-        FIXTURE_IMAGE,
-    )
-    .await;
-    seed_test_provider(
-        &database,
-        "codex",
-        "codex",
-        "gpt-6-luna",
-        "https://api.openai.com/v1",
-    )
-    .await;
-    admit_test_campaign(&database, &third.campaign_id).await;
-    run_reviewer_with(
-        &root,
-        &base_url,
-        &third.candidate_id,
-        "semantic-reviewer-codex",
-        "reviewer-third.log",
-        Some("CODEX_APP_SERVER"),
-    );
-    let gate: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!("{base_url}/quality/candidates/{}/gate", third.candidate_id),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_eq!(gate["outcome"], "ACCEPTED", "{gate}");
-    let receipts: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!(
-            "{base_url}/quality/candidates/{}/receipts",
-            third.candidate_id
-        ),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    let reviewer = receipts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|receipt| receipt["role"] == "reviewer")
-        .unwrap()
-        .clone();
-    assert_eq!(reviewer["result"], "PASS");
-    assert_eq!(reviewer["mechanism"], "CODEX_APP_SERVER");
-    assert_eq!(reviewer["model_provider"], "codex");
-    assert_eq!(reviewer["model_name"], "gpt-6-luna");
-    assert_eq!(reviewer["model_reservation_id"], "");
-    assert_eq!(reviewer["usage_known"], true);
-    assert_eq!(reviewer["input_tokens"], 120);
-    assert_eq!(reviewer["output_tokens"], 80);
-    assert_eq!(reviewer["total_tokens"], 200);
-    assert_eq!(reviewer["cost_micros"], 0);
-    assert_eq!(*model_calls.lock().unwrap(), 2);
+    ledger.close().await;
 
     supervisor.stop();
     model_server.abort();
@@ -6192,11 +6030,6 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             "name": "Autonomous R0",
             "description": "startup repair consumer fixture",
             "category": "BALANCED",
-            "roles": {
-                "lead": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
-                "implementer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
-                "semanticReviewer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"}
-            },
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,

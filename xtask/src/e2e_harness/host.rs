@@ -1899,7 +1899,7 @@ mod tests {
             "p_operator-identity"
         ));
         assert!(!snapshot_volume_may_contain_credentials(
-            "p_factory-reviewer-security-state"
+            "p_factory-reviewer-state"
         ));
     }
 

@@ -926,11 +926,6 @@ async fn settings_stage(
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
     let config_hash = state_string(&state, "project_config_hash")?;
-    let role = serde_json::json!({
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium"
-    });
     for (provider, base, default) in [
         (
             "opencode",
@@ -963,7 +958,6 @@ async fn settings_stage(
                 "name": "Compose Intake Balanced",
                 "description": "Deterministic Compose intake profile",
                 "category": "BALANCED",
-                "roles": {"lead": role.clone(), "implementer": role.clone(), "semanticReviewer": role},
                 "operations": {
                     "modelRequestTimeoutSecs": 300,
                     "toolCallTimeoutSecs": 600,

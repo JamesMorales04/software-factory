@@ -4,9 +4,8 @@
 This server is test infrastructure, not a product provider. It receives no
 operator, GitHub or provider credential. Assessment responses echo the exact
 Project/Action/Request/config/base identities written by the shell to the
-read-only context file. Semantic-review responses echo the exact candidate
-identities in the reviewer prompt. Usage is reported so Core can settle a
-measured model-call reservation.
+read-only context file. Usage is reported so Core can settle a measured
+model-call reservation.
 """
 
 import hashlib
@@ -37,7 +36,6 @@ PHASES = (
     "environment",
     "spec",
     "license_evidence_review",
-    "semantic_review",
     "other",
 )
 COUNTERS = {phase: 0 for phase in PHASES}
@@ -124,8 +122,6 @@ def classify_prompt(system, user=""):
         return "environment"
     if looks_like_environment_review(user):
         return "environment"
-    if "independent semantic code reviewer" in system:
-        return "semantic_review"
     if "Semantic Assessor" in system or "assessment" in system.lower():
         return "assessment"
     # The baseline assessment prompt is identified by its identity block rather
@@ -702,28 +698,6 @@ def spec_draft(user):
     )
 
 
-def semantic_review(user):
-    commit = re.search(r"candidateCommitSha: ([0-9a-f]+)", user)
-    tree = re.search(r"candidateTreeSha: ([0-9a-f]+)", user)
-    spec = re.search(r"actionSpecSha256: ([0-9a-f]+)", user)
-    if not all((commit, tree, spec)):
-        raise ValueError("semantic review prompt identities are missing")
-    return chat_response(
-        {
-            "schemaRevision": 1,
-            "candidateCommitSha": commit.group(1),
-            "candidateTreeSha": tree.group(1),
-            "actionSpecSha256": spec.group(1),
-            "verdict": "approve",
-            "summary": "The deterministic Compose fixture satisfies the frozen objective.",
-            "confidence": 90,
-            "findings": [],
-        },
-        300,
-        100,
-    )
-
-
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -800,8 +774,6 @@ class Handler(BaseHTTPRequestHandler):
                     response = spec_draft(user)
                 elif phase == "license_evidence_review":
                     response = license_evidence_review(user)
-                elif phase == "semantic_review":
-                    response = semantic_review(user)
                 elif phase == "assessment":
                     response = assessment(user)
                 else:

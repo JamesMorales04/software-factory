@@ -331,22 +331,12 @@ def delegate(context: Context) -> None:
 def settings(context: Context) -> None:
     context.state.require("project_id", "project_config_hash")
     _configure_fixture_providers(context)
-    role = {
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium",
-    }
     profile = context.api.post(
         "/execution-profiles",
         {
             "name": "Compose Intake Balanced",
             "description": "Deterministic Compose intake profile",
             "category": "BALANCED",
-            "roles": {
-                "lead": role,
-                "implementer": role,
-                "semanticReviewer": role,
-            },
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,
@@ -836,22 +826,12 @@ def autonomous_setup(context: Context) -> None:
         generation_tokens >= structured_tokens * 2,
         "the generation budget does not cover one structured call plus one retry",
     )
-    role = {
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium",
-    }
     profile = context.api.post(
         "/execution-profiles",
         {
             "name": "Compose Autonomous R0",
             "description": "Deterministic autonomous R0 Compose profile",
             "category": "BALANCED",
-            "roles": {
-                "lead": role,
-                "implementer": role,
-                "semanticReviewer": role,
-            },
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,
@@ -1529,18 +1509,12 @@ def autonomous_campaign(context: Context) -> None:
 )
 def autonomous_negative(context: Context) -> None:
     context.state.require("project_id")
-    role = {
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium",
-    }
     profile = context.api.post(
         "/execution-profiles",
         {
             "name": "Compose Non-Autonomous Negative",
             "description": "Deterministic negative profile without autonomous start",
             "category": "BALANCED",
-            "roles": {"lead": role, "implementer": role, "semanticReviewer": role},
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,

@@ -1255,7 +1255,7 @@ export async function preflight(client, gate) {
   assert(
     runtime.payload?.semanticReviewEnabled === true,
     "SEMANTIC_REVIEW_DISABLED",
-    "semantic review is disabled; the independent reviewer would be DETERMINISTIC, not a real MODEL reviewer",
+    "review scheduling is disabled; the independent reviewer would be DETERMINISTIC, not a real MODEL reviewer",
   );
 
   const workers = await client.get("/workers");
@@ -1488,12 +1488,10 @@ async function assess(client, gate) {
     const projectConfig = configUpdated.payload;
     assert(projectConfig?.active === true, "PROJECT_CONFIG_FAILED", "Project configuration is not active");
 
-    const role = { provider: gate.provider, model: gate.model, reasoning: "medium" };
     const profileResponse = await client.post("/execution-profiles", {
       name: `Real provider UAT ${gate.authorization}`,
       description: "Bounded real-provider Compose UAT profile",
       category: "BALANCED",
-      roles: { lead: role, implementer: role, semanticReviewer: role },
       operations: {
         modelRequestTimeoutSecs: 300,
         toolCallTimeoutSecs: 600,
@@ -2097,15 +2095,24 @@ async function finishExecution(client, gate, state, pre, startedAt, projection) 
   const leadCalls = (leadResponse.payload?.model_calls ?? []).map(safeModelCall);
   const modelCallsResponse = await client.get("/model/calls?limit=500");
   const allModelCalls = Array.isArray(modelCallsResponse.payload) ? modelCallsResponse.payload : [];
+  // Canonical agent runtime calls record `role: "AGENT"` with the exact
+  // action in `purpose`; the reviewer action is `factory.review_receipt.v1`
+  // (or the combined receipt for COMBINED mode). Scope is the frozen handoff
+  // or operation and objective is the Campaign; both belong to this run.
   const reviewCalls = allModelCalls
     .filter(
       (call) =>
-        call.role === "SEMANTIC_REVIEWER" &&
-        (call.scope_id === candidate.id || call.objective_id === candidate.id),
+        call.role === "AGENT" &&
+        typeof call.purpose === "string" &&
+        call.purpose.startsWith("agent:reviewer:") &&
+        (call.objective_id === candidate.id ||
+          call.objective_id === campaignId ||
+          call.scope_id === candidate.id ||
+          call.scope_id === campaignId),
     )
     .map(safeModelCall);
   assert(leadCalls.length >= 1, "LEAD_MODEL_CALL_MISSING", "no Lead model call was recorded");
-  assert(reviewCalls.length >= 1, "REVIEWER_MODEL_CALL_MISSING", "no semantic reviewer model call was recorded");
+  assert(reviewCalls.length >= 1, "REVIEWER_MODEL_CALL_MISSING", "no canonical reviewer model call was recorded");
 
   const fundingUsage = buildFundingUsageEvidence(
     gate,

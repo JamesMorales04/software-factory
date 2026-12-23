@@ -411,13 +411,17 @@ def profile_fixture(**overrides):
         "schemaVersion": 2,
         "contentHash": "8" * 64,
         "executable": True,
-        **canonical,
+        "name": canonical["name"],
+        "description": canonical["description"],
+        "category": canonical["category"],
+        "reviewPolicy": canonical["review_policy"],
+        "operations": canonical["operations"],
+        "progress": canonical["progress"],
         "autoStart": {
             "enabled": False,
             "riskClasses": canonical["auto_start"]["risk_classes"],
         },
     }
-    profile.pop("auto_start", None)
     profile.update(overrides)
     return profile
 
@@ -1554,7 +1558,8 @@ class OrchestratorConsumerTests(unittest.TestCase):
     def test_prepare_requires_the_bound_canonical_profile(self):
         variants = [
             profile_fixture(executable=False),
-            profile_fixture(roles={**profile_fixture()["roles"], "lead": {"provider": "other", "model": "x", "reasoning": "medium"}}),
+            profile_fixture(reviewPolicy={"minimumMode": "INDEPENDENT", "requiredSpecializations": ["security"]}),
+            profile_fixture(roles={"lead": {"provider": "other", "model": "x"}}),
             profile_fixture(autoStart={"enabled": True, "risk_classes": ["R0"]}),
             profile_fixture(progress={**profile_fixture()["progress"], "diagnoseAfterStagnantCheckpoints": 5}),
         ]

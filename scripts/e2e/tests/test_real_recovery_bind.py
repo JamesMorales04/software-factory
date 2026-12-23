@@ -36,6 +36,8 @@ def _canonical_projection(
     model: str = "deepseek-v4.1-flash",
     executable: bool = True,
     auto_start: dict | None = None,
+    review_policy: dict | None = None,
+    roles: dict | None = None,
 ) -> dict:
     body = profile_contract.canonical_profile(
         name="Real recovery e2e",
@@ -43,7 +45,7 @@ def _canonical_projection(
         provider=provider,
         model=model,
     )
-    return {
+    projection = {
         "id": "profile-1",
         "revision": 1,
         "revisionId": "revision-1",
@@ -58,14 +60,16 @@ def _canonical_projection(
         "name": body["name"],
         "description": body["description"],
         "category": body["category"],
-        "roles": body["roles"],
+        "reviewPolicy": review_policy or body["review_policy"],
         "operations": body["operations"],
         "progress": body["progress"],
         "autoStart": auto_start
         or {"enabled": False, "riskClasses": []},
-        "implementer": body["roles"]["implementer"],
         "legacyV1": None,
     }
+    if roles is not None:
+        projection["roles"] = roles
+    return projection
 
 
 class PlanTests(unittest.TestCase):
@@ -89,8 +93,11 @@ class PlanTests(unittest.TestCase):
         )
         profile = plan["steps"][1]["request"]["body"]
         self.assertEqual(profile["category"], "BALANCED")
+        self.assertNotIn("roles", profile)
+        self.assertNotIn("semanticReviewer", profile)
         self.assertEqual(
-            set(profile["roles"]), {"lead", "implementer", "semanticReviewer"}
+            profile["review_policy"],
+            {"minimumMode": "COMBINED", "requiredSpecializations": []},
         )
         self.assertEqual(profile["auto_start"], {"enabled": False, "risk_classes": []})
         grant = plan["steps"][2]["request"]["body"]
@@ -176,9 +183,24 @@ class ProfileContractTests(unittest.TestCase):
         )
         self.assertEqual(problems, [])
 
-    def test_a_different_route_is_rejected(self):
+    def test_a_different_review_policy_is_rejected(self):
         problems = profile_contract.profile_mismatches(
-            _canonical_projection(model="another-model"),
+            _canonical_projection(
+                review_policy={
+                    "minimumMode": "INDEPENDENT",
+                    "requiredSpecializations": ["security"],
+                }
+            ),
+            provider="opencode-go",
+            model="deepseek-v4.1-flash",
+        )
+        self.assertIn("reviewPolicy", problems)
+
+    def test_a_legacy_roles_profile_is_rejected(self):
+        problems = profile_contract.profile_mismatches(
+            _canonical_projection(
+                roles={"lead": {"provider": "opencode-go", "model": "x"}}
+            ),
             provider="opencode-go",
             model="deepseek-v4.1-flash",
         )

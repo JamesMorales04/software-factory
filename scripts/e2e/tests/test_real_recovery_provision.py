@@ -150,6 +150,17 @@ class ProvisionSequenceTests(unittest.TestCase):
         self.assertLess(stop, row)
         self.assertLess(row, stack_up)
         self.assertFalse(any("up -d init core" in line for line in lines))
+        stack_services = lines[stack_up].split("up -d", 1)[1].split()
+        self.assertIn("reviewer", stack_services)
+        for legacy in (
+            "reviewer-functional",
+            "reviewer-architecture",
+            "reviewer-code-quality",
+            "reviewer-security",
+            "reviewer-testing",
+            "reviewer-operability",
+        ):
+            self.assertNotIn(legacy, stack_services)
 
     def test_failed_bundle_aborts_before_core(self):
         result = self.run_script({"FAKE_BUNDLE_FAIL": "1"})

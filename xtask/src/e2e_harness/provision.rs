@@ -961,12 +961,7 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
         "supervisor",
         "worker",
         "verifier",
-        "reviewer-functional",
-        "reviewer-architecture",
-        "reviewer-code-quality",
-        "reviewer-security",
-        "reviewer-testing",
-        "reviewer-operability",
+        "reviewer",
         "git-fixture",
     ];
     let mut up = vec!["up".into(), "-d".into()];

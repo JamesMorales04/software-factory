@@ -332,20 +332,10 @@ try {
   await core("PUT", "/settings/runtime", {
     semanticReviewEnabled: true,
   });
-  const role = {
-    provider: "opencode-go",
-    model: "deepseek-v4.1-flash",
-    reasoning: "medium",
-  };
   const profile = await core("POST", "/execution-profiles", {
     name: "Compose Browser UAT Balanced",
     description: "Deterministic Compose browser UAT profile",
     category: "BALANCED",
-    roles: {
-      lead: role,
-      implementer: role,
-      semanticReviewer: role,
-    },
     operations: {
       modelRequestTimeoutSecs: 300,
       toolCallTimeoutSecs: 600,

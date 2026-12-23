@@ -521,14 +521,14 @@ function flowLead() {
 function flowReviewerCall() {
   return {
     reservation_id: "review-reservation",
-    role: "SEMANTIC_REVIEWER",
+    role: "AGENT",
     principal_id: "reviewer-1",
     project_id: "project-1",
-    objective_id: "candidate-1",
-    scope_id: "candidate-1",
+    objective_id: "campaign-1",
+    scope_id: "campaign-1",
     provider: PROVIDER,
     model: MODEL,
-    purpose: "semantic_review",
+    purpose: "agent:reviewer:factory.review_receipt.v1",
     request_sha256: "2".repeat(64),
     input_tokens: 500,
     output_tokens: 50,
