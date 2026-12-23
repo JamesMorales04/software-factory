@@ -2,6 +2,7 @@
 compile_error!("feature `test-support` is restricted to debug test builds");
 
 pub mod acceptance_oracle;
+pub mod agent_assets;
 pub mod agent_capability_probe;
 pub mod agent_handoff;
 pub mod agent_roles;
@@ -51,8 +52,10 @@ pub mod openspec_cli;
 pub mod otel_metrics;
 pub mod otel_signals;
 pub mod otel_sink;
+pub mod output_contracts;
 pub mod planning;
 pub mod podman_adapter;
+pub mod portable_config;
 pub mod progress;
 pub mod project_files;
 pub mod project_import;
@@ -83,6 +86,7 @@ pub mod secrets;
 pub mod secure_compare;
 pub mod semantic_review;
 pub mod service_network;
+pub mod skill_registry;
 pub mod spec_publish;
 pub mod sse;
 pub mod stage_telemetry;
