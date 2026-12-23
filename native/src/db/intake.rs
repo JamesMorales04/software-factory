@@ -2553,6 +2553,8 @@ mod tests {
                     license_policy: crate::lead::LicensePolicy::default(),
                     active: true,
                     dependencies: None,
+
+                    environment: None,
                 },
             )
             .await
@@ -3598,6 +3600,8 @@ mod tests {
             active: true,
             updated_at: Utc::now().to_rfc3339(),
             dependencies: Default::default(),
+
+            environment: Default::default(),
         };
         assert!(delegation_matches_policy_scope(
             &grant,
@@ -4437,6 +4441,8 @@ mod tests {
                 license_policy: crate::lead::LicensePolicy::default(),
                 active: false,
                 dependencies: None,
+
+                environment: None,
             },
         )
         .await

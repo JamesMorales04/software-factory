@@ -54,9 +54,9 @@ use factory_native::planning::identity_facts::{
 use factory_native::planning::identity_facts::{IdentityFactsMode, OperationRoot};
 use factory_native::runtime_broker::{
     ENVIRONMENT_BUILD_ROUTE, ENVIRONMENT_CHECK_CANCEL_ROUTE, ENVIRONMENT_CHECK_ROUTE,
-    ENVIRONMENT_IDENTITY_FACTS_ROUTE, ENVIRONMENT_RESOLVE_ROUTE, EnvironmentBrokerOperation,
-    EnvironmentBrokerRequest, EnvironmentCheckRequest, EnvironmentCheckStatus,
-    MAX_ENVIRONMENT_REQUEST_BYTES, MAX_ENVIRONMENT_WORKSPACE_BYTES,
+    ENVIRONMENT_IDENTITY_FACTS_ROUTE, ENVIRONMENT_INSTALL_ROUTE, ENVIRONMENT_RESOLVE_ROUTE,
+    EnvironmentBrokerOperation, EnvironmentBrokerRequest, EnvironmentCheckRequest,
+    EnvironmentCheckStatus, MAX_ENVIRONMENT_REQUEST_BYTES, MAX_ENVIRONMENT_WORKSPACE_BYTES,
     MAX_ENVIRONMENT_WORKSPACE_FILE_BYTES, MAX_ENVIRONMENT_WORKSPACE_FILES,
     MAX_RESOURCE_INVENTORY_BYTES, ManagedResources, ResourceOwner, is_valid_check_token,
     is_valid_container_name, is_valid_exec_container_name, is_valid_provider_container_name,
@@ -837,6 +837,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             &format!("/{ENVIRONMENT_RESOLVE_ROUTE}"),
             post(resolve_environment).layer(DefaultBodyLimit::max(MAX_ENVIRONMENT_REQUEST_BYTES)),
+        )
+        .route(
+            &format!("/{ENVIRONMENT_INSTALL_ROUTE}"),
+            post(install_environment).layer(DefaultBodyLimit::max(MAX_ENVIRONMENT_REQUEST_BYTES)),
         )
         .route(
             &format!("/{ENVIRONMENT_IDENTITY_FACTS_ROUTE}"),
@@ -3525,6 +3529,14 @@ async fn resolve_environment(
     environment_operation(app, headers, input, EnvironmentBrokerOperation::Resolve).await
 }
 
+async fn install_environment(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<EnvironmentBrokerRequest>,
+) -> Response {
+    environment_operation(app, headers, input, EnvironmentBrokerOperation::InstallTool).await
+}
+
 async fn identity_facts_environment(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -3821,6 +3833,7 @@ async fn validate_environment_check_request(
         plan: input.plan.clone(),
         spec: input.spec.clone(),
         receipt: input.receipt.clone(),
+        revision: None,
     }
     .validate()
     .map_err(|error| EnvironmentBrokerFailure::new(error.code_str(), error.message))?;
@@ -3858,6 +3871,10 @@ struct BuilderCheckResult {
     description: String,
     #[serde(default)]
     spec_sha256: String,
+    #[serde(default)]
+    environment_revision_sha256: String,
+    #[serde(default)]
+    environment_revision_seq: u32,
     #[serde(default)]
     exit_code: Option<i32>,
     #[serde(default)]
@@ -3899,6 +3916,9 @@ fn builder_check_request_json(
         "spec": spec,
         "receipt": receipt,
         "check": check,
+        "environmentRevisionSha256": input.environment_revision_sha256,
+        "environmentRevisionSeq": input.environment_revision_seq,
+        "toolStorePaths": input.tool_store_paths,
         "workspace": "/inputs/workspace",
         "runDir": "/cache",
         "fetchNetwork": "none",
@@ -4062,6 +4082,14 @@ async fn execute_environment_check_inner(
             "the environment builder check bound a different spec",
         ));
     }
+    if result.environment_revision_sha256 != input.environment_revision_sha256
+        || result.environment_revision_seq != input.environment_revision_seq
+    {
+        return Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_HASH_MISMATCH",
+            "the environment builder check bound a different environment revision",
+        ));
+    }
     if result.expect_exit != input.check.expect_exit {
         return Err(EnvironmentBrokerFailure::new(
             "ENVIRONMENT_HASH_MISMATCH",
@@ -4107,6 +4135,8 @@ async fn execute_environment_check_inner(
     Ok(factory_native::runtime_broker::EnvironmentCheckResult {
         check_id: result.check_id,
         spec_sha256: result.spec_sha256,
+        environment_revision_sha256: result.environment_revision_sha256,
+        environment_revision_seq: result.environment_revision_seq,
         description: result.description,
         status,
         exit_code: Some(exit_code),
@@ -4311,10 +4341,13 @@ async fn validate_environment_request(
                 "the frozen spec network policy does not match the plan",
             ));
         }
-    } else if input.operation == EnvironmentBrokerOperation::Build {
+    } else if matches!(
+        input.operation,
+        EnvironmentBrokerOperation::Build | EnvironmentBrokerOperation::InstallTool
+    ) {
         return Err(EnvironmentBrokerFailure::new(
             "ENVIRONMENT_SPEC_INVALID",
-            "build operations require a frozen environment spec",
+            "build and install-tool operations require a frozen environment spec",
         ));
     }
     if input.operation == EnvironmentBrokerOperation::IdentityFacts {
@@ -4585,6 +4618,14 @@ fn builder_request_json(
     }
     if let Some(proxy) = proxy {
         request["fetchProxy"] = json!(proxy);
+    }
+    if let Some(install) = &input.install_tool {
+        request["installTool"] = serde_json::to_value(install).map_err(|_| {
+            EnvironmentBrokerFailure::new(
+                "ENVIRONMENT_SPEC_INVALID",
+                "cannot encode the install tool request",
+            )
+        })?;
     }
     Ok(request)
 }
@@ -4948,7 +4989,7 @@ async fn execute_environment_operation(
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match result {
-        Ok((phase, resolution, receipt, logs, logs_truncated)) => {
+        Ok((phase, resolution, receipt, installed_tool, logs, logs_truncated)) => {
             Ok(factory_native::runtime_broker::EnvironmentBrokerResult {
                 schema_version: 1,
                 operation: input.operation,
@@ -4961,6 +5002,7 @@ async fn execute_environment_operation(
                 resolution,
                 receipt,
                 identity_facts: None,
+                installed_tool,
                 logs,
                 logs_truncated,
                 cleanup_confirmed,
@@ -5079,6 +5121,7 @@ async fn execute_identity_facts_operation(
             resolution: None,
             receipt: None,
             identity_facts: Some(identity_facts),
+            installed_tool: None,
             logs: String::new(),
             logs_truncated: false,
             cleanup_confirmed,
@@ -5172,6 +5215,7 @@ async fn execute_environment_inner(
         factory_native::runtime_broker::EnvironmentBuildPhase,
         Option<factory_native::planning::environment::EnvironmentResolution>,
         Option<factory_native::planning::environment::EnvironmentBuildReceipt>,
+        Option<factory_native::planning::environment_revision::InstalledEnvironmentTool>,
         String,
         bool,
     ),
@@ -5258,6 +5302,18 @@ async fn execute_environment_inner(
                 })?,
             ));
         }
+        EnvironmentBrokerOperation::InstallTool => {
+            let install = builder_request_json(input, input.operation, "none", None)?;
+            cache_entries.push((
+                "request-install.json".to_owned(),
+                serde_json::to_vec(&install).map_err(|_| {
+                    EnvironmentBrokerFailure::new(
+                        "ENVIRONMENT_SPEC_INVALID",
+                        "cannot encode the environment install-tool request",
+                    )
+                })?,
+            ));
+        }
         EnvironmentBrokerOperation::IdentityFacts => {
             return Err(EnvironmentBrokerFailure::new(
                 "ENVIRONMENT_IDENTITY_FACTS_REFUSED",
@@ -5312,6 +5368,7 @@ async fn execute_environment_inner(
                 factory_native::runtime_broker::EnvironmentBuildPhase::Resolve,
                 Some(resolution),
                 None,
+                None,
                 final_logs(logs),
                 logs_truncated,
             ))
@@ -5352,6 +5409,7 @@ async fn execute_environment_inner(
                 );
                 return Ok((
                     factory_native::runtime_broker::EnvironmentBuildPhase::Fetch,
+                    None,
                     None,
                     None,
                     final_logs(logs),
@@ -5463,6 +5521,96 @@ async fn execute_environment_inner(
                 factory_native::runtime_broker::EnvironmentBuildPhase::Build,
                 None,
                 Some(receipt),
+                None,
+                final_logs(logs),
+                logs_truncated,
+            ))
+        }
+        EnvironmentBrokerOperation::InstallTool => {
+            let output = run_environment_container(
+                &app,
+                &validated.image_id,
+                &resources.container,
+                "none",
+                None,
+                &input.plan,
+                deadline,
+                &resources.workspace_volume,
+                &resources.cache_volume,
+                "install",
+                "request-install.json",
+                false,
+                None,
+            )
+            .await?;
+            append_logs(
+                &mut logs,
+                &mut logs_truncated,
+                &output.stdout,
+                &output.stderr,
+            );
+            let mut tool: factory_native::planning::environment_revision::InstalledEnvironmentTool =
+                read_environment_json(
+                    &app,
+                    &validated.image_id,
+                    &resources.cache_volume,
+                    "install-result.json",
+                    "ENVIRONMENT_BUILD_FAILED",
+                )
+                .await?;
+            tool.validate()
+                .map_err(|error| EnvironmentBrokerFailure::new(error.code_str(), error.message))?;
+            let request = input.install_tool.as_ref().ok_or_else(|| {
+                EnvironmentBrokerFailure::new(
+                    "ENVIRONMENT_PLAN_INVALID",
+                    "an install-tool operation requires a tool request",
+                )
+            })?;
+            if tool.name != request.package
+                || tool.attr != request.attr()
+                || tool.request_sha256 != request.request_sha256()
+                || (!request.version.is_empty() && tool.version_constraint != request.version)
+            {
+                return Err(EnvironmentBrokerFailure::new(
+                    "ENVIRONMENT_HASH_MISMATCH",
+                    "the installed tool does not bind the requested package",
+                ));
+            }
+            let spec = input.spec.as_ref().ok_or_else(|| {
+                EnvironmentBrokerFailure::new(
+                    "ENVIRONMENT_SPEC_INVALID",
+                    "an install-tool operation requires the frozen spec",
+                )
+            })?;
+            factory_native::planning::environment_revision::validate_installed_tool_license(
+                &tool,
+                &spec.license_policy,
+            )
+            .map_err(|error| EnvironmentBrokerFailure::new(error.code, error.message))?;
+            verify_environment_container_mounts(
+                &app,
+                &resources.container,
+                &resources.workspace_volume,
+                &resources.cache_volume,
+            )
+            .await?;
+            tool.sandbox_attestation.no_host_mount = true;
+            if let Ok(build_log) = read_environment_output(
+                &app,
+                &validated.image_id,
+                &resources.cache_volume,
+                "install.log",
+                ENVIRONMENT_MAX_LOG_BYTES,
+            )
+            .await
+            {
+                append_logs(&mut logs, &mut logs_truncated, &build_log, &[]);
+            }
+            Ok((
+                factory_native::runtime_broker::EnvironmentBuildPhase::InstallTool,
+                None,
+                None,
+                Some(tool),
                 final_logs(logs),
                 logs_truncated,
             ))
@@ -6246,7 +6394,7 @@ async fn run_environment_container(
                 ),
             ),
         };
-        for log_name in ["build.log", "resolve.log", "check.log"] {
+        for log_name in ["build.log", "resolve.log", "check.log", "install.log"] {
             if let Ok(log) =
                 read_environment_output(app, image_id, cache_volume, log_name, 64 * 1024).await
             {
@@ -8838,6 +8986,9 @@ exit 1
                 EnvironmentBrokerOperation::Build => {
                     factory_native::runtime_broker::EnvironmentBuildPhase::Build
                 }
+                EnvironmentBrokerOperation::InstallTool => {
+                    factory_native::runtime_broker::EnvironmentBuildPhase::InstallTool
+                }
                 EnvironmentBrokerOperation::IdentityFacts => {
                     factory_native::runtime_broker::EnvironmentBuildPhase::IdentityFacts
                 }
@@ -8847,13 +8998,51 @@ exit 1
             plan,
             spec: matches!(
                 operation,
-                EnvironmentBrokerOperation::Build | EnvironmentBrokerOperation::IdentityFacts
+                EnvironmentBrokerOperation::Build
+                    | EnvironmentBrokerOperation::InstallTool
+                    | EnvironmentBrokerOperation::IdentityFacts
             )
             .then_some(spec),
             workspace_files: Vec::new(),
             license_decisions: Vec::new(),
             identity_facts: None,
+
+            install_tool: None,
         }
+    }
+
+    #[test]
+    fn install_tool_broker_request_shape_is_bounded() {
+        use factory_native::planning::environment_revision::InstallToolRequest;
+        let mut request = environment_request(EnvironmentBrokerOperation::InstallTool);
+        assert!(
+            request.validate_shape().is_err(),
+            "missing tool request is refused"
+        );
+        request.install_tool = Some(InstallToolRequest {
+            package: "ripgrep".into(),
+            attr: String::new(),
+            version: "14".into(),
+            reason: "search".into(),
+        });
+        request.validate_shape().unwrap();
+        let mut wrong_phase = request.clone();
+        wrong_phase.phase = Some(factory_native::runtime_broker::EnvironmentBuildPhase::Build);
+        assert!(wrong_phase.validate_shape().is_err());
+        let mut bad_package = request.clone();
+        bad_package.install_tool = Some(InstallToolRequest {
+            package: "nixpkgs#ripgrep".into(),
+            attr: String::new(),
+            version: String::new(),
+            reason: String::new(),
+        });
+        assert!(bad_package.validate_shape().is_err());
+        let mut extra = environment_request(EnvironmentBrokerOperation::Build);
+        extra.install_tool = request.install_tool.clone();
+        assert!(extra.validate_shape().is_err());
+        let mut no_spec = request.clone();
+        no_spec.spec = None;
+        assert!(no_spec.validate_shape().is_err());
     }
 
     fn environment_receipt() -> Value {
@@ -9056,6 +9245,10 @@ exit 1
             },
             workspace_volume: workspace_volume.into(),
             check_token: uuid::Uuid::new_v4().to_string(),
+
+            environment_revision_sha256: String::new(),
+            environment_revision_seq: 0,
+            tool_store_paths: Vec::new(),
         }
     }
 

@@ -1772,6 +1772,9 @@ impl SalvageFixture {
                         exit_code: Some(check.expect_exit),
                         candidate_commit_sha: Some(self.commit_sha.clone()),
                         candidate_tree_sha: Some(self.tree_sha.clone()),
+
+                        environment_revision_sha256: String::new(),
+                        environment_revision_seq: 0,
                     }),
                 })
                 .await
@@ -1928,6 +1931,9 @@ fn quality_receipt_for(
         total_tokens: 0,
         cost_micros: 0,
         usage_known: false,
+
+        environment_revision_sha256: String::new(),
+        environment_revision_seq: 0,
     }
 }
 
@@ -2251,6 +2257,9 @@ fn model_review_receipt(
         total_tokens: input_tokens + output_tokens,
         cost_micros,
         usage_known: true,
+
+        environment_revision_sha256: String::new(),
+        environment_revision_seq: 0,
     }
 }
 

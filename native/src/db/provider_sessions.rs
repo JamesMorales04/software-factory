@@ -3153,6 +3153,9 @@ mod tests {
                     candidate_commit_sha: None,
                     candidate_tree_sha: None,
                     exit_code: Some(0),
+
+                    environment_revision_sha256: String::new(),
+                    environment_revision_seq: 0,
                 }),
             })
             .await
@@ -3193,6 +3196,9 @@ mod tests {
                     candidate_commit_sha: None,
                     candidate_tree_sha: None,
                     exit_code: Some(0),
+
+                    environment_revision_sha256: String::new(),
+                    environment_revision_seq: 0,
                 }),
             })
             .await
@@ -3217,6 +3223,9 @@ mod tests {
                     candidate_commit_sha: None,
                     candidate_tree_sha: None,
                     exit_code: Some(0),
+
+                    environment_revision_sha256: String::new(),
+                    environment_revision_seq: 0,
                 }),
             })
             .await
@@ -3269,6 +3278,9 @@ mod tests {
                             candidate_commit_sha: None,
                             candidate_tree_sha: None,
                             exit_code: Some(0),
+
+                            environment_revision_sha256: String::new(),
+                            environment_revision_seq: 0,
                         }),
                     })
                     .await
@@ -3291,6 +3303,9 @@ mod tests {
                             candidate_commit_sha: None,
                             candidate_tree_sha: None,
                             exit_code: Some(0),
+
+                            environment_revision_sha256: String::new(),
+                            environment_revision_seq: 0,
                         }),
                     })
                     .await

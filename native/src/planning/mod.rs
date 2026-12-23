@@ -15,6 +15,7 @@ pub mod architecture;
 pub mod docs;
 pub mod dod;
 pub mod environment;
+pub mod environment_revision;
 pub mod findings;
 pub mod helper_exceptions;
 pub mod helper_facts;

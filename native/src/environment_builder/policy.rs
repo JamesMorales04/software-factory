@@ -2230,6 +2230,38 @@ pub fn validate_closure_licenses(
     Ok(observed)
 }
 
+/// Validate the bounded tool PATH overlay carried by a revision-aware check.
+pub fn validate_tool_store_paths(paths: &[String]) -> Result<(), EnvironmentError> {
+    if paths.len() > 128 {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentPlanInvalid,
+            "tool PATH overlay exceeds its bound",
+        ));
+    }
+    let mut previous: Option<&str> = None;
+    for path in paths {
+        if !path.starts_with("/nix/store/")
+            || !path.ends_with("/bin")
+            || path.len() > 512
+            || path.chars().any(|c| c.is_whitespace() || c.is_control())
+            || path.contains("..")
+        {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentSandboxDenied,
+                "tool PATH overlay contains an invalid store path",
+            ));
+        }
+        if previous.is_some_and(|value| value >= path.as_str()) {
+            return Err(builder_error(
+                EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                "tool PATH overlay must be sorted and unique",
+            ));
+        }
+        previous = Some(path);
+    }
+    Ok(())
+}
+
 pub fn validate_package_source(package: &Value) -> Result<(), EnvironmentError> {
     let package = require_mapping(package, "package")?;
     let name = package

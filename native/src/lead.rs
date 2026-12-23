@@ -238,6 +238,132 @@ fn validate_license_ids(name: &str, values: &[String]) -> Result<(), LeadError> 
     unique_values(name, values)
 }
 
+fn default_dynamic_tools_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExplicitDynamicLicensePolicy {
+    pub allowed: Vec<String>,
+    pub denied: Vec<String>,
+    pub allow_unfree: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DynamicToolsLicensePolicy {
+    Project,
+    Explicit(ExplicitDynamicLicensePolicy),
+}
+
+impl Default for DynamicToolsLicensePolicy {
+    fn default() -> Self {
+        Self::Project
+    }
+}
+
+impl Serialize for DynamicToolsLicensePolicy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Project => serializer.serialize_str("project"),
+            Self::Explicit(policy) => policy.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DynamicToolsLicensePolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.as_str() == Some("project") {
+            return Ok(Self::Project);
+        }
+        if value.is_object() {
+            return serde_json::from_value(value)
+                .map(Self::Explicit)
+                .map_err(serde::de::Error::custom);
+        }
+        Err(serde::de::Error::custom(
+            "dynamicTools.licensePolicy must be \"project\" or {allowed,denied,allowUnfree}",
+        ))
+    }
+}
+
+impl DynamicToolsLicensePolicy {
+    pub fn validate(&self) -> Result<(), LeadError> {
+        match self {
+            Self::Project => Ok(()),
+            Self::Explicit(policy) => {
+                validate_license_ids(
+                    "environment.dynamicTools.licensePolicy.allowed",
+                    &policy.allowed,
+                )?;
+                validate_license_ids(
+                    "environment.dynamicTools.licensePolicy.denied",
+                    &policy.denied,
+                )
+            }
+        }
+    }
+
+    pub fn explicit_snapshot(
+        &self,
+    ) -> Option<crate::planning::license_policy::LicensePolicySnapshot> {
+        match self {
+            Self::Project => None,
+            Self::Explicit(policy) => {
+                Some(crate::planning::license_policy::LicensePolicySnapshot {
+                    allowed: policy.allowed.clone(),
+                    denied: policy.denied.clone(),
+                    allow_unfree: policy.allow_unfree,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DynamicToolsConfig {
+    #[serde(default = "default_dynamic_tools_true")]
+    pub enabled: bool,
+    #[serde(default = "default_dynamic_tools_true")]
+    pub auto_install: bool,
+    #[serde(default)]
+    pub license_policy: DynamicToolsLicensePolicy,
+    #[serde(default)]
+    pub max_tool_installs: Option<u32>,
+}
+
+impl Default for DynamicToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_install: true,
+            license_policy: DynamicToolsLicensePolicy::Project,
+            max_tool_installs: None,
+        }
+    }
+}
+
+impl DynamicToolsConfig {
+    pub fn validate(&self) -> Result<(), LeadError> {
+        self.license_policy.validate()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProjectEnvironmentConfig {
+    #[serde(default)]
+    pub dynamic_tools: DynamicToolsConfig,
+}
+
+impl ProjectEnvironmentConfig {
+    pub fn validate(&self) -> Result<(), LeadError> {
+        self.dynamic_tools.validate()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpecCheck {
@@ -671,6 +797,8 @@ pub struct ProjectConfig {
     pub license_policy: LicensePolicy,
     #[serde(default)]
     pub dependencies: crate::manifest_adapters::DependencyPolicy,
+    #[serde(default)]
+    pub environment: ProjectEnvironmentConfig,
     pub active: bool,
     pub updated_at: String,
 }
@@ -688,6 +816,7 @@ struct ProjectConfigContent<'a> {
     quality_profile: &'a QualityPolicy,
     license_policy: &'a LicensePolicy,
     dependencies: &'a crate::manifest_adapters::DependencyPolicy,
+    environment: &'a ProjectEnvironmentConfig,
     active: bool,
 }
 
@@ -704,6 +833,7 @@ impl ProjectConfig {
             quality_profile: &self.quality_profile,
             license_policy: &self.license_policy,
             dependencies: &self.dependencies,
+            environment: &self.environment,
             active: self.active,
         };
         let raw = serde_json::to_vec(&content).expect("project config is serializable");
@@ -3109,6 +3239,8 @@ mod tests {
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
             dependencies: Default::default(),
+
+            environment: Default::default(),
         };
         config.config_hash = config.compute_hash();
         let action = ActionBinding {

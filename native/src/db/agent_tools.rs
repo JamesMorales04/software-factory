@@ -2819,7 +2819,11 @@ impl Database {
                         .unwrap_or(ToolCapabilityClass::ExecuteFrozen);
                     ToolGrantScope {
                         argv: if class == ToolCapabilityClass::ExecuteFrozen {
-                            context.check_argv.to_vec()
+                            if tool_id == "install_tool" {
+                                vec![vec!["install_tool".to_string()]]
+                            } else {
+                                context.check_argv.to_vec()
+                            }
                         } else {
                             Vec::new()
                         },
@@ -2834,6 +2838,14 @@ impl Database {
                     "write_file" => ToolGrantScope {
                         paths: unit_write_paths.clone(),
                         lease_id: context.work_unit_id.map(str::to_owned),
+                        ..ToolGrantScope::default()
+                    },
+                    "install_tool" => ToolGrantScope {
+                        argv: vec![vec!["install_tool".to_string()]],
+                        lease_id: context
+                            .work_unit_id
+                            .map(str::to_owned)
+                            .or_else(|| Some(context.attempt_id.to_string())),
                         ..ToolGrantScope::default()
                     },
                     "run_command" | "exec" => {

@@ -310,6 +310,16 @@ async fn run_candidate(
             "result": outcome,
             "evidence": "EXECUTED",
             "oracleDigest": oracle_digest,
+            "environmentRevisionSha256": inspection
+                .active_environment_revision
+                .as_ref()
+                .map(|revision| revision.revision_sha256.clone())
+                .unwrap_or_default(),
+            "environmentRevisionSeq": inspection
+                .active_environment_revision
+                .as_ref()
+                .map(|revision| revision.seq)
+                .unwrap_or(0),
             "findings": failure.as_deref().map(failure_findings).unwrap_or_default()
         }))
         .send()
@@ -611,6 +621,21 @@ async fn run_sandboxed_checks(
                 check: check_spec,
                 workspace_volume: volume.clone(),
                 check_token: Uuid::new_v4().to_string(),
+                environment_revision_sha256: execution
+                    .revision
+                    .as_ref()
+                    .map(|revision| revision.revision_sha256.clone())
+                    .unwrap_or_default(),
+                environment_revision_seq: execution
+                    .revision
+                    .as_ref()
+                    .map(|revision| revision.seq)
+                    .unwrap_or(0),
+                tool_store_paths: execution
+                    .revision
+                    .as_ref()
+                    .map(|revision| revision.tool_store_paths())
+                    .unwrap_or_default(),
             };
             let output = backend.environment_check(&request).await.map_err(|error| {
                 VerificationError::Infrastructure(format!(
@@ -856,6 +881,8 @@ async fn run_local_environment_check(
     Ok(EnvironmentCheckResult {
         check_id: request.check.check_id.clone(),
         spec_sha256: request.spec.spec_sha256.clone(),
+        environment_revision_sha256: request.environment_revision_sha256.clone(),
+        environment_revision_seq: request.environment_revision_seq,
         description: request.check.description.clone(),
         status: if passed {
             EnvironmentCheckStatus::Passed
@@ -1926,6 +1953,8 @@ mod tests {
             plan,
             spec,
             receipt,
+
+            revision: None,
         }
     }
 
@@ -2038,6 +2067,9 @@ mod tests {
                 lineage: Vec::new(),
                 final_source: factory_native::quality::CandidateFinalSource::ModelFinal,
                 created_at: "2026-11-10T12:00:00Z".into(),
+
+                environment_revision_sha256: String::new(),
+                environment_revision_seq: 0,
             },
             action_id: "action-1".into(),
             action_spec: factory_native::db::ActionSpec {
@@ -2070,6 +2102,10 @@ mod tests {
             lineage: Vec::new(),
             acceptance_oracle: None,
             environment_execution: None,
+
+            active_environment_revision: None,
+            candidate_environment_revision_sha256: String::new(),
+            candidate_environment_revision_seq: 0,
         };
         let error = require_environment_execution(&inspection).unwrap_err();
         assert!(error.to_string().contains("ENVIRONMENT_PLAN_REQUIRED"));
@@ -2548,6 +2584,9 @@ mod tests {
                 lineage: Vec::new(),
                 final_source: factory_native::quality::CandidateFinalSource::ModelFinal,
                 created_at: "2026-11-10T12:00:00Z".into(),
+
+                environment_revision_sha256: String::new(),
+                environment_revision_seq: 0,
             },
             action_id: "action-1".into(),
             action_spec: factory_native::db::ActionSpec {
@@ -2579,6 +2618,10 @@ mod tests {
             lineage: Vec::new(),
             acceptance_oracle: oracle,
             environment_execution: None,
+
+            active_environment_revision: None,
+            candidate_environment_revision_sha256: String::new(),
+            candidate_environment_revision_seq: 0,
         }
     }
 

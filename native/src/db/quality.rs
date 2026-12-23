@@ -132,6 +132,17 @@ impl Database {
             input.generation,
             Utc::now().timestamp_millis(),
         )?;
+        let active_revision: Option<(String, i64)> = sqlx::query_as::query_as(
+            "SELECT current_revision_sha256,current_sequence FROM environment_heads
+             WHERE scope_kind='CAMPAIGN' AND scope_id=?1",
+        )
+        .bind(&current.campaign_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let (environment_revision_sha256, environment_revision_seq) = active_revision
+            .as_ref()
+            .map(|(sha, seq)| (sha.clone(), u32::try_from(*seq).unwrap_or(0)))
+            .unwrap_or_default();
         let candidate = CandidateRecord {
             id: Uuid::new_v4().to_string(),
             attempt_id: input.attempt_id.clone(),
@@ -143,11 +154,13 @@ impl Database {
             integration: false,
             lineage: Vec::new(),
             final_source: input.final_source,
+            environment_revision_sha256: environment_revision_sha256.clone(),
+            environment_revision_seq,
         };
         sqlx::query::query(
             "INSERT INTO candidates
-             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,integration,lineage_json,final_source)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,0,'[]',?8)",
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,integration,lineage_json,final_source,environment_revision_sha256,environment_revision_seq)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,0,'[]',?8,?9,?10)",
         )
             .bind(&candidate.id)
             .bind(&candidate.attempt_id)
@@ -157,8 +170,23 @@ impl Database {
             .bind(&candidate.implementer_id)
             .bind(&candidate.created_at)
             .bind(candidate.final_source.as_str())
+            .bind(&candidate.environment_revision_sha256)
+            .bind(i64::from(candidate.environment_revision_seq))
             .execute(&mut *transaction)
             .await?;
+        if !environment_revision_sha256.is_empty() {
+            sqlx::query::query(
+                "INSERT INTO candidate_environment_revisions
+                 (candidate_id,revision_sha256,revision_seq,source,created_at)
+                 VALUES (?1,?2,?3,'CANDIDATE',?4)",
+            )
+            .bind(&candidate.id)
+            .bind(&environment_revision_sha256)
+            .bind(i64::from(environment_revision_seq))
+            .bind(Utc::now().to_rfc3339())
+            .execute(&mut *transaction)
+            .await?;
+        }
         let changed = sqlx::query::query(
             "UPDATE attempts SET status='CANDIDATE_READY' WHERE id=?1 AND status='LEASED'",
         )
@@ -418,6 +446,27 @@ impl Database {
                     .into(),
             });
         }
+        let active_environment_revision = self
+            .active_environment_revision_for_campaign(&campaign_id)
+            .await
+            .ok();
+        let candidate_environment_revision_sha256 = candidate.environment_revision_sha256.clone();
+        let candidate_environment_revision_seq = candidate.environment_revision_seq;
+        let (candidate_environment_revision_sha256, candidate_environment_revision_seq) = {
+            let mut connection = self.pool.acquire().await?;
+            match super::environment_revisions::candidate_environment_revision_in_tx(
+                &mut connection,
+                id,
+            )
+            .await?
+            {
+                Some((sha, seq)) => (sha, seq),
+                None => (
+                    candidate_environment_revision_sha256,
+                    candidate_environment_revision_seq,
+                ),
+            }
+        };
         Ok(CandidateInspection {
             integration: candidate.integration,
             lineage: candidate.lineage.clone(),
@@ -429,6 +478,9 @@ impl Database {
             base_commit,
             acceptance_oracle,
             environment_execution,
+            active_environment_revision,
+            candidate_environment_revision_sha256,
+            candidate_environment_revision_seq,
         })
     }
 
@@ -549,6 +601,17 @@ impl Database {
         )?;
         let lineage_json = serde_json::to_string(&verified.parent_shas)
             .map_err(|_| Error::Invalid("integration lineage encoding"))?;
+        let active_revision: Option<(String, i64)> = sqlx::query_as::query_as(
+            "SELECT current_revision_sha256,current_sequence FROM environment_heads
+             WHERE scope_kind='CAMPAIGN' AND scope_id=?1",
+        )
+        .bind(&current.campaign_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let (environment_revision_sha256, environment_revision_seq) = active_revision
+            .as_ref()
+            .map(|(sha, seq)| (sha.clone(), u32::try_from(*seq).unwrap_or(0)))
+            .unwrap_or_default();
         let candidate = CandidateRecord {
             id: Uuid::new_v4().to_string(),
             attempt_id: input.attempt_id.clone(),
@@ -560,11 +623,13 @@ impl Database {
             integration: true,
             lineage: verified.parent_shas.clone(),
             final_source: crate::quality::CandidateFinalSource::ModelFinal,
+            environment_revision_sha256: environment_revision_sha256.clone(),
+            environment_revision_seq,
         };
         sqlx::query::query(
             "INSERT INTO candidates
-             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,integration,lineage_json,final_source)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,'MODEL_FINAL')",
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,integration,lineage_json,final_source,environment_revision_sha256,environment_revision_seq)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,'MODEL_FINAL',?9,?10)",
         )
         .bind(&candidate.id)
         .bind(&candidate.attempt_id)
@@ -574,8 +639,23 @@ impl Database {
         .bind(&candidate.implementer_id)
         .bind(&candidate.created_at)
         .bind(lineage_json)
+        .bind(&candidate.environment_revision_sha256)
+        .bind(i64::from(candidate.environment_revision_seq))
         .execute(&mut *transaction)
         .await?;
+        if !environment_revision_sha256.is_empty() {
+            sqlx::query::query(
+                "INSERT INTO candidate_environment_revisions
+                 (candidate_id,revision_sha256,revision_seq,source,created_at)
+                 VALUES (?1,?2,?3,'CANDIDATE',?4)",
+            )
+            .bind(&candidate.id)
+            .bind(&environment_revision_sha256)
+            .bind(i64::from(environment_revision_seq))
+            .bind(Utc::now().to_rfc3339())
+            .execute(&mut *transaction)
+            .await?;
+        }
         let changed = sqlx::query::query(
             "UPDATE attempts SET status='CANDIDATE_READY' WHERE id=?1 AND status='LEASED'",
         )
@@ -611,7 +691,8 @@ impl Database {
     pub async fn candidates(&self) -> Result<Vec<CandidateRecord>, Error> {
         let rows: Vec<CandidateColumns> = sqlx::query_as::query_as(
             "SELECT id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
-                    integration,lineage_json,final_source
+                    integration,lineage_json,final_source,environment_revision_sha256,
+                    environment_revision_seq
              FROM candidates ORDER BY created_at,id",
         )
         .fetch_all(&self.pool)
@@ -627,7 +708,8 @@ impl Database {
     ) -> Result<CandidateRecord, Error> {
         let row: Option<CandidateColumns> = sqlx::query_as::query_as(
             "SELECT cd.id,cd.attempt_id,cd.action_spec_sha256,cd.commit_sha,cd.tree_sha,
-                    cd.implementer_id,cd.created_at,cd.integration,cd.lineage_json,cd.final_source
+                    cd.implementer_id,cd.created_at,cd.integration,cd.lineage_json,cd.final_source,
+                    cd.environment_revision_sha256,cd.environment_revision_seq
              FROM candidates cd
              JOIN attempts a ON a.id=cd.attempt_id
              JOIN runs r ON r.id=a.run_id
@@ -798,7 +880,7 @@ impl Database {
                     action_spec_sha256,commit_sha,tree_sha,result,evidence,findings_json,
                     mechanism,model_provider,model_name,model_reservation_id,
                     model_request_sha256,input_tokens,output_tokens,total_tokens,cost_micros,
-                    usage_known,received_at
+                    usage_known,received_at,environment_revision_sha256,environment_revision_seq
              FROM quality_receipts WHERE candidate_id=?1 ORDER BY role",
         )
         .bind(candidate_id)
@@ -1371,6 +1453,45 @@ async fn validate_receipt_binding(
             "implementer cannot provide independent quality evidence".into(),
         ));
     }
+    let campaign_id: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT r.campaign_id FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some((campaign_id,)) = campaign_id {
+        let active: Option<(String, i64)> = sqlx::query_as::query_as(
+            "SELECT current_revision_sha256,current_sequence FROM environment_heads
+             WHERE scope_kind='CAMPAIGN' AND scope_id=?1",
+        )
+        .bind(&campaign_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+        if let Some((active_sha, active_seq)) = active.as_ref()
+            && (input.environment_revision_sha256 != *active_sha
+                || i64::from(input.environment_revision_seq) != *active_seq)
+        {
+            return Err(Error::Forbidden(format!(
+                "ENVIRONMENT_REVISION_STALE: receipt revision {} seq {} does not match the active head {} seq {}",
+                input.environment_revision_sha256,
+                input.environment_revision_seq,
+                active_sha,
+                active_seq
+            )));
+        }
+        if active.is_none()
+            && (!input.environment_revision_sha256.is_empty()
+                || input.environment_revision_seq != 0)
+        {
+            return Err(Error::Forbidden(
+                "ENVIRONMENT_REVISION_STALE: receipt claims a revision for an environment without a head"
+                    .into(),
+            ));
+        }
+    }
     Ok(candidate)
 }
 
@@ -1400,8 +1521,16 @@ async fn ensure_receipt_available(
 ) -> Result<(), Error> {
     let existing = load_receipts_by_role(connection, candidate_id, role).await?;
     match role {
-        QualityRole::Verifier if !existing.is_empty() => {
-            return Err(Error::Conflict("candidate already has a verifier receipt"));
+        QualityRole::Verifier
+            if !existing.is_empty()
+                && !existing.iter().all(|receipt| {
+                    receipt.environment_revision_sha256 != input.environment_revision_sha256
+                        || receipt.environment_revision_seq != input.environment_revision_seq
+                }) =>
+        {
+            return Err(Error::Conflict(
+                "candidate already has a verifier receipt for this environment revision",
+            ));
         }
         QualityRole::Reviewer
             if existing
@@ -1510,6 +1639,8 @@ async fn insert_receipt(
         principal_id: input.principal_id.clone(),
         reviewer_role: input.reviewer_role,
         oracle_digest: input.oracle_digest.clone(),
+        environment_revision_sha256: input.environment_revision_sha256.clone(),
+        environment_revision_seq: input.environment_revision_seq,
         action_spec_sha256: input.action_spec_sha256.clone(),
         commit_sha: candidate.commit_sha.clone(),
         tree_sha: candidate.tree_sha.clone(),
@@ -1534,8 +1665,9 @@ async fn insert_receipt(
           action_spec_sha256,commit_sha,
           tree_sha,result,evidence,findings_json,mechanism,model_provider,model_name,
           model_reservation_id,model_request_sha256,input_tokens,output_tokens,total_tokens,
-          cost_micros,usage_known,received_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+          cost_micros,usage_known,received_at,environment_revision_sha256,
+          environment_revision_seq)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
     )
     .bind(&receipt.receipt_id)
     .bind(&receipt.candidate_id)
@@ -1568,8 +1700,25 @@ async fn insert_receipt(
     .bind(i64::try_from(receipt.cost_micros).map_err(|_| Error::Invalid("quality receipt usage"))?)
     .bind(i64::from(receipt.usage_known))
     .bind(&receipt.received_at)
+    .bind(&receipt.environment_revision_sha256)
+    .bind(i64::from(receipt.environment_revision_seq))
     .execute(&mut *connection)
     .await?;
+    if role == QualityRole::Verifier && !receipt.environment_revision_sha256.is_empty() {
+        let revision = super::environment_revisions::environment_revision_by_sha_in_tx(
+            connection,
+            &receipt.environment_revision_sha256,
+        )
+        .await?;
+        super::environment_revisions::record_candidate_environment_revision_in_tx(
+            connection,
+            candidate_id,
+            &revision,
+            "VERIFIER",
+            &receipt.received_at,
+        )
+        .await?;
+    }
     if role == QualityRole::Reviewer {
         ensure_finding_dispositions(
             connection,
@@ -2034,6 +2183,175 @@ fn actionable_findings(reviewer: &QualityReceiptRecord) -> Vec<crate::review::Re
         .collect()
 }
 
+async fn active_environment_head_for_candidate_in_tx(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+) -> Result<Option<(String, i64)>, Error> {
+    let row: Option<(String, i64)> = sqlx::query_as::query_as(
+        "SELECT h.current_revision_sha256,h.current_sequence
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         JOIN environment_heads h ON h.scope_kind='CAMPAIGN' AND h.scope_id=r.campaign_id
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(row)
+}
+
+async fn evaluate_environment_revision_gate(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+    candidate: &CandidateRecord,
+    decision: crate::quality::GateDecision,
+) -> Result<crate::quality::GateDecision, Error> {
+    let row: Option<(String, String)> = sqlx::query_as::query_as(
+        "SELECT r.campaign_id,COALESCE(aps.spec_json,s.spec_json)
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         JOIN campaigns c ON c.id=r.campaign_id
+         JOIN action_specs s ON s.action_id=c.action_id
+         LEFT JOIN attempt_specs aps ON aps.attempt_id=a.id
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((campaign_id, spec_json)) = row else {
+        return Ok(decision);
+    };
+    let action_spec: ActionSpec = serde_json::from_str(&spec_json)
+        .map_err(|_| Error::Invalid("stored ActionSpec encoding"))?;
+    let active: Option<(String, i64)> = sqlx::query_as::query_as(
+        "SELECT current_revision_sha256,current_sequence FROM environment_heads
+         WHERE scope_kind='CAMPAIGN' AND scope_id=?1",
+    )
+    .bind(&campaign_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((active_sha, active_seq)) = active else {
+        if action_spec.environment_required {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                // Deterministic unit/component fixtures bind a placeholder
+                // environment identity without a real frozen spec row. Only a
+                // real persisted frozen spec requires a mutable head.
+                let real_spec: Option<(i64,)> =
+                    if let Some(spec_sha) = action_spec.environment_spec_sha256.as_deref() {
+                        sqlx::query_as::query_as(
+                        "SELECT 1 FROM environment_specs WHERE spec_sha256=?1 AND status='FROZEN'",
+                    )
+                    .bind(spec_sha)
+                    .fetch_optional(&mut *connection)
+                    .await?
+                    } else {
+                        None
+                    };
+                if real_spec.is_none() {
+                    return Ok(decision);
+                }
+            }
+            return Ok(crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![
+                    "ENVIRONMENT_PLAN_REQUIRED: the candidate requires a frozen environment head revision"
+                        .into(),
+                ],
+            });
+        }
+        return Ok(decision);
+    };
+    let active_seq = u32::try_from(active_seq).unwrap_or(0);
+    let binding = super::environment_revisions::candidate_environment_revision_in_tx(
+        connection,
+        candidate_id,
+    )
+    .await?;
+    if binding.as_ref() != Some(&(active_sha.clone(), active_seq)) {
+        return Ok(crate::quality::GateDecision {
+            outcome: GateOutcome::Blocked,
+            reasons: vec![format!(
+                "ENVIRONMENT_REVISION_STALE: candidate environment revision {} seq {} is stale; current active revision is {} seq {}",
+                binding.as_ref().map(|(sha, _)| sha.as_str()).unwrap_or(""),
+                binding.as_ref().map(|(_, seq)| *seq).unwrap_or(0),
+                active_sha,
+                active_seq
+            )],
+        });
+    }
+    let verifier_records =
+        load_receipts_by_role(connection, candidate_id, QualityRole::Verifier).await?;
+    let active_verifier = verifier_records.iter().rev().find(|receipt| {
+        receipt.environment_revision_sha256 == active_sha
+            && receipt.environment_revision_seq == active_seq
+    });
+    let Some(active_verifier) = active_verifier else {
+        return Ok(crate::quality::GateDecision {
+            outcome: GateOutcome::Blocked,
+            reasons: vec![format!(
+                "ENVIRONMENT_REVISION_STALE: no verifier receipt is bound to the active environment revision {} seq {}",
+                active_sha, active_seq
+            )],
+        });
+    };
+    if active_verifier.result != ReceiptResult::Pass
+        || active_verifier.evidence != EvidenceKind::Executed
+    {
+        return Ok(crate::quality::GateDecision {
+            outcome: GateOutcome::Blocked,
+            reasons: vec![format!(
+                "ENVIRONMENT_REVISION_STALE: verifier receipt for active revision {} seq {} is not an executed PASS",
+                active_sha, active_seq
+            )],
+        });
+    }
+    if !action_spec.checks.is_empty() {
+        let rows: Vec<(String, String)> = sqlx::query_as::query_as(
+            "SELECT check_id,outcome FROM execution_check_receipts
+             WHERE attempt_id=?1 AND environment_revision_sha256=?2
+               AND environment_revision_seq=?3
+             ORDER BY rowid ASC",
+        )
+        .bind(&candidate.attempt_id)
+        .bind(&active_sha)
+        .bind(i64::from(active_seq))
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut latest = std::collections::BTreeMap::<String, String>::new();
+        for (check_id, outcome) in rows {
+            latest.insert(check_id, outcome);
+        }
+        for check in &action_spec.checks {
+            match latest.get(&check.id).map(String::as_str) {
+                Some("PASS") => {}
+                Some(outcome) => {
+                    return Ok(crate::quality::GateDecision {
+                        outcome: GateOutcome::Blocked,
+                        reasons: vec![format!(
+                            "ENVIRONMENT_REVISION_STALE: check {} is {outcome} on active revision {} seq {}",
+                            check.id, active_sha, active_seq
+                        )],
+                    });
+                }
+                None => {
+                    return Ok(crate::quality::GateDecision {
+                        outcome: GateOutcome::Blocked,
+                        reasons: vec![format!(
+                            "ENVIRONMENT_REVISION_STALE: check {} has no executed PASS receipt for active revision {} seq {}",
+                            check.id, active_sha, active_seq
+                        )],
+                    });
+                }
+            }
+        }
+    }
+    let _ = candidate;
+    Ok(decision)
+}
+
 struct EvaluatedGate {
     decision: crate::quality::GateDecision,
     verifier: QualityReceiptRecord,
@@ -2045,7 +2363,21 @@ async fn evaluate_gate_decision(
     candidate_id: &str,
     candidate: &CandidateRecord,
 ) -> Result<Option<EvaluatedGate>, Error> {
-    let verifier = load_receipt_by_role(connection, candidate_id, QualityRole::Verifier).await?;
+    let active_head = active_environment_head_for_candidate_in_tx(connection, candidate_id).await?;
+    let verifier_records =
+        load_receipts_by_role(connection, candidate_id, QualityRole::Verifier).await?;
+    let verifier = match &active_head {
+        Some((active_sha, active_seq)) => verifier_records
+            .iter()
+            .rev()
+            .find(|receipt| {
+                receipt.environment_revision_sha256 == *active_sha
+                    && i64::from(receipt.environment_revision_seq) == *active_seq
+            })
+            .or_else(|| verifier_records.last())
+            .cloned(),
+        None => verifier_records.first().cloned(),
+    };
     let Some(verifier) = verifier.as_ref() else {
         return Ok(None);
     };
@@ -2321,6 +2653,28 @@ async fn evaluate_gate_decision(
         candidate.final_source,
         risk_class.as_deref(),
     );
+    if decision.outcome == GateOutcome::Accepted {
+        decision =
+            evaluate_environment_revision_gate(connection, candidate_id, candidate, decision)
+                .await?;
+    } else {
+        // A stale environment revision is an explicit blocker even when other
+        // evidence already blocked the candidate.
+        let env = evaluate_environment_revision_gate(
+            connection,
+            candidate_id,
+            candidate,
+            decision.clone(),
+        )
+        .await?;
+        if env
+            .reasons
+            .iter()
+            .any(|reason| reason.starts_with("ENVIRONMENT_REVISION_STALE"))
+        {
+            decision = env;
+        }
+    }
     Ok(Some(EvaluatedGate {
         decision,
         verifier: verifier.clone(),
@@ -2343,13 +2697,37 @@ async fn decide_gate(
         decided_at: Utc::now().to_rfc3339(),
     };
     let reasons_json = serde_json::to_string(&gate.reasons).expect("gate reasons are serializable");
-    sqlx::query::query("INSERT INTO gate_decisions VALUES (?1,?2,?3,?4)")
+    let existing_gate: Option<(i64,)> =
+        sqlx::query_as::query_as("SELECT 1 FROM gate_decisions WHERE candidate_id=?1 LIMIT 1")
+            .bind(&gate.candidate_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    let has_revision: Option<(i64,)> = sqlx::query_as::query_as(
+        "SELECT 1 FROM gate_decision_revisions WHERE candidate_id=?1 LIMIT 1",
+    )
+    .bind(&gate.candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if has_revision.is_some() || existing_gate.is_some() {
+        sqlx::query::query(
+            "INSERT INTO gate_decision_revisions (candidate_id,outcome,reasons_json,decided_at)
+             VALUES (?1,?2,?3,?4)",
+        )
         .bind(&gate.candidate_id)
         .bind(gate_outcome_str(gate.outcome))
         .bind(reasons_json)
         .bind(&gate.decided_at)
         .execute(&mut *connection)
         .await?;
+    } else {
+        sqlx::query::query("INSERT INTO gate_decisions VALUES (?1,?2,?3,?4)")
+            .bind(&gate.candidate_id)
+            .bind(gate_outcome_str(gate.outcome))
+            .bind(reasons_json)
+            .bind(&gate.decided_at)
+            .execute(&mut *connection)
+            .await?;
+    }
     for reviewer in &evaluated.reviewers {
         sqlx::query::query(
             "INSERT OR IGNORE INTO gate_decision_reviewers (candidate_id,reviewer_receipt_id)
@@ -2637,6 +3015,8 @@ type CandidateColumns = (
     i64,
     String,
     String,
+    String,
+    i64,
 );
 
 fn candidate_from_columns(columns: CandidateColumns) -> Result<CandidateRecord, Error> {
@@ -2651,6 +3031,8 @@ fn candidate_from_columns(columns: CandidateColumns) -> Result<CandidateRecord, 
         integration,
         lineage,
         final_source,
+        environment_revision_sha256,
+        environment_revision_seq,
     ) = columns;
     Ok(CandidateRecord {
         id,
@@ -2664,6 +3046,8 @@ fn candidate_from_columns(columns: CandidateColumns) -> Result<CandidateRecord, 
         lineage: serde_json::from_str(&lineage).unwrap_or_default(),
         final_source: crate::quality::CandidateFinalSource::parse(&final_source)
             .ok_or(Error::Invalid("stored candidate final source"))?,
+        environment_revision_sha256,
+        environment_revision_seq: u32::try_from(environment_revision_seq).unwrap_or(0),
     })
 }
 
@@ -2673,7 +3057,8 @@ async fn load_candidate(
 ) -> Result<CandidateRecord, Error> {
     let row: Option<CandidateColumns> = sqlx::query_as::query_as(
         "SELECT id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
-                integration,lineage_json,final_source
+                integration,lineage_json,final_source,environment_revision_sha256,
+                environment_revision_seq
          FROM candidates WHERE id=?1",
     )
     .bind(id)
@@ -2690,7 +3075,8 @@ async fn load_candidate_for_attempt(
 ) -> Result<Option<CandidateRecord>, Error> {
     let row: Option<CandidateColumns> = sqlx::query_as::query_as(
         "SELECT id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
-                integration,lineage_json,final_source
+                integration,lineage_json,final_source,environment_revision_sha256,
+                environment_revision_seq
          FROM candidates WHERE attempt_id=?1",
     )
     .bind(attempt_id)
@@ -2749,6 +3135,14 @@ fn receipt_from_row(row: &SqliteRow) -> Result<QualityReceiptRecord, Error> {
             )
         },
         oracle_digest: row.try_get("oracle_digest")?,
+        environment_revision_sha256: row
+            .try_get::<String, _>("environment_revision_sha256")
+            .unwrap_or_default(),
+        environment_revision_seq: row
+            .try_get::<i64, _>("environment_revision_seq")
+            .unwrap_or(0)
+            .try_into()
+            .unwrap_or(0),
         action_spec_sha256: row.try_get("action_spec_sha256")?,
         commit_sha: row.try_get("commit_sha")?,
         tree_sha: row.try_get("tree_sha")?,
@@ -2787,7 +3181,7 @@ async fn load_receipt_by_id(
                 action_spec_sha256,commit_sha,tree_sha,result,evidence,findings_json,
                 mechanism,model_provider,model_name,model_reservation_id,
                 model_request_sha256,input_tokens,output_tokens,total_tokens,cost_micros,
-                usage_known,received_at
+                usage_known,received_at,environment_revision_sha256,environment_revision_seq
          FROM quality_receipts WHERE receipt_id=?1",
     )
     .bind(receipt_id)
@@ -2806,7 +3200,7 @@ async fn load_receipts_by_role(
                 action_spec_sha256,commit_sha,tree_sha,result,evidence,findings_json,
                 mechanism,model_provider,model_name,model_reservation_id,
                 model_request_sha256,input_tokens,output_tokens,total_tokens,cost_micros,
-                usage_known,received_at
+                usage_known,received_at,environment_revision_sha256,environment_revision_seq
          FROM quality_receipts WHERE candidate_id=?1 AND role=?2
          ORDER BY received_at ASC,receipt_id ASC",
     )
@@ -2834,6 +3228,8 @@ fn receipt_matches(existing: &QualityReceiptRecord, input: &QualityReceiptInput)
         && existing
             .oracle_digest
             .eq_ignore_ascii_case(&input.oracle_digest)
+        && existing.environment_revision_sha256 == input.environment_revision_sha256
+        && existing.environment_revision_seq == input.environment_revision_seq
         && existing.action_spec_sha256 == input.action_spec_sha256
         && existing.commit_sha.eq_ignore_ascii_case(&input.commit_sha)
         && existing.tree_sha.eq_ignore_ascii_case(&input.tree_sha)

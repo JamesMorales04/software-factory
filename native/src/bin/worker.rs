@@ -941,6 +941,28 @@ struct ProviderContext<'a> {
     assignment: &'a Assignment,
     supervisor: &'a Supervisor,
     enforce_check_completion: bool,
+    /// Active environment revision, updated in memory after a successful
+    /// install_tool without restarting the attempt/lease/session.
+    environment_revision: std::sync::Mutex<
+        Option<factory_native::planning::environment_revision::EnvironmentRevision>,
+    >,
+}
+
+fn current_environment_revision(
+    context: &ProviderContext<'_>,
+) -> Option<factory_native::planning::environment_revision::EnvironmentRevision> {
+    context
+        .environment_revision
+        .lock()
+        .ok()
+        .and_then(|revision| revision.clone())
+        .or_else(|| {
+            context
+                .assignment
+                .environment_execution
+                .as_ref()
+                .and_then(|execution| execution.revision.clone())
+        })
 }
 
 /// Per-attempt dependency acquisition state. Acquisition runs at most once,
@@ -1381,6 +1403,12 @@ async fn execute_provider_assignment(
                 assignment,
                 supervisor,
                 enforce_check_completion,
+                environment_revision: std::sync::Mutex::new(
+                    assignment
+                        .environment_execution
+                        .as_ref()
+                        .and_then(|execution| execution.revision.clone()),
+                ),
             };
             let result = if assignment.allowed_tools.is_empty() {
                 run_provider_patch(&context).await
@@ -1414,6 +1442,12 @@ async fn execute_provider_assignment(
                 assignment,
                 supervisor,
                 enforce_check_completion,
+                environment_revision: std::sync::Mutex::new(
+                    assignment
+                        .environment_execution
+                        .as_ref()
+                        .and_then(|execution| execution.revision.clone()),
+                ),
             };
             let result = run_codex_tool_loop(&context, &mut rpc).await;
             sandbox_clean = sandbox.stop().await.is_ok();
@@ -2176,6 +2210,9 @@ fn tool_example_for(definition: &factory_native::tool_registry::ToolDefinition) 
         ),
         ToolKind::RunCommand => format!(
             "{{\"type\":\"tool_request\",\"call_id\":\"unique\",\"tool\":\"{id}\",\"argv\":[\"program\",\"arg\"],\"timeout_secs\":30}}"
+        ),
+        ToolKind::InstallTool => format!(
+            "{{\"type\":\"tool_request\",\"call_id\":\"unique\",\"tool\":\"{id}\",\"arguments\":{{\"package\":\"ripgrep\",\"version\":\"14.1\",\"reason\":\"search files\"}}}}"
         ),
         ToolKind::GatewayCall => format!(
             "{{\"type\":\"tool_request\",\"call_id\":\"unique\",\"tool\":\"{id}\",\"arguments\":{{\"tool\":\"<id>\",\"arguments\":<JSON object>}}}}"
@@ -3394,6 +3431,9 @@ enum ToolCall {
         argv: Vec<String>,
         timeout_secs: u64,
     },
+    InstallTool {
+        request: factory_native::planning::environment_revision::InstallToolRequest,
+    },
     GatewayCall {
         arguments: Value,
     },
@@ -3596,6 +3636,28 @@ fn normalize_tool_call(
                 .unwrap_or(60);
             Ok(ToolCall::RunCommand { argv, timeout_secs })
         }
+        ToolKind::InstallTool => {
+            let request = factory_native::planning::environment_revision::InstallToolRequest {
+                package: require_non_empty(string_field(&map, "package")?, "package")?,
+                attr: map
+                    .get("attr")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                version: map
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                reason: map
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
+            request.validate().map_err(|error| error.message)?;
+            Ok(ToolCall::InstallTool { request })
+        }
         ToolKind::GatewayCall | ToolKind::McpTool => {
             Err("gateway_call must use its structured arguments object".into())
         }
@@ -3733,6 +3795,16 @@ fn validate_tool_call(
                 return Err("command timeout exceeds the frozen check or assignment bound".into());
             }
             grant_argv = argv.clone();
+        }
+        ToolCall::InstallTool { request } => {
+            request.validate().map_err(|error| error.message)?;
+            if context.assignment.environment_execution.is_none() {
+                return Err(
+                    "ENVIRONMENT_PLAN_REQUIRED: install_tool requires a frozen environment binding"
+                        .into(),
+                );
+            }
+            grant_argv = vec!["install_tool".to_owned()];
         }
         ToolCall::GatewayCall { .. } => {}
     }
@@ -3985,6 +4057,9 @@ async fn execute_workspace_tool_call(
                 }
             }
         }
+        ToolCall::InstallTool { .. } => Ok(ToolCallOutcome::failed(
+            "install_tool is handled by another Worker path".into(),
+        )),
         ToolCall::RunCommand { .. } | ToolCall::GatewayCall { .. } => Ok(ToolCallOutcome::failed(
             "tool is handled by another Worker path".into(),
         )),
@@ -4569,6 +4644,9 @@ async fn run_provider_tool_loop(
                                 &handle.capability,
                                 execution,
                                 &environment_check,
+                                &target.environment_revision_sha256,
+                                target.environment_revision_seq,
+                                &target.tool_store_paths,
                             )
                             .await
                             {
@@ -4686,6 +4764,43 @@ async fn run_provider_tool_loop(
                                 );
                             }
                         }
+                    }
+                    ToolCall::InstallTool { request } => {
+                        post_tool_event(
+                            context,
+                            &call_id,
+                            &tool,
+                            "ALLOW",
+                            "bounded environment tool install requested",
+                        )
+                        .await?;
+                        let outcome =
+                            match install_environment_tool(context, &call_id, &request).await {
+                                Ok(outcome) => outcome,
+                                Err(error) => ToolCallOutcome::failed(format!(
+                                    "ENVIRONMENT_TOOL_INSTALL_FAILED: {error}"
+                                )),
+                            };
+                        if outcome.success {
+                            passed_checks.clear();
+                            post_tool_event(
+                                context,
+                                &call_id,
+                                &tool,
+                                "RESULT",
+                                &outcome.result.chars().take(800).collect::<String>(),
+                            )
+                            .await?;
+                        }
+                        context_runtime.push_tool_result(&call_id, &outcome.result);
+                        prompt = tool_result(
+                            context.assignment.provider.as_str(),
+                            context.assignment.model.as_str(),
+                            &call_id,
+                            outcome.status,
+                            &outcome.result,
+                            outcome.exit_code,
+                        );
                     }
                     ToolCall::GatewayCall { .. } => unreachable!("gateway_call handled above"),
                     other => {
@@ -4911,6 +5026,56 @@ async fn execute_codex_tool(
         }
         return call_gateway_tool(context, call_id, &input.arguments).await;
     }
+    if definition.kind == factory_native::tool_registry::ToolKind::InstallTool {
+        let call = match validate_tool_call(context, definition, input) {
+            Ok(call) => call,
+            Err(reason) => {
+                post_tool_event(context, call_id, tool, "DENY", &reason).await?;
+                return Ok((false, reason));
+            }
+        };
+        post_tool_event(context, call_id, tool, "REQUEST", "dynamic tool requested").await?;
+        let ToolCall::InstallTool { request } = call else {
+            return Ok((false, "install_tool arguments are invalid".into()));
+        };
+        if provider_state(context).await? == "CANCEL_REQUESTED" {
+            post_tool_event(
+                context,
+                call_id,
+                tool,
+                "DENY",
+                "provider cancellation was requested",
+            )
+            .await?;
+            return Ok((false, "provider cancellation was requested".into()));
+        }
+        post_tool_event(
+            context,
+            call_id,
+            tool,
+            "ALLOW",
+            "bounded environment tool install requested",
+        )
+        .await?;
+        let outcome = match install_environment_tool(context, call_id, &request).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                ToolCallOutcome::failed(format!("ENVIRONMENT_TOOL_INSTALL_FAILED: {error}"))
+            }
+        };
+        if outcome.success {
+            tool_state.passed_checks.clear();
+            post_tool_event(
+                context,
+                call_id,
+                tool,
+                "RESULT",
+                &outcome.result.chars().take(800).collect::<String>(),
+            )
+            .await?;
+        }
+        return Ok((outcome.success, outcome.result));
+    }
     if definition.kind == factory_native::tool_registry::ToolKind::RunCommand {
         let call = match validate_tool_call(context, definition, input) {
             Ok(call) => call,
@@ -4967,6 +5132,9 @@ async fn execute_codex_tool(
                     &handle.capability,
                     execution,
                     &environment_check,
+                    &target.environment_revision_sha256,
+                    target.environment_revision_seq,
+                    &target.tool_store_paths,
                 )
                 .await?;
                 Ok::<_, Box<dyn std::error::Error>>((
@@ -5983,11 +6151,13 @@ fn check_execution_target(
             ));
         }
     };
-    let target = factory_native::planning::environment::select_check_execution(
+    let revision = current_environment_revision(context);
+    let target = factory_native::planning::environment::select_check_execution_for_revision(
         check,
         &execution.plan,
         &execution.spec,
         &execution.receipt,
+        revision.as_ref(),
     )
     .map_err(|error| format!("{}: {}", error.code_str(), error.message))?;
     if target.builder_image.is_empty() || !target.builder_image_digest.starts_with("sha256:") {
@@ -6172,6 +6342,9 @@ async fn execute_frozen_checks(
                 &handle.capability,
                 execution,
                 &environment_check,
+                &target.environment_revision_sha256,
+                target.environment_revision_seq,
+                &target.tool_store_paths,
             )
             .await
             .map_err(|error| {
@@ -6403,6 +6576,78 @@ async fn post_final_nudge(
     post_tool_event(context, call_id, "final_nudge", "ERROR", detail).await
 }
 
+async fn install_environment_tool(
+    context: &ProviderContext<'_>,
+    call_id: &str,
+    request: &factory_native::planning::environment_revision::InstallToolRequest,
+) -> Result<ToolCallOutcome, Box<dyn std::error::Error>> {
+    let response = context
+        .client
+        .post(context.core.join("worker/install_tool")?)
+        .bearer_auth(context.session_token)
+        .json(&json!({
+            "session_record_id": context.session_record_id,
+            "worker_id": context.worker_id,
+            "generation": context.assignment.lease.generation,
+            "attempt_id": context.assignment.lease.attempt_id,
+            "call_id": call_id,
+            "tool": request,
+        }))
+        .send()
+        .await?;
+    let status = response.status();
+    let body = bounded_response_body(response, 64 * 1024).await;
+    if !status.is_success() {
+        let (code, message) = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|value| {
+                let code = value.get("code").and_then(Value::as_str)?.to_owned();
+                let message = value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("environment tool install refused")
+                    .to_owned();
+                Some((code, message))
+            })
+            .unwrap_or_else(|| {
+                (
+                    "ENVIRONMENT_TOOL_INSTALL_FAILED".into(),
+                    bounded_tool_text(&body),
+                )
+            });
+        return Ok(ToolCallOutcome::failed(format!(
+            "{code}: {message}; the existing environment revision and attempt continue unchanged"
+        )));
+    }
+    let revision: factory_native::planning::environment_revision::EnvironmentRevision =
+        serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|value| value.get("revision").cloned())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .ok_or("Core returned no active environment revision for install_tool")?;
+    if let Ok(mut current) = context.environment_revision.lock() {
+        *current = Some(revision.clone());
+    }
+    Ok(ToolCallOutcome::ok(format!(
+        "installed {} {} ({}); active environment revision seq {} sha256 {}; passed checks were cleared and will rerun against the new revision",
+        request.package,
+        revision
+            .installed_tools
+            .iter()
+            .find(|tool| tool.name == request.package && tool.attr == request.attr())
+            .map(|tool| tool.version.as_str())
+            .unwrap_or("?"),
+        revision
+            .installed_tools
+            .iter()
+            .find(|tool| tool.name == request.package && tool.attr == request.attr())
+            .map(|tool| tool.license.as_str())
+            .unwrap_or("?"),
+        revision.seq,
+        revision.revision_sha256
+    )))
+}
+
 async fn post_check_result(
     context: &ProviderContext<'_>,
     call_id: &str,
@@ -6411,10 +6656,16 @@ async fn post_check_result(
     exit_code: Option<i32>,
     candidate: Option<(&str, &str)>,
 ) -> Result<ExecutionCheckReceiptRecord, Box<dyn std::error::Error>> {
+    let revision = current_environment_revision(context);
     let mut check = json!({
         "command": command,
         "candidate_sha256": candidate_sha256,
-        "exit_code": exit_code
+        "exit_code": exit_code,
+        "environment_revision_sha256": revision
+            .as_ref()
+            .map(|revision| revision.revision_sha256.clone())
+            .unwrap_or_default(),
+        "environment_revision_seq": revision.as_ref().map(|revision| revision.seq).unwrap_or(0)
     });
     if let Some((commit_sha, tree_sha)) = candidate {
         check["candidate_commit_sha"] = json!(commit_sha);
@@ -6968,12 +7219,16 @@ async fn supervisor_run(
     Ok(response.json().await?)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn supervisor_environment_check(
     context: &ProviderContext<'_>,
     workspace_id: &str,
     capability: &str,
     execution: &factory_native::planning::environment::EnvironmentExecutionBinding,
     check: &factory_native::runtime_broker::EnvironmentCheckSpec,
+    environment_revision_sha256: &str,
+    environment_revision_seq: u32,
+    tool_store_paths: &[String],
 ) -> Result<factory_native::runtime_broker::EnvironmentCheckResult, Box<dyn std::error::Error>> {
     let digest = request_digest(&json!({
         "argv": &check.argv,
@@ -7010,6 +7265,9 @@ async fn supervisor_environment_check(
                 spec: execution.spec.clone(),
                 receipt: execution.receipt.clone(),
                 check: check.clone(),
+                environment_revision_sha256: environment_revision_sha256.to_owned(),
+                environment_revision_seq,
+                tool_store_paths: tool_store_paths.to_vec(),
             },
         )
         .timeout(Duration::from_secs(u64::from(check.timeout_secs) + 180))
@@ -7030,6 +7288,14 @@ async fn supervisor_environment_check(
             check.expect_exit,
         )
         .map_err(|error| format!("Supervisor environment check result is invalid: {error}"))?;
+    if result.environment_revision_sha256 != environment_revision_sha256
+        || result.environment_revision_seq != environment_revision_seq
+    {
+        return Err(
+            "ENVIRONMENT_REVISION_STALE: Supervisor environment check result is bound to a different revision"
+                .into(),
+        );
+    }
     Ok(result)
 }
 
@@ -8125,6 +8391,7 @@ mod tests {
             std::sync::Arc<std::sync::Mutex<Option<(axum::http::StatusCode, serde_json::Value)>>>,
         tool_events:
             std::sync::Arc<std::sync::Mutex<Vec<factory_native::db::ProviderToolEventInput>>>,
+        install_tool_revision: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
         sequence: std::sync::Arc<std::sync::atomic::AtomicI64>,
     }
 
@@ -8181,6 +8448,9 @@ mod tests {
                     .as_bytes(),
                 ),
                 fail_to_pass: false,
+
+                environment_revision_sha256: String::new(),
+                environment_revision_seq: 0,
             }
         });
         if let Some(receipt) = &execution_check {
@@ -8285,6 +8555,8 @@ mod tests {
             "checkId": body["check"]["checkId"],
             "description": body["check"]["description"],
             "specSha256": body["spec"]["specSha256"],
+            "environmentRevisionSha256": body["environmentRevisionSha256"].clone(),
+            "environmentRevisionSeq": body["environmentRevisionSeq"].clone(),
             "status": "PASSED",
             "exitCode": 0,
             "expectExit": body["check"]["expectExit"],
@@ -8300,6 +8572,54 @@ mod tests {
             "durationMs": 5
         }))
         .into_response()
+    }
+
+    async fn auto_check_install_tool(
+        axum::extract::State(state): axum::extract::State<AutoCheckBackendState>,
+        axum::Json(_body): axum::Json<serde_json::Value>,
+    ) -> axum::Json<serde_json::Value> {
+        if let Some(revision) = state.install_tool_revision.lock().unwrap().clone() {
+            return axum::Json(revision);
+        }
+        axum::Json(serde_json::json!({
+            "replayed": false,
+            "revision": {
+                "schemaVersion": 1,
+                "revisionId": "rev-2",
+                "revisionSha256": "f".repeat(64),
+                "seq": 1,
+                "scopeKind": "CAMPAIGN",
+                "scopeId": "campaign",
+                "projectId": "project-1",
+                "requestId": "request-1",
+                "actionId": "action-1",
+                "campaignId": "campaign",
+                "parentRevisionSha256": "e".repeat(64),
+                "basePlanSha256": "a".repeat(64),
+                "baseSpecSha256": "b".repeat(64),
+                "installedTools": [],
+                "licensePolicy": {"allowed": ["MIT"], "denied": [], "allowUnfree": false},
+                "licensePolicySha256": "c".repeat(64),
+                "licenseCatalogSha256": "d".repeat(64),
+                "platform": "x86_64-linux",
+                "nixVersion": "2.28.3",
+                "devenvVersion": "1.11.2",
+                "builderImage": "fixture/environment-builder",
+                "builderImageDigest": format!("sha256:{}", "a".repeat(64)),
+                "builderPolicyRevision": "nix-devenv-environment-v1",
+                "sandboxAttestation": {
+                    "nonRoot": true,
+                    "noSecrets": true,
+                    "noHostNetwork": true,
+                    "noHostSocket": true,
+                    "noHostMount": true,
+                    "sandbox": true,
+                    "impure": false,
+                    "boundedResources": true
+                },
+                "createdAt": "2026-11-10T00:00:00Z"
+            }
+        }))
     }
 
     async fn auto_check_allocate(
@@ -8504,6 +8824,7 @@ mod tests {
             std::sync::Arc<std::sync::Mutex<Option<(axum::http::StatusCode, serde_json::Value)>>>,
         tool_events:
             std::sync::Arc<std::sync::Mutex<Vec<factory_native::db::ProviderToolEventInput>>>,
+        install_tool_revision: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
         provider_server: tokio::task::JoinHandle<()>,
         backend_server: tokio::task::JoinHandle<()>,
         root: std::path::PathBuf,
@@ -8601,6 +8922,7 @@ mod tests {
             let environment_checks = Arc::new(Mutex::new(Vec::new()));
             let environment_check_response = Arc::new(Mutex::new(None));
             let tool_events = Arc::new(Mutex::new(Vec::new()));
+            let install_tool_revision = Arc::new(Mutex::new(None));
             let backend_state = AutoCheckBackendState {
                 base: base.clone(),
                 root: root.clone(),
@@ -8618,12 +8940,14 @@ mod tests {
                 environment_checks: Arc::clone(&environment_checks),
                 environment_check_response: Arc::clone(&environment_check_response),
                 tool_events: Arc::clone(&tool_events),
+                install_tool_revision: Arc::clone(&install_tool_revision),
                 sequence: Arc::new(std::sync::atomic::AtomicI64::new(1)),
             };
             let backend_router = axum::Router::new()
                 .route("/worker/provider_active", post(auto_check_provider_active))
                 .route("/worker/provider_state", post(auto_check_agent_state))
                 .route("/worker/provider_tool_event", post(auto_check_tool_event))
+                .route("/worker/install_tool", post(auto_check_install_tool))
                 .route(
                     "/worker/progress_checkpoint",
                     post(auto_check_progress_checkpoint),
@@ -8690,6 +9014,7 @@ mod tests {
                 environment_checks,
                 environment_check_response,
                 tool_events,
+                install_tool_revision,
                 provider_server,
                 backend_server,
                 root,
@@ -8714,6 +9039,7 @@ mod tests {
                 assignment: &self.assignment,
                 supervisor: &self.supervisor,
                 enforce_check_completion: true,
+                environment_revision: std::sync::Mutex::new(None),
             }
         }
 
@@ -8923,6 +9249,8 @@ mod tests {
             plan,
             spec,
             receipt,
+
+            revision: None,
         }
     }
 
@@ -8939,6 +9267,173 @@ mod tests {
             environment_plan_id: Some(binding.plan.plan_id.clone()),
             environment_spec_sha256: Some(binding.spec.spec_sha256.clone()),
         }
+    }
+
+    #[tokio::test]
+    async fn install_tool_parse_is_bounded_and_worker_clears_checks_and_reruns_on_new_revision() {
+        use factory_native::planning::environment_revision::{
+            InstallToolRequest, SCOPE_CAMPAIGN, base_environment_revision,
+        };
+        let binding = valid_environment_execution();
+        let check = environment_bound_check(&binding);
+        // Parse validation: bounded request only; arbitrary expressions/URLs
+        // and missing environment binding are rejected.
+        let mut harness =
+            AutoCheckHarness::start(Vec::new(), Vec::new(), vec![check.clone()]).await;
+        let definition = factory_native::tool_registry::builtin_definition("install_tool").unwrap();
+        harness.assignment.allowed_tools = vec![
+            "write_file".into(),
+            "run_command".into(),
+            "install_tool".into(),
+        ];
+        harness.assignment.environment_execution = Some(binding.clone());
+        let input = ToolCallInput {
+            arguments: json!({"package":"ripgrep","version":"14","reason":"search"}),
+            ..Default::default()
+        };
+        let context = harness.context();
+        let call = super::validate_tool_call(&context, &definition, &input).unwrap();
+        match call {
+            ToolCall::InstallTool { request } => {
+                assert_eq!(request.package, "ripgrep");
+                assert_eq!(request.version, "14");
+            }
+            other => panic!("unexpected call {other:?}"),
+        }
+        for bad in [
+            json!({"package":"nixpkgs#ripgrep"}),
+            json!({"package":"/nix/store/abc"}),
+            json!({"package":"https://example.invalid/x"}),
+            json!({"package":"ripgrep","network":true}),
+        ] {
+            let bad_input = ToolCallInput {
+                arguments: bad,
+                ..Default::default()
+            };
+            assert!(super::validate_tool_call(&context, &definition, &bad_input).is_err());
+        }
+        drop(context);
+        drop(harness);
+
+        // End-to-end loop: a passing check is cleared by a successful
+        // install_tool and the final nudge reruns it against the new revision.
+        let mut binding = valid_environment_execution();
+        let base_revision = base_environment_revision(
+            &binding.plan,
+            &binding.spec,
+            SCOPE_CAMPAIGN,
+            "campaign",
+            "rev-1",
+            "2026-11-10T00:00:00Z",
+        )
+        .unwrap();
+        let base_sha = base_revision.revision_sha256.clone();
+        binding.revision = Some(base_revision.clone());
+        let check = environment_bound_check(&binding);
+        let mut harness = AutoCheckHarness::start(
+            vec![
+                auto_check_write_action(),
+                json!({
+                    "type":"tool_request",
+                    "call_id":"check-before-install",
+                    "tool":"run_command",
+                    "argv":["cargo","build"],
+                    "timeout_secs":30
+                }),
+                json!({
+                    "type":"tool_request",
+                    "call_id":"install-1",
+                    "tool":"install_tool",
+                    "arguments":{"package":"ripgrep","version":"14","reason":"search"}
+                }),
+                auto_check_final_action(),
+            ],
+            vec![(
+                Some(0),
+                "ok
+"
+                .into(),
+                String::new(),
+            )],
+            vec![check],
+        )
+        .await;
+        let installed_tool =
+            factory_native::planning::environment_revision::InstalledEnvironmentTool {
+                name: "ripgrep".into(),
+                attr: "ripgrep".into(),
+                version_constraint: "14".into(),
+                version: "14.1.0".into(),
+                license: "MIT".into(),
+                unfree: false,
+                store_path: format!("/nix/store/{}-ripgrep", "c".repeat(32)),
+                closure_sha256: "d".repeat(64),
+                closure_paths: vec![format!("/nix/store/{}-ripgrep", "c".repeat(32))],
+                attribution: "fixture".into(),
+                request_sha256: InstallToolRequest {
+                    package: "ripgrep".into(),
+                    attr: String::new(),
+                    version: "14".into(),
+                    reason: "search".into(),
+                }
+                .request_sha256(),
+                sandbox_attestation: factory_native::planning::environment::SandboxAttestation {
+                    non_root: true,
+                    no_secrets: true,
+                    no_host_network: true,
+                    no_host_socket: true,
+                    no_host_mount: true,
+                    sandbox: true,
+                    impure: false,
+                    bounded_resources: true,
+                },
+            };
+        let next_revision = base_revision
+            .with_installed_tool("rev-2", 1, installed_tool, "2026-11-10T00:00:01Z")
+            .unwrap();
+        let next_sha = next_revision.revision_sha256.clone();
+        *harness.install_tool_revision.lock().unwrap() = Some(json!({
+            "replayed": false,
+            "revision": next_revision,
+        }));
+        harness.assignment.environment_execution = Some(binding);
+        harness.assignment.action_spec.environment_required = true;
+        harness.assignment.allowed_tools = vec![
+            "write_file".into(),
+            "run_command".into(),
+            "install_tool".into(),
+        ];
+        let run = harness.run_with_provenance().await.expect("loop completes");
+        assert_eq!(run.candidate.commit_sha.len(), 40);
+        let requests = harness.environment_checks.lock().unwrap();
+        assert_eq!(requests.len(), 2, "check must rerun after install_tool");
+        assert_eq!(requests[0]["environmentRevisionSha256"], base_sha);
+        assert_eq!(requests[0]["environmentRevisionSeq"], 0);
+        assert_eq!(requests[1]["environmentRevisionSha256"], next_sha);
+        assert_eq!(requests[1]["environmentRevisionSeq"], 1);
+        let check_events = harness
+            .tool_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.tool == "run_command" && event.decision == "RESULT")
+            .count();
+        assert_eq!(check_events, 2);
+        let install_request = harness
+            .tool_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|event| event.tool == "install_tool" && event.decision == "REQUEST")
+            .cloned()
+            .expect("install tool request event");
+        assert_eq!(install_request.call_id, "install-1");
+        let _ = InstallToolRequest {
+            package: "ripgrep".into(),
+            attr: String::new(),
+            version: "14".into(),
+            reason: "search".into(),
+        };
     }
 
     #[tokio::test]
@@ -9575,6 +10070,9 @@ mod tests {
             outcome: outcome.into(),
             result_sha256: sha256_hex(result.as_bytes()),
             fail_to_pass,
+
+            environment_revision_sha256: String::new(),
+            environment_revision_seq: 0,
         }
     }
 
@@ -9833,6 +10331,7 @@ mod tests {
             assignment: &assignment,
             supervisor: &supervisor,
             enforce_check_completion: true,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let definitions = assignment_tool_definitions(&assignment).unwrap();
         validate_provider_tools(&definitions).unwrap();
@@ -10900,6 +11399,7 @@ mod tests {
             assignment: &assignment,
             supervisor: &supervisor,
             enforce_check_completion: true,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let result = super::run_provider_tool_loop(&context).await;
         assert!(result.is_err(), "provider failure must not produce a run");
@@ -11005,6 +11505,7 @@ mod tests {
             assignment: &assignment,
             supervisor: &supervisor,
             enforce_check_completion: false,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let limits = operation_limits(&context);
         assert_eq!(limits.max_generation_tokens.get(), 4096);
@@ -11499,6 +12000,7 @@ mod tests {
             assignment: &assignment,
             supervisor: &supervisor,
             enforce_check_completion: false,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let mut state = DependencyAcquisitionState::default();
         let candidate = finalize_candidate(&context, &handle, &mut state)
@@ -11545,6 +12047,7 @@ mod tests {
             assignment: &assignment,
             supervisor: &supervisor,
             enforce_check_completion: false,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let mut state = DependencyAcquisitionState::default();
         let error = finalize_candidate(&context, &handle, &mut state)
@@ -11606,6 +12109,7 @@ mod tests {
             assignment: &assignment,
             supervisor: &supervisor,
             enforce_check_completion: false,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let mut state = DependencyAcquisitionState::default();
         finalize_candidate(&context, &handle, &mut state)
@@ -11637,6 +12141,7 @@ mod tests {
             assignment: &missing,
             supervisor: &supervisor,
             enforce_check_completion: false,
+            environment_revision: std::sync::Mutex::new(None),
         };
         let mut state = DependencyAcquisitionState::default();
         let error = finalize_candidate(&context, &handle, &mut state)

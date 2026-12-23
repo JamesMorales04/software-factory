@@ -1,8 +1,8 @@
 use super::*;
 
 use crate::lead::{
-    LicensePolicy, ProjectConfig, QualityPolicy, validate_repository_paths,
-    validate_taxonomy_tokens,
+    LicensePolicy, ProjectConfig, ProjectEnvironmentConfig, QualityPolicy,
+    validate_repository_paths, validate_taxonomy_tokens,
 };
 use crate::manifest_adapters::DependencyPolicy;
 use chrono::Utc;
@@ -26,6 +26,8 @@ pub struct NewProjectConfig {
     pub license_policy: LicensePolicy,
     #[serde(default)]
     pub dependencies: Option<DependencyPolicy>,
+    #[serde(default)]
+    pub environment: Option<ProjectEnvironmentConfig>,
     pub active: bool,
 }
 
@@ -58,6 +60,11 @@ impl Database {
             .map_err(|error| Error::Validation(error.to_string()))?;
         if let Some(dependencies) = &input.dependencies {
             dependencies
+                .validate()
+                .map_err(|error| Error::Validation(error.to_string()))?;
+        }
+        if let Some(environment) = &input.environment {
+            environment
                 .validate()
                 .map_err(|error| Error::Validation(error.to_string()))?;
         }
@@ -94,6 +101,9 @@ impl Database {
         next.license_policy = input.license_policy.clone();
         if let Some(dependencies) = &input.dependencies {
             next.dependencies = dependencies.clone();
+        }
+        if let Some(environment) = &input.environment {
+            next.environment = environment.clone();
         }
         next.active = input.active;
         next.updated_at = Utc::now().to_rfc3339();
@@ -394,6 +404,7 @@ impl Database {
                     quality_profile: QualityPolicy::default(),
                     license_policy: LicensePolicy::default(),
                     dependencies: DependencyPolicy::default(),
+                    environment: ProjectEnvironmentConfig::default(),
                     active: true,
                     updated_at: Utc::now().to_rfc3339(),
                 };
@@ -418,7 +429,7 @@ fn normalize_allowed_paths(paths: &[String]) -> Result<Vec<String>, Error> {
     Ok(paths.to_vec())
 }
 
-pub(super) async fn load_project_config(
+pub(crate) async fn load_project_config(
     connection: &mut SqliteConnection,
     project_id: &str,
 ) -> Result<ProjectConfig, Error> {
@@ -426,7 +437,7 @@ pub(super) async fn load_project_config(
     let row = sqlx::query::query(
         "SELECT project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
                 excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
-                dependencies_json,active,updated_at
+                dependencies_json,environment_dynamic_tools_json,active,updated_at
          FROM project_configs WHERE project_id=?1",
     )
     .bind(project_id)
@@ -444,6 +455,7 @@ pub(super) async fn load_project_config(
     let quality: String = row.try_get("quality_policy_json")?;
     let license: String = row.try_get("license_policy_json")?;
     let dependencies: String = row.try_get("dependencies_json")?;
+    let dynamic_tools: String = row.try_get("environment_dynamic_tools_json")?;
     let excluded_paths = if excluded.trim().is_empty() {
         Vec::new()
     } else {
@@ -472,6 +484,14 @@ pub(super) async fn load_project_config(
             serde_json::from_str(&dependencies)
                 .map_err(|_| Error::Invalid("stored project dependency policy"))?
         },
+        environment: ProjectEnvironmentConfig {
+            dynamic_tools: if dynamic_tools.trim().is_empty() {
+                crate::lead::DynamicToolsConfig::default()
+            } else {
+                serde_json::from_str(&dynamic_tools)
+                    .map_err(|_| Error::Invalid("stored project dynamic tools config"))?
+            },
+        },
         active: active == 1,
         updated_at: row.try_get("updated_at")?,
     };
@@ -485,6 +505,10 @@ pub(super) async fn load_project_config(
         .map_err(|error| Error::Validation(error.to_string()))?;
     config
         .dependencies
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    config
+        .environment
         .validate()
         .map_err(|error| Error::Validation(error.to_string()))?;
     validate_taxonomy_tokens("capabilities", &config.capabilities)
@@ -513,12 +537,14 @@ async fn write_project_config(
         .map_err(|_| Error::Invalid("project license policy encoding"))?;
     let dependencies = serde_json::to_string(&config.dependencies)
         .map_err(|_| Error::Invalid("project dependency policy encoding"))?;
+    let dynamic_tools = serde_json::to_string(&config.environment.dynamic_tools)
+        .map_err(|_| Error::Invalid("project dynamic tools config encoding"))?;
     sqlx::query::query(
         "INSERT INTO project_configs
          (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
           excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
-          dependencies_json,active,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+          dependencies_json,environment_dynamic_tools_json,active,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
          ON CONFLICT(project_id) DO UPDATE SET
            revision=excluded.revision,config_hash=excluded.config_hash,
            repository=excluded.repository,base_commit=excluded.base_commit,
@@ -528,6 +554,7 @@ async fn write_project_config(
            quality_policy_json=excluded.quality_policy_json,
            license_policy_json=excluded.license_policy_json,
            dependencies_json=excluded.dependencies_json,
+           environment_dynamic_tools_json=excluded.environment_dynamic_tools_json,
            active=excluded.active,updated_at=excluded.updated_at",
     )
     .bind(&config.project_id)
@@ -541,6 +568,7 @@ async fn write_project_config(
     .bind(quality)
     .bind(license)
     .bind(dependencies)
+    .bind(dynamic_tools)
     .bind(i64::from(config.active))
     .bind(&config.updated_at)
     .execute(&mut *transaction)
@@ -833,6 +861,8 @@ mod tests {
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             dependencies: None,
+
+            environment: None,
         };
         let next = db.update_project_config("project", &update).await.unwrap();
         assert_eq!(next.revision, 2);
@@ -875,6 +905,8 @@ mod tests {
                         egress_hosts: vec!["registry.npmjs.org:443".into()],
                     }),
                     active: true,
+
+                    environment: None,
                 },
             )
             .await
@@ -900,6 +932,8 @@ mod tests {
             license_policy: invalid.license_policy,
             dependencies: Some(invalid.dependencies),
             active: true,
+
+            environment: None,
         };
         assert!(
             db.update_project_config("project", &invalid_input)
@@ -930,6 +964,8 @@ mod tests {
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             dependencies: None,
+
+            environment: None,
         };
         assert!(matches!(
             db.update_project_config("project", &invalid).await,
@@ -1024,6 +1060,8 @@ mod tests {
                     license_policy: LicensePolicy::default(),
                     active: true,
                     dependencies: None,
+
+                    environment: None,
                 },
             )
             .await
@@ -1048,6 +1086,94 @@ mod tests {
             action.spec.excluded_paths,
             vec!["generated".to_string(), "*.snap".to_string()]
         );
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+    #[tokio::test]
+    async fn dynamic_tools_config_is_validated_hashed_and_round_trips() {
+        use crate::lead::{
+            DynamicToolsConfig, DynamicToolsLicensePolicy, ExplicitDynamicLicensePolicy,
+            ProjectEnvironmentConfig,
+        };
+        let (path, db, _candidate) = fixture().await;
+        let initial = db.project_config("project").await.unwrap();
+        assert!(initial.environment.dynamic_tools.enabled);
+        assert!(initial.environment.dynamic_tools.auto_install);
+        assert_eq!(
+            initial.environment.dynamic_tools.license_policy,
+            DynamicToolsLicensePolicy::Project
+        );
+        assert_eq!(initial.environment.dynamic_tools.max_tool_installs, None);
+        let disabled = db
+            .update_project_config(
+                "project",
+                &NewProjectConfig {
+                    expected_revision: initial.revision,
+                    allowed_paths: initial.allowed_paths.clone(),
+                    excluded_paths: initial.excluded_paths.clone(),
+                    capabilities: initial.capabilities.clone(),
+                    quality_profile: initial.quality_profile.clone(),
+                    license_policy: initial.license_policy.clone(),
+                    dependencies: None,
+                    environment: Some(ProjectEnvironmentConfig {
+                        dynamic_tools: DynamicToolsConfig {
+                            enabled: false,
+                            auto_install: false,
+                            license_policy: DynamicToolsLicensePolicy::Explicit(
+                                ExplicitDynamicLicensePolicy {
+                                    allowed: vec!["MIT".into()],
+                                    denied: vec!["BUSL-1.1".into()],
+                                    allow_unfree: false,
+                                },
+                            ),
+                            max_tool_installs: Some(2),
+                        },
+                    }),
+                    active: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(disabled.revision, 2);
+        assert_ne!(disabled.config_hash, initial.config_hash);
+        assert_eq!(disabled.config_hash, disabled.compute_hash());
+        assert!(!disabled.environment.dynamic_tools.enabled);
+        assert_eq!(
+            disabled.environment.dynamic_tools.max_tool_installs,
+            Some(2)
+        );
+        let loaded = db.project_config("project").await.unwrap();
+        assert_eq!(loaded.environment, disabled.environment);
+
+        let mut invalid = NewProjectConfig {
+            expected_revision: loaded.revision,
+            allowed_paths: loaded.allowed_paths.clone(),
+            excluded_paths: loaded.excluded_paths.clone(),
+            capabilities: loaded.capabilities.clone(),
+            quality_profile: loaded.quality_profile.clone(),
+            license_policy: loaded.license_policy.clone(),
+            dependencies: None,
+            environment: Some(ProjectEnvironmentConfig {
+                dynamic_tools: DynamicToolsConfig {
+                    license_policy: DynamicToolsLicensePolicy::Explicit(
+                        ExplicitDynamicLicensePolicy {
+                            allowed: vec!["MIT OR Apache-2.0".into()],
+                            denied: Vec::new(),
+                            allow_unfree: false,
+                        },
+                    ),
+                    ..Default::default()
+                },
+            }),
+            active: true,
+        };
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
+        invalid.environment = None;
+        let preserved = db.update_project_config("project", &invalid).await.unwrap();
+        assert_eq!(preserved.environment, loaded.environment);
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

@@ -30,6 +30,11 @@ pub struct ExecutionCheckInput {
     pub candidate_commit_sha: Option<String>,
     #[serde(default)]
     pub candidate_tree_sha: Option<String>,
+    /// Active immutable environment revision this check ran against.
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
 }
 
 /// The immutable receipt returned to the Worker and later cited by progress
@@ -52,6 +57,10 @@ pub struct ExecutionCheckReceiptRecord {
     pub expected_exit: i32,
     pub outcome: String,
     pub result_sha256: String,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
     /// True when this receipt is a genuine FAIL -> PASS transition for the
     /// exact check: the preceding receipt is FAIL and the candidate advanced.
     /// Informational provenance: a first-time PASS is also progress.
@@ -59,6 +68,7 @@ pub struct ExecutionCheckReceiptRecord {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(super) struct ExecutionCheckReceipt {
     pub rowid: i64,
     pub receipt_id: String,
@@ -77,6 +87,8 @@ pub(super) struct ExecutionCheckReceipt {
     pub expected_exit: i32,
     pub outcome: String,
     pub result_sha256: String,
+    pub environment_revision_sha256: String,
+    pub environment_revision_seq: u32,
 }
 
 pub(super) fn suite_for_command(command: &[String]) -> String {
@@ -107,6 +119,8 @@ pub(super) struct ResolvedExecutionCheck {
     expected_exit: i32,
     outcome: &'static str,
     result_sha256: String,
+    environment_revision_sha256: String,
+    environment_revision_seq: u32,
 }
 
 /// Validate one `run_command` result against the frozen Attempt spec without
@@ -175,6 +189,37 @@ pub(super) async fn resolve_execution_check(
             "execution check receipt generation differs from the provider session".into(),
         ));
     }
+    let active_revision: Option<(String, i64)> = sqlx::query_as::query_as(
+        "SELECT current_revision_sha256,current_sequence FROM environment_heads
+         WHERE scope_kind='CAMPAIGN' AND scope_id=?1",
+    )
+    .bind(&campaign_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    match active_revision {
+        Some((active_sha, active_seq)) => {
+            if input.environment_revision_sha256 != active_sha
+                || i64::from(input.environment_revision_seq) != active_seq
+            {
+                return Err(Error::Forbidden(format!(
+                    "ENVIRONMENT_REVISION_STALE: check receipt revision {} seq {} does not match the active head {} seq {}",
+                    input.environment_revision_sha256,
+                    input.environment_revision_seq,
+                    active_sha,
+                    active_seq
+                )));
+            }
+        }
+        None => {
+            if !input.environment_revision_sha256.is_empty() || input.environment_revision_seq != 0
+            {
+                return Err(Error::Forbidden(
+                    "ENVIRONMENT_REVISION_STALE: check receipt claims a revision for an environment without a head"
+                        .into(),
+                ));
+            }
+        }
+    }
     if let Some((commit, tree)) = candidate_binding.as_ref() {
         let repository: String = row.try_get("repository")?;
         let base_commit: String = row.try_get("base_commit")?;
@@ -215,6 +260,8 @@ pub(super) async fn resolve_execution_check(
         input.exit_code,
         expected_exit,
         outcome,
+        &input.environment_revision_sha256,
+        input.environment_revision_seq,
     );
     Ok(ResolvedExecutionCheck {
         campaign_id,
@@ -231,6 +278,8 @@ pub(super) async fn resolve_execution_check(
         expected_exit,
         outcome,
         result_sha256,
+        environment_revision_sha256: input.environment_revision_sha256.clone(),
+        environment_revision_seq: input.environment_revision_seq,
     })
 }
 
@@ -260,6 +309,8 @@ pub(super) async fn insert_execution_check_receipt(
         expected_exit,
         outcome,
         result_sha256,
+        environment_revision_sha256,
+        environment_revision_seq,
     } = resolved;
     let prior: Option<(String, String)> = sqlx::query_as::query_as(
         "SELECT outcome,candidate_sha256 FROM execution_check_receipts
@@ -282,8 +333,9 @@ pub(super) async fn insert_execution_check_receipt(
         "INSERT INTO execution_check_receipts
          (receipt_id,session_record_id,sequence,campaign_id,attempt_id,work_item_id,
           generation,call_id,check_id,suite,command_json,command_sha256,candidate_sha256,
-          candidate_commit_sha,candidate_tree_sha,exit_code,expected_exit,outcome,result_sha256,created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+          candidate_commit_sha,candidate_tree_sha,exit_code,expected_exit,outcome,result_sha256,
+          environment_revision_sha256,environment_revision_seq,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
     )
     .bind(&receipt_id)
     .bind(session_record_id)
@@ -304,6 +356,8 @@ pub(super) async fn insert_execution_check_receipt(
     .bind(expected_exit)
     .bind(outcome)
     .bind(result_sha256)
+    .bind(environment_revision_sha256)
+    .bind(i64::from(*environment_revision_seq))
     .bind(&created_at)
     .execute(&mut *connection)
     .await?;
@@ -324,6 +378,8 @@ pub(super) async fn insert_execution_check_receipt(
         expected_exit: *expected_exit,
         outcome: (*outcome).into(),
         result_sha256: result_sha256.clone(),
+        environment_revision_sha256: environment_revision_sha256.clone(),
+        environment_revision_seq: *environment_revision_seq,
         fail_to_pass,
     })
 }
@@ -500,7 +556,7 @@ async fn load_execution_check_receipt(
         "SELECT rowid,receipt_id,session_record_id,sequence,campaign_id,attempt_id,work_item_id,
                 generation,call_id,check_id,suite,command_json,command_sha256,candidate_sha256,
                 candidate_commit_sha,candidate_tree_sha,exit_code,expected_exit,outcome,
-                result_sha256,created_at
+                result_sha256,environment_revision_sha256,environment_revision_seq,created_at
          FROM execution_check_receipts WHERE receipt_id=?1",
     )
     .bind(receipt_id)
@@ -527,6 +583,14 @@ async fn load_execution_check_receipt(
         expected_exit: row.try_get("expected_exit")?,
         outcome: row.try_get("outcome")?,
         result_sha256: row.try_get("result_sha256")?,
+        environment_revision_sha256: row
+            .try_get::<String, _>("environment_revision_sha256")
+            .unwrap_or_default(),
+        environment_revision_seq: row
+            .try_get::<i64, _>("environment_revision_seq")
+            .unwrap_or(0)
+            .try_into()
+            .unwrap_or(0),
     }))
 }
 
@@ -544,6 +608,8 @@ fn execution_result_sha256(
     exit_code: Option<i32>,
     expected_exit: i32,
     outcome: &str,
+    environment_revision_sha256: &str,
+    environment_revision_seq: u32,
 ) -> String {
     let payload = serde_json::json!({
         "campaignId": campaign_id,
@@ -558,6 +624,8 @@ fn execution_result_sha256(
         "exitCode": exit_code,
         "expectedExit": expected_exit,
         "outcome": outcome,
+        "environmentRevisionSha256": environment_revision_sha256,
+        "environmentRevisionSeq": environment_revision_seq,
     });
     sha256_hex(payload.to_string().as_bytes())
 }

@@ -92,6 +92,7 @@ impl Database {
                     license_policy: current.license_policy,
                     active: current.active,
                     dependencies: None,
+                    environment: None,
                 },
             )
             .await?;

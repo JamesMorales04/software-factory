@@ -578,6 +578,17 @@ export const en = {
   "environment.recompile.environmentSuccess":
     "A new environment revision was compiled. It requires Lead review before execution.",
   "environment.recompile.error": "The recompile failed.",
+  "environment.revisionState.title": "Mutable environment revision",
+  "environment.revisionState.sequence": "Active sequence",
+  "environment.revisionState.hash": "Revision SHA-256",
+  "environment.revisionState.installedTools": "Installed tools",
+  "environment.revisionState.noTools": "No dynamic tools installed.",
+  "environment.revisionState.dynamicTools": "Dynamic tools",
+  "environment.revisionState.dynamicValue":
+    "{{enabled}} (auto-install {{auto}}, max {{max}})",
+  "environment.revisionState.unlimited": "unlimited",
+  "environment.revisionState.stale":
+    "Candidate evidence from an older environment revision is stale and cannot be accepted.",
   "environment.yes": "Yes",
   "environment.no": "No",
   "environment.detection.title": "Detection evidence",

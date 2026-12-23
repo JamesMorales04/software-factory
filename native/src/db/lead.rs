@@ -5588,6 +5588,8 @@ mod tests {
             dependencies: Default::default(),
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
+
+            environment: Default::default(),
         };
         config.config_hash = config.compute_hash();
         config
@@ -8368,6 +8370,8 @@ mod tests {
                 license_policy: crate::lead::LicensePolicy::default(),
                 active: true,
                 dependencies: None,
+
+                environment: None,
             },
         )
         .await
@@ -8961,6 +8965,9 @@ mod tests {
                 exit_code: Some(exit_code),
                 candidate_commit_sha: None,
                 candidate_tree_sha: None,
+
+                environment_revision_sha256: String::new(),
+                environment_revision_seq: 0,
             }),
         })
         .await

@@ -1062,6 +1062,9 @@ async fn environment_check<B: factory_native::execution::VolumeBackend + 'static
         check: input.check,
         workspace_volume,
         check_token,
+        environment_revision_sha256: input.environment_revision_sha256,
+        environment_revision_seq: input.environment_revision_seq,
+        tool_store_paths: input.tool_store_paths,
     };
     let timeout = Duration::from_secs(u64::from(request.check.timeout_secs) + 180);
     let mut task = tokio::spawn(run_environment_check(

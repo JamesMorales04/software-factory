@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::lead::SpecCheck;
+use crate::planning::environment_revision::{
+    EnvironmentRevision, InstallToolRequest, InstalledEnvironmentTool,
+    validate_installed_tool_license,
+};
 use crate::planning::identity_facts::VerifiedIdentityFacts;
 use crate::planning::license_policy::{
     LicenseContext, LicenseDecision, LicensePolicySnapshot, default_catalog,
@@ -354,7 +358,7 @@ fn package_version_constraint(name: &str, value: &str) -> Result<(), Environment
 
 /// The observed version satisfies a numeric prefix constraint only at a dot
 /// boundary; an exact version is also accepted.
-fn version_constraint_matches(constraint: &str, observed: &str) -> bool {
+pub fn version_constraint_matches(constraint: &str, observed: &str) -> bool {
     if package_version_constraint("version constraint", constraint).is_err() {
         return false;
     }
@@ -3642,6 +3646,14 @@ pub type EnvironmentResolutionFuture<'a> = Pin<
 pub type EnvironmentBuilderRefreshFuture<'a> =
     Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 
+pub type EnvironmentInstallFuture<'a> = Pin<
+    Box<
+        dyn std::future::Future<Output = Result<InstalledEnvironmentTool, EnvironmentError>>
+            + Send
+            + 'a,
+    >,
+>;
+
 pub type EnvironmentIdentityFactsFuture<'a> = Pin<
     Box<
         dyn std::future::Future<
@@ -3700,6 +3712,26 @@ pub trait EnvironmentBuilder {
         self.build(spec, plan, workspace)
     }
 
+    /// Install one bounded package from the pinned nixpkgs into the persistent
+    /// environment store and return deterministic realised metadata. The base
+    /// spec is never rewritten; Core layers the result into a new immutable
+    /// revision and advances the head only on success.
+    fn install<'a>(
+        &'a self,
+        spec: &'a EnvironmentSpec,
+        plan: &'a EnvironmentPlan,
+        request: &'a InstallToolRequest,
+        workspace: Option<&'a std::path::Path>,
+    ) -> EnvironmentInstallFuture<'a> {
+        let _ = (spec, plan, request, workspace);
+        Box::pin(async {
+            Err(EnvironmentError::new(
+                EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
+                "this environment builder does not implement tool installation",
+            ))
+        })
+    }
+
     /// Observe the exact realised environment for one Core-issued
     /// identity-facts challenge and return the authenticated receipt. The
     /// broker owns the fixed Nix queries; a builder cannot supply a manifest.
@@ -3746,6 +3778,21 @@ impl EnvironmentBuilder for UnavailableEnvironmentBuilder {
             Err(EnvironmentError::new(
                 EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
                 "no environment builder is configured; no build receipt can be produced",
+            ))
+        })
+    }
+
+    fn install<'a>(
+        &'a self,
+        _spec: &'a EnvironmentSpec,
+        _plan: &'a EnvironmentPlan,
+        _request: &'a InstallToolRequest,
+        _workspace: Option<&'a std::path::Path>,
+    ) -> EnvironmentInstallFuture<'a> {
+        Box::pin(async {
+            Err(EnvironmentError::new(
+                EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
+                "no environment builder is configured; no tool can be installed",
             ))
         })
     }
@@ -3897,6 +3944,71 @@ impl EnvironmentBuilder for TestEnvironmentBuilder {
             };
             receipt.validate_for(spec)?;
             Ok(receipt)
+        })
+    }
+
+    fn install<'a>(
+        &'a self,
+        spec: &'a EnvironmentSpec,
+        plan: &'a EnvironmentPlan,
+        request: &'a InstallToolRequest,
+        _workspace: Option<&'a std::path::Path>,
+    ) -> EnvironmentInstallFuture<'a> {
+        Box::pin(async move {
+            request.validate().map_err(|error| {
+                EnvironmentError::new(
+                    EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                    error.message,
+                )
+            })?;
+            let attr = request.attr();
+            let version = if request.version.is_empty() {
+                "1.0.0".to_owned()
+            } else if request.version.matches('.').count() >= 2 {
+                request.version.clone()
+            } else {
+                format!("{}.0", request.version)
+            };
+            let license = if request.package.contains("unknown-license") {
+                "UNKNOWN".to_owned()
+            } else {
+                "MIT".to_owned()
+            };
+            let unfree = request.package.contains("unfree");
+            let digest = sha256_hex(format!("{}:{}:{}", request.package, attr, version).as_bytes());
+            let store_path = format!("/nix/store/{}-{}", &digest[..32], request.package);
+            let closure_paths = vec![store_path.clone()];
+            let closure_sha256 = sha256_hex(
+                serde_json::to_string(&closure_paths)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            let tool = InstalledEnvironmentTool {
+                name: request.package.clone(),
+                attr: attr.to_owned(),
+                version_constraint: request.version.clone(),
+                version,
+                license,
+                unfree,
+                store_path,
+                closure_sha256,
+                closure_paths,
+                attribution: format!("fixture package {}", request.package),
+                request_sha256: request.request_sha256(),
+                sandbox_attestation: SandboxAttestation {
+                    non_root: true,
+                    no_secrets: true,
+                    no_host_network: true,
+                    no_host_socket: true,
+                    no_host_mount: true,
+                    sandbox: true,
+                    impure: false,
+                    bounded_resources: true,
+                },
+            };
+            tool.validate()?;
+            let _ = (spec, plan);
+            Ok(tool)
         })
     }
 
@@ -4155,6 +4267,7 @@ impl RuntimeBrokerEnvironmentBuilder {
             workspace_files,
             license_decisions: license_decisions.to_vec(),
             identity_facts: None,
+            install_tool: None,
         })
     }
 
@@ -4290,6 +4403,75 @@ impl EnvironmentBuilder for RuntimeBrokerEnvironmentBuilder {
         self.build_with_decisions(spec, plan, workspace, license_decisions)
     }
 
+    fn install<'a>(
+        &'a self,
+        spec: &'a EnvironmentSpec,
+        plan: &'a EnvironmentPlan,
+        request: &'a InstallToolRequest,
+        workspace: Option<&'a std::path::Path>,
+    ) -> EnvironmentInstallFuture<'a> {
+        Box::pin(async move {
+            if self.status() == EnvironmentBuilderStatus::Unavailable {
+                let _ = self.refresh_status().await;
+            }
+            if self.status() == EnvironmentBuilderStatus::Unavailable {
+                return Err(EnvironmentError::new(
+                    EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
+                    "the runtime environment builder is not available",
+                ));
+            }
+            let workspace_files = crate::runtime_broker::environment_workspace_files(
+                plan, workspace,
+            )
+            .map_err(|message| {
+                EnvironmentError::new(EnvironmentBlockerCode::EnvironmentPlanInvalid, message)
+            })?;
+            let broker_request = crate::runtime_broker::EnvironmentBrokerRequest {
+                schema_version: ENVIRONMENT_SCHEMA_VERSION,
+                operation: crate::runtime_broker::EnvironmentBrokerOperation::InstallTool,
+                phase: Some(crate::runtime_broker::EnvironmentBuildPhase::InstallTool),
+                image: self.descriptor.image.clone(),
+                digest: self.descriptor.digest.clone(),
+                plan: plan.clone(),
+                spec: Some(spec.clone()),
+                workspace_files,
+                license_decisions: Vec::new(),
+                identity_facts: None,
+                install_tool: Some(request.clone()),
+            };
+            let result = self
+                .broker
+                .environment_build(&broker_request, None)
+                .await
+                .map_err(environment_error_from_broker)?;
+            let tool = result.installed_tool.ok_or_else(|| {
+                EnvironmentError::new(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    "the environment builder returned no installed tool metadata",
+                )
+            })?;
+            tool.validate()?;
+            if tool.request_sha256 != request.request_sha256()
+                || tool.name != request.package
+                || tool.attr != request.attr()
+                || !tool.version_constraint.is_empty() && tool.version_constraint != request.version
+            {
+                return Err(EnvironmentError::new(
+                    EnvironmentBlockerCode::EnvironmentHashMismatch,
+                    "the installed tool does not bind the requested package/revision",
+                ));
+            }
+            validate_installed_tool_license(&tool, &spec.license_policy).map_err(|error| {
+                EnvironmentError::new(
+                    EnvironmentBlockerCode::from_code(error.code)
+                        .unwrap_or(EnvironmentBlockerCode::EnvironmentLicenseBlocked),
+                    error.message,
+                )
+            })?;
+            Ok(tool)
+        })
+    }
+
     fn identity_facts<'a>(
         &'a self,
         challenge: &'a crate::planning::identity_facts::IdentityFactsChallenge,
@@ -4317,6 +4499,7 @@ impl EnvironmentBuilder for RuntimeBrokerEnvironmentBuilder {
                 workspace_files: Vec::new(),
                 license_decisions: Vec::new(),
                 identity_facts: Some(challenge.clone()),
+                install_tool: None,
             };
             let result = self
                 .broker
@@ -4923,6 +5106,9 @@ pub struct EnvironmentExecutionBinding {
     pub plan: EnvironmentPlan,
     pub spec: EnvironmentSpec,
     pub receipt: EnvironmentBuildReceipt,
+    /// Current immutable revision layered over the frozen base plan/spec.
+    #[serde(default)]
+    pub revision: Option<EnvironmentRevision>,
 }
 
 impl EnvironmentExecutionBinding {
@@ -4949,6 +5135,21 @@ impl EnvironmentExecutionBinding {
                 EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
                 "the frozen environment has no digest-pinned builder image",
             ));
+        }
+        if let Some(revision) = &self.revision {
+            revision.validate()?;
+            if revision.base_plan_sha256 != self.plan.plan_sha256
+                || revision.base_spec_sha256 != self.spec.spec_sha256
+                || revision.project_id != self.plan.project_id
+                || revision.action_id != self.plan.action_id
+                || revision.license_policy != self.spec.license_policy
+                || revision.license_policy_sha256 != self.spec.license_policy_sha256
+                || revision.license_catalog_sha256 != self.spec.license_catalog_sha256
+            {
+                return Err(hash_mismatch(
+                    "the environment revision does not bind the execution plan/spec/policy",
+                ));
+            }
         }
         Ok(())
     }
@@ -5072,6 +5273,41 @@ pub struct CheckExecutionTarget {
     pub builder_image: String,
     pub builder_image_digest: String,
     pub network_policy: NetworkPolicy,
+    #[serde(default)]
+    pub environment_revision_sha256: String,
+    #[serde(default)]
+    pub environment_revision_seq: u32,
+    #[serde(default)]
+    pub tool_store_paths: Vec<String>,
+}
+
+/// Select a check target while binding an optional active immutable
+/// environment revision and its tool PATH overlay.
+pub fn select_check_execution_for_revision(
+    check: &SpecCheck,
+    plan: &EnvironmentPlan,
+    spec: &EnvironmentSpec,
+    receipt: &EnvironmentBuildReceipt,
+    revision: Option<&EnvironmentRevision>,
+) -> Result<CheckExecutionTarget, EnvironmentError> {
+    let mut target = select_check_execution(check, plan, spec, receipt)?;
+    if let Some(revision) = revision {
+        revision.validate()?;
+        if revision.base_plan_sha256 != plan.plan_sha256
+            || revision.base_spec_sha256 != spec.spec_sha256
+            || revision.license_policy != spec.license_policy
+            || revision.license_policy_sha256 != spec.license_policy_sha256
+            || revision.license_catalog_sha256 != spec.license_catalog_sha256
+        {
+            return Err(hash_mismatch(
+                "the active environment revision does not belong to the frozen plan/spec",
+            ));
+        }
+        target.environment_revision_sha256 = revision.revision_sha256.clone();
+        target.environment_revision_seq = revision.seq;
+        target.tool_store_paths = revision.tool_store_paths();
+    }
+    Ok(target)
 }
 
 /// Resolve the exact environment for one check. A check without an environment
@@ -5147,6 +5383,9 @@ pub fn select_check_execution(
         builder_image: spec.builder_image.clone(),
         builder_image_digest: spec.builder_image_digest.clone(),
         network_policy: spec.network_policy.clone(),
+        environment_revision_sha256: String::new(),
+        environment_revision_seq: 0,
+        tool_store_paths: Vec::new(),
     })
 }
 
@@ -6797,6 +7036,8 @@ mod tests {
             plan: stale,
             spec,
             receipt,
+
+            revision: None,
         };
         let error = binding.validate().unwrap_err();
         assert_eq!(error.code, EnvironmentBlockerCode::EnvironmentHashMismatch);
@@ -7999,5 +8240,84 @@ mod tests {
         assert_eq!(spec.license_policy_sha256, original_policy_sha);
         assert_eq!(spec.spec_sha256, original_spec_hash);
         spec.validate().unwrap();
+    }
+    #[tokio::test]
+    async fn test_environment_builder_installs_bounded_tool_metadata() {
+        use crate::planning::environment_revision::InstallToolRequest;
+        let (repository, base) = repository(&[("README.md", "# Empty\n")]);
+        let mut values = requirements();
+        values.explicit_constraints.nixpkgs =
+            Some("github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into());
+        let mut plan = compile(&repository, &base, &values);
+        let content = "{\"nodes\":{}}".to_string();
+        plan.resolution = Some(EnvironmentResolution {
+            schema_version: ENVIRONMENT_SCHEMA_VERSION,
+            plan_sha256: plan.plan_sha256.clone(),
+            files: vec![EnvironmentFile {
+                path: "flake.lock".into(),
+                sha256: sha256_hex(content.as_bytes()),
+                origin: EnvironmentFileOrigin::Generated,
+                content: Some(content),
+            }],
+            nix_version: "2.28.3".into(),
+            devenv_version: "1.11.2".into(),
+            packages: Vec::new(),
+            closure_licenses: vec![closure_license()],
+        });
+        plan.files.push(EnvironmentFile {
+            path: "flake.lock".into(),
+            sha256: sha256_hex(b"{\"nodes\":{}}"),
+            origin: EnvironmentFileOrigin::Generated,
+            content: Some("{\"nodes\":{}}".into()),
+        });
+        plan.refresh_hash();
+        plan.resolution.as_mut().expect("resolution").plan_sha256 = plan.plan_sha256.clone();
+        let review = approve(&mut plan);
+        let spec = freeze(&mut plan, &review);
+        let builder = TestEnvironmentBuilder::new();
+        let request = InstallToolRequest {
+            package: "ripgrep".into(),
+            attr: "ripgrep".into(),
+            version: "14.1".into(),
+            reason: "search".into(),
+        };
+        let tool = builder.install(&spec, &plan, &request, None).await.unwrap();
+        tool.validate().unwrap();
+        assert_eq!(tool.name, "ripgrep");
+        assert_eq!(tool.attr, "ripgrep");
+        assert_eq!(tool.version, "14.1.0");
+        assert_eq!(tool.license, "MIT");
+        assert!(!tool.unfree);
+        assert_eq!(tool.request_sha256, request.request_sha256());
+        assert!(tool.store_path.starts_with("/nix/store/"));
+        crate::planning::environment_revision::validate_installed_tool_license(
+            &tool,
+            &spec.license_policy,
+        )
+        .unwrap();
+        let unfree = builder
+            .install(
+                &spec,
+                &plan,
+                &InstallToolRequest {
+                    package: "unfree-tool".into(),
+                    attr: String::new(),
+                    version: String::new(),
+                    reason: String::new(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(unfree.unfree);
+        assert_eq!(
+            crate::planning::environment_revision::validate_installed_tool_license(
+                &unfree,
+                &spec.license_policy,
+            )
+            .unwrap_err()
+            .code,
+            "ENVIRONMENT_TOOL_UNFREE_REQUIRES_OWNER"
+        );
     }
 }

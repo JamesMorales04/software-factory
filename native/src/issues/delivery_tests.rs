@@ -138,6 +138,8 @@ async fn fixture() -> Fixture {
                 license_policy: LicensePolicy::default(),
                 active: true,
                 dependencies: None,
+
+                environment: None,
             },
         )
         .await

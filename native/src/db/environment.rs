@@ -1542,10 +1542,19 @@ impl Database {
                 },
                 other => other,
             })?;
+        let revision = match self
+            .active_environment_revision_for_campaign(campaign_id)
+            .await
+        {
+            Ok(revision) => Some(revision),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
         let execution = crate::planning::environment::EnvironmentExecutionBinding {
             plan: plan.plan,
             spec: spec.spec,
             receipt,
+            revision,
         };
         execution
             .validate()
@@ -1665,6 +1674,18 @@ pub(crate) async fn bind_campaign_environment_in_tx(
             "a Campaign cannot bind a non-frozen environment spec".into(),
         ));
     }
+    let plan_json: (String,) = sqlx::query_as::query_as(
+        "SELECT content_json FROM environment_plans WHERE plan_sha256=?1 AND status='FROZEN'",
+    )
+    .bind(&spec.plan_sha256)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or_else(|| Error::IntakeConflict {
+        code: "ENVIRONMENT_PLAN_REQUIRED",
+        message: "the Campaign environment plan is missing or not frozen".into(),
+    })?;
+    let plan: EnvironmentPlan = serde_json::from_str(&plan_json.0)
+        .map_err(|_| Error::Invalid("stored EnvironmentPlan encoding"))?;
     let existing: Option<(String, String, String, String)> = sqlx::query_as::query_as(
         "SELECT spec_sha256,plan_sha256,builder_image,builder_image_digest
          FROM campaign_environments WHERE campaign_id=?1",
@@ -1682,24 +1703,33 @@ pub(crate) async fn bind_campaign_environment_in_tx(
                 "Campaign already has a different environment binding",
             ));
         }
-        return Ok(());
+    } else {
+        sqlx::query::query(
+            "INSERT INTO campaign_environments
+             (campaign_id,request_id,action_id,spec_id,spec_sha256,plan_sha256,
+              builder_image,builder_image_digest,bound_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )
+        .bind(campaign_id)
+        .bind(request_id)
+        .bind(action_id)
+        .bind(&spec.spec_id)
+        .bind(&spec.spec_sha256)
+        .bind(&spec.plan_sha256)
+        .bind(&spec.builder_image)
+        .bind(&spec.builder_image_digest)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&mut *transaction)
+        .await?;
     }
-    sqlx::query::query(
-        "INSERT INTO campaign_environments
-         (campaign_id,request_id,action_id,spec_id,spec_sha256,plan_sha256,
-          builder_image,builder_image_digest,bound_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+    super::environment_revisions::ensure_environment_base_in_tx(
+        transaction,
+        &plan,
+        spec,
+        crate::planning::environment_revision::SCOPE_CAMPAIGN,
+        campaign_id,
+        Some(campaign_id),
     )
-    .bind(campaign_id)
-    .bind(request_id)
-    .bind(action_id)
-    .bind(&spec.spec_id)
-    .bind(&spec.spec_sha256)
-    .bind(&spec.plan_sha256)
-    .bind(&spec.builder_image)
-    .bind(&spec.builder_image_digest)
-    .bind(Utc::now().to_rfc3339())
-    .execute(&mut *transaction)
     .await?;
     Ok(())
 }

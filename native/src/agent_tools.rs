@@ -614,6 +614,9 @@ impl AgentToolCatalogEntry {
                     self.capability_class,
                     ToolCapabilityClass::ExecuteFrozen | ToolCapabilityClass::ExecuteArbitrary
                 ),
+                crate::tool_registry::ToolKind::InstallTool => {
+                    self.capability_class == ToolCapabilityClass::ExecuteFrozen
+                }
                 crate::tool_registry::ToolKind::GatewayCall => matches!(
                     self.capability_class,
                     ToolCapabilityClass::McpReadonly

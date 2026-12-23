@@ -97,7 +97,16 @@ Configure:
 - project license policy `{ allowed, denied, allowUnfree }` inherited and frozen
   into environment plans/specs (defaults: MIT, Apache-2.0, BSD-3-Clause; no
   unfree packages);
+- optional `environment.dynamicTools` `{ enabled, autoInstall, licensePolicy,
+  maxToolInstalls }` (defaults `true`, `true`, `"project"`, `null`/unlimited).
+  An explicit `licensePolicy` object may narrow the frozen project policy but
+  never widen it; the active charter's optional `maxToolInstalls` also bounds
+  installations;
 - active state.
+
+The environment panel shows the active mutable revision (sequence and canonical
+SHA-256), installed dynamic tools with version/license and the effective
+dynamic-tools policy; stale Gate evidence is flagged explicitly.
 
 Arbitrary host folders are not mounted.
 

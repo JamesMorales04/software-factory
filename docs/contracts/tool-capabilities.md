@@ -18,7 +18,7 @@ A tool is described by validated data, not a closed id match:
 | Field | Meaning |
 |---|---|
 | `id` | bounded tool identity (built-in or catalog-declared custom id) |
-| `kind` | bounded handler contract: `READ_FILE`, `LIST_DIR`, `GREP`, `WRITE_FILE`, `PATCH_FILE`, `DELETE_FILE`, `RENAME_FILE`, `RUN_COMMAND`, `GATEWAY_CALL`, `MCP_TOOL` |
+| `kind` | bounded handler contract: `READ_FILE`, `LIST_DIR`, `GREP`, `WRITE_FILE`, `PATCH_FILE`, `DELETE_FILE`, `RENAME_FILE`, `RUN_COMMAND`, `INSTALL_TOOL`, `GATEWAY_CALL`, `MCP_TOOL` |
 | `effect` | `READ`, `WRITE`, `PATCH`, `DELETE`, `RENAME`, `EXECUTE` or `GATEWAY` |
 | `capabilityClass` | ADR-0050 class (`READ_REPOSITORY`, `WRITE_SCOPED`, `EXECUTE_FROZEN`, `MCP_READONLY`, ...) |
 | `readOnly` / `sideEffects` | effect flags, validated against the kind/capability |
@@ -45,6 +45,20 @@ Worker revalidates the same data before dispatch.
   scope, and (for V3) exact Core grants.
 - `run_command` requires a frozen check and exact argv; `gateway_call` requires
   declared read-only gateway tools and the Core tool gateway.
+- `install_tool` is included in the derived V3 implementer pack and the
+  ordinary model assignment tool catalog when an Action requires an
+  environment. Its canonical schema accepts only `{ package, attr?, version?,
+  reason? }`: one bounded package attribute name, optional dotted nixpkgs attr,
+  exact/numeric-dotted version prefix and a bounded rationale. Arbitrary Nix
+  expressions, URLs, store paths, shell syntax and nested/network flags are
+  rejected before any Core or builder call. Core's `POST /worker/install_tool`
+  revalidates the active Worker session/lease/grant, records an idempotent
+  `(attempt, call_id)` audit row, applies `environment.dynamicTools` policy,
+  license and optional budgets, and runs the digest-pinned builder install
+  operation. On success the Worker keeps the same attempt/lease/session/
+  generation, updates its in-memory active revision, clears passed checks and
+  reruns them against the new revision; on any refusal/failure the old head and
+  checks remain usable and the typed error is returned to the model.
 - Provider prompts list only the frozen tool definitions. They do not require
   `write_file` or a write when the assignment is read-only; an empty `final`
   response with no writes is accepted for a read-only pack. Write-capable

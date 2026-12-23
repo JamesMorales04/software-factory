@@ -950,7 +950,40 @@ pub fn run_check(
     expect_exit: i32,
     disk_budget: Option<&DiskBudget>,
 ) -> Result<CheckOutput, EnvironmentError> {
-    let env = child_environment(workspace, cache, true, resources, None);
+    run_check_with_path(
+        workspace,
+        cache,
+        cwd,
+        argv,
+        timeout,
+        resources,
+        log,
+        expect_exit,
+        disk_budget,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_check_with_path(
+    workspace: &Path,
+    cache: &Path,
+    cwd: &Path,
+    argv: &[String],
+    timeout: Duration,
+    resources: &ResourceLimits,
+    log: &mut BuildLog,
+    expect_exit: i32,
+    disk_budget: Option<&DiskBudget>,
+    tool_bin_paths: &[String],
+) -> Result<CheckOutput, EnvironmentError> {
+    let mut env = child_environment(workspace, cache, true, resources, None);
+    if !tool_bin_paths.is_empty()
+        && let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH")
+    {
+        let overlay = tool_bin_paths.join(":");
+        *path = format!("{overlay}:{path}");
+    }
     let command_argv = check_command_argv(workspace, cwd, argv);
     let command = environment_command(workspace, &command_argv, true);
     execute_check(

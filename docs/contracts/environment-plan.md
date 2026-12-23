@@ -285,6 +285,46 @@ ActionSpec binding, the candidate record, verifier evidence and the delivery
 record. A later environment change creates a new spec; it never rewrites a
 frozen spec, accepted evidence or a merged delivery.
 
+### 6.1 Mutable head and immutable revisions (ADR-0051 W5)
+
+The frozen `EnvironmentSpec` remains immutable, but the active environment for
+a Campaign is a mutable `environment_heads` pointer to one append-only
+`environment_revisions` row (`migration 0119_environment_revisions.sql`).
+Every Campaign environment binding starts with a base revision (`seq = 0`,
+no installed tools). Each successful automatic `install_tool` operation:
+
+- accepts only a bounded request (`package`, optional dotted `attr`, optional
+  exact/numeric-dotted `version`, bounded `reason`) and rejects Nix
+  expressions, URLs, store paths and network flags;
+- is idempotent per `(attempt_id, call_id)` in `environment_tool_installs`;
+  a duplicate request replays the stored success/failure and a reused call id
+  with different input conflicts; a failure leaves the head and receipts
+  unchanged;
+- validates `environment.dynamicTools` (`enabled`, `autoInstall`, license
+  policy snapshot and optional `maxToolInstalls`, bounded by the active
+  charter budget if present), the exact frozen plan/spec license policy and
+  allowed narrow explicit policy, and the returned builder metadata/license/
+  closure/store path/sandbox attestation;
+- creates the next immutable `EnvironmentRevision` with canonical
+  `revision_sha256` over scope, sequence, parent hash, base plan/spec hashes,
+  ordered installed tool metadata/store paths/closure hashes, frozen license
+  policy/hashes and builder/nix/devenv identity/attestation, inserts it, and
+  CAS-advances the head only from the expected previous revision/sequence.
+
+Revisions are immutable and never rewrite old spec/campaign-env/receipt rows.
+Explicit rollback moves the head pointer to an earlier revision with an audit
+event. Activating a revision invalidates stale candidate Gate evidence:
+execution check receipts, candidates, quality receipts and verifier receipts
+carry the exact `environment_revision_sha256` and sequence. Checks executed on
+an older revision are stale and rejected; the Worker reruns cleared/missing
+checks against the active revision before final/candidate. The Gate for an
+environment-required candidate requires the candidate's effective revision,
+an executed PASS verifier receipt and PASS execution receipts for every frozen
+check on the current active revision; revision-scoped verifier retries are
+allowed while old immutable receipts remain. The builder check request carries
+the active revision and tool store `PATH` overlay, and the broker/builder
+validate and echo the revision boundary.
+
 ## 7. License Gate
 
 ### 7.1 Component findings
@@ -513,6 +553,17 @@ presented as a passing build.
 | `ENVIRONMENT_HASH_MISMATCH` | Spec/lock/SBOM/license/candidate hash differs |
 | `ENVIRONMENT_NOT_FROZEN` | Execution/check attempted without a frozen spec |
 | `ENVIRONMENT_SUPERSEDED` | Spec was superseded before use |
+| `ENVIRONMENT_REVISION_STALE` | Check/candidate/receipt evidence binds an older or mismatched environment revision |
+| `DYNAMIC_TOOL_REQUEST_INVALID` | `install_tool` request is malformed or unbounded |
+| `DYNAMIC_TOOLS_DISABLED` | `environment.dynamicTools.enabled` is false |
+| `DYNAMIC_TOOL_AUTO_INSTALL_DISABLED` | `environment.dynamicTools.autoInstall` is false |
+| `DYNAMIC_TOOL_BUDGET_EXHAUSTED` | Optional dynamicTools/charter maxToolInstalls budget is exhausted |
+| `DYNAMIC_TOOL_POLICY_WIDENED` | Explicit dynamicTools license policy would widen the frozen project policy |
+| `ENVIRONMENT_TOOL_LICENSE_DENIED` | Installed tool license is denied by the frozen/explicit policy |
+| `ENVIRONMENT_TOOL_LICENSE_UNKNOWN` | Installed tool license is unknown |
+| `ENVIRONMENT_TOOL_UNFREE_REQUIRES_OWNER` | Installed tool is unfree without owner authority |
+| `ENVIRONMENT_TOOL_SANDBOX_DENIED` | Builder install metadata lacks a complete sandbox attestation |
+| `ENVIRONMENT_TOOL_BUILD_FAILED` | Builder install operation failed without changing the head |
 
 Codes are stable API values; human-readable details are bounded and redacted.
 
@@ -565,7 +616,10 @@ this contract):
 Real Chromium acceptance must cover each option/state; a route smoke test or a
 screenshot is not acceptance. Implementation must update the Office parity
 matrix and capability registry in the same delivery. WP0 does not change parity
-states or capabilities.
+states or capabilities. W5 projects the mutable head/current revision,
+`revisions[]`, installed tools, dynamic policy and stale state through the
+environment projection and Office environment panel; the panel has component
+tests but real browser acceptance for the revision states remains NOT_TESTED.
 
 ## 14. Positive and negative acceptance cases
 

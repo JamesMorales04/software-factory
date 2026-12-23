@@ -763,6 +763,9 @@ impl Database {
             })?;
             tool_definitions.push(definition);
         }
+        let active_environment_revision = environment_execution
+            .as_ref()
+            .and_then(|execution| execution.revision.clone());
         Ok(WorkerAssignment {
             lease: lease.clone(),
             campaign_id,
@@ -793,6 +796,7 @@ impl Database {
                 .unwrap_or(skills),
             environment,
             environment_execution,
+            active_environment_revision,
         })
     }
 
