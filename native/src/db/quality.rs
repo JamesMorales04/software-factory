@@ -2692,6 +2692,23 @@ async fn decide_gate(
             .bind(&gate.candidate_id)
             .fetch_optional(&mut *connection)
             .await?;
+    if existing_gate.is_some() {
+        // A recorded Gate decision is terminal for its revision. Only a new
+        // active environment revision may trigger revision-scoped check and
+        // receipt revalidation; late evidence on the decided revision is a
+        // conflict, never a second decision.
+        let stale_revision =
+            match active_environment_head_for_candidate_in_tx(connection, candidate_id).await? {
+                Some((active_sha, active_seq)) => {
+                    candidate.environment_revision_sha256 != active_sha
+                        || i64::from(candidate.environment_revision_seq) != active_seq
+                }
+                None => false,
+            };
+        if !stale_revision {
+            return Err(Error::Conflict("candidate already has a gate decision"));
+        }
+    }
     let has_revision: Option<(i64,)> = sqlx::query_as::query_as(
         "SELECT 1 FROM gate_decision_revisions WHERE candidate_id=?1 LIMIT 1",
     )
