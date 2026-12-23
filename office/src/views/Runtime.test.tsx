@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   listModelCalls: vi.fn(),
   listUnresolvedModelCalls: vi.fn(),
   getObservability: vi.fn(),
-  getRuntimeSettings: vi.fn(),
   getToolGatewayStatus: vi.fn(),
   resolveModelCall: vi.fn(),
 }));
@@ -87,10 +86,6 @@ describe("Runtime", () => {
       failed_attempts: 0,
       pending: 0,
       last_error: null,
-    });
-    mocks.getRuntimeSettings.mockReset().mockResolvedValue({
-      semanticReviewEnabled: false,
-      updatedAt: "2026-10-27T10:00:00Z",
     });
     mocks.getToolGatewayStatus.mockReset().mockResolvedValue({
       enabled: false,

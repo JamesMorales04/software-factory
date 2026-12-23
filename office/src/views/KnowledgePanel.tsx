@@ -10,6 +10,8 @@ import {
   CoreApiError,
   coreApi,
   type KnowledgeGap,
+  type KnowledgeGapRecord,
+  type SkillGapRecord,
   type SkillRevision,
 } from "../coreApi";
 import { formatTimestamp, shortId } from "../format";
@@ -31,8 +33,22 @@ function revisionTone(revision: SkillRevision) {
   }
 }
 
+function parseSources(packJson: string): AgenticKnowledgeSource[] {
+  try {
+    const parsed: unknown = JSON.parse(packJson);
+    if (typeof parsed !== "object" || parsed === null) return [];
+    const sources = (parsed as { sources?: unknown }).sources;
+    return Array.isArray(sources) ? (sources as AgenticKnowledgeSource[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function Sources({ sources }: { sources: AgenticKnowledgeSource[] }) {
   const { t } = useI18n();
+  if (sources.length === 0) {
+    return <p className="muted">{t("knowledge.readOnly")}</p>;
+  }
   return (
     <ul className="knowledge-sources">
       {sources.map((source) => (
@@ -56,9 +72,18 @@ function Sources({ sources }: { sources: AgenticKnowledgeSource[] }) {
   );
 }
 
-function Gaps({ gaps }: { gaps: AgenticKnowledgeResponse["gaps"] }) {
+function Gaps({
+  knowledgeGaps,
+  skillGaps,
+}: {
+  knowledgeGaps: KnowledgeGapRecord[] | null | undefined;
+  skillGaps: SkillGapRecord[] | null | undefined;
+}) {
   const { t } = useI18n();
-  if (gaps === undefined || gaps === null) {
+  if (
+    (knowledgeGaps === undefined || knowledgeGaps === null) &&
+    (skillGaps === undefined || skillGaps === null)
+  ) {
     return (
       <p className="muted" role="status">
         {t("knowledge.gaps.unavailable")}
@@ -68,31 +93,46 @@ function Gaps({ gaps }: { gaps: AgenticKnowledgeResponse["gaps"] }) {
   return (
     <div className="knowledge-gaps">
       <h3>{t("skills.gaps.knowledge")}</h3>
-      {gaps.knowledge.length === 0 ? (
+      {knowledgeGaps === undefined || knowledgeGaps === null ? (
+        <p className="muted" role="status">
+          {t("knowledge.gaps.unavailable")}
+        </p>
+      ) : knowledgeGaps.length === 0 ? (
         <p className="muted">{t("skills.gaps.none")}</p>
       ) : (
         <ul className="knowledge-sources">
-          {gaps.knowledge.map((gap) => (
-            <li key={`${gap.library}:${gap.query}`}>
-              <strong>{gap.library}</strong>{" "}
-              <code>{gap.code ?? "KNOWLEDGE_GAP"}</code>
-              <p>{gap.reason}</p>
+          {knowledgeGaps.map((gap) => (
+            <li key={gap.id}>
+              <strong>{gap.library}</strong>
+              <p>
+                {gap.reasons.length > 0
+                  ? gap.reasons.join(" · ")
+                  : t("agentRuntime.value.notRecorded")}
+              </p>
               <p className="muted">
                 {t("skills.gaps.query")}: {gap.query}
               </p>
+              {gap.evidenceRefs.length > 0 && (
+                <p className="muted">
+                  {t("skills.gaps.evidence")}: {gap.evidenceRefs.join(", ")}
+                </p>
+              )}
             </li>
           ))}
         </ul>
       )}
       <h3>{t("skills.gaps.skills")}</h3>
-      {gaps.skills.length === 0 ? (
+      {skillGaps === undefined || skillGaps === null ? (
+        <p className="muted" role="status">
+          {t("knowledge.gaps.unavailable")}
+        </p>
+      ) : skillGaps.length === 0 ? (
         <p className="muted">{t("skills.gaps.none")}</p>
       ) : (
         <ul className="knowledge-sources">
-          {gaps.skills.map((gap) => (
-            <li key={`${gap.code}:${gap.capability}:${gap.library ?? ""}`}>
-              <strong>{gap.capability}</strong> <code>{gap.code}</code>
-              <p>{gap.reason}</p>
+          {skillGaps.map((gap) => (
+            <li key={gap.id}>
+              <strong>{gap.capability}</strong> <code>{gap.reason}</code>
               {gap.library && (
                 <p className="muted">
                   {t("skills.gaps.library")}: {gap.library}
@@ -132,7 +172,8 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     void load();
   }, [load]);
 
-  const revision = data?.revisions?.[0] ?? null;
+  const revisionEntry = data?.revisions?.[0] ?? null;
+  const revision = revisionEntry?.revision ?? null;
 
   async function research() {
     if (!library.trim() || !query.trim()) {
@@ -229,6 +270,14 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     );
   }
 
+  const compatibility = revision
+    ? [
+        ...revision.compatibility.languages,
+        ...revision.compatibility.frameworks,
+        ...revision.compatibility.versions,
+      ]
+    : [];
+
   return (
     <Panel>
       <div className="section-heading">
@@ -255,12 +304,15 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
 
       <section aria-label={t("knowledge.gaps.title")}>
         <h3>{t("knowledge.gaps.title")}</h3>
-        <Gaps gaps={data.gaps} />
+        <Gaps
+          knowledgeGaps={data.knowledgeGaps}
+          skillGaps={data.skillGaps}
+        />
         {lastGap && (
           <p className="muted">
             {t("knowledge.gaps.last", {
               library: lastGap.library,
-              code: lastGap.code ?? "KNOWLEDGE_GAP",
+              code: lastGap.reasons.join("; ") || "KNOWLEDGE_GAP",
             })}
           </p>
         )}
@@ -305,12 +357,8 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
               {t("knowledge.pack.openSource")}
             </a>
           </div>
-          <Sources
-            sources={
-              JSON.parse(data.pack.packJson).sources as AgenticKnowledgeSource[]
-            }
-          />
-          {revision ? (
+          <Sources sources={parseSources(data.pack.packJson)} />
+          {revision && revisionEntry ? (
             <>
               <dl className="knowledge-facts">
                 <div>
@@ -332,12 +380,14 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
                 </div>
                 <div>
                   <dt>{t("knowledge.skill.status")}</dt>
-                  <dd>{revision.status}</dd>
-                </div>
-                <div>
-                  <dt>{t("knowledge.skill.uses")}</dt>
                   <dd>
-                    {revision.successCount ?? 0} / {revision.failureCount ?? 0}
+                    {revision.status}
+                    {revisionEntry.stale
+                      ? ` · ${t("skills.reviewDue")}`
+                      : ""}
+                    {revisionEntry.expired
+                      ? ` · ${t("skills.expires")}`
+                      : ""}
                   </dd>
                 </div>
                 <div>
@@ -355,7 +405,8 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
                 <div>
                   <dt>{t("knowledge.skill.license")}</dt>
                   <dd>
-                    {revision.license.license} · {revision.license.status}
+                    {revision.license} ·{" "}
+                    {revisionEntry.licenseReviewed ? "REVIEWED" : "UNREVIEWED"}
                   </dd>
                 </div>
                 <div>
@@ -366,7 +417,33 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
                     </code>
                   </dd>
                 </div>
+                <div>
+                  <dt>{t("skills.compatibility")}</dt>
+                  <dd>
+                    {compatibility.length > 0
+                      ? compatibility.join(", ")
+                      : t("skills.none")}
+                  </dd>
+                </div>
               </dl>
+              <div className="knowledge-sources">
+                <h3>{t("skills.sources")}</h3>
+                {revision.sourceRefs.length === 0 ? (
+                  <p className="muted">{t("skills.sources.none")}</p>
+                ) : (
+                  <ul>
+                    {revision.sourceRefs.map((source) => (
+                      <li key={`${source.sourceRef}:${source.sha256}`}>
+                        <code>{source.sourceRef}</code>
+                        <span className="muted">
+                          {" "}
+                          · <code>{shortId(source.sha256, 12)}</code>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
               <div className="knowledge-actions">
                 <Textarea
                   label={t("knowledge.use.evidence")}

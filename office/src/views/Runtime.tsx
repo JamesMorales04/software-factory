@@ -16,7 +16,6 @@ import { type TabItem, Tabs } from "../components/ui/Tabs";
 import {
   CoreApiError,
   coreApi,
-  type FactorySettings,
   type Health,
   type ModelCallRecord,
   type ObservabilityStatus,
@@ -98,7 +97,6 @@ export function Runtime() {
   const [toolGateway, setToolGateway] = useState<ToolGatewayStatus | null>(
     null,
   );
-  const [settings, setSettings] = useState<FactorySettings | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [workers, setWorkers] = useState<WorkerSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -127,7 +125,6 @@ export function Runtime() {
       recentCalls,
       unresolved,
       telemetry,
-      runtimeSettings,
       gatewayStatus,
     ] = await Promise.all([
       coreApi.health(),
@@ -136,7 +133,6 @@ export function Runtime() {
       coreApi.listModelCalls(200),
       coreApi.listUnresolvedModelCalls(),
       coreApi.getObservability(),
-      coreApi.getRuntimeSettings(),
       coreApi.getToolGatewayStatus(),
     ]);
     setHealth(nextHealth);
@@ -145,7 +141,6 @@ export function Runtime() {
     setModelCalls(recentCalls);
     setUnresolvedCalls(unresolved);
     setObservability(telemetry);
-    setSettings(runtimeSettings);
     setToolGateway(gatewayStatus);
     setLastLoadedAt(new Date().toISOString());
     setLoaded(true);
@@ -943,32 +938,6 @@ export function Runtime() {
               </>
             )}
             <p className="muted">{t("runtime.toolGateway.note")}</p>
-          </Panel>
-          <Panel>
-            <div className="section-heading">
-              <h2>{t("runtime.policy.title")}</h2>
-              <Link to="/settings">{t("runtime.policy.openSettings")}</Link>
-            </div>
-            {settings ? (
-              <dl className="detail">
-                <dt>{t("runtime.policy.reviewer")}</dt>
-                <dd>
-                  <StatusBadge
-                    status={
-                      settings.semanticReviewEnabled ? "ENABLED" : "DISABLED"
-                    }
-                  />{" "}
-                  {settings.semanticReviewEnabled
-                    ? t("runtime.policy.modelReceipts")
-                    : t("runtime.policy.deterministicReceipts")}
-                </dd>
-                <dt>{t("runtime.policy.updated")}</dt>
-                <dd>{formatDate(settings.updatedAt)}</dd>
-              </dl>
-            ) : (
-              <p className="muted">{t("runtime.policy.empty")}</p>
-            )}
-            <p className="muted">{t("runtime.policy.note")}</p>
           </Panel>
           <Panel>
             <div className="section-heading">

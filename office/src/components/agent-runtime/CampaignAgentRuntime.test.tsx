@@ -537,7 +537,7 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.getByText("No role usage")).toBeDefined();
   });
 
-  it("shows reviewer mode, independence, prompt bundle, schema and skill metadata", async () => {
+  it("shows reviewer mode/specialization, prompt bundle, schema, skills and honest empty metadata", async () => {
     renderRuntime();
     await screen.findByText("Role sessions");
     expect(
@@ -548,10 +548,9 @@ describe("CampaignAgentRuntime", () => {
     ).toBeGreaterThan(0);
     expect(screen.getByText(/role\/reviewer\/security@/)).toBeDefined();
     expect(screen.getByText(/Reviewer: INDEPENDENT · security/)).toBeDefined();
-    expect(screen.getByText("Independent review")).toBeDefined();
-    expect(
-      screen.getAllByText(/Reviewer: INDEPENDENT · security/).length,
-    ).toBeGreaterThan(0);
+    expect(screen.getByText("SECURITY")).toBeDefined();
+    expect(screen.getByText(/Output schema not recorded/)).toBeDefined();
+    expect(screen.queryByText("Independent review")).toBeNull();
     const text = document.body.textContent ?? "";
     expect(text).not.toContain(["reviewer", "Role"].join(""));
     expect(text).not.toContain(["semantic", "reviewer"].join("_"));

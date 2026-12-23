@@ -110,45 +110,57 @@ export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
                           revision: entry.routeRevision,
                         })}
                       </span>
-                      {entry.roleDefinitionRevision !== undefined &&
-                        entry.roleDefinitionRevision !== null && (
-                          <span className="agent-runtime-note">
-                            {t("agentRuntime.usage.definitionRevision", {
-                              revision: entry.roleDefinitionRevision,
-                            })}
-                          </span>
-                        )}
-                      {entry.promptBundleRevision && (
-                        <span className="agent-runtime-note">
-                          {t("agentRuntime.sessions.promptBundle", {
-                            revision: entry.promptBundleRevision,
-                            hash: entry.bundleSha256
-                              ? shortId(entry.bundleSha256, 12)
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.usage.definitionRevision", {
+                          revision: entry.roleDefinitionRevision,
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.promptBundle", {
+                          revision:
+                            entry.promptBundleRevision ??
+                            t("agentRuntime.value.notRecorded"),
+                          hash: entry.promptBundleSha256
+                            ? shortId(entry.promptBundleSha256, 12)
+                            : t("agentRuntime.value.notRecorded"),
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.outputSchema", {
+                          schema:
+                            entry.schemaId ??
+                            t("agentRuntime.value.notRecorded"),
+                          hash: entry.schemaSha256
+                            ? shortId(entry.schemaSha256, 12)
+                            : t("agentRuntime.value.notRecorded"),
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.skills", {
+                          skills:
+                            entry.skillRevisions.length === 0
+                              ? t("agentRuntime.value.none")
+                              : entry.skillRevisions
+                                  .map(
+                                    (skill) =>
+                                      `${skill.skillId}@${skill.revisionId.slice(0, 8)}`,
+                                  )
+                                  .join(", "),
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.reviewer", {
+                          reviewer:
+                            entry.reviewerMode ||
+                            entry.reviewerSpecialization
+                              ? `${entry.reviewerMode ?? "—"}${
+                                  entry.reviewerSpecialization
+                                    ? ` · ${entry.reviewerSpecialization}`
+                                    : ""
+                                }`
                               : t("agentRuntime.value.notRecorded"),
-                          })}
-                        </span>
-                      )}
-                      {entry.outputSchemaId && (
-                        <span className="agent-runtime-note">
-                          {t("agentRuntime.sessions.outputSchema", {
-                            schema: entry.outputSchemaId,
-                            hash: entry.schemaSha256
-                              ? shortId(entry.schemaSha256, 12)
-                              : t("agentRuntime.value.notRecorded"),
-                          })}
-                        </span>
-                      )}
-                      {(entry.reviewerMode || entry.reviewerSpecialization) && (
-                        <span className="agent-runtime-note">
-                          {t("agentRuntime.sessions.reviewer", {
-                            reviewer: `${entry.reviewerMode ?? "—"}${
-                              entry.reviewerSpecialization
-                                ? ` · ${entry.reviewerSpecialization}`
-                                : ""
-                            }`,
-                          })}
-                        </span>
-                      )}
+                        })}
+                      </span>
                     </td>
                     <td data-label={t("agentRuntime.usage.route")}>
                       <code>

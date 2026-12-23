@@ -93,20 +93,11 @@ function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
         <div>
           <dt>{t("agentRuntime.handoffs.reviewerMode")}</dt>
           <dd>
-            {handoff.reviewerMode ?? t("agentRuntime.value.notRecorded")}
-            {handoff.reviewerSpecialization
-              ? ` · ${handoff.reviewerSpecialization}`
-              : ""}
-          </dd>
-        </div>
-        <div>
-          <dt>{t("agentRuntime.handoffs.independence")}</dt>
-          <dd>
-            {handoff.independent === true
-              ? t("agentRuntime.handoffs.independent")
-              : handoff.independent === false
-                ? t("agentRuntime.handoffs.notIndependent")
-                : t("agentRuntime.value.notRecorded")}
+            {handoff.reviewerRole ? (
+              <code>{handoff.reviewerRole}</code>
+            ) : (
+              t("agentRuntime.value.notRecorded")
+            )}
           </dd>
         </div>
       </dl>
@@ -378,23 +369,11 @@ export function AgentRuntimeHandoffs({
                                 : handoff.workGraphRevision,
                           })}
                         </span>
-                        {handoff.reviewerMode ? (
-                          <>
-                            <span className="agent-runtime-note">
-                              {t("agentRuntime.handoffs.reviewerModeValue", {
-                                mode: handoff.reviewerMode,
-                                specialization:
-                                  handoff.reviewerSpecialization ?? "—",
-                              })}
-                            </span>
-                            <span className="agent-runtime-note">
-                              {handoff.independent === true
-                                ? t("agentRuntime.handoffs.independent")
-                                : handoff.independent === false
-                                  ? t("agentRuntime.handoffs.notIndependent")
-                                  : t("agentRuntime.value.notRecorded")}
-                            </span>
-                          </>
+                        {handoff.reviewerRole ? (
+                          <span className="agent-runtime-note">
+                            {t("agentRuntime.handoffs.reviewerMode")}:{" "}
+                            <code>{handoff.reviewerRole}</code>
+                          </span>
                         ) : handoff.toRole === "reviewer" ? (
                           <span className="agent-runtime-note">
                             {t("agentRuntime.handoffs.reviewerModeMissing")}

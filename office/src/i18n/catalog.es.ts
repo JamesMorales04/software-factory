@@ -4388,13 +4388,13 @@ export const es: Catalog = {
   "skills.refresh.reviewAfter": "revisar después de {date}",
   "skills.refresh.allFresh": "Los {count} paquetes comprobados están vigentes.",
   "skills.refresh.lastOutcome":
-    "Último resultado: {refreshed} actualizados, {blocked} bloqueados.",
+    "Último resultado: {queued} en cola, {blocked} bloqueados.",
   "skills.refresh.truncated":
     "Solo se muestran las primeras 256 tecnologías; la lista está acotada.",
   "skills.refresh.unavailable":
     "El estado de actualización no está disponible porque el planificador no se inició en este proceso.",
   "skills.refresh.done":
-    "Actualización completada: {refreshed} actualizados, {blocked} bloqueados.",
+    "Actualización completada: {queued} en cola, {blocked} bloqueados.",
   "cheapOps.title": "Interpretación de evidencia",
   "cheapOps.authority": "OBSERVATION_ONLY — nunca el Gate",
   "cheapOps.description":
@@ -5991,7 +5991,7 @@ export const es: Catalog = {
   "agentRuntime.sessions.skills": "Skills: {skills}",
   "agentRuntime.sessions.reviewer": "Revisor: {reviewer}",
   "agentRuntime.sessions.action": "Acción: {action}",
-  "agentRuntime.handoffs.reviewerMode": "Modo del revisor",
+  "agentRuntime.handoffs.reviewerMode": "Especialización del revisor",
   "agentRuntime.handoffs.reviewerModeValue": "{mode} · {specialization}",
   "agentRuntime.handoffs.independence": "Independencia",
   "agentRuntime.handoffs.independent": "Revisión independiente",
@@ -6050,5 +6050,5 @@ export const es: Catalog = {
   "skills.immutableNote":
     "Las revisiones de skill son inmutables y append-only. Un refresco crea una nueva revisión con supersedesRevisionId; las revisiones antiguas y los pins de sesiones activas no se tocan.",
   "agentRuntime.handoffs.reviewerModeMissing":
-    "Modo del revisor no registrado por Core.",
+    "Especialización del revisor no registrada por Core.",
 };

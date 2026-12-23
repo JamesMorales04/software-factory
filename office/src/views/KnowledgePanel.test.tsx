@@ -2,7 +2,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgenticKnowledgeResponse, SkillRevision } from "../coreApi";
+import type {
+  AgenticKnowledgeResponse,
+  AgenticKnowledgeRevisionEntry,
+  SkillRevision,
+} from "../coreApi";
 import { I18nProvider } from "../i18n";
 import { KnowledgePanel } from "./KnowledgePanel";
 
@@ -29,56 +33,92 @@ const skill: SkillRevision = {
   revisionId: "revision-1",
   skillId: "skill-1",
   name: "context7-chrono",
+  description: "Time-zone safe export guidance.",
   status: "ACTIVE",
   scope: "RUN",
+  projectId: "project-1",
+  requestId: "request-1",
+  capability: "timezone-export",
+  content: '{"schema":"factory.skill_proposal.v1"}',
   contentSha256: "a".repeat(64),
+  sections: {
+    purpose: "Use chrono safely.",
+    bestPractices: ["Use Utc::now()"],
+    antiPatterns: [],
+    securityNotes: [],
+    deprecations: [],
+    verification: [],
+  },
   sourceRefs: [
     {
-      url: "https://context7.com/chronotope/chrono",
-      title: "Chrono — Context7",
-      kind: "CONTEXT7_MCP",
+      sourceRef: "https://context7.com/chronotope/chrono",
       sha256: "b".repeat(64),
     },
   ],
   provenance: "CONTEXT7_MCP:/chronotope/chrono",
-  license: { license: "NOASSERTION", status: "UNREVIEWED" },
-  compatibility: ["rust", "chrono"],
+  license: "NOASSERTION",
+  compatibility: { languages: ["rust"], frameworks: [], versions: [] },
   reviewAfter: "2026-11-16T00:00:00Z",
   createdAt: "2026-11-09T00:00:00Z",
   supersedesRevisionId: null,
-  successCount: 0,
-  failureCount: 0,
-  expiresAt: "2026-11-16T00:00:00Z",
+  ownerApprovedBy: null,
+  licenseReviewedAt: null,
+  licenseReviewedBy: null,
+  lastReviewedAt: null,
+  expiresAt: "2027-01-16T00:00:00Z",
+  sourceKind: "PROPOSAL",
+  legacyId: null,
 };
 
-const gaps = {
-  knowledge: [
-    {
-      library: "chrono",
-      query: "timezone-aware export",
-      reason: "library is absent from known repository manifests",
-      code: "KNOWLEDGE_GAP",
-    },
-  ],
-  skills: [
-    {
-      capability: "timezone-export",
-      reason: "no ACTIVE revision exists",
-      code: "SKILL_GAP",
-      library: "chrono",
-    },
-  ],
-};
+const knowledgeGaps = [
+  {
+    id: "kgap-1",
+    projectId: "project-1",
+    requestId: "request-1",
+    workUnitId: null,
+    role: null,
+    library: "chrono",
+    query: "timezone-aware export",
+    reasons: ["library is absent from known repository manifests"],
+    manifestVersion: null,
+    evidenceRefs: ["Cargo.toml"],
+    createdAt: "2026-11-09T00:00:00Z",
+  },
+];
+
+const skillGaps = [
+  {
+    id: "sgap-1",
+    projectId: "project-1",
+    requestId: "request-1",
+    workUnitId: "unit-1",
+    role: "implementer",
+    capability: "timezone-export",
+    library: "chrono",
+    reason: "NO_ACTIVE_REVISION" as const,
+    candidateRevisionIds: [],
+    pinnedLibraries: [],
+    createdAt: "2026-11-09T00:00:00Z",
+  },
+];
 
 const empty: AgenticKnowledgeResponse = {
   pack: null,
   revisions: [],
-  gaps,
+  skillGaps,
+  knowledgeGaps,
   inventory: {
     manifests: ["Cargo.toml"],
     libraries: [{ name: "serde", version: "1", manifest: "Cargo.toml" }],
     evidenceRefs: ["Cargo.toml"],
   },
+};
+
+const revisionEntry: AgenticKnowledgeRevisionEntry = {
+  revision: skill,
+  stale: false,
+  expired: false,
+  licenseReviewed: false,
 };
 
 const withPack: AgenticKnowledgeResponse = {
@@ -112,8 +152,9 @@ const withPack: AgenticKnowledgeResponse = {
     fetchedAt: "2026-11-09T00:00:00Z",
     createdAt: "2026-11-09T00:00:00Z",
   },
-  revisions: [skill],
-  gaps: null,
+  revisions: [revisionEntry],
+  skillGaps: [],
+  knowledgeGaps: [],
   inventory: empty.inventory,
 };
 
@@ -134,11 +175,11 @@ describe("KnowledgePanel", () => {
       gap: {
         library: "chrono",
         query: "timezone-aware export",
-        reason: "library is absent from known repository manifests",
-        code: "KNOWLEDGE_GAP",
+        reasons: ["library is absent from known repository manifests"],
+        manifestVersion: null,
+        evidenceRefs: ["Cargo.toml"],
       },
       pack: withPack.pack,
-      revision: skill,
       inventory: empty.inventory,
     });
     mocks.recordAgenticSkillUse.mockReset().mockResolvedValue({});
@@ -151,7 +192,7 @@ describe("KnowledgePanel", () => {
     expect(
       screen.getByText("library is absent from known repository manifests"),
     ).toBeDefined();
-    expect(screen.getByText("no ACTIVE revision exists")).toBeDefined();
+    expect(screen.getByText("NO_ACTIVE_REVISION")).toBeDefined();
     expect(
       screen.queryByText(/Core did not return gap details for this request/),
     ).toBeNull();
@@ -172,7 +213,11 @@ describe("KnowledgePanel", () => {
   });
 
   it("shows honest gap state when Core does not report gaps", async () => {
-    mocks.getAgenticKnowledge.mockResolvedValue({ ...empty, gaps: null });
+    mocks.getAgenticKnowledge.mockResolvedValue({
+      ...empty,
+      skillGaps: null,
+      knowledgeGaps: null,
+    } as unknown as AgenticKnowledgeResponse);
     renderPanel();
     expect(
       await screen.findByText(
@@ -189,6 +234,9 @@ describe("KnowledgePanel", () => {
     expect(screen.getByText("revision-1")).toBeDefined();
     expect(screen.getByText("CONTEXT7_MCP:/chronotope/chrono")).toBeDefined();
     expect(screen.getByText(/NOASSERTION · UNREVIEWED/)).toBeDefined();
+    expect(
+      screen.getByText("https://context7.com/chronotope/chrono"),
+    ).toBeDefined();
     expect(
       screen.queryByRole("button", { name: /Adopt for this operation/i }),
     ).toBeNull();
@@ -215,6 +263,32 @@ describe("KnowledgePanel", () => {
       "revision-1",
       "MIT",
     );
+  });
+
+  it("shows supersession, stale and expired revision state", async () => {
+    mocks.getAgenticKnowledge.mockResolvedValue({
+      ...withPack,
+      revisions: [
+        {
+          revision: {
+            ...skill,
+            supersedesRevisionId: "revision-0",
+            license: "MIT",
+            licenseReviewedAt: "2026-11-09T00:00:00Z",
+            licenseReviewedBy: "device:operator",
+          },
+          stale: true,
+          expired: true,
+          licenseReviewed: true,
+        },
+      ],
+    });
+    renderPanel();
+    await screen.findByText("Chrono — Context7");
+    expect(screen.getByText("revision-0")).toBeDefined();
+    expect(screen.getByText(/MIT · REVIEWED/)).toBeDefined();
+    expect(screen.getByText(/Weekly review due/)).toBeDefined();
+    expect(screen.getByText(/Expiry/)).toBeDefined();
   });
 
   it("requires evidence before recording a use", async () => {

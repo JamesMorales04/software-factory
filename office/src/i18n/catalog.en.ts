@@ -4233,13 +4233,13 @@ export const en = {
   "skills.refresh.reviewAfter": "review after {date}",
   "skills.refresh.allFresh": "All {count} checked packs are fresh.",
   "skills.refresh.lastOutcome":
-    "Last outcome: {refreshed} refreshed, {blocked} blocked.",
+    "Last outcome: {queued} queued, {blocked} blocked.",
   "skills.refresh.truncated":
     "Only the first 256 technologies are shown; the list is bounded.",
   "skills.refresh.unavailable":
     "Refresh status is unavailable because the scheduler has not started in this process.",
   "skills.refresh.done":
-    "Refresh pass complete: {refreshed} refreshed, {blocked} blocked.",
+    "Refresh pass complete: {queued} queued, {blocked} blocked.",
   "cheapOps.title": "Evidence interpretation",
   "cheapOps.authority": "OBSERVATION_ONLY — never the Gate",
   "cheapOps.description":
@@ -5788,7 +5788,7 @@ export const en = {
   "agentRuntime.sessions.skills": "Skills: {skills}",
   "agentRuntime.sessions.reviewer": "Reviewer: {reviewer}",
   "agentRuntime.sessions.action": "Action: {action}",
-  "agentRuntime.handoffs.reviewerMode": "Reviewer mode",
+  "agentRuntime.handoffs.reviewerMode": "Reviewer specialization",
   "agentRuntime.handoffs.reviewerModeValue": "{mode} · {specialization}",
   "agentRuntime.handoffs.independence": "Independence",
   "agentRuntime.handoffs.independent": "Independent review",
@@ -5843,7 +5843,7 @@ export const en = {
   "skills.immutableNote":
     "Skill revisions are immutable and append-only. A refresh creates a new revision with supersedesRevisionId; old revisions and active-session pins are untouched.",
   "agentRuntime.handoffs.reviewerModeMissing":
-    "Reviewer mode not recorded by Core.",
+    "Reviewer specialization not recorded by Core.",
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -11,16 +11,22 @@ import {
 } from "../components/ui/Surface";
 import {
   type AgenticSkillRegistryEntry,
-  CoreApiError,
-  coreApi,
-  type KnowledgeAndSkillGaps,
-  type SkillPackState,
+  type KnowledgeGapRecord,
+  type SkillGapRecord,
+  type SkillRefreshPackStatus,
   type SkillRefreshStatus,
   type SkillRevision,
+  CoreApiError,
+  coreApi,
 } from "../coreApi";
 import { formatTimestamp, shortId } from "../format";
 import { useI18n } from "../i18n";
 import "./knowledge.css";
+
+interface GapProjection {
+  knowledge: KnowledgeGapRecord[] | null;
+  skills: SkillGapRecord[] | null;
+}
 
 function errorText(cause: unknown, fallback: string): string {
   return cause instanceof CoreApiError ? cause.message : fallback;
@@ -48,7 +54,7 @@ function statusTone(status: SkillRevision["status"]) {
   }
 }
 
-function packTone(state: SkillPackState) {
+function packTone(state: SkillRefreshPackStatus["state"]) {
   switch (state) {
     case "FRESH":
       return "success" as const;
@@ -61,40 +67,67 @@ function packTone(state: SkillPackState) {
   }
 }
 
-function licenseReviewed(revision: SkillRevision): boolean {
-  return revision.license.status === "REVIEWED";
+function verifiedSuccesses(entry: AgenticSkillRegistryEntry): number {
+  return entry.uses.filter(
+    (use) => use.outcome === "SUCCESS" && use.verified,
+  ).length;
+}
+
+function failedUses(entry: AgenticSkillRegistryEntry): number {
+  return entry.uses.filter((use) => use.outcome !== "SUCCESS").length;
+}
+
+function licenseLabel(
+  revision: SkillRevision,
+  licenseReviewed: boolean,
+): string {
+  const reviewed = licenseReviewed ? "REVIEWED" : "UNREVIEWED";
+  const reviewedAt = revision.licenseReviewedAt
+    ? ` · ${formatTimestamp(revision.licenseReviewedAt)}${
+        revision.licenseReviewedBy ? ` (${revision.licenseReviewedBy})` : ""
+      }`
+    : "";
+  return `${revision.license} · ${reviewed}${reviewedAt}`;
+}
+
+function compatibilityLabel(revision: SkillRevision): string {
+  const parts = [
+    ...revision.compatibility.languages,
+    ...revision.compatibility.frameworks,
+    ...revision.compatibility.versions,
+  ];
+  return parts.length === 0 ? "" : parts.join(", ");
 }
 
 function promotionBlockedReason(
-  revision: SkillRevision,
-  reviewDue: boolean,
+  entry: AgenticSkillRegistryEntry,
   t: ReturnType<typeof useI18n>["t"],
 ): string | null {
+  const { revision } = entry;
   if (revision.status !== "ACTIVE") {
     return t("skills.promote.blocked.status");
   }
-  if ((revision.successCount ?? 0) < 2) {
+  if (verifiedSuccesses(entry) < 2) {
     return t("skills.promote.blocked.uses");
   }
-  if (!licenseReviewed(revision)) {
+  if (!entry.licenseReviewed) {
     return t("skills.promote.blocked.license");
   }
-  if (reviewDue) {
+  if (entry.stale) {
     return t("skills.promote.blocked.review");
   }
-  if (revision.expiresAt && revision.expiresAt <= new Date().toISOString()) {
+  if (
+    entry.expired ||
+    (revision.expiresAt && revision.expiresAt <= new Date().toISOString())
+  ) {
     return t("skills.promote.blocked.expired");
   }
   return null;
 }
 
-function GapLists({
-  gaps,
-}: {
-  gaps: KnowledgeAndSkillGaps | null | undefined;
-}) {
+function GapLists({ gaps }: { gaps: GapProjection | undefined }) {
   const { t } = useI18n();
-  if (gaps === undefined || gaps === null) {
+  if (gaps === undefined || (gaps.knowledge === null && gaps.skills === null)) {
     return (
       <p className="muted" role="status">
         {t("skills.gaps.unavailable")}
@@ -104,19 +137,31 @@ function GapLists({
   return (
     <div className="knowledge-gaps">
       <h3>{t("skills.gaps.knowledge")}</h3>
-      {gaps.knowledge.length === 0 ? (
+      {gaps.knowledge === null ? (
+        <p className="muted" role="status">
+          {t("skills.gaps.unavailable")}
+        </p>
+      ) : gaps.knowledge.length === 0 ? (
         <p className="muted">{t("skills.gaps.none")}</p>
       ) : (
         <ul className="knowledge-sources">
           {gaps.knowledge.map((gap) => (
-            <li key={`${gap.library}:${gap.query}`}>
-              <strong>{gap.library}</strong>{" "}
-              <code>{gap.code ?? "KNOWLEDGE_GAP"}</code>
-              <p>{gap.reason}</p>
+            <li key={gap.id}>
+              <strong>{gap.library}</strong>
+              <p>
+                {gap.reasons.length > 0
+                  ? gap.reasons.join(" · ")
+                  : t("agentRuntime.value.notRecorded")}
+              </p>
               <p className="muted">
                 {t("skills.gaps.query")}: {gap.query}
               </p>
-              {gap.evidenceRefs && gap.evidenceRefs.length > 0 && (
+              {gap.manifestVersion && (
+                <p className="muted">
+                  {t("skills.gaps.library")}: {gap.manifestVersion}
+                </p>
+              )}
+              {gap.evidenceRefs.length > 0 && (
                 <p className="muted">
                   {t("skills.gaps.evidence")}: {gap.evidenceRefs.join(", ")}
                 </p>
@@ -126,22 +171,31 @@ function GapLists({
         </ul>
       )}
       <h3>{t("skills.gaps.skills")}</h3>
-      {gaps.skills.length === 0 ? (
+      {gaps.skills === null ? (
+        <p className="muted" role="status">
+          {t("skills.gaps.unavailable")}
+        </p>
+      ) : gaps.skills.length === 0 ? (
         <p className="muted">{t("skills.gaps.none")}</p>
       ) : (
         <ul className="knowledge-sources">
           {gaps.skills.map((gap) => (
-            <li key={`${gap.code}:${gap.capability}:${gap.library ?? ""}`}>
-              <strong>{gap.capability}</strong> <code>{gap.code}</code>
-              <p>{gap.reason}</p>
+            <li key={gap.id}>
+              <strong>{gap.capability}</strong> <code>{gap.reason}</code>
               {gap.library && (
                 <p className="muted">
                   {t("skills.gaps.library")}: {gap.library}
                 </p>
               )}
-              {gap.evidenceRefs && gap.evidenceRefs.length > 0 && (
+              {gap.workUnitId && (
                 <p className="muted">
-                  {t("skills.gaps.evidence")}: {gap.evidenceRefs.join(", ")}
+                  {t("skills.gaps.query")}: {gap.workUnitId}
+                </p>
+              )}
+              {gap.candidateRevisionIds.length > 0 && (
+                <p className="muted">
+                  {t("skills.gaps.evidence")}:{" "}
+                  {gap.candidateRevisionIds.join(", ")}
                 </p>
               )}
             </li>
@@ -157,9 +211,7 @@ export function Skills() {
   const [entries, setEntries] = useState<AgenticSkillRegistryEntry[] | null>(
     null,
   );
-  const [gaps, setGaps] = useState<KnowledgeAndSkillGaps | null | undefined>(
-    undefined,
-  );
+  const [gaps, setGaps] = useState<GapProjection | undefined>(undefined);
   const [refresh, setRefresh] = useState<SkillRefreshStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -178,7 +230,10 @@ export function Skills() {
         coreApi.getSkillRefreshStatus(),
       ]);
       setEntries(result.revisions ?? []);
-      setGaps(result.gaps);
+      setGaps({
+        knowledge: result.knowledgeGaps ?? null,
+        skills: result.skillGaps ?? null,
+      });
       setRefresh(refreshStatus);
       setError(null);
     } catch (cause) {
@@ -263,7 +318,7 @@ export function Skills() {
       await load();
       setNotice(
         t("skills.refresh.done", {
-          refreshed: String(result.report.refreshed.length),
+          queued: String(result.report.queued.length),
           blocked: String(result.report.blocked.length),
         }),
       );
@@ -431,38 +486,54 @@ export function Skills() {
               </p>
             ) : (
               <div className="skills-pack-list">
-                {nonFreshPacks.map((pack) => {
-                  const review = pack.persisted ?? pack.builtin;
-                  return (
-                    <div className="skills-pack" key={pack.technology}>
-                      <div>
-                        <strong>{pack.technology}</strong>
-                        <p className="muted">{pack.reason}</p>
-                      </div>
-                      <div className="skills-badges">
-                        <Badge tone={packTone(pack.state)}>{pack.state}</Badge>
-                        {review?.reviewBasis === "SOURCE_AVAILABILITY_ONLY" && (
-                          <Badge tone="attention">
-                            {t("skills.refresh.sourceOnly")}
-                          </Badge>
-                        )}
-                        {review?.reviewAfter && (
-                          <span className="muted">
-                            {t("skills.refresh.reviewAfter", {
-                              date: formatDate(review.reviewAfter),
-                            })}
-                          </span>
-                        )}
-                      </div>
+                {nonFreshPacks.map((pack) => (
+                  <div className="skills-pack" key={pack.technology}>
+                    <div>
+                      <strong>{pack.technology}</strong>
+                      <p className="muted">{pack.reason}</p>
+                      <p className="muted">
+                        {t("skills.license.label")}:{" "}
+                        {pack.license ?? t("skills.none")} ·{" "}
+                        {pack.licenseReviewed ? "REVIEWED" : "UNREVIEWED"}
+                      </p>
+                      {pack.supersedesRevisionId && (
+                        <p className="muted">
+                          {t("skills.supersedes")}:{" "}
+                          <code>{pack.supersedesRevisionId}</code>
+                        </p>
+                      )}
+                      {pack.revisionId && (
+                        <p className="muted">
+                          {t("skills.status")}:{" "}
+                          {pack.status ?? t("agentRuntime.value.notRecorded")}{" "}
+                          · {t("skills.scope")}:{" "}
+                          {pack.scope ?? t("agentRuntime.value.notRecorded")}
+                        </p>
+                      )}
                     </div>
-                  );
-                })}
+                    <div className="skills-badges">
+                      <Badge tone={packTone(pack.state)}>{pack.state}</Badge>
+                      {pack.blocking && (
+                        <Badge tone="danger">
+                          {t("skills.refresh.blocked")}
+                        </Badge>
+                      )}
+                      {pack.reviewAfter && (
+                        <span className="muted">
+                          {t("skills.refresh.reviewAfter", {
+                            date: formatDate(pack.reviewAfter),
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
             {refresh.lastOutcome && (
               <p className="muted">
                 {t("skills.refresh.lastOutcome", {
-                  refreshed: String(refresh.lastOutcome.refreshed.length),
+                  queued: String(refresh.lastOutcome.queued.length),
                   blocked: String(refresh.lastOutcome.blocked.length),
                 })}
               </p>
@@ -483,14 +554,14 @@ export function Skills() {
         />
       ) : (
         <div className="skills-list">
-          {entries.map(({ revision, reviewDue }) => {
-            const promotionReason = promotionBlockedReason(
-              revision,
-              reviewDue,
-              t,
-            );
+          {entries.map((entry) => {
+            const { revision } = entry;
+            const promotionReason = promotionBlockedReason(entry, t);
             const inactive =
-              revision.status === "REVOKED" || revision.status === "EXPIRED";
+              revision.status === "REVOKED" ||
+              revision.status === "EXPIRED" ||
+              entry.expired;
+            const compatibility = compatibilityLabel(revision);
             return (
               <Panel
                 key={revision.revisionId}
@@ -504,6 +575,7 @@ export function Skills() {
                       <code>{revision.skillId}</code> ·{" "}
                       <code>{revision.revisionId}</code>
                     </p>
+                    <p className="muted">{revision.description}</p>
                     <p className="muted">{revision.provenance}</p>
                   </div>
                   <div className="skills-badges">
@@ -513,8 +585,11 @@ export function Skills() {
                     <Badge tone={statusTone(revision.status)}>
                       {revision.status}
                     </Badge>
-                    {reviewDue && (
+                    {entry.stale && (
                       <Badge tone="danger">{t("skills.reviewDue")}</Badge>
+                    )}
+                    {entry.expired && (
+                      <Badge tone="danger">{t("skills.expires")}</Badge>
                     )}
                   </div>
                 </div>
@@ -538,27 +613,21 @@ export function Skills() {
                   <div>
                     <dt>{t("skills.uses")}</dt>
                     <dd>
-                      {revision.successCount ?? 0} /{" "}
-                      {revision.failureCount ?? 0}
+                      {verifiedSuccesses(entry)} / {failedUses(entry)} (
+                      {entry.uses.length})
                     </dd>
                   </div>
                   <div>
                     <dt>{t("skills.license.label")}</dt>
-                    <dd>
-                      {revision.license.license} · {revision.license.status}
-                      {revision.license.reviewedAt
-                        ? ` · ${formatDate(revision.license.reviewedAt)}`
-                        : ""}
-                    </dd>
+                    <dd>{licenseLabel(revision, entry.licenseReviewed)}</dd>
                   </div>
                   <div>
                     <dt>{t("skills.freshness")}</dt>
                     <dd>
-                      {revision.reviewAfter
-                        ? t("skills.reviewAfter", {
-                            date: formatTimestamp(revision.reviewAfter),
-                          })
-                        : t("skills.notScheduled")}
+                      {t("skills.reviewAfter", {
+                        date: formatTimestamp(revision.reviewAfter),
+                      })}
+                      {entry.stale ? ` · ${t("skills.reviewDue")}` : ""}
                     </dd>
                   </div>
                   <div>
@@ -578,11 +647,17 @@ export function Skills() {
                   <div>
                     <dt>{t("skills.compatibility")}</dt>
                     <dd>
-                      {revision.compatibility.length > 0
-                        ? revision.compatibility.join(", ")
+                      {compatibility.length > 0
+                        ? compatibility
                         : t("skills.none")}
                     </dd>
                   </div>
+                  {revision.expiresAt && (
+                    <div>
+                      <dt>{t("skills.expires")}</dt>
+                      <dd>{formatTimestamp(revision.expiresAt)}</dd>
+                    </div>
+                  )}
                 </dl>
                 <div className="knowledge-sources">
                   <h3>{t("skills.sources")}</h3>
@@ -591,16 +666,12 @@ export function Skills() {
                   ) : (
                     <ul>
                       {revision.sourceRefs.map((source) => (
-                        <li key={`${source.url}:${source.title ?? ""}`}>
-                          <a href={source.url} target="_blank" rel="noreferrer">
-                            {source.title ?? source.url}
-                          </a>
-                          {source.sha256 && (
-                            <span className="muted">
-                              {" "}
-                              · <code>{shortId(source.sha256, 12)}</code>
-                            </span>
-                          )}
+                        <li key={`${source.sourceRef}:${source.sha256}`}>
+                          <code>{source.sourceRef}</code>
+                          <span className="muted">
+                            {" "}
+                            · <code>{shortId(source.sha256, 12)}</code>
+                          </span>
                         </li>
                       ))}
                     </ul>

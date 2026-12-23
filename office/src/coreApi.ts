@@ -3511,48 +3511,29 @@ export type SkillRevisionStatus =
   | "REVOKED"
   | "EXPIRED";
 
+export type SkillRevisionSource =
+  | "PROPOSAL"
+  | "LEGACY_AGENTIC_SKILL"
+  | "LEGACY_SKILL_PACK";
+
 export interface SkillSourceRef {
-  url: string;
-  title?: string | null;
-  kind?: string | null;
-  sha256?: string | null;
+  sourceRef: string;
+  sha256: string;
 }
 
-export type SkillLicenseStatus =
-  | "UNREVIEWED"
-  | "REVIEWED"
-  | "DENIED"
-  | "NOASSERTION";
-
-export interface SkillLicenseEvidence {
-  license: string;
-  status: SkillLicenseStatus;
-  reviewedAt?: string | null;
-  reviewedBy?: string | null;
+export interface SkillCompatibility {
+  languages: string[];
+  frameworks: string[];
+  versions: string[];
 }
 
-export interface KnowledgeGap {
-  library: string;
-  query: string;
-  reason: string;
-  code?: string;
-  reasons?: string[];
-  manifestVersion?: string | null;
-  evidenceRefs?: string[];
-}
-
-export interface SkillGap {
-  capability: string;
-  reason: string;
-  code: "SKILL_GAP" | "SKILL_STALE" | "KNOWLEDGE_GAP" | string;
-  library?: string | null;
-  workUnitId?: string | null;
-  evidenceRefs?: string[];
-}
-
-export interface KnowledgeAndSkillGaps {
-  knowledge: KnowledgeGap[];
-  skills: SkillGap[];
+export interface SkillContentSections {
+  purpose: string;
+  bestPractices: string[];
+  antiPatterns: string[];
+  securityNotes: string[];
+  deprecations: string[];
+  verification: string[];
 }
 
 /** Immutable append-only skill revision projected by the Core Skill Registry. */
@@ -3560,36 +3541,114 @@ export interface SkillRevision {
   revisionId: string;
   skillId: string;
   name: string;
+  description: string;
   status: SkillRevisionStatus;
   scope: SkillScope;
+  projectId: string | null;
+  requestId: string | null;
+  capability: string;
+  content: string;
   contentSha256: string;
+  sections: SkillContentSections;
   sourceRefs: SkillSourceRef[];
   provenance: string;
-  license: SkillLicenseEvidence;
-  compatibility: string[];
-  reviewAfter: string | null;
+  license: string;
+  compatibility: SkillCompatibility;
+  reviewAfter: string;
   createdAt: string;
   supersedesRevisionId: string | null;
-  content?: string | null;
-  projectId?: string | null;
-  requestId?: string | null;
-  successCount?: number | null;
-  failureCount?: number | null;
-  lastUsedAt?: string | null;
-  promotedAt?: string | null;
-  lastReviewedAt?: string | null;
-  reviewDue?: boolean | null;
-  revokedAt?: string | null;
-  revocationReason?: string | null;
-  ownerApprovedBy?: string | null;
-  expiresAt?: string | null;
-  updatedAt?: string | null;
+  ownerApprovedBy: string | null;
+  licenseReviewedAt: string | null;
+  licenseReviewedBy: string | null;
+  lastReviewedAt: string | null;
+  expiresAt: string | null;
+  sourceKind: SkillRevisionSource;
+  legacyId: string | null;
+}
+
+export interface SkillUseRecord {
+  id: string;
+  revisionId: string;
+  contentSha256: string;
+  projectId: string;
+  requestId: string;
+  sessionId: string | null;
+  role: string;
+  outcome: string;
+  verified: boolean;
+  evidence: string;
+  createdAt: string;
+}
+
+export type SkillGapReason =
+  | "NO_ACTIVE_REVISION"
+  | "STALE"
+  | "LICENSE_NOT_REVIEWED"
+  | "REVOKED"
+  | "EXPIRED"
+  | "INCOMPATIBLE"
+  | "SCOPE_MISMATCH"
+  | "UNLICENSED";
+
+export interface SkillGapRecord {
+  id: string;
+  projectId: string;
+  requestId: string | null;
+  workUnitId: string | null;
+  role: string;
+  capability: string;
+  library: string | null;
+  reason: SkillGapReason;
+  candidateRevisionIds: string[];
+  pinnedLibraries: string[];
+  createdAt: string;
+}
+
+export interface KnowledgeGapRecord {
+  id: string;
+  projectId: string;
+  requestId: string | null;
+  workUnitId: string | null;
+  role: string | null;
+  library: string;
+  query: string;
+  reasons: string[];
+  manifestVersion: string | null;
+  evidenceRefs: string[];
+  createdAt: string;
+}
+
+/** Core KnowledgeGap summary returned by the research response. */
+export interface KnowledgeGap {
+  library: string;
+  query: string;
+  reasons: string[];
+  manifestVersion: string | null;
+  evidenceRefs: string[];
+}
+
+export interface SkillRefreshRequestRecord {
+  id: string;
+  target: string;
+  projectId: string | null;
+  supersedesRevisionId: string | null;
+  reason: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface AgenticKnowledgeRevisionEntry {
+  revision: SkillRevision;
+  stale: boolean;
+  expired: boolean;
+  licenseReviewed: boolean;
 }
 
 export interface AgenticKnowledgeResponse {
   pack: AgenticKnowledgePackRecord | null;
-  revisions?: SkillRevision[];
-  gaps?: KnowledgeAndSkillGaps | null;
+  revisions: AgenticKnowledgeRevisionEntry[];
+  skillGaps: SkillGapRecord[];
+  knowledgeGaps: KnowledgeGapRecord[];
   inventory: {
     manifests: string[];
     libraries: { name: string; version: string | null; manifest: string }[];
@@ -3599,12 +3658,17 @@ export interface AgenticKnowledgeResponse {
 
 export interface AgenticSkillRegistryEntry {
   revision: SkillRevision;
-  reviewDue: boolean;
+  stale: boolean;
+  expired: boolean;
+  licenseReviewed: boolean;
+  uses: SkillUseRecord[];
 }
 
 export interface AgenticSkillRegistryResponse {
-  revisions?: AgenticSkillRegistryEntry[];
-  gaps?: KnowledgeAndSkillGaps | null;
+  revisions: AgenticSkillRegistryEntry[];
+  skillGaps: SkillGapRecord[];
+  knowledgeGaps: KnowledgeGapRecord[];
+  refreshRequests: SkillRefreshRequestRecord[];
 }
 
 export type SkillPackState =
@@ -3614,24 +3678,21 @@ export type SkillPackState =
   | "STALE"
   | "MISSING";
 
-export type SkillReviewBasis = "SOURCE_AVAILABILITY_ONLY" | "CONTENT_REVIEWED";
-
-export interface SkillPackSummary {
-  version: string;
-  contentSha256: string;
-  sourceCheckedAt: string;
-  contentReviewedAt: string;
-  reviewBasis: SkillReviewBasis;
-  reviewAfter: string;
-}
-
-export interface SkillPackStatus {
+export interface SkillRefreshPackStatus {
   technology: string;
   state: SkillPackState;
   blocking: boolean;
-  persisted: SkillPackSummary | null;
-  builtin: SkillPackSummary | null;
+  revisionId: string | null;
+  skillId: string | null;
+  status: SkillRevisionStatus | null;
+  scope: SkillScope | null;
+  contentSha256: string | null;
+  reviewAfter: string | null;
+  license: string | null;
+  licenseReviewed: boolean;
+  sourceCheckedAt: string | null;
   reason: string;
+  supersedesRevisionId: string | null;
 }
 
 export interface SkillRefreshReport {
@@ -3641,6 +3702,7 @@ export interface SkillRefreshReport {
   projectsChecked: number;
   projectsSkipped: number;
   projectTotal: number;
+  queued: string[];
   refreshed: string[];
   due: string[];
   blocked: string[];
@@ -3655,7 +3717,7 @@ export interface SkillRefreshStatus {
   nextRunAt: string | null;
   lastOutcome: SkillRefreshReport | null;
   lastError: string | null;
-  packs: SkillPackStatus[];
+  packs: SkillRefreshPackStatus[];
   due: number;
   blocked: number;
   truncated: boolean;
@@ -5530,7 +5592,6 @@ export const coreApi = {
     request<{
       gap: KnowledgeGap;
       pack: AgenticKnowledgePackRecord;
-      revision: SkillRevision;
       inventory: AgenticKnowledgeResponse["inventory"];
     }>(`/agentic/requests/${encodeURIComponent(id)}/knowledge`, {
       method: "POST",

@@ -51,9 +51,6 @@ function skillsLabel(
   skills: AgentSessionDto["skillRevisions"],
   t: ReturnType<typeof useI18n>["t"],
 ): string {
-  if (skills === undefined || skills === null) {
-    return t("agentRuntime.value.notRecorded");
-  }
   if (skills.length === 0) return t("agentRuntime.value.none");
   return skills
     .map((skill) => `${skill.skillId}@${skill.revisionId.slice(0, 8)}`)
@@ -276,15 +273,15 @@ export function AgentRuntimeFacts({
                             revision:
                               session.promptBundleRevision ??
                               t("agentRuntime.value.notRecorded"),
-                            hash: session.bundleSha256
-                              ? shortId(session.bundleSha256, 12)
+                            hash: session.promptBundleSha256
+                              ? shortId(session.promptBundleSha256, 12)
                               : t("agentRuntime.value.notRecorded"),
                           })}
                         </span>
                         <span className="agent-runtime-note">
                           {t("agentRuntime.sessions.outputSchema", {
                             schema:
-                              session.outputSchemaId ??
+                              session.schemaId ??
                               t("agentRuntime.value.notRecorded"),
                             hash: session.schemaSha256
                               ? shortId(session.schemaSha256, 12)
@@ -305,13 +302,6 @@ export function AgentRuntimeFacts({
                             ),
                           })}
                         </span>
-                        {session.action && (
-                          <span className="agent-runtime-note">
-                            {t("agentRuntime.sessions.action", {
-                              action: session.action,
-                            })}
-                          </span>
-                        )}
                       </td>
                       <td data-label={t("agentRuntime.sessions.toolPack")}>
                         <code>{session.toolPack}</code>
