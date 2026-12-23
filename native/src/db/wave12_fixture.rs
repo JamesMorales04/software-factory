@@ -202,6 +202,9 @@ impl Database {
             updated_at: now.into(),
             dependencies: Default::default(),
             environment: Default::default(),
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         }
         .compute_hash();
         sqlx::query::query(
@@ -280,9 +283,10 @@ impl Database {
                 max_in_flight_operations: NonZeroU32::new(4).unwrap(),
             },
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-                observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+                enabled: true,
+                identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: NonZeroU32::new(2).unwrap(),
+                action: crate::execution_policy::ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             auto_start: AutoStartPolicy {
@@ -460,9 +464,10 @@ impl Database {
                 max_in_flight_operations: NonZeroU32::new(2).unwrap(),
             },
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: NonZeroU32::new(3).unwrap(),
-                escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-                observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+                enabled: true,
+                identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: NonZeroU32::new(3).unwrap(),
+                action: crate::execution_policy::ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             expires_at: Utc::now() + Duration::days(1),
@@ -1293,6 +1298,9 @@ fn wave12_project_config(now: &str) -> crate::lead::ProjectConfig {
         license_policy: crate::lead::LicensePolicy::default(),
         dependencies: Default::default(),
         environment: Default::default(),
+        documentation_baseline: Default::default(),
+        platforms: Vec::new(),
+        planning: Default::default(),
         active: true,
         updated_at: now.into(),
     }

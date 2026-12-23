@@ -221,6 +221,20 @@ Rules:
   AgenticSpec or Campaign as execution-bound; a retryable frozen environment
   spec does not hide the recompile action.
 
+### Target Nix platforms
+
+Target Nix system configuration is validated data, not a fixed
+`x86_64-linux`-only policy: `runtime.environmentBuilder.defaultPlatform` /
+`platforms[]` and project `platforms[]` accept bounded `<arch>-<os>` Nix system
+tokens (default `x86_64-linux`). Core selects the project's first platform
+supported by the builder descriptor and binds the selected platform through
+`plan.builder.platform`, `spec.platform`, build receipt metadata and check
+execution metadata; the builder evaluates Nix metadata and generates flake
+files for that exact system. A project platform unsupported by the configured
+builder blocks planning with `ENVIRONMENT_UNSUPPORTED` instead of silently
+falling back. This is target Nix platform configuration, not Windows host
+support (tracked separately in W9).
+
 ## 5. Lead approval and Core freeze
 
 ```json

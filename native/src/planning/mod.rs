@@ -30,16 +30,16 @@ pub mod skills;
 pub mod stack;
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const R0_AUTONOMY_POINTS: u16 = 8;
-pub const MAX_OPTIONS: usize = 8;
-pub const MAX_TEXT_CHARS: usize = 4_000;
-pub const MAX_SHORT_CHARS: usize = 500;
-pub const MAX_LIST_ITEMS: usize = 64;
-pub const MAX_REFS: usize = 16;
-pub const MAX_CHECKS: usize = 32;
-pub const MAX_DOCS: usize = 32;
-pub const MAX_SKILLS: usize = 16;
-pub const MAX_DEPENDENCIES: usize = 4096;
+/// High technical representation ceilings, never productivity caps.
+pub const MAX_OPTIONS: usize = 64;
+pub const MAX_TEXT_CHARS: usize = 16_000;
+pub const MAX_SHORT_CHARS: usize = 2_000;
+pub const MAX_LIST_ITEMS: usize = 2_048;
+pub const MAX_REFS: usize = 512;
+pub const MAX_CHECKS: usize = 2_048;
+pub const MAX_DOCS: usize = 512;
+pub const MAX_SKILLS: usize = 256;
+pub const MAX_DEPENDENCIES: usize = 16_384;
 
 fn bounded_text(name: &str, value: &str, max: usize) -> Result<(), String> {
     if value.trim().is_empty() || value.chars().count() > max || value.chars().any(char::is_control)
@@ -99,8 +99,8 @@ impl PlanningSignals {
         if self.objective.trim().is_empty() || self.objective.chars().count() > 4_000 {
             return Err("objective is required and bounded".into());
         }
-        if self.expected_units > 24 {
-            return Err("expected units exceed the supported bound".into());
+        if self.expected_units > 1_000_000 {
+            return Err("expected units value is implausibly large".into());
         }
         Ok(())
     }
@@ -840,7 +840,9 @@ impl StackDecision {
         )?;
         bounded_text("stack reason", &self.reason, MAX_TEXT_CHARS)?;
         bounded_text("stack confidence", &self.confidence, 32)?;
-        bounded_text("stack ADR path", &self.adr_path, MAX_SHORT_CHARS)?;
+        if !self.adr_path.trim().is_empty() {
+            bounded_text("stack ADR path", &self.adr_path, MAX_SHORT_CHARS)?;
+        }
         let mut ids = BTreeSet::new();
         for option in &self.options {
             option.validate()?;
@@ -854,18 +856,12 @@ impl StackDecision {
         if self.reason.trim().is_empty()
             || self.confidence.trim().is_empty()
             || self.required_capabilities.is_empty()
-            || self.adr_path.trim().is_empty()
         {
-            return Err(
-                "stack decision reason, confidence, capabilities and ADR are required".into(),
-            );
+            return Err("stack decision reason, confidence and capabilities are required".into());
         }
         self.dependency_plan.validate()?;
-        if self.stack_change
-            && self.autonomy_points > R0_AUTONOMY_POINTS
-            && self.owner_approval.as_deref().is_none_or(str::is_empty)
-        {
-            return Err("a stack change above the R0 point budget requires owner approval".into());
+        if self.stack_change && self.owner_approval.as_deref().is_none_or(str::is_empty) {
+            return Err("a stack change requires explicit owner approval".into());
         }
         Ok(())
     }
@@ -1426,8 +1422,8 @@ pub struct DefinitionOfDone {
 
 impl DefinitionOfDone {
     pub fn validate(&self) -> Result<(), String> {
-        if self.project_checks.is_empty() || self.project_checks.len() > MAX_CHECKS {
-            return Err("definition of done requires bounded project checks".into());
+        if self.project_checks.len() > MAX_CHECKS {
+            return Err("definition of done project checks exceed the representation bound".into());
         }
         if self.unit_checks.len() > MAX_CHECKS {
             return Err("definition of done unit checks exceed the bound".into());
@@ -1585,13 +1581,15 @@ mod tests {
     }
 
     #[test]
-    fn stack_change_above_budget_requires_owner_approval() {
+    fn stack_change_requires_owner_approval() {
         let mut change = decision();
         change.stack_change = true;
-        change.autonomy_points = R0_AUTONOMY_POINTS + 1;
         assert!(change.validate(PlanningLane::FormalSpec).is_err());
         change.owner_approval = Some("owner".into());
         assert!(change.validate(PlanningLane::FormalSpec).is_ok());
+        let mut no_adr = decision();
+        no_adr.adr_path = String::new();
+        assert!(no_adr.validate(PlanningLane::FormalSpec).is_ok());
     }
 
     #[test]

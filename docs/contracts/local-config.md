@@ -38,9 +38,9 @@ here and to `factory.example.json` in the same wave.
 |---|---|
 | `officePort` | Local Office publication port |
 | `defaultExecutionProfile` | Profile id used when a request does not choose one |
-| `environmentBuilder` | `image`, `digest`, `defaultPlatform`, `platforms[]`, `defaultNixpkgs` |
-| `storage` | retention/pagination/artifact thresholds (technical, no productivity caps) |
-| `progress` | evidence-delta no-progress policy (`enabled`, thresholds, action) |
+| `environmentBuilder` | `image`, `digest`, `defaultPlatform`, `platforms[]`, `defaultNixpkgs`. Target Nix system configuration (default `x86_64-linux`), not Windows host support. `defaultPlatform` must be listed in `platforms`; tokens are validated bounded `<arch>-<os>` Nix systems. |
+| `storage` | `eventPageSize` (default 200), `projectTreePageSize` (500), `projectRefPageSize` (200), `traceEventLimit` (200), `stageTelemetryLimit` (500), `maxPayloadBytes` (1048576), `retentionDays` (default `null` = unlimited/no cleanup). Technical pagination/payload/retention bounds, never productivity caps; high hard ceilings are validated (`1..=5000` pages, `256..=64 MiB` payload, retention `null` or `1..=36500` days). Retention cleanup only prunes safe rebuildable ephemeral caches (`project_discoveries`, `github_issue_page_etags`), never immutable evidence/config/audit tables. |
+| `progress` | Evidence-delta no-progress policy: `enabled` (false disables the breaker), `identicalFailureThreshold` (default 3 repeated identical failure/blocker fingerprints), `noDeltaThreshold` (default 4 checkpoints without verified evidence delta), `action` (`DIAGNOSE`/`ESCALATE`/`PAUSE`). No wall-clock timeout or heartbeat participates: only verified evidence delta resets stagnation, and heartbeats/stream activity never do. Per-profile `progress` (and runtime default) configure thresholds; optional `autonomy` repair policy remains explicit. |
 
 ### `providers[]`
 
@@ -69,7 +69,23 @@ identity headers are never trusted.
 
 `id`, `name`, `description`, `roles` (`lead`, `implementer`, `semanticReviewer`
 and future role ids from the registry), `reasoning`, `operations` (technical),
-`progress` overrides, `autoStart` risk classes.
+`progress` (`enabled`, `identicalFailureThreshold`, `noDeltaThreshold`,
+`action`, optional `autonomy`), `autoStart` risk classes. There are no mandatory
+numeric attempt/session/turn/cost/wall-clock caps; optional budgets use `null`
+for unlimited.
+
+Runtime configuration resolution is `env > stored config > defaults`.
+Documented environment overrides:
+`FACTORY_STORAGE_EVENT_PAGE_SIZE`, `FACTORY_STORAGE_PROJECT_TREE_PAGE_SIZE`,
+`FACTORY_STORAGE_PROJECT_REF_PAGE_SIZE`, `FACTORY_STORAGE_TRACE_EVENT_LIMIT`,
+`FACTORY_STORAGE_STAGE_TELEMETRY_LIMIT`, `FACTORY_STORAGE_MAX_PAYLOAD_BYTES`,
+`FACTORY_STORAGE_RETENTION_DAYS`, `FACTORY_PROGRESS_ENABLED`,
+`FACTORY_PROGRESS_IDENTICAL_FAILURE_THRESHOLD`,
+`FACTORY_PROGRESS_NO_DELTA_THRESHOLD`, `FACTORY_PROGRESS_ACTION`,
+`FACTORY_ENVIRONMENT_BUILDER_DEFAULT_PLATFORM` /
+`FACTORY_ENVIRONMENT_BUILDER_PLATFORM`, `FACTORY_ENVIRONMENT_BUILDER_PLATFORMS`,
+`FACTORY_ENVIRONMENT_DEFAULT_NIXPKGS`.
+`GET/PUT /settings/runtime` persists and projects the effective values.
 
 ### `agentRoles[]` (when persisted configurable)
 
@@ -96,9 +112,25 @@ role refactor is tracked separately in `docs/implementation/core-program-tracker
   `{ "allowed": string[], "denied": string[], "allowUnfree": boolean }`
   (default allowed `MIT`, `Apache-2.0`, `BSD-3-Clause`; denied identifiers are
   validated and take precedence).
-- `documentationBaseline` (`none`/preset/custom), `platforms[]`.
+- `documentationBaseline`: `"none"` (default; no required docs and no
+  `missing_docs` signal), `"minimal"`/`"standard"` presets, or custom
+  `{ "documents": [{ "path": "...", "purpose": "..." }] }`. No AGENTS.md or
+  OpenSpec mandate is hardcoded; the baseline drives the documentation plan and
+  DoD documentation checks.
+- `platforms[]`: validated target Nix system tokens (for example
+  `x86_64-linux`, `aarch64-linux`); empty inherits runtime builder defaults. Core
+  selects the first project platform supported by the builder and binds it in
+  plan, spec, build, check and receipt metadata.
+- `planning`: validated planning/workflow policy
+  `{ "openspecRequired": false, "requiredArtifacts": [], "requiredReviewers": [], "maxPlanRepairAttempts": null }`.
+  Deterministic lane floors and Core plan-review authority are never weakened;
+  OpenSpec is mandatory only when `openspecRequired` is true;
+  `maxPlanRepairAttempts: null` means no product cap. Required DoD coverage
+  comes from `qualityProfile.requiredKinds/requiredTags`, never fixed keys.
 - `charter`: `scopeSummary`, `excludedPaths`, `allowedExternalEffects`,
-  `reservedActions`, `budgets` with `null` = unlimited, optionally visible in UI.
+  `reservedActions`, `budgets` where each of `maxCostMicros`,
+  `maxWallClockSecs`, `maxRepairCycles`, `maxToolInstalls` is `null` = unlimited
+  and shown explicitly in Office.
 - `environment.dynamicTools`: validated deep partial object with defaults
   `{ "enabled": true, "autoInstall": true, "licensePolicy": "project",
   "maxToolInstalls": null }` (`null` = unlimited). `enabled=false` disables
@@ -136,6 +168,9 @@ role refactor is tracked separately in `docs/implementation/core-program-tracker
 Tool acquisition policy, catalog overrides/entries (including handler kind and
 scope requirement), tool packs, MCP server definitions with
 transport/url/token, temporary grants excluded (state, not configuration).
+`maxGrantsPerAttempt` and `maxReplansBeforeEscalation` are optional nullable
+budgets (`null` = unlimited, visible in Office); `grantTtlSecs`/`maxTtlSecs`
+remain required technical TTL bounds.
 See [tool capabilities](tool-capabilities.md) for the validated registry/pack
 data model and workspace read sandbox contract.
 
@@ -173,6 +208,9 @@ Core must be idle and the import replaces configuration sections atomically.
 ## Tests required
 
 - Example file schema validation and unknown-field rejection.
+- Runtime storage pagination/payload/retention, evidence-delta progress
+  disabled/configurable/no clock reset, platform validation/selection.
+- Office nullable budget/unlimited displays and project files pagination.
 - Export → import on fresh volume → projects/providers/charters restored.
 - Provider token and Tailscale config round-trip; project re-clone/registration.
 - No work-state rows exported; no secrets in logs/events.

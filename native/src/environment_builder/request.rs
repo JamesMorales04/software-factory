@@ -119,7 +119,10 @@ pub fn descriptor_from(mut get: impl FnMut(&str) -> Option<String>) -> Descripto
     let policy_revision = get("FACTORY_ENVIRONMENT_BUILDER_POLICY_REVISION")
         .map(|value| value.trim().to_owned())
         .unwrap_or_else(|| BUILDER_POLICY_REVISION.to_owned());
-    let status = if image.is_empty() || digest.is_empty() {
+    let status = if image.is_empty()
+        || digest.is_empty()
+        || crate::runtime_config::validate_platform_token(&platform).is_err()
+    {
         EnvironmentBuilderStatus::Unavailable
     } else {
         EnvironmentBuilderStatus::Ready

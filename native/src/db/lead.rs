@@ -1765,9 +1765,10 @@ async fn load_start_identity(
 /// start always freezes the profile's own values instead.
 fn fixture_progress_policy() -> crate::execution_policy::ProgressPolicy {
     crate::execution_policy::ProgressPolicy {
-        diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).expect("non-zero"),
-        escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).expect("non-zero"),
-        observation_timeout_secs: std::num::NonZeroU32::new(300).expect("non-zero"),
+        enabled: true,
+        identical_failure_threshold: std::num::NonZeroU32::new(3).expect("non-zero"),
+        no_delta_threshold: std::num::NonZeroU32::new(2).expect("non-zero"),
+        action: crate::execution_policy::ProgressAction::Diagnose,
         autonomy: Default::default(),
     }
 }
@@ -1901,7 +1902,7 @@ fn validate_profile_authorization(
     if !grant_risk_within_profile
         || !autonomy_matches
         || grant.max_timeout_secs > profile.operations.tool_call_timeout_secs.get()
-        || grant.max_parallel != 1
+        || grant.max_parallel != crate::intake::execution_policy_terms(profile).max_parallel
         || grant.progress != profile.progress
     {
         return Err(Error::Forbidden(
@@ -4605,7 +4606,7 @@ impl Database {
             })
             .collect();
         let mut outcome = supervisor
-            .checkpoint(campaign_id, checkpoint, &fresh_evidence, gate)
+            .checkpoint(campaign_id, checkpoint, evidence, gate)
             .map_err(|error| match error {
                 ProgressError::WorkItemRetirementRequired { active: _ } => Error::Conflict(
                     "progress work-item capacity reached and no accepted work item can be retired; archive an active unit or complete and validate one",
@@ -4769,14 +4770,12 @@ impl Database {
         .await?;
         match outcome.decision {
             crate::execution_policy::ContinuationDecision::Diagnose
-            | crate::execution_policy::ContinuationDecision::Escalate => {
-                let state_name = if matches!(
-                    outcome.decision,
-                    crate::execution_policy::ContinuationDecision::Escalate
-                ) {
-                    "ESCALATE"
-                } else {
-                    "DIAGNOSE"
+            | crate::execution_policy::ContinuationDecision::Escalate
+            | crate::execution_policy::ContinuationDecision::Pause => {
+                let state_name = match outcome.decision {
+                    crate::execution_policy::ContinuationDecision::Escalate => "ESCALATE",
+                    crate::execution_policy::ContinuationDecision::Pause => "PAUSE",
+                    _ => "DIAGNOSE",
                 };
                 sqlx::query::query(
                     "INSERT INTO progress_holds
@@ -5586,6 +5585,9 @@ mod tests {
             },
             license_policy: crate::lead::LicensePolicy::default(),
             dependencies: Default::default(),
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
 
@@ -5736,9 +5738,10 @@ mod tests {
 
     fn progress_policy() -> crate::execution_policy::ProgressPolicy {
         crate::execution_policy::ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }
@@ -8372,6 +8375,9 @@ mod tests {
                 dependencies: None,
 
                 environment: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
             },
         )
         .await

@@ -60,9 +60,10 @@ fn profile_content() -> ExecutionProfileContent {
             max_in_flight_operations: std::num::NonZeroU32::new(4).unwrap(),
         },
         progress: ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         },
         auto_start: AutoStartPolicy {
@@ -140,6 +141,9 @@ async fn fixture() -> Fixture {
                 dependencies: None,
 
                 environment: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
             },
         )
         .await

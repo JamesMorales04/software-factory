@@ -1172,8 +1172,11 @@ pub struct ValidatedWorkGraph {
     pub graph_sha256: String,
 }
 
-pub const MAX_WORK_UNITS: usize = 24;
-pub const MAX_UNIT_PATHS: usize = 32;
+/// High technical representation ceilings, never productivity caps.
+pub const MAX_WORK_GRAPH_UNITS: usize = 4_096;
+pub const MAX_UNIT_PATHS: usize = 4_096;
+pub const MAX_UNIT_PREDECESSORS: usize = 4_096;
+pub const MAX_UNIT_ACCEPTANCE: usize = 1_024;
 
 /// Deterministic WorkGraph validation. Cycles, unknown predecessors, unsafe
 /// paths, out-of-scope paths, duplicate ids, empty units and overlapping
@@ -1185,9 +1188,9 @@ pub fn validate_work_graph(
     if model.units.is_empty() {
         return Err("work graph is empty".into());
     }
-    if model.units.len() > MAX_WORK_UNITS {
+    if model.units.len() > MAX_WORK_GRAPH_UNITS {
         return Err(format!(
-            "work graph exceeds the {MAX_WORK_UNITS}-unit bound"
+            "work graph exceeds the {MAX_WORK_GRAPH_UNITS}-unit representation bound"
         ));
     }
     let mut by_id = BTreeMap::new();
@@ -1204,12 +1207,12 @@ pub fn validate_work_graph(
         if unit.title.len() > 200 || unit.objective.len() > 4_000 {
             return Err(format!("work unit {} text exceeds the bound", unit.id));
         }
-        if unit.depends_on.len() > MAX_WORK_UNITS {
+        if unit.depends_on.len() > MAX_UNIT_PREDECESSORS {
             return Err(format!("work unit {} has too many predecessors", unit.id));
         }
         if unit.paths.is_empty() || unit.paths.len() > MAX_UNIT_PATHS {
             return Err(format!(
-                "work unit {} must declare 1-{MAX_UNIT_PATHS} paths",
+                "work unit {} must declare at least one path and at most {MAX_UNIT_PATHS}",
                 unit.id
             ));
         }
@@ -1232,7 +1235,7 @@ pub fn validate_work_graph(
                 return Err(format!("work unit {} repeats path {:?}", unit.id, path));
             }
         }
-        if unit.acceptance.is_empty() || unit.acceptance.len() > 20 {
+        if unit.acceptance.is_empty() || unit.acceptance.len() > MAX_UNIT_ACCEPTANCE {
             return Err(format!(
                 "work unit {} must declare 1-20 acceptance statements",
                 unit.id
@@ -1433,8 +1436,9 @@ pub struct FrozenAssertion {
     pub check_id: String,
 }
 
-pub const MAX_SPEC_REQUIREMENTS: usize = 40;
-pub const MAX_SPEC_CASES: usize = 12;
+/// High technical representation ceilings, never productivity caps.
+pub const MAX_SPEC_REQUIREMENTS: usize = 4_096;
+pub const MAX_SPEC_CASES: usize = 1_024;
 
 /// Deterministic spec compilation. Requirement, assertion and check
 /// identities are derived from position and revision, never from model text.
@@ -1448,7 +1452,7 @@ pub fn compile_spec(draft: &SpecDraftModel, revision: u32) -> Result<FrozenSpec,
     }
     if draft.requirements.is_empty() || draft.requirements.len() > MAX_SPEC_REQUIREMENTS {
         return Err(format!(
-            "spec must declare 1-{MAX_SPEC_REQUIREMENTS} requirements"
+            "spec must declare at least one requirement and at most {MAX_SPEC_REQUIREMENTS}"
         ));
     }
     let mut requirements = Vec::with_capacity(draft.requirements.len());

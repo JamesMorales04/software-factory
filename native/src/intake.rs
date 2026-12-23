@@ -23,8 +23,9 @@ use crate::lead::{
 /// Core-owned validity of one explicit execution-policy grant. This is a
 /// grant-lifetime bound, not a Campaign productivity deadline.
 pub const EXECUTION_POLICY_VALIDITY_DAYS: i64 = 30;
-/// Bounded concurrent implementation capacity. It is not a lifetime work cap.
-pub const EXECUTION_POLICY_MAX_PARALLEL: u32 = 1;
+/// Technical concurrent implementation capacity ceiling. The active profile's
+/// `maxInFlightOperations` configures capacity; this is not a lifetime work cap.
+pub const EXECUTION_POLICY_MAX_PARALLEL: u32 = crate::lead::MAX_TECHNICAL_PARALLEL;
 
 /// Material bounds of the non-autonomous grant that an operator is
 /// acknowledging. This is a projection of Core policy, not a second authority.
@@ -65,7 +66,11 @@ pub fn execution_policy_terms(profile: &ExecutionProfileContent) -> IntakeExecut
         autonomous_start: profile.auto_start.enabled && !risk_classes.is_empty(),
         risk_classes,
         validity_days: EXECUTION_POLICY_VALIDITY_DAYS,
-        max_parallel: EXECUTION_POLICY_MAX_PARALLEL,
+        max_parallel: profile
+            .operations
+            .max_in_flight_operations
+            .get()
+            .min(EXECUTION_POLICY_MAX_PARALLEL),
         max_timeout_secs: profile.operations.tool_call_timeout_secs.get(),
         progress: profile.progress,
         operations: profile.operations,
@@ -304,15 +309,24 @@ pub fn validate_execution_scope(
     {
         return Err(IntakeScopeError::RouteMismatch);
     }
+    let max_parallel = profile
+        .operations
+        .max_in_flight_operations
+        .get()
+        .min(EXECUTION_POLICY_MAX_PARALLEL);
     if proposal.max_parallel == 0
         || proposal.max_parallel > grant.max_parallel
-        || proposal.max_parallel > EXECUTION_POLICY_MAX_PARALLEL
+        || proposal.max_parallel > max_parallel
     {
         return Err(IntakeScopeError::ParallelUnavailable);
     }
-    if proposal.budget.timeout_secs == 0
-        || proposal.budget.timeout_secs > grant.max_timeout_secs
-        || proposal.budget.timeout_secs > profile.operations.tool_call_timeout_secs.get()
+    let max_timeout_secs = if proposal.budget.timeout_secs == 0 {
+        profile.operations.tool_call_timeout_secs.get()
+    } else {
+        proposal.budget.timeout_secs
+    };
+    if max_timeout_secs > grant.max_timeout_secs
+        || max_timeout_secs > profile.operations.tool_call_timeout_secs.get()
     {
         return Err(IntakeScopeError::OperationTimeout);
     }
@@ -321,8 +335,8 @@ pub fn validate_execution_scope(
         route: grant.route.clone(),
         allowed_paths: grant.allowed_paths.clone(),
         capabilities: grant.capabilities.clone(),
-        max_parallel: proposal.max_parallel.min(EXECUTION_POLICY_MAX_PARALLEL),
-        max_timeout_secs: proposal.budget.timeout_secs,
+        max_parallel: proposal.max_parallel.min(max_parallel),
+        max_timeout_secs,
         progress: profile.progress,
         operations: profile.operations,
     })
@@ -385,9 +399,10 @@ mod tests {
 
     fn progress() -> ProgressPolicy {
         ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }

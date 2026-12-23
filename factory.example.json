@@ -14,14 +14,18 @@
     },
     "storage": {
       "eventPageSize": 200,
-      "retentionDays": null,
-      "maxPayloadBytes": 1048576
+      "projectTreePageSize": 500,
+      "projectRefPageSize": 200,
+      "traceEventLimit": 200,
+      "stageTelemetryLimit": 500,
+      "maxPayloadBytes": 1048576,
+      "retentionDays": null
     },
     "progress": {
       "enabled": true,
       "identicalFailureThreshold": 3,
       "noDeltaThreshold": 4,
-      "action": "diagnose"
+      "action": "DIAGNOSE"
     }
   },
   "access": {
@@ -92,6 +96,20 @@
           "R0",
           "R1"
         ]
+      },
+      "operations": {
+        "modelRequestTimeoutSecs": 300,
+        "toolCallTimeoutSecs": 600,
+        "maxRequestBytes": 2097152,
+        "maxResponseBytes": 2097152,
+        "maxGenerationTokens": 8192,
+        "maxInFlightOperations": 4
+      },
+      "progress": {
+        "enabled": true,
+        "identicalFailureThreshold": 3,
+        "noDeltaThreshold": 4,
+        "action": "DIAGNOSE"
       }
     }
   ],
@@ -170,6 +188,12 @@
         "ignoredPaths": [],
         "registries": [],
         "egressHosts": []
+      },
+      "planning": {
+        "openspecRequired": false,
+        "requiredArtifacts": [],
+        "requiredReviewers": [],
+        "maxPlanRepairAttempts": null
       }
     }
   ],
@@ -184,17 +208,23 @@
         "playwright"
       ],
       "autoGrantClasses": [
-        "READ",
-        "WRITE",
-        "EXECUTE_CHECKS"
+        "READ_REPOSITORY",
+        "WRITE_SCOPED",
+        "EXECUTE_FROZEN",
+        "MCP_READONLY",
+        "NEW_MCP_SERVER",
+        "EXTERNAL_SIDE_EFFECT"
       ],
       "ownerGrantClasses": [
         "NETWORK",
         "SECRETS",
-        "EXTERNAL_SIDE_EFFECT"
+        "EXECUTE_ARBITRARY"
       ],
       "maxGrantsPerAttempt": null,
-      "grantTtlSecs": 900
+      "grantTtlSecs": 900,
+      "maxReplansBeforeEscalation": null,
+      "maxTtlSecs": 3600,
+      "onMissingTool": "AUTO_GRANT_THEN_REPLAN"
     },
     "catalogOverrides": [],
     "mcpServers": []

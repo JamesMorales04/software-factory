@@ -1621,6 +1621,10 @@ pub struct EnvironmentBuilderDescriptor {
     pub digest: String,
     #[serde(default = "default_platform_string")]
     pub platform: String,
+    /// Target Nix platforms accepted by this builder descriptor. Empty means
+    /// the descriptor accepts its configured `platform` only.
+    #[serde(default = "default_platforms")]
+    pub platforms: Vec<String>,
     #[serde(default = "default_builder_policy_revision")]
     pub policy_revision: String,
     /// Builder-pinned nixpkgs revision used when neither the request nor the
@@ -1635,6 +1639,10 @@ fn default_platform_string() -> String {
     DEFAULT_PLATFORM.into()
 }
 
+fn default_platforms() -> Vec<String> {
+    vec![DEFAULT_PLATFORM.into()]
+}
+
 fn default_builder_policy_revision() -> String {
     ENVIRONMENT_POLICY_REVISION.into()
 }
@@ -1645,6 +1653,7 @@ impl Default for EnvironmentBuilderDescriptor {
             image: String::new(),
             digest: String::new(),
             platform: default_platform_string(),
+            platforms: default_platforms(),
             policy_revision: default_builder_policy_revision(),
             default_nixpkgs: DEFAULT_ENVIRONMENT_NIXPKGS.into(),
             status: EnvironmentBuilderStatus::Unavailable,
@@ -1677,13 +1686,14 @@ impl EnvironmentBuilderDescriptor {
                 "builder image digest must be a sha256: digest without a tag",
             ));
         }
-        if self.platform != DEFAULT_PLATFORM {
+        crate::runtime_config::validate_platform_token(&self.platform)
+            .map_err(|message| invalid(&message))?;
+        crate::runtime_config::validate_platforms(&self.platforms)
+            .map_err(|message| invalid(&message))?;
+        if !self.platforms.is_empty() && !self.platforms.contains(&self.platform) {
             return Err(EnvironmentError::new(
                 EnvironmentBlockerCode::EnvironmentUnsupported,
-                format!(
-                    "builder platform {} is not supported by the current frozen policy",
-                    self.platform
-                ),
+                "builder default platform must be listed in platforms",
             ));
         }
         bounded_text("builder policy revision", &self.policy_revision, 128)?;
@@ -1691,6 +1701,46 @@ impl EnvironmentBuilderDescriptor {
             validate_nixpkgs_pin(&self.default_nixpkgs)?;
         }
         Ok(())
+    }
+
+    pub fn supports_platform(&self, platform: &str) -> bool {
+        if self.platforms.is_empty() {
+            platform == self.platform
+        } else {
+            self.platforms.iter().any(|item| item == platform)
+        }
+    }
+
+    /// Select the project's first supported target platform, or the descriptor
+    /// default when the project declares none. This is target Nix system
+    /// selection, not host-OS support.
+    pub fn select_platform(
+        &self,
+        project_platforms: &[String],
+    ) -> Result<String, EnvironmentError> {
+        crate::runtime_config::validate_platforms(project_platforms)
+            .map_err(|message| invalid(&message))?;
+        if project_platforms.is_empty() {
+            return Ok(self.platform.clone());
+        }
+        project_platforms
+            .iter()
+            .find(|platform| self.supports_platform(platform))
+            .cloned()
+            .ok_or_else(|| {
+                EnvironmentError::new(
+                    EnvironmentBlockerCode::EnvironmentUnsupported,
+                    format!(
+                        "project platforms {:?} are not supported by builder platforms {:?}",
+                        project_platforms,
+                        if self.platforms.is_empty() {
+                            vec![self.platform.clone()]
+                        } else {
+                            self.platforms.clone()
+                        }
+                    ),
+                )
+            })
     }
 
     pub fn is_available(&self) -> bool {
@@ -3083,7 +3133,7 @@ pub fn compile_environment_plan(
     let mut files = committed_environment_files(input.conventions);
     if source == EnvironmentPlanSource::Generated {
         let generated = if explicit.files.is_empty() {
-            generate_environment_files(explicit)?
+            generate_environment_files(explicit, &input.builder.platform)?
         } else {
             explicit.files.clone()
         };
@@ -3196,6 +3246,7 @@ fn committed_environment_files(conventions: &ProjectConventions) -> Vec<Environm
 
 fn generate_environment_files(
     explicit: &ExplicitEnvironmentConstraints,
+    platform: &str,
 ) -> Result<BTreeMap<String, String>, EnvironmentError> {
     let nixpkgs = explicit
         .nixpkgs
@@ -3225,7 +3276,7 @@ fn generate_environment_files(
         .collect::<Vec<_>>()
         .join(" ");
     let flake = format!(
-        "{{\n  description = \"Factory frozen environment\";\n  inputs.nixpkgs.url = \"{nixpkgs}\";\n  outputs = {{ self, nixpkgs }}:\n    let\n      system = \"{DEFAULT_PLATFORM}\";\n      pkgs = import nixpkgs {{ inherit system; }};\n    in {{\n      devShells.${{system}}.default = pkgs.mkShell {{ buildInputs = [ {build_inputs} ]; }};\n    }};\n}}\n"
+        "{{\n  description = \"Factory frozen environment\";\n  inputs.nixpkgs.url = \"{nixpkgs}\";\n  outputs = {{ self, nixpkgs }}:\n    let\n      system = \"{platform}\";\n      pkgs = import nixpkgs {{ inherit system; }};\n    in {{\n      devShells.${{system}}.default = pkgs.mkShell {{ buildInputs = [ {build_inputs} ]; }};\n    }};\n}}\n"
     );
     // Generated environments are flake-only. A generated devenv.nix without a
     // matching pinned devenv input (and a devenv.yaml) would resolve a second,
@@ -3460,6 +3511,8 @@ impl EnvironmentSpec {
             return Err(invalid("unsupported environment spec schema version"));
         }
         bounded_text("spec id", &self.spec_id, 64)?;
+        crate::runtime_config::validate_platform_token(&self.platform)
+            .map_err(|message| invalid(&message))?;
         if !is_sha256(&self.spec_sha256)
             || !is_sha256(&self.plan_sha256)
             || !is_sha256(&self.conventions_sha256)
@@ -3854,6 +3907,7 @@ impl TestEnvironmentBuilder {
                 image: TEST_ENVIRONMENT_BUILDER_IMAGE.into(),
                 digest: TEST_ENVIRONMENT_BUILDER_DIGEST.into(),
                 platform: DEFAULT_PLATFORM.into(),
+                platforms: Vec::new(),
                 policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                 default_nixpkgs: DEFAULT_ENVIRONMENT_NIXPKGS.into(),
                 status: EnvironmentBuilderStatus::Ready,
@@ -4076,6 +4130,12 @@ impl RuntimeBrokerEnvironmentBuilder {
     /// contradictory broker/credential configuration is an error rather than a
     /// silent fallback.
     pub async fn from_env() -> Result<Option<std::sync::Arc<Self>>, String> {
+        Self::from_env_with_settings(None).await
+    }
+
+    pub async fn from_env_with_settings(
+        settings: Option<&crate::runtime_config::EnvironmentBuilderSettings>,
+    ) -> Result<Option<std::sync::Arc<Self>>, String> {
         use crate::runtime_broker::{ResourceOwner, RuntimeBrokerClient};
         let image = std::env::var("FACTORY_ENVIRONMENT_BUILDER_IMAGE")
             .unwrap_or_default()
@@ -4091,10 +4151,17 @@ impl RuntimeBrokerEnvironmentBuilder {
         {
             digest = value.trim().to_owned();
         }
-        let platform = std::env::var("FACTORY_ENVIRONMENT_BUILDER_PLATFORM")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
+        let platform = settings
+            .map(|settings| settings.default_platform.clone())
+            .or_else(|| {
+                std::env::var("FACTORY_ENVIRONMENT_BUILDER_PLATFORM")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
             .unwrap_or_else(|| DEFAULT_PLATFORM.into());
+        let platforms = settings
+            .map(|settings| settings.platforms.clone())
+            .unwrap_or_else(|| vec![platform.clone()]);
         let policy_revision = std::env::var("FACTORY_ENVIRONMENT_BUILDER_POLICY_REVISION")
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -4110,15 +4177,22 @@ impl RuntimeBrokerEnvironmentBuilder {
         let token = crate::secrets::required("FACTORY_RUNTIME_BROKER_TOKEN")
             .map_err(|error| format!("runtime broker environment token: {error}"))?;
         crate::telemetry::register_secret(&token);
+        let default_nixpkgs = settings
+            .map(|settings| settings.default_nixpkgs.clone())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("FACTORY_ENVIRONMENT_DEFAULT_NIXPKGS")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| DEFAULT_ENVIRONMENT_NIXPKGS.into());
         let descriptor = EnvironmentBuilderDescriptor {
             image,
             digest,
             platform,
+            platforms,
             policy_revision,
-            default_nixpkgs: std::env::var("FACTORY_ENVIRONMENT_DEFAULT_NIXPKGS")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_ENVIRONMENT_NIXPKGS.into()),
+            default_nixpkgs,
             status: EnvironmentBuilderStatus::Unavailable,
         };
         descriptor.validate().map_err(|error| error.message)?;
@@ -5516,6 +5590,7 @@ pub fn policy_probe_plan() -> Result<EnvironmentPlan, EnvironmentError> {
                 image: "factory/environment-builder".into(),
                 digest: format!("sha256:{}", "a".repeat(64)),
                 platform: DEFAULT_PLATFORM.into(),
+                platforms: Vec::new(),
                 policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                 default_nixpkgs: "github:NixOS/nixpkgs/2222222222222222222222222222222222222222"
                     .into(),
@@ -5582,6 +5657,7 @@ mod tests {
             image: "factory/environment-builder".into(),
             digest: format!("sha256:{}", "a".repeat(64)),
             platform: DEFAULT_PLATFORM.into(),
+            platforms: Vec::new(),
             policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
             default_nixpkgs: "github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into(),
             status: EnvironmentBuilderStatus::Ready,
@@ -6268,6 +6344,97 @@ mod tests {
             unfree.validate().unwrap_err().code,
             EnvironmentBlockerCode::EnvironmentLicenseBlocked
         );
+    }
+
+    #[test]
+    fn target_platform_selection_is_validated_and_bound_to_the_generated_flake() {
+        let mut descriptor = builder();
+        descriptor.platforms = vec!["x86_64-linux".into(), "aarch64-linux".into()];
+        assert_eq!(
+            descriptor
+                .select_platform(&["aarch64-linux".into()])
+                .unwrap(),
+            "aarch64-linux"
+        );
+        assert!(
+            descriptor
+                .select_platform(&["riscv64-linux".into()])
+                .is_err()
+        );
+        assert!(
+            descriptor
+                .select_platform(&["not a system".into()])
+                .is_err()
+        );
+        let mut invalid = builder();
+        invalid.platform = "bad".into();
+        assert!(invalid.validate().is_err());
+
+        let (repository, base) = repository(&[("README.md", "# Empty\n")]);
+        let mut values = requirements();
+        values.explicit_constraints.nixpkgs =
+            Some("github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into());
+        let mut selected = builder();
+        selected.platform = "aarch64-linux".into();
+        selected.platforms = vec!["aarch64-linux".into()];
+        let plan = compile_environment_plan(CompileEnvironmentInput {
+            plan_id: "platform-plan".into(),
+            project_id: "project-1",
+            request_id: "platform-request",
+            action_id: "platform-action",
+            campaign_id: None,
+            revision: 1,
+            risk_class: "R0",
+            conventions: &discover_project_conventions("project-1", &repository, &base, now())
+                .unwrap(),
+            requirements: &values,
+            license_policy: &closed_policy(),
+            builder: selected,
+            now: now(),
+        })
+        .unwrap();
+        assert_eq!(plan.builder.platform, "aarch64-linux");
+        let flake = plan
+            .files
+            .iter()
+            .find(|file| file.path == "flake.nix")
+            .and_then(|file| file.content.as_deref())
+            .unwrap();
+        assert!(flake.contains("system = \"aarch64-linux\""));
+        let mut spec = EnvironmentSpec {
+            schema_version: ENVIRONMENT_SCHEMA_VERSION,
+            spec_id: "spec-platform".into(),
+            spec_sha256: String::new(),
+            project_id: plan.project_id.clone(),
+            request_id: plan.request_id.clone(),
+            action_id: plan.action_id.clone(),
+            campaign_id: None,
+            base_commit: plan.base_commit.clone(),
+            plan_id: plan.plan_id.clone(),
+            plan_sha256: plan.plan_sha256.clone(),
+            conventions_sha256: plan.conventions_sha256.clone(),
+            review_id: "review-platform".into(),
+            platform: plan.builder.platform.clone(),
+            nix_version: "2.24.0".into(),
+            devenv_version: "1.0.0".into(),
+            flake_lock_sha256: sha256_hex(b"lock"),
+            devenv_lock_sha256: String::new(),
+            license_inventory_sha256: plan.license_inventory.inventory_sha256.clone(),
+            license_policy: plan.license_inventory.license_policy.clone(),
+            license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+            license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
+            sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
+            builder_image: plan.builder.image.clone(),
+            builder_image_digest: plan.builder.digest.clone(),
+            resource_policy: plan.resources,
+            network_policy: plan.network.clone(),
+            status: EnvironmentSpecStatus::Frozen,
+            frozen_at: now().to_rfc3339(),
+        };
+        spec.spec_sha256 = spec.compute_sha256();
+        spec.validate().unwrap();
+        spec.platform = "bad".into();
+        assert!(spec.validate().is_err());
     }
 
     #[test]
@@ -7787,6 +7954,7 @@ mod tests {
                 image: image.to_owned(),
                 digest: digest.to_owned(),
                 platform: DEFAULT_PLATFORM.into(),
+                platforms: Vec::new(),
                 policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                 default_nixpkgs: DEFAULT_ENVIRONMENT_NIXPKGS.into(),
                 status: EnvironmentBuilderStatus::Unavailable,

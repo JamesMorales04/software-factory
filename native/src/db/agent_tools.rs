@@ -100,16 +100,22 @@ fn policy_revision_row(row: &sqlx_sqlite::SqliteRow) -> Result<PolicyRevisionRow
             row.try_get("owner_grant_classes_json")?,
             "agent tool policy owner classes",
         )?,
-        max_grants_per_attempt: u32::try_from(row.try_get::<i64, _>("max_grants_per_attempt")?)
-            .map_err(|_| Error::Conflict("stored agent tool grant bound"))?,
+        max_grants_per_attempt: row
+            .try_get::<Option<i64>, _>("max_grants_per_attempt")?
+            .map(|value| {
+                u32::try_from(value).map_err(|_| Error::Conflict("stored agent tool grant bound"))
+            })
+            .transpose()?,
         grant_ttl_secs: u32::try_from(row.try_get::<i64, _>("grant_ttl_secs")?)
             .map_err(|_| Error::Conflict("stored agent tool grant TTL"))?,
         max_ttl_secs: u32::try_from(row.try_get::<i64, _>("max_ttl_secs")?)
             .map_err(|_| Error::Conflict("stored agent tool max TTL"))?,
-        max_replans_before_escalation: u32::try_from(
-            row.try_get::<i64, _>("max_replans_before_escalation")?,
-        )
-        .map_err(|_| Error::Conflict("stored agent tool replan bound"))?,
+        max_replans_before_escalation: row
+            .try_get::<Option<i64>, _>("max_replans_before_escalation")?
+            .map(|value| {
+                u32::try_from(value).map_err(|_| Error::Conflict("stored agent tool replan bound"))
+            })
+            .transpose()?,
         on_missing_tool: MissingToolAction::parse(row.try_get("on_missing_tool")?)
             .ok_or(Error::Conflict("stored agent tool missing-tool action"))?,
     };
@@ -2171,7 +2177,10 @@ impl Database {
         }
 
         let count = grant_count_for_attempt(connection, &attempt_id).await?;
-        if count >= policy.max_grants_per_attempt {
+        if policy
+            .max_grants_per_attempt
+            .is_some_and(|max_grants| count >= max_grants)
+        {
             let request = upsert_request_in(
                 connection,
                 RequestWrite {
@@ -2477,7 +2486,10 @@ impl Database {
             return Ok((resolution(request, None, None, true), None));
         }
         let next_count = prior_count.saturating_add(1);
-        if next_count > policy.max_replans_before_escalation {
+        if policy
+            .max_replans_before_escalation
+            .is_some_and(|max_replans| next_count > max_replans)
+        {
             let request = upsert_request_in(
                 connection,
                 RequestWrite {
@@ -3482,10 +3494,10 @@ async fn insert_policy_revision(
             .collect::<Vec<_>>(),
         "agent tool policy owner classes",
     )?)
-    .bind(i64::from(policy.max_grants_per_attempt))
+    .bind(policy.max_grants_per_attempt.map(i64::from))
     .bind(i64::from(policy.grant_ttl_secs))
     .bind(i64::from(policy.max_ttl_secs))
-    .bind(i64::from(policy.max_replans_before_escalation))
+    .bind(policy.max_replans_before_escalation.map(i64::from))
     .bind(policy.on_missing_tool.as_str())
     .bind(encode(&manifest, "agent tool policy manifest")?)
     .bind(actor)
@@ -3767,7 +3779,7 @@ mod tests {
             ToolPolicyScopeRef::campaign("campaign-policy")
         );
         let mut policy = AgentToolAcquisitionPolicy::builtin_default();
-        policy.max_replans_before_escalation = 4;
+        policy.max_replans_before_escalation = Some(4);
         let view = db
             .update_agent_tool_grant_policy(
                 &ToolPolicyScopeRef::campaign("campaign-policy"),
@@ -3780,7 +3792,7 @@ mod tests {
             .unwrap();
         assert!(!view.inherited);
         assert_eq!(view.revision, 2);
-        assert_eq!(view.policy.max_replans_before_escalation, 4);
+        assert_eq!(view.policy.max_replans_before_escalation, Some(4));
         let _ = std::fs::remove_file(path);
     }
 
@@ -3945,7 +3957,7 @@ mod tests {
             .unwrap()
             .expect("the V3 fixture attempt is claimable");
         let mut policy = AgentToolAcquisitionPolicy::builtin_default();
-        policy.max_replans_before_escalation = 1;
+        policy.max_replans_before_escalation = Some(1);
         db.update_agent_tool_grant_policy(
             &ToolPolicyScopeRef::campaign("campaign-v3-e2e"),
             0,

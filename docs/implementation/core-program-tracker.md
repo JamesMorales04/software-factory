@@ -8,9 +8,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 ## Current status
 
 - Program owner/orchestrator: main session
-- Current wave: `W2 — Project policy, verification and license taxonomy`
-- Current branch: `phase4/core-w2-policy-taxonomy` (PR #119, stacked on W1)
-- Last update: W0 merged (PR #117); W1 merged (PR #118); W2 implementation locally complete and PR #119 CI running.
+- Current wave: `W6 — Flexible workflow limits, optional budgets, evidence-delta progress, storage and platforms`
+- Current branch: `phase4/core-w6-flexible-workflow-limits` (stacked on W4)
+- Last update: W0/W1/W2 merged; W3/W4 delivered; W5 in progress; W6 implementation locally complete (verification pending final CI).
 - Legacy compatibility: explicitly not required
 - Priority: functional product first; non-blocking security hardening deferred
 
@@ -21,10 +21,10 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W0 | ADR-0051, local-config contract, tracker, `core-engineering` skill, hardcode inventory, migration reservations | MERGED (PR #117) | `main` | skeleton | 6/6 CI checks passed |
 | W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | MERGED (PR #118) | `main` | providers, executionProfiles, access, tailscale, exceptions | 6/6 CI checks green on `713558e8`; includes pricing baseline, automatic semantic triage, METERED provider turns and environment telemetry fixes; full intake-full browser journey PASS locally |
 | W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | MERGED (PR #119) | `main` | projects policy fields | 6/6 CI checks green on `0da3a512`; Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS |
-| W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | REVIEW | `phase4/core-w3-tools-read-sandbox` / PR #120 | tools | Data-driven tool registry/catalog (`tool_kind`, `scope_requirement`) + read-only/workspace packs; read/list/grep/patch/delete/rename Supervisor ops with allowed/excluded/symlink/bounds enforcement; prompts/schemas/codex dynamic tools data-driven; migration `0117_tool_registry.sql`; focused lib/supervisor/worker tests pass (see W3 notes) |
-| W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | REVIEW | `phase4/core-w4-dependencies-knowledge` | projects[].dependencies | Shared `manifest_adapters` registry + committed-tree inventory; generic dependency plan NixProvided/VendorCache/BrokeredFetch/Both/Unsupported (no Cargo default); adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration `0118`; unit/worker/Core/lib tests + compose/reset checks per delivery note |
+| W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | MERGED (PR #120) | `main` | tools | 6/6 CI checks green on `b0a4e40a`; registry/packs/sandbox tests and local intake-full PASS |
+| W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | MERGED (PR #121) | `main` | projects[].dependencies | 6/6 CI checks green on `cb41825e`; adapter-driven dependency/knowledge tests and migrations 0117/0118 PASS |
 | W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | REVIEW | `phase4/core-w5-mutable-environment` | environment.dynamicTools | Migration `0119`; DB/config/revision/projection/worker/Gate/builder/broker tests listed in W5 delivery log; real Nix/Podman install and browser acceptance NOT_TESTED |
-| W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | PLANNED | — | runtime, storage, progress, limits optional | — |
+| W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | REVIEW | `phase4/core-w6-flexible-workflow-limits` | runtime.storage/progress/environmentBuilder, projects.documentationBaseline/platforms/planning, optional budgets | Implementation complete locally; see W6 implementation notes; delivery verification pending final CI |
 | W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | PLANNED | — | full config schema | — |
 | W8 | Lead chat + Planner plan-consistency review, exceptions UI, full browser journey, config restore E2E, eval/traces | PLANNED | — | — | — |
 | W9 | Windows real launcher/WSL2/Podman Machine/path policy/doctor/evidence | PLANNED | — | windows/runtime | — |
@@ -38,7 +38,8 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W3 | `0117_tool_registry.sql` | Tool registry/packs if persisted |
 | W4 | `0118_dependency_knowledge_config.sql` | Project dependency adapter/knowledge policy configuration |
 | W5 | `0119_environment_revisions.sql` | Mutable environment head + revisions/activation |
-| W7 | `0120_config_state_cleanup.sql` | Auth/enrollment/session cleanup and config import bookkeeping if needed |
+| W6 | `0120_core_runtime_storage_progress_platforms.sql` | Runtime config/storage/progress settings, project docs baseline/platforms/planning policy, nullable tool-grant budgets |
+| W7 | `0121_config_state_cleanup.sql` | Auth/enrollment/session cleanup and config import bookkeeping if needed |
 
 Numbers are reserved by the orchestrator. No subagent may create a migration
 without confirmation; destructive/clean schema changes are acceptable because
@@ -111,6 +112,60 @@ legacy compatibility is not required.
 - Provider OpenCode/Codex prompts and tool schemas are generated from the
   frozen definitions; no `FIRST response MUST be write_file` requirement exists
   for read-only packs. See `docs/contracts/tool-capabilities.md`.
+
+## W6 implementation notes
+
+- Productivity caps replaced with high technical representation ceilings
+  (configurable where practical): `lead.rs` (`MAX_WORK_GRAPH_UNITS=4096`,
+  predecessors, graph tasks, 7-day check timeout technical ceiling, optional
+  `SpecBudget` timeout), `agentic.rs` (4096 units/paths/requirements, 1024
+  cases/acceptance), `planning/mod.rs` (open list bounds, high ceilings,
+  removed R0 point gating/`expected_units>24`, optional stack ADR path),
+  `autonomy.rs` (no fixed repair-point ceiling), `core.rs` (no fixed
+  `AGENTIC_PLAN_MAX_ATTEMPTS=3`; project `planning.maxPlanRepairAttempts` with
+  `null` unlimited and no "of 3" prompt). Prompts no longer mandate unit/check
+  counts, AGENTS.md, OpenSpec or fixed methodology.
+- Budgets are optional/nullable and visible: charter `AutonomyBudgets`, runtime
+  progress/autonomy, and tool-grant policy `maxGrantsPerAttempt` /
+  `maxReplansBeforeEscalation` (`null` = unlimited; TTL remains technical).
+  Office editors no longer hardcode budgets and show explicit Unlimited.
+- Evidence-delta no-progress: `ProgressPolicy` now has `enabled`,
+  `identicalFailureThreshold`, `noDeltaThreshold`, `action`
+  (`DIAGNOSE`/`ESCALATE`/`PAUSE`) and optional autonomy; wall-clock observation
+  timeout removed. `progress.rs` tracks identical failure fingerprints and
+  no-delta checkpoints; only verified evidence delta resets counters, and
+  `ContinuationDecision::Pause` opens a `PAUSE` hold. Runtime env/config
+  overrides and profile policy configure thresholds.
+- Flexible planning/docs/DoD: project `documentationBaseline`
+  (`none`/minimal/standard/custom), `platforms[]` and `planning` policy
+  (`openspecRequired` default false, additional artifacts/reviewers, optional
+  repair bound). `planning/docs.rs` drives documentation from the baseline (no
+  AGENTS.md mandate), `dod.rs` derives coverage from
+  `QualityPolicy.requiredKinds/requiredTags` and custom command kinds, and
+  `project_has_engineering_docs` respects baseline `none`. Core lane floors and
+  plan-review authority remain deterministic.
+- Runtime storage/limits: validated `runtime_config::RuntimeConfig`
+  (`StoragePolicy`, progress defaults, `EnvironmentBuilderSettings`) resolved
+  `env > stored config > defaults`, persisted in
+  `factory_settings.runtime_config_json`, exposed/updated via
+  `/settings/runtime`. `GET /events` now returns paginated
+  `{events,nextCursor,hasMore,limit}` using configured page size; project
+  files/refs support bounded pages with `nextCursor`/`truncated` and Office
+  load-more; event/provider-tool/agent-runtime payloads are deterministically
+  bounded by `maxPayloadBytes` with hash/summary; retention default `null`
+  no-op and cleanup allowlisted to rebuildable ephemeral caches only.
+- Target Nix platforms: runtime `environmentBuilder.defaultPlatform`/
+  `platforms[]` (validated bounded tokens, default `x86_64-linux`) and project
+  `platforms[]`; Core selects the project's first supported platform and binds
+  it through plan/spec/build/check/receipt metadata. Removed fixed
+  `x86_64-linux`-only rejection in environment planning, environment builder
+  request/policy/metadata/closure and runtime broker; Nix expressions are
+  generated for the selected system. This is target Nix platform config, not
+  Windows host support (W9).
+- Migration `0120_core_runtime_storage_progress_platforms.sql` adds runtime
+  config/project columns and rebuilds tool-grant policy revisions with nullable
+  budgets. Office types/editors/panels/tests/i18n updated; contracts, example
+  config and docs updated.
 
 ## W4 implementation notes
 
@@ -197,11 +252,10 @@ legacy compatibility is not required.
 - Decide/reconcile ADR-0034 historical V1/V2 read-only evidence against
   ADR-0006/ADR-0051 no-legacy rule. Default direction: remove dual-read paths
   unless a concrete historical-evidence requirement appears; record in tracker.
-- Review ADR-0050 agent-tool policy fields `max_replans_before_escalation` and
-  `max_grants_per_attempt` against the Owner's no-productivity-limits decision.
-  They are tool-policy safety/optional budgets, not Core task caps; make them
-  explicit optional configuration and visible where applicable. W3 raised the
-  seeded grant technical ceiling to 32 for ordinary workspace tools.
+- ~~Review ADR-0050 agent-tool policy fields `max_replans_before_escalation` and
+  `max_grants_per_attempt` against the Owner's no-productivity-limits decision.~~
+  **W6 resolved:** both are optional nullable budgets (`null` = unlimited,
+  visible in Office); TTL remains technical.
 - Reconcile `docs/product/office-configuration.md` and other docs describing
   enrollment/sessions/cookies/master-key encryption with W1/W7 behavior; update
   as part of the wave that removes those flows (ADR-0051 supersedes partially).
@@ -228,3 +282,4 @@ legacy compatibility is not required.
 | 2026-12-23 | W2 | orchestrator + subagents | W2 policy taxonomy, project license policy snapshots/builder validation, Office/docs/fixtures updates; PR #119 merged to `main` (`88bec78b`) with all 6 required checks green | `main` | full rootless Podman/Tailscale/live-provider not tested |
 | 2026-12-23 | W5 | subagent | Mutable environment head/revisions migration 0119, dynamicTools config, automatic bounded `install_tool` Core/Worker/builder/broker path, revision-aware checks and stale Gate revalidation, explicit rollback, projections/Office panel/copy, contracts/tracker/inventory/docs updated | `phase4/core-w5-mutable-environment` | focused DB/config/worker/builder/broker/Office tests; real Nix/Podman install, live Compose and browser revision states NOT_TESTED |
 | 2026-12-22 | W4 | subagent | Shared manifest adapter registry + committed-tree multi-manifest knowledge inventory; generic Nix-first/generic DependencyPlan and strategy selection; adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration 0118; contracts/example/tracker updated; tests added | `phase4/core-w4-dependencies-knowledge` | Core bin 173 pass; worker bin 59; supervisor bin 24; targeted lib modules (manifest_adapters 7, knowledge 5, dependencies 6, broker 10, service 9, stack 12, project_import 16, project_configs 8, agentic 18, planning 16, db/sqlite authorization + execution deps) pass; broker HTTP/podman/live tests pass; clippy -D warnings, fmt, check --workspace --tests, architecture/hygiene, reset-test-data, Office typecheck + 19 focused tests pass; real live registry acquisition, real Podman image build and browser Compose NOT_TESTED |
+| 2026-12-23 | W6 | subagent | Flexible planning/docs/workflow, no productivity caps, nullable visible budgets, evidence-delta progress, storage pagination/payload/retention, target Nix platforms, migration 0120, Office/docs/tests | `phase4/core-w6-flexible-workflow-limits` | see W6 implementation notes and final verification report |

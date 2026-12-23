@@ -1876,6 +1876,7 @@ mod tests {
                 image: "localhost/software-factory-environment-builder:dev".into(),
                 digest: format!("sha256:{}", "1".repeat(64)),
                 platform: DEFAULT_PLATFORM.into(),
+                platforms: Vec::new(),
                 policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                 default_nixpkgs: String::new(),
                 status: EnvironmentBuilderStatus::Ready,

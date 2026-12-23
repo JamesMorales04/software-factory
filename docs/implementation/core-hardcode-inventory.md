@@ -72,6 +72,14 @@ check kinds/tags, docs baseline, lanes/artifacts, tools/roles; presets optional.
 
 ## 3. Productivity caps and fixed timeouts to remove or reclassify
 
+**W6 status:** resolved. Fixed productivity caps in `lead.rs`, `agentic.rs`,
+`planning/mod.rs`, `autonomy.rs`, `execution_policy.rs` and `core.rs` were
+replaced by high configurable technical representation ceilings; budgets are
+nullable optional (`null` = unlimited) and visible; no-progress now uses
+evidence-delta thresholds/actions with no wall-clock timeout; docs/DoD/OpenSpec
+and platform selection are project/runtime policy driven. See tracker W6 notes
+and `docs/contracts/local-config.md`.
+
 - `native/src/lead.rs` — `MAX_WORK_UNITS=8`, `MAX_PREDECESSORS=8`,
   `MAX_GRAPH_TASKS=32`, `MAX_CHECK_TIMEOUT_SECS=600`, other unit/spec caps,
   `SpecBudget` mandatory defaults, legacy budgets.
@@ -97,7 +105,7 @@ check kinds/tags, docs baseline, lanes/artifacts, tools/roles; presets optional.
 
 **Target:** no Core productivity caps; budgets nullable/visible; technical safety
 ceilings high/configurable; evidence-delta no-progress configurable/disableable.
-**Wave W6 (with W2/W5 dependencies).**
+**Wave W6 — addressed (see W6 status above).**
 
 ## 4. Technology and ecosystem coupling
 
@@ -113,11 +121,15 @@ ceilings high/configurable; evidence-delta no-progress configurable/disableable.
   inventory with nested/workspace manifests, adapters, provenance, duplicate
   counts and pinned/range semantics, wired to `ProjectDiscovery` and Core
   explorer/knowledge endpoints.
-- Fixed `x86_64-linux`: `planning/environment.rs` `DEFAULT_PLATFORM`/pin/Nix
+- ~~Fixed `x86_64-linux`: `planning/environment.rs` `DEFAULT_PLATFORM`/pin/Nix
   template, `environment_builder/{policy,request,metadata,nix,closure}.rs`,
-  `runtime_broker.rs`, `core.rs` Nix versions. **W5/W6**; host Windows is W9.
-- Fixed docs/methodology: `core.rs::project_has_engineering_docs`,
-  `planning/docs.rs`, `dod.rs`, `route.rs`. **W2/W6**.
+  `runtime_broker.rs`, `core.rs` Nix versions.~~ **W6 resolved:** target Nix
+  platform selection from runtime/project config bound through plan/spec/
+  build/check metadata; default remains `x86_64-linux`. Host Windows is W9.
+- ~~Fixed docs/methodology: `core.rs::project_has_engineering_docs`,
+  `planning/docs.rs`, `dod.rs`, `route.rs`.~~ **W6 resolved:** project
+  `documentationBaseline`, `QualityPolicy`-driven DoD, validated planning
+  policy (OpenSpec optional, no AGENTS/ADR mandate).
 - Hard exclusions by substring `secret`/`credential`/`password`:
   `project_policy.rs` false-positive risk; refine exact components + audited
   exception. **W2**.

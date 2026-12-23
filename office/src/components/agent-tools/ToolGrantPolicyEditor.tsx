@@ -548,6 +548,7 @@ export function ToolGrantPolicyEditor({
             onChange={(event) =>
               update({ maxGrantsPerAttempt: event.target.value })
             }
+            placeholder={t("toolGrants.policy.unlimitedPlaceholder")}
             help={t("toolGrants.policy.maxGrantsPerAttemptHelp", {
               max: TOOL_GRANT_LIMITS.maxGrantsPerAttempt,
             })}
@@ -596,6 +597,7 @@ export function ToolGrantPolicyEditor({
             onChange={(event) =>
               update({ maxReplansBeforeEscalation: event.target.value })
             }
+            placeholder={t("toolGrants.policy.unlimitedPlaceholder")}
             help={t("toolGrants.policy.maxReplansBeforeEscalationHelp", {
               max: TOOL_GRANT_LIMITS.maxReplansBeforeEscalation,
             })}
@@ -732,7 +734,11 @@ export function ToolGrantPolicyEditor({
           </div>
           <div>
             <dt>{t("toolGrants.policy.maxGrantsPerAttempt")}</dt>
-            <dd>{view.defaultPolicy.maxGrantsPerAttempt}</dd>
+            <dd>
+              {view.defaultPolicy.maxGrantsPerAttempt === null
+                ? t("toolGrants.policy.unlimited")
+                : view.defaultPolicy.maxGrantsPerAttempt}
+            </dd>
           </div>
           <div>
             <dt>{t("toolGrants.policy.grantTtlSecs")}</dt>
@@ -744,7 +750,11 @@ export function ToolGrantPolicyEditor({
           </div>
           <div>
             <dt>{t("toolGrants.policy.maxReplansBeforeEscalation")}</dt>
-            <dd>{view.defaultPolicy.maxReplansBeforeEscalation}</dd>
+            <dd>
+              {view.defaultPolicy.maxReplansBeforeEscalation === null
+                ? t("toolGrants.policy.unlimited")
+                : view.defaultPolicy.maxReplansBeforeEscalation}
+            </dd>
           </div>
           <div>
             <dt>{t("toolGrants.policy.onMissingTool")}</dt>

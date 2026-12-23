@@ -522,6 +522,17 @@ pub struct Event {
     pub recorded_at: String,
 }
 
+/// Paginated durable event ledger response. `nextCursor` is the last returned
+/// sequence when more rows exist; callers pass it as `?after=`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventPage {
+    pub events: Vec<Event>,
+    pub next_cursor: Option<i64>,
+    pub has_more: bool,
+    pub limit: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CandidateRecord {
     pub id: String,
@@ -866,13 +877,19 @@ impl Database {
         )
         .execute(&pool)
         .await?;
-        Ok(Self {
+        let database = Self {
             pool,
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
             provider_models: Arc::new(std::sync::RwLock::new(
                 crate::provider_catalog::ProviderModelCache::default(),
             )),
-        })
+        };
+        if let Ok(config) = database.runtime_config().await {
+            database
+                .apply_storage_retention(&config.storage, Utc::now())
+                .await?;
+        }
+        Ok(database)
     }
 
     /// Snapshot the process-local provider model catalog. Cloning releases the
@@ -942,6 +959,46 @@ impl Database {
                 recorded_at,
             })
             .collect())
+    }
+
+    /// Return one bounded event page strictly after `after`. The extra row is
+    /// fetched only to compute `has_more`/`next_cursor`; it is never returned.
+    pub async fn events_page(&self, after: i64, limit: usize) -> Result<EventPage, Error> {
+        if after < 0 {
+            return Err(Error::Invalid("event cursor"));
+        }
+        let limit = limit.clamp(1, EVENTS_PAGE_MAX);
+        let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as::query_as(
+            "SELECT sequence,subject_id,kind,detail,recorded_at FROM events
+             WHERE sequence > ?1 ORDER BY sequence LIMIT ?2",
+        )
+        .bind(after)
+        .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        let has_more = rows.len() > limit;
+        let events: Vec<Event> = rows
+            .into_iter()
+            .take(limit)
+            .map(|(sequence, subject_id, kind, detail, recorded_at)| Event {
+                sequence,
+                subject_id,
+                kind,
+                detail,
+                recorded_at,
+            })
+            .collect();
+        let next_cursor = if has_more {
+            events.last().map(|event| event.sequence)
+        } else {
+            None
+        };
+        Ok(EventPage {
+            events,
+            next_cursor,
+            has_more,
+            limit,
+        })
     }
 
     /// Count events still ahead of the durable export cursor.
@@ -1139,6 +1196,8 @@ async fn record_event(
     if !EVENT_KINDS.contains(&kind) {
         return Err(Error::Invalid("unknown event kind"));
     }
+    let storage = runtime_settings::storage_policy_in(connection).await?;
+    let detail = crate::runtime_config::bound_text_payload(detail, storage.max_payload_bytes);
     sqlx::query::query(
         "INSERT INTO events(subject_id,kind,detail,recorded_at) VALUES (?1,?2,?3,?4)",
     )
@@ -1345,7 +1404,7 @@ pub use subscription_admissions::{
 };
 mod runtime_settings;
 pub use project_configs::NewProjectConfig;
-pub use runtime_settings::FactorySettings;
+pub use runtime_settings::{FactorySettings, RuntimeConfigUpdate};
 mod projects;
 pub use projects::{ProjectCampaignSummary, ProjectDiscoveryRecord, RegisterProjectSource};
 mod planning;

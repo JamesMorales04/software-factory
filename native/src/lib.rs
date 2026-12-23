@@ -81,6 +81,7 @@ pub mod review_roles;
 pub mod reviewer_identity;
 pub mod runtime;
 pub mod runtime_broker;
+pub mod runtime_config;
 pub mod sandbox;
 pub mod secrets;
 pub mod secure_compare;

@@ -1231,6 +1231,7 @@ mod tests {
             image: "fixture/environment-builder".into(),
             digest: format!("sha256:{}", "a".repeat(64)),
             platform: "x86_64-linux".into(),
+            platforms: vec!["x86_64-linux".into()],
             policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
             default_nixpkgs: "github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into(),
             status: EnvironmentBuilderStatus::Ready,
@@ -1918,6 +1919,9 @@ mod tests {
                 quality_profile: config.quality_profile.clone(),
                 license_policy: config.license_policy.clone(),
                 dependencies: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
                 environment: Some(ProjectEnvironmentConfig {
                     dynamic_tools: DynamicToolsConfig {
                         license_policy: DynamicToolsLicensePolicy::Explicit(
@@ -1967,6 +1971,9 @@ mod tests {
                 quality_profile: config.quality_profile.clone(),
                 license_policy: config.license_policy.clone(),
                 dependencies: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
                 environment: Some(ProjectEnvironmentConfig {
                     dynamic_tools: DynamicToolsConfig {
                         enabled: false,
@@ -2004,6 +2011,9 @@ mod tests {
                 quality_profile: config.quality_profile.clone(),
                 license_policy: config.license_policy.clone(),
                 dependencies: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
                 environment: Some(ProjectEnvironmentConfig {
                     dynamic_tools: DynamicToolsConfig {
                         enabled: true,
@@ -2043,6 +2053,9 @@ mod tests {
                 quality_profile: config.quality_profile.clone(),
                 license_policy: config.license_policy.clone(),
                 dependencies: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
                 environment: Some(ProjectEnvironmentConfig {
                     dynamic_tools: DynamicToolsConfig {
                         enabled: true,
@@ -2090,6 +2103,9 @@ mod tests {
                 quality_profile: config.quality_profile.clone(),
                 license_policy: config.license_policy.clone(),
                 dependencies: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
                 environment: Some(ProjectEnvironmentConfig {
                     dynamic_tools: DynamicToolsConfig {
                         max_tool_installs: Some(1),

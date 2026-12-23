@@ -450,6 +450,7 @@ fn wildcard_name(name: &str) -> bool {
 
 pub fn closure_metadata_expression(
     pin: &str,
+    platform: &str,
     closure_paths: &[String],
     names: Option<&[String]>,
     package_sets: &[String],
@@ -503,7 +504,7 @@ pub fn closure_metadata_expression(
         .replace("__NESTED__", &nested);
     Ok(format!(
         "{}{body}",
-        metadata::nixpkgs_expression_prefix(pin)?
+        metadata::nixpkgs_expression_prefix(pin, platform)?
     ))
 }
 
@@ -637,6 +638,7 @@ pub fn closure_license_entries(
             "the plan has no pinned nixpkgs for closure verification",
         ));
     }
+    let platform = metadata::plan_platform(plan).to_owned();
     let license_policy = policy::validate_plan_license_policy(plan)?;
     let conflicts = approved_identity_deriver_conflicts(pin, manifest, exclude);
     if let Some(first) = conflicts.first() {
@@ -713,8 +715,13 @@ pub fn closure_license_entries(
             break;
         }
         log.write(&format!("[closure-metadata] package set {set}\n"));
-        let expression =
-            closure_metadata_expression(pin, &ordered_paths, Some(&[]), std::slice::from_ref(set))?;
+        let expression = closure_metadata_expression(
+            pin,
+            &platform,
+            &ordered_paths,
+            Some(&[]),
+            std::slice::from_ref(set),
+        )?;
         let observed = nix::nix_eval_json(
             &expression,
             environment,
@@ -730,7 +737,8 @@ pub fn closure_license_entries(
         )?;
     }
     if !wanted_paths.is_subset(&matched_paths) {
-        let attribute_names = metadata::package_attribute_names(pin, environment, timeout, log)?;
+        let attribute_names =
+            metadata::package_attribute_names(pin, &platform, environment, timeout, log)?;
         let total_batches = attribute_names
             .len()
             .div_ceil(metadata::CLOSURE_TOP_LEVEL_BATCH);
@@ -749,7 +757,8 @@ pub fn closure_license_entries(
                 matched_paths.len(),
                 wanted_paths.len()
             ));
-            let expression = closure_metadata_expression(pin, &ordered_paths, Some(batch), &[])?;
+            let expression =
+                closure_metadata_expression(pin, &platform, &ordered_paths, Some(batch), &[])?;
             let observed = nix::nix_eval_json(
                 &expression,
                 environment,

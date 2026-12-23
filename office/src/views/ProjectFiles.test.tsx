@@ -464,4 +464,51 @@ describe("ProjectFiles", () => {
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
   });
+
+  it("loads the next tree page with the opaque cursor and appends entries", async () => {
+    const user = userEvent.setup();
+    const moreTree: ProjectTreeProjection = {
+      ...rootTree,
+      entries: [
+        {
+          name: "z-last.txt",
+          path: "z-last.txt",
+          kind: "FILE",
+          mode: "100644",
+          objectId: "9".repeat(40),
+          size: 3,
+        },
+      ],
+      truncated: false,
+      nextCursor: null,
+    };
+    mocks.listProjectFiles
+      .mockReset()
+      .mockImplementation(
+        (_projectId: string, options: { path?: string; cursor?: string }) => {
+          if (options.cursor) return Promise.resolve(moreTree);
+          return Promise.resolve({
+            ...rootTree,
+            truncated: true,
+            nextCursor: "7",
+          });
+        },
+      );
+    renderProjectFiles();
+    const loadMore = await screen.findByRole("button", {
+      name: "Load more entries",
+    });
+    await user.click(loadMore);
+    expect(
+      await screen.findByRole("button", { name: "Open file z-last.txt" }),
+    ).toBeDefined();
+    expect(mocks.listProjectFiles).toHaveBeenLastCalledWith("p1", {
+      ref: baseCommit,
+      path: "",
+      cursor: "7",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Load more entries" }),
+    ).toBeNull();
+  });
 });

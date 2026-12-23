@@ -46,7 +46,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::execution_policy::{
-    ContinuationDecision, ProgressCheckpoint, ProgressEvidence, ProgressKind, ProgressPolicy,
+    ContinuationDecision, ProgressAction, ProgressCheckpoint, ProgressEvidence, ProgressKind,
+    ProgressPolicy,
 };
 
 /// Upper bound on concurrently supervised work items in one Campaign snapshot.
@@ -182,6 +183,13 @@ pub struct WorkItemProgressState {
     pub evidence_order: VecDeque<String>,
     pub blocker_keys: BTreeSet<String>,
     pub seen_outcomes: BTreeSet<String>,
+    /// Consecutive checkpoints carrying the exact same failed/blocker
+    /// fingerprint. Reset only by a verified evidence delta or a different
+    /// failure fingerprint.
+    #[serde(default)]
+    pub identical_failures: u32,
+    #[serde(default)]
+    pub last_failure_fingerprint: Option<String>,
 }
 
 impl WorkItemProgressState {
@@ -206,6 +214,8 @@ impl WorkItemProgressState {
             evidence_order: VecDeque::new(),
             blocker_keys: BTreeSet::new(),
             seen_outcomes: BTreeSet::new(),
+            identical_failures: 0,
+            last_failure_fingerprint: None,
         }
     }
 
@@ -433,6 +443,18 @@ impl ProgressSupervisor {
             ));
         }
 
+        let failure_fingerprint = checkpoint_failure_fingerprint(evidence);
+        if let Some(fingerprint) = &failure_fingerprint {
+            if state.last_failure_fingerprint.as_deref() == Some(fingerprint.as_str()) {
+                state.identical_failures = state
+                    .identical_failures
+                    .checked_add(1)
+                    .ok_or(ProgressError::Overflow)?;
+            } else {
+                state.last_failure_fingerprint = Some(fingerprint.clone());
+                state.identical_failures = 1;
+            }
+        }
         let mut ordered: Vec<&ProgressEvidence> = evidence.iter().collect();
         ordered.sort_by_key(|item| (item.observed_sequence, item.evidence_id.as_str()));
         let mut rejected = Vec::new();
@@ -493,6 +515,8 @@ impl ProgressSupervisor {
                 .verified_advances
                 .checked_add(1)
                 .ok_or(ProgressError::Overflow)?;
+            state.identical_failures = 0;
+            state.last_failure_fingerprint = None;
             if let Some(sha) = accepted_candidate {
                 state.accepted_units.insert(sha);
             }
@@ -512,6 +536,8 @@ impl ProgressSupervisor {
                 .verified_advances
                 .checked_add(1)
                 .ok_or(ProgressError::Overflow)?;
+            state.identical_failures = 0;
+            state.last_failure_fingerprint = None;
         } else if let Some(candidate) = provisional {
             // A changed diff is provisional: it is not stagnation on the
             // checkpoint it happens, but it does not reset the validation
@@ -608,6 +634,8 @@ impl ProgressSupervisor {
                 .verified_advances
                 .checked_add(1)
                 .ok_or(ProgressError::Overflow)?;
+            state.identical_failures = 0;
+            state.last_failure_fingerprint = None;
             return Ok(ContinuationDecision::Continue);
         }
         state.unsuccessful_replans = state
@@ -786,17 +814,45 @@ fn classify_evidence(
     }
 }
 
+fn checkpoint_failure_fingerprint(evidence: &[ProgressEvidence]) -> Option<String> {
+    let mut fingerprints = BTreeSet::new();
+    for item in evidence {
+        let failed = match item.kind {
+            ProgressKind::BlockerIdentified => true,
+            ProgressKind::TestsImproved => parse_test_artifact(&item.artifact_ref)
+                .is_some_and(|(_, outcome)| outcome == TestOutcome::Failed),
+            _ => false,
+        };
+        if failed {
+            fingerprints.insert(format!(
+                "{:?}|{}|{}|{}",
+                item.kind, item.artifact_ref, item.artifact_sha256, item.baseline_ref
+            ));
+        }
+    }
+    if fingerprints.is_empty() {
+        None
+    } else {
+        Some(fingerprints.into_iter().collect::<Vec<_>>().join("\n"))
+    }
+}
+
 fn threshold_decision(
     policy: &ProgressPolicy,
     state: &WorkItemProgressState,
 ) -> ContinuationDecision {
-    if state.stagnant_checkpoints < policy.diagnose_after_stagnant_checkpoints.get() {
+    if !policy.enabled {
         return ContinuationDecision::Continue;
     }
-    if state.unsuccessful_replans >= policy.escalate_after_unsuccessful_replans.get() {
-        ContinuationDecision::Escalate
-    } else {
-        ContinuationDecision::Diagnose
+    let no_delta = state.stagnant_checkpoints >= policy.no_delta_threshold.get();
+    let identical_failure = state.identical_failures >= policy.identical_failure_threshold.get();
+    if !no_delta && !identical_failure {
+        return ContinuationDecision::Continue;
+    }
+    match policy.action {
+        ProgressAction::Diagnose => ContinuationDecision::Diagnose,
+        ProgressAction::Escalate => ContinuationDecision::Escalate,
+        ProgressAction::Pause => ContinuationDecision::Pause,
     }
 }
 
@@ -855,19 +911,9 @@ fn parse_test_artifact(artifact_ref: &str) -> Option<(&str, TestOutcome)> {
 }
 
 fn validate_policy(policy: &ProgressPolicy) -> Result<(), ProgressError> {
-    if policy.diagnose_after_stagnant_checkpoints.get() < 1 {
+    if policy.identical_failure_threshold.get() == 0 || policy.no_delta_threshold.get() == 0 {
         return Err(ProgressError::InvalidPolicy(
-            "diagnose threshold must be positive".into(),
-        ));
-    }
-    if policy.escalate_after_unsuccessful_replans.get() < 1 {
-        return Err(ProgressError::InvalidPolicy(
-            "escalation threshold must be positive".into(),
-        ));
-    }
-    if policy.observation_timeout_secs.get() == 0 {
-        return Err(ProgressError::InvalidPolicy(
-            "observation timeout must be positive".into(),
+            "progress thresholds must be positive".into(),
         ));
     }
     policy
@@ -981,9 +1027,10 @@ mod tests {
 
     fn policy() -> ProgressPolicy {
         ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: NonZeroU32::new(2).unwrap(),
+            action: ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }
@@ -1164,11 +1211,13 @@ mod tests {
     }
 
     #[test]
-    fn unsuccessful_replan_plus_two_stagnant_checkpoints_escalates() {
-        let mut supervisor = supervisor();
+    fn configured_action_controls_the_no_progress_decision_and_replan_resets_delta() {
+        let mut policy = policy();
+        policy.action = ProgressAction::Escalate;
+        let mut supervisor = ProgressSupervisor::new(policy).unwrap();
         run(&mut supervisor, "op-1", &[], None);
         let diagnosed = run(&mut supervisor, "op-2", &[], None);
-        assert_eq!(diagnosed.decision, ContinuationDecision::Diagnose);
+        assert_eq!(diagnosed.decision, ContinuationDecision::Escalate);
 
         let decision = supervisor
             .resolve_replan("unit-1", None, "campaign")
@@ -1183,6 +1232,60 @@ mod tests {
         let escalated = run(&mut supervisor, "op-4", &[], None);
         assert_eq!(escalated.decision, ContinuationDecision::Escalate);
         assert_eq!(escalated.unsuccessful_replans, 1);
+    }
+
+    #[test]
+    fn disabled_breaker_never_triggers_and_pause_action_maps_to_pause() {
+        let mut disabled_policy = policy();
+        disabled_policy.enabled = false;
+        let mut disabled = ProgressSupervisor::new(disabled_policy).unwrap();
+        for operation in 0..5 {
+            let outcome = run(&mut disabled, &format!("op-{operation}"), &[], None);
+            assert_eq!(outcome.decision, ContinuationDecision::Continue);
+        }
+
+        let mut pause_policy = policy();
+        pause_policy.action = ProgressAction::Pause;
+        pause_policy.no_delta_threshold = NonZeroU32::new(2).unwrap();
+        let mut paused = ProgressSupervisor::new(pause_policy).unwrap();
+        run(&mut paused, "op-1", &[], None);
+        let outcome = run(&mut paused, "op-2", &[], None);
+        assert_eq!(outcome.decision, ContinuationDecision::Pause);
+    }
+
+    #[test]
+    fn repeated_identical_failure_triggers_the_configured_action() {
+        let mut policy = policy();
+        policy.identical_failure_threshold = NonZeroU32::new(3).unwrap();
+        policy.no_delta_threshold = NonZeroU32::new(10).unwrap();
+        let mut supervisor = ProgressSupervisor::new(policy).unwrap();
+        let failed = test_evidence(1, "suite-a", "FAIL");
+        for operation in 0..3 {
+            let outcome = run(
+                &mut supervisor,
+                &format!("op-{operation}"),
+                std::slice::from_ref(&failed),
+                None,
+            );
+            if operation < 2 {
+                assert_eq!(outcome.decision, ContinuationDecision::Continue);
+            } else {
+                assert_eq!(outcome.decision, ContinuationDecision::Diagnose);
+                assert_eq!(outcome.stagnant_checkpoints, 3);
+            }
+        }
+        let passed = test_evidence(4, "suite-a", "PASS");
+        let verified = run(
+            &mut supervisor,
+            "op-pass",
+            std::slice::from_ref(&passed),
+            None,
+        );
+        assert_eq!(verified.classification, CheckpointClassification::Verified);
+        assert_eq!(
+            supervisor.work_item("unit-1").unwrap().identical_failures,
+            0
+        );
     }
 
     #[test]
@@ -1486,7 +1589,7 @@ mod tests {
     fn a_different_policy_cannot_reinterpret_a_persisted_snapshot() {
         let supervisor = supervisor();
         let mut changed = policy();
-        changed.diagnose_after_stagnant_checkpoints = NonZeroU32::new(3).unwrap();
+        changed.no_delta_threshold = NonZeroU32::new(3).unwrap();
         assert_eq!(
             ProgressSupervisor::restore(changed, supervisor.snapshot()).unwrap_err(),
             ProgressError::InvalidState(

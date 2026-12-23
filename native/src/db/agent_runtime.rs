@@ -364,9 +364,10 @@ impl Database {
             monetary_envelope_id: super::NO_BILLABLE_ENVELOPE.into(),
             scope_sha256: "a".repeat(64),
             progress: crate::execution_policy::ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
-                observation_timeout_secs: std::num::NonZeroU32::new(3_600).unwrap(),
+                enabled: true,
+                identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+                action: crate::execution_policy::ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             operations: crate::execution_policy::OperationLimits {
@@ -5703,8 +5704,9 @@ impl Database {
             return Err(Error::Invalid("agent runtime event"));
         }
         let event_id = format!("runtime-event-{}", Uuid::new_v4());
-        let detail_json = serde_json::to_string(&detail)
-            .map_err(|_| Error::Invalid("agent runtime event detail"))?;
+        let storage = self.runtime_config().await?.storage;
+        let detail_json =
+            crate::runtime_config::bound_json_payload(&detail, storage.max_payload_bytes);
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
         sqlx::query::query(
@@ -5908,6 +5910,7 @@ impl Database {
         }
         let now = Utc::now();
         let now_text = now.to_rfc3339();
+        let storage = self.runtime_config().await?.storage;
         let _write = self.write_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let campaign: Option<(String,)> =
@@ -6003,6 +6006,8 @@ impl Database {
             "reason": reason,
         });
         let event_id = format!("runtime-event-{}", Uuid::new_v4());
+        let detail_json =
+            crate::runtime_config::bound_json_payload(&detail, storage.max_payload_bytes);
         sqlx::query::query(
             "INSERT INTO agent_runtime_events
              (event_id,campaign_id,operation_id,kind,detail_json,actor,created_at)
@@ -6011,10 +6016,7 @@ impl Database {
         .bind(&event_id)
         .bind(campaign_id)
         .bind(&operation_id)
-        .bind(
-            serde_json::to_string(&detail)
-                .map_err(|_| Error::Invalid("agent runtime event detail"))?,
-        )
+        .bind(&detail_json)
         .bind(actor)
         .bind(&now_text)
         .execute(&mut *tx)
@@ -6035,6 +6037,7 @@ impl Database {
         }
         let now = Utc::now();
         let now_text = now.to_rfc3339();
+        let storage = self.runtime_config().await?.storage;
         let _write = self.write_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query::query(
@@ -6110,6 +6113,13 @@ impl Database {
             }
         }
         let event_id = format!("runtime-event-{}", Uuid::new_v4());
+        let detail = serde_json::json!({
+            "handoffId": handoff_id,
+            "leaseFenced": envelope.lease_id.is_some(),
+            "reason": reason,
+        });
+        let detail_json =
+            crate::runtime_config::bound_json_payload(&detail, storage.max_payload_bytes);
         sqlx::query::query(
             "INSERT INTO agent_runtime_events
              (event_id,campaign_id,operation_id,kind,detail_json,actor,created_at)
@@ -6118,14 +6128,7 @@ impl Database {
         .bind(&event_id)
         .bind(campaign_id)
         .bind(&envelope.operation_id)
-        .bind(
-            serde_json::json!({
-                "handoffId": handoff_id,
-                "leaseFenced": envelope.lease_id.is_some(),
-                "reason": reason,
-            })
-            .to_string(),
-        )
+        .bind(&detail_json)
         .bind(actor)
         .bind(&now_text)
         .execute(&mut *tx)

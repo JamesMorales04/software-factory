@@ -1116,6 +1116,7 @@ pub fn install(args: &[String]) -> Result<(), EnvironmentError> {
         )?;
         let expression = metadata::package_metadata_expression(
             &pin,
+            metadata::plan_platform(&validated.plan),
             &[(install_request.package.clone(), attr.clone())],
         )?;
         let observed = nix::nix_eval_json(

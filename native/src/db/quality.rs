@@ -1165,8 +1165,10 @@ async fn derive_salvage_evidence(
         })?;
     let stagnant_checkpoints = u32::try_from(stagnant_checkpoints).unwrap_or(u32::MAX);
     let unsuccessful_replans = u32::try_from(unsuccessful_replans).unwrap_or(u32::MAX);
-    if stagnant_checkpoints < progress.diagnose_after_stagnant_checkpoints.get()
-        || unsuccessful_replans >= progress.escalate_after_unsuccessful_replans.get()
+    let _ = unsuccessful_replans;
+    if !progress.enabled
+        || progress.action != crate::execution_policy::ProgressAction::Diagnose
+        || stagnant_checkpoints < progress.no_delta_threshold.get()
     {
         return Err(Error::Forbidden(
             "durable progress counts do not meet the frozen Diagnose policy".into(),

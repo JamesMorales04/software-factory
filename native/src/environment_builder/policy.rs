@@ -31,9 +31,9 @@ use crate::planning::license_policy::{
 
 use super::request::BuilderRequest;
 use super::util::{
-    BUILDER_POLICY_REVISION, DEFAULT_PLATFORM, LICENSE_POLICY_REVISION, SCHEMA_VERSION,
-    bounded_text, builder_error, is_digest, is_git_revision, is_sha256, safe_relative_path,
-    secret_patterns, sha256_bytes, sha256_json,
+    BUILDER_POLICY_REVISION, LICENSE_POLICY_REVISION, SCHEMA_VERSION, bounded_text, builder_error,
+    is_digest, is_git_revision, is_sha256, safe_relative_path, secret_patterns, sha256_bytes,
+    sha256_json,
 };
 
 pub const MAX_ENVIRONMENT_FILES: usize = 64;
@@ -823,6 +823,12 @@ pub fn validate_resolution_plan(
     let image = require_str(builder.get("image"), "plan.builder.image", 512)?;
     let digest = require_str(builder.get("digest"), "plan.builder.digest", 71)?;
     let platform = require_str(builder.get("platform"), "plan.builder.platform", 64)?;
+    crate::runtime_config::validate_platform_token(&platform).map_err(|message| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentUnsupported,
+            format!("plan builder platform is invalid: {message}"),
+        )
+    })?;
     let policy_revision = require_str(
         builder.get("policyRevision"),
         "plan.builder.policyRevision",
@@ -951,12 +957,12 @@ pub fn validate_spec_and_plan(
         }
     }
     let platform = require_str(spec.get("platform"), "spec.platform", 64)?;
-    if platform != DEFAULT_PLATFORM {
-        return Err(builder_error(
+    crate::runtime_config::validate_platform_token(&platform).map_err(|message| {
+        builder_error(
             EnvironmentBlockerCode::EnvironmentUnsupported,
-            format!("builder platform {platform} is not supported by the current policy"),
-        ));
-    }
+            format!("builder platform {platform} is invalid: {message}"),
+        )
+    })?;
     if !descriptor_platform.is_empty() && platform != descriptor_platform {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentHashMismatch,

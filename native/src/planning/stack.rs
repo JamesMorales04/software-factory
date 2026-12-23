@@ -474,7 +474,7 @@ pub fn build_stack_decision(
             stack_change: false,
             autonomy_points: 0,
             owner_approval: None,
-            adr_path: "docs/architecture/decisions/ADR-0001-existing-stack.md".into(),
+            adr_path: String::new(),
         };
         decision.validate(lane).map_err(StackBuildError::Invalid)?;
         return Ok(decision);
@@ -516,7 +516,7 @@ pub fn build_stack_decision(
         stack_change: false,
         autonomy_points: 0,
         owner_approval: None,
-        adr_path: "docs/architecture/decisions/ADR-0001-stack.md".into(),
+        adr_path: String::new(),
     };
     decision.validate(lane).map_err(StackBuildError::Invalid)?;
     Ok(decision)
@@ -584,7 +584,7 @@ pub fn build_model_stack_decision(
         stack_change: false,
         autonomy_points: 0,
         owner_approval: None,
-        adr_path: "docs/architecture/decisions/ADR-0001-stack.md".into(),
+        adr_path: String::new(),
     };
     decision.validate(lane).map_err(StackBuildError::Invalid)?;
     Ok(decision)

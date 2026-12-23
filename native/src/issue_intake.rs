@@ -754,8 +754,8 @@ pub fn validate_policy_terms(
     // profile must carry real operation/progress policy for the delegation.
     if max_concurrent > profile.operations.max_in_flight_operations.get()
         || profile.operations.tool_call_timeout_secs.get() == 0
-        || profile.progress.diagnose_after_stagnant_checkpoints.get() == 0
-        || profile.progress.escalate_after_unsuccessful_replans.get() == 0
+        || profile.progress.identical_failure_threshold.get() == 0
+        || profile.progress.no_delta_threshold.get() == 0
     {
         return Err("ISSUE_POLICY_OPERATION_BOUNDS");
     }

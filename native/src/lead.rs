@@ -21,19 +21,29 @@ use crate::db::ActionSpec;
 use crate::execution_policy::{OperationLimits, ProgressPolicy};
 use crate::planning::environment::EnvironmentProposal;
 
-pub const MAX_WORK_UNITS: usize = 8;
-pub const MAX_PREDECESSORS: usize = 8;
-pub const MAX_UNIT_ID_CHARS: usize = 32;
-pub const MAX_UNIT_DESCRIPTION_CHARS: usize = 2_000;
-pub const MAX_GRAPH_TASKS: usize = 32;
-pub const MAX_CHECK_TIMEOUT_SECS: u32 = 600;
-pub const MAX_ASSUMPTIONS: usize = 16;
+/// High technical representation ceilings, never productivity caps. Owner
+/// budgets are optional and null means unlimited.
+pub const MAX_WORK_GRAPH_UNITS: usize = 4_096;
+pub const MAX_WORK_UNIT_PREDECESSORS: usize = 2_048;
+pub const MAX_UNIT_ID_CHARS: usize = 64;
+pub const MAX_UNIT_DESCRIPTION_CHARS: usize = 8_000;
+pub const MAX_GRAPH_TASKS: usize = 4_096;
+/// Technical per-check timeout ceiling (seven days). A check timeout is a
+/// per-operation safety bound, not a Campaign wall-clock deadline.
+pub const MAX_CHECK_TIMEOUT_SECS: u32 = 7 * 24 * 60 * 60;
+pub const MAX_ASSUMPTIONS: usize = 512;
 pub const MAX_NOTE_CHARS: usize = 500;
-pub const MAX_EVIDENCE_REFS: usize = 32;
+pub const MAX_EVIDENCE_REFS: usize = 512;
 pub const MAX_EFFORT_PERSON_HOURS: u32 = 10_000;
+/// Technical per-attempt concurrency ceiling. Configured capacity comes from
+/// the execution profile's `maxInFlightOperations`.
+pub const MAX_TECHNICAL_PARALLEL: u32 = 32;
 
 /// Bounded advisory text used when a model omits or overruns the next-action
 /// field. It never creates a proposal, plan, Campaign or authority.
+/// High technical representation bound for open check tags.
+pub const MAX_CHECK_TAGS: usize = 256;
+
 pub const SUGGESTED_NEXT_ACTION_REVIEW: &str = "Review the assessment before proceeding.";
 pub const SUGGESTED_NEXT_ACTION_NO_ACTION: &str = "No action required; answer only.";
 
@@ -364,6 +374,85 @@ impl ProjectEnvironmentConfig {
     }
 }
 
+/// Project documentation baseline. `none` means no documentation is mandated;
+/// `minimal` and `standard` are optional deterministic presets; a custom
+/// baseline lists exact documents. The baseline never hardcodes AGENTS.md or
+/// OpenSpec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DocumentationBaselinePreset {
+    None,
+    Minimal,
+    Standard,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DocumentationBaselineDocument {
+    pub path: String,
+    #[serde(default)]
+    pub purpose: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DocumentationBaselineCustom {
+    pub documents: Vec<DocumentationBaselineDocument>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DocumentationBaseline {
+    Preset(DocumentationBaselinePreset),
+    Custom(DocumentationBaselineCustom),
+}
+
+impl Default for DocumentationBaseline {
+    fn default() -> Self {
+        Self::Preset(DocumentationBaselinePreset::None)
+    }
+}
+
+impl DocumentationBaseline {
+    pub fn validate(&self) -> Result<(), LeadError> {
+        if let Self::Custom(custom) = self {
+            if custom.documents.len() > 512 {
+                return Err(LeadError::Field(
+                    "documentationBaseline.documents exceeds 512 entries".into(),
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for document in &custom.documents {
+                if document.path.is_empty()
+                    || document.path.len() > 1_000
+                    || document.path.starts_with('/')
+                    || document.path.contains('\\')
+                    || document.path.chars().any(char::is_control)
+                    || document.path.split('/').any(|part| {
+                        part.is_empty() || part == "." || part == ".." || part == ".git"
+                    })
+                {
+                    return Err(LeadError::Field(
+                        "documentationBaseline contains an unsafe document path".into(),
+                    ));
+                }
+                if document.purpose.chars().count() > 2_000 {
+                    return Err(LeadError::Field(
+                        "documentationBaseline document purpose is too long".into(),
+                    ));
+                }
+                if !seen.insert(document.path.as_str()) {
+                    return Err(LeadError::Field(format!(
+                        "documentationBaseline repeats path {}",
+                        document.path
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpecCheck {
@@ -564,10 +653,10 @@ impl StandingDelegation {
         }
         self.route.validate()?;
         if !(1..=5).contains(&self.max_attempts)
-            || !(30..=600).contains(&self.max_timeout_secs)
+            || !(1..=MAX_CHECK_TIMEOUT_SECS).contains(&self.max_timeout_secs)
             || self.max_repair_cycles > 3
             || !(120..=7_200).contains(&self.max_wall_clock_secs)
-            || !(1..=2).contains(&self.max_parallel)
+            || !(1..=MAX_TECHNICAL_PARALLEL).contains(&self.max_parallel)
             || !(1..=LEGACY_MAX_LEAD_SESSIONS).contains(&self.max_sessions)
         {
             return Err(LeadError::Budget(
@@ -729,7 +818,7 @@ impl StandingDelegationV2 {
         }
         self.route.validate()?;
         if !(1..=MAX_CHECK_TIMEOUT_SECS).contains(&self.max_timeout_secs)
-            || !(1..=2).contains(&self.max_parallel)
+            || !(1..=MAX_TECHNICAL_PARALLEL).contains(&self.max_parallel)
         {
             return Err(LeadError::Budget(
                 "per-operation timeout or parallel capacity is outside supported bounds".into(),
@@ -761,10 +850,7 @@ fn validate_operation_limits(limits: &OperationLimits) -> Result<(), LeadError> 
 }
 
 fn validate_progress_policy(policy: &ProgressPolicy) -> Result<(), LeadError> {
-    if policy.diagnose_after_stagnant_checkpoints.get() == 0
-        || policy.escalate_after_unsuccessful_replans.get() == 0
-        || policy.observation_timeout_secs.get() == 0
-    {
+    if policy.identical_failure_threshold.get() == 0 || policy.no_delta_threshold.get() == 0 {
         return Err(LeadError::Budget(
             "progress supervision thresholds must be positive".into(),
         ));
@@ -799,6 +885,14 @@ pub struct ProjectConfig {
     pub dependencies: crate::manifest_adapters::DependencyPolicy,
     #[serde(default)]
     pub environment: ProjectEnvironmentConfig,
+    #[serde(default)]
+    pub documentation_baseline: DocumentationBaseline,
+    /// Target Nix platforms for this project; empty inherits runtime defaults.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// Validated planning/workflow policy (artifacts/reviewers/OpenSpec/repair).
+    #[serde(default)]
+    pub planning: crate::planning::route::PlanningWorkflowPolicy,
     pub active: bool,
     pub updated_at: String,
 }
@@ -817,6 +911,9 @@ struct ProjectConfigContent<'a> {
     license_policy: &'a LicensePolicy,
     dependencies: &'a crate::manifest_adapters::DependencyPolicy,
     environment: &'a ProjectEnvironmentConfig,
+    documentation_baseline: &'a DocumentationBaseline,
+    platforms: &'a [String],
+    planning: &'a crate::planning::route::PlanningWorkflowPolicy,
     active: bool,
 }
 
@@ -834,6 +931,9 @@ impl ProjectConfig {
             license_policy: &self.license_policy,
             dependencies: &self.dependencies,
             environment: &self.environment,
+            documentation_baseline: &self.documentation_baseline,
+            platforms: &self.platforms,
+            planning: &self.planning,
             active: self.active,
         };
         let raw = serde_json::to_vec(&content).expect("project config is serializable");
@@ -887,7 +987,20 @@ pub struct SpecBudget {
     #[serde(default = "default_single_attempt", skip_serializing)]
     #[schemars(skip)]
     pub max_attempts: u32,
+    /// Optional per-spec timeout hint. Zero/absent means no extra spec-level
+    /// timeout beyond the frozen per-operation limits.
+    #[serde(default)]
+    #[schemars(default)]
     pub timeout_secs: u32,
+}
+
+impl Default for SpecBudget {
+    fn default() -> Self {
+        Self {
+            max_attempts: default_single_attempt(),
+            timeout_secs: 0,
+        }
+    }
 }
 
 fn default_single_attempt() -> u32 {
@@ -935,6 +1048,8 @@ pub struct LeadPlanProposal {
     pub negative_cases: Vec<SpecCheck>,
     pub quality_profile: QualityPolicy,
     pub risk_class: RiskClass,
+    #[serde(default)]
+    #[schemars(default)]
     pub budget: SpecBudget,
     pub route: ProviderRoute,
     #[serde(default, skip_serializing)]
@@ -989,9 +1104,9 @@ impl LeadPlanProposal {
     /// attempt/session budget. The Planner WorkGraph, not the Lead proposal,
     /// supplies that count during an explicit start.
     pub fn validate_resolved_units(&self, unit_count: usize) -> Result<(), LeadError> {
-        if unit_count == 0 || unit_count > MAX_WORK_UNITS {
+        if unit_count == 0 || unit_count > MAX_WORK_GRAPH_UNITS {
             return Err(LeadError::WorkGraph(format!(
-                "resolved WorkGraph requires 1..={MAX_WORK_UNITS} implementation units"
+                "resolved WorkGraph requires 1..={MAX_WORK_GRAPH_UNITS} implementation units"
             )));
         }
         if self.budget.max_attempts == 0 {
@@ -1136,8 +1251,9 @@ impl LeadPlanProposal {
         }
         if self.budget.max_attempts == 0
             || self.budget.max_attempts > grant.max_attempts
-            || !(30..=600).contains(&self.budget.timeout_secs)
-            || self.budget.timeout_secs > grant.max_timeout_secs
+            || (self.budget.timeout_secs != 0
+                && (self.budget.timeout_secs > MAX_CHECK_TIMEOUT_SECS
+                    || self.budget.timeout_secs > grant.max_timeout_secs))
         {
             return Err(LeadError::Budget(
                 "spec attempts or timeout exceed the delegation".into(),
@@ -1153,7 +1269,7 @@ impl LeadPlanProposal {
             || self.max_wall_clock_secs > grant.max_wall_clock_secs
             || self.max_parallel == 0
             || self.max_parallel > grant.max_parallel
-            || self.max_parallel > 2
+            || self.max_parallel > MAX_TECHNICAL_PARALLEL
             || self.max_sessions == 0
             || self.max_sessions > grant.max_sessions
             || self.max_sessions > LEGACY_MAX_LEAD_SESSIONS
@@ -1162,9 +1278,9 @@ impl LeadPlanProposal {
                 "Campaign budgets exceed the delegation or supported bounds".into(),
             ));
         }
-        if self.work_units.len() > MAX_WORK_UNITS {
+        if self.work_units.len() > MAX_WORK_GRAPH_UNITS {
             return Err(LeadError::WorkGraph(format!(
-                "work graph exceeds the {MAX_WORK_UNITS}-unit bound"
+                "work graph exceeds the {MAX_WORK_GRAPH_UNITS}-unit bound"
             )));
         }
         self.validate_work_units(grant, project)?;
@@ -1281,9 +1397,8 @@ impl LeadPlanProposal {
                 "risk class is outside the delegation".into(),
             ));
         }
-        if self.budget.timeout_secs == 0
-            || self.budget.timeout_secs > MAX_CHECK_TIMEOUT_SECS
-            || self.budget.timeout_secs > grant.max_timeout_secs
+        if self.budget.timeout_secs > MAX_CHECK_TIMEOUT_SECS
+            || (self.budget.timeout_secs != 0 && self.budget.timeout_secs > grant.max_timeout_secs)
         {
             return Err(LeadError::Budget(
                 "spec timeout exceeds the per-operation delegation bound".into(),
@@ -1294,15 +1409,17 @@ impl LeadPlanProposal {
                 "provider route must exactly match the delegation".into(),
             ));
         }
-        if self.max_parallel == 0 || self.max_parallel > grant.max_parallel || self.max_parallel > 2
+        if self.max_parallel == 0
+            || self.max_parallel > grant.max_parallel
+            || self.max_parallel > MAX_TECHNICAL_PARALLEL
         {
             return Err(LeadError::Budget(
                 "Campaign parallel capacity exceeds the delegation or supported bounds".into(),
             ));
         }
-        if self.work_units.len() > MAX_WORK_UNITS {
+        if self.work_units.len() > MAX_WORK_GRAPH_UNITS {
             return Err(LeadError::WorkGraph(format!(
-                "work graph exceeds the {MAX_WORK_UNITS}-unit bound"
+                "work graph exceeds the {MAX_WORK_GRAPH_UNITS}-unit bound"
             )));
         }
         self.validate_work_units_against(&grant.allowed_paths, &grant.capabilities, project)?;
@@ -1359,9 +1476,9 @@ impl LeadPlanProposal {
                     unit.id
                 )));
             }
-            if unit.depends_on.len() > MAX_PREDECESSORS {
+            if unit.depends_on.len() > MAX_WORK_UNIT_PREDECESSORS {
                 return Err(LeadError::WorkGraph(format!(
-                    "WorkUnit {} declares more than {MAX_PREDECESSORS} predecessors",
+                    "WorkUnit {} declares more than {MAX_WORK_UNIT_PREDECESSORS} predecessors",
                     unit.id
                 )));
             }
@@ -2083,7 +2200,7 @@ fn validate_checks(checks: &[SpecCheck], negative: bool) -> Result<(), LeadError
                 check.kind
             )));
         }
-        if check.tags.len() > 16 {
+        if check.tags.len() > MAX_CHECK_TAGS {
             return Err(LeadError::WorkGraph(
                 "a check may declare at most 16 tags".into(),
             ));
@@ -2103,9 +2220,9 @@ fn validate_checks(checks: &[SpecCheck], negative: bool) -> Result<(), LeadError
             return Err(LeadError::WorkGraph("check argv is unbounded".into()));
         }
         if check.timeout_secs == 0 || check.timeout_secs > MAX_CHECK_TIMEOUT_SECS {
-            return Err(LeadError::WorkGraph(
-                "check timeout must be between 1 and 600 seconds".into(),
-            ));
+            return Err(LeadError::WorkGraph(format!(
+                "check timeout must be between 1 and {MAX_CHECK_TIMEOUT_SECS} seconds"
+            )));
         }
         if !(0..=255).contains(&check.expect_exit) {
             return Err(LeadError::WorkGraph(
@@ -2480,9 +2597,10 @@ mod tests {
 
     fn progress_policy() -> ProgressPolicy {
         ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }
@@ -3241,6 +3359,9 @@ mod tests {
             dependencies: Default::default(),
 
             environment: Default::default(),
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         };
         config.config_hash = config.compute_hash();
         let action = ActionBinding {

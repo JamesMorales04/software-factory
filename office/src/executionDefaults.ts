@@ -18,7 +18,8 @@ export const DEFAULT_OPERATION_LIMITS: ExecutionOperationLimits = {
 };
 
 export const DEFAULT_PROGRESS_POLICY: ExecutionProgressPolicy = {
-  diagnoseAfterStagnantCheckpoints: 2,
-  escalateAfterUnsuccessfulReplans: 1,
-  observationTimeoutSecs: 300,
+  enabled: true,
+  identicalFailureThreshold: 3,
+  noDeltaThreshold: 4,
+  action: "DIAGNOSE",
 };

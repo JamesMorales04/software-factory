@@ -3634,6 +3634,9 @@ impl Database {
             None
         };
         let created_at = Utc::now().to_rfc3339();
+        let storage = super::runtime_settings::storage_policy_in(transaction).await?;
+        let bounded_detail =
+            crate::runtime_config::bound_text_payload(&input.detail, storage.max_payload_bytes);
         sqlx::query::query(
             "INSERT INTO provider_tool_events
              (session_record_id,sequence,call_id,tool,decision,detail,created_at)
@@ -3644,7 +3647,7 @@ impl Database {
         .bind(&input.call_id)
         .bind(&input.tool)
         .bind(&input.decision)
-        .bind(&input.detail)
+        .bind(&bounded_detail)
         .bind(&created_at)
         .execute(&mut **transaction)
         .await?;
@@ -3678,7 +3681,7 @@ impl Database {
             call_id: input.call_id.clone(),
             tool: input.tool.clone(),
             decision: input.decision.clone(),
-            detail: input.detail.clone(),
+            detail: bounded_detail,
             created_at,
             execution_check,
         })

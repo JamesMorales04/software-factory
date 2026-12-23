@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CoreApiError,
   type ExecutionProfile,
+  type ExecutionProgressPolicy,
   type IntakeRequestProjection,
   type IntakeRequestSummary,
   type LeadAssessmentView,
@@ -78,10 +79,11 @@ const operations = {
   maxInFlightOperations: 4,
 };
 
-const progress = {
-  diagnoseAfterStagnantCheckpoints: 2,
-  escalateAfterUnsuccessfulReplans: 1,
-  observationTimeoutSecs: 300,
+const progress: ExecutionProgressPolicy = {
+  enabled: true,
+  identicalFailureThreshold: 3,
+  noDeltaThreshold: 2,
+  action: "DIAGNOSE",
 };
 
 const profile: ExecutionProfile = {

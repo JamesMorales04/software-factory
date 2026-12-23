@@ -64,9 +64,10 @@ const v2Current = {
       maxInFlightOperations: 1,
     },
     progress: {
-      diagnoseAfterStagnantCheckpoints: 1,
-      escalateAfterUnsuccessfulReplans: 1,
-      observationTimeoutSecs: 60,
+      enabled: true,
+      identicalFailureThreshold: 3,
+      noDeltaThreshold: 2,
+      action: "DIAGNOSE",
     },
     expiresAt: "2099-01-01T00:00:00Z",
   },
