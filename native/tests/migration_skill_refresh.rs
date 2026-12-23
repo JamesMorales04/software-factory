@@ -94,21 +94,29 @@ async fn migration_0067_cursor_and_0068_review_split_preserve_history() {
     let db = Database::open(&database).await.unwrap();
     assert_eq!(db.skill_refresh_project_offset().await.unwrap(), 0);
     db.set_skill_refresh_project_offset(37).await.unwrap();
-    let packs = db.skill_packs().await.unwrap();
-    assert_eq!(packs.len(), 1);
-    assert_eq!(packs[0].id, "historical");
-    assert_eq!(packs[0].source_checked_at, "2026-01-01T00:00:00Z");
-    assert_eq!(packs[0].content_reviewed_at, "");
-    let legacy =
-        factory_native::planning::SkillPack::from_persisted_json(&packs[0].content_json).unwrap();
-    assert_eq!(legacy.source_checked_at, "2026-01-01T00:00:00Z");
-    assert_eq!(legacy.content_reviewed_at, "");
-    assert_eq!(legacy.review_after, "");
+    let revisions = db.skill_revisions(None).await.unwrap();
+    assert_eq!(revisions.len(), 1);
+    let historical = &revisions[0];
+    assert_eq!(historical.revision_id, "skill-pack:historical");
+    assert_eq!(historical.legacy_id.as_deref(), Some("historical"));
     assert_eq!(
-        legacy.review_basis,
-        factory_native::planning::SkillReviewBasis::SourceAvailabilityOnly
+        historical.source_kind,
+        factory_native::skill_registry::SkillRevisionSource::LegacySkillPack
     );
-    assert!(legacy.is_stale("2026-11-09T00:00:00Z"));
+    assert_eq!(historical.skill_id, "rust");
+    assert_eq!(historical.license, "MIT");
+    assert_eq!(historical.content_sha256, "a".repeat(64));
+    assert_eq!(
+        historical.review_after, "2026-01-01T00:00:00Z",
+        "a source-only legacy pack keeps its source-check date as the review boundary"
+    );
+    assert_eq!(
+        historical.status,
+        factory_native::skill_registry::SkillStatus::Candidate,
+        "an unreviewed legacy pack fails closed as CANDIDATE"
+    );
+    assert!(historical.license_reviewed_at.is_none());
+    assert!(historical.is_stale("2026-11-09T00:00:00Z"));
     db.close().await;
 
     let reopened = Database::open(&database).await.unwrap();
