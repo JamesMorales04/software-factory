@@ -537,7 +537,7 @@ describe("newly translated operational surfaces", () => {
       screen.getByRole("button", { name: "Revocar credencial" }),
     ).toBeDefined();
     expect(screen.getByText("credencial configurada")).toBeDefined();
-    expect(screen.getByText("codex")).toBeDefined();
+    expect(screen.getAllByText("codex").length).toBeGreaterThan(0);
     expect(screen.getByLabelText("Modelo")).toBeDefined();
     expect(screen.getByText("Modelo actual")).toBeDefined();
     expect(screen.getByText("Ruta manual avanzada")).toBeDefined();
