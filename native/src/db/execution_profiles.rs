@@ -747,46 +747,69 @@ pub(super) async fn load_provider_availability(
     )
     .fetch_all(&mut *connection)
     .await?;
-    let native_review = std::env::var("FACTORY_ENABLE_CODEX_REVIEW").as_deref() == Ok("1");
     let mut providers = rows
         .iter()
         .map(|row| {
             let provider: String = row.try_get("provider")?;
             let model: String = row.try_get("model")?;
             let models = crate::execution_profile::substantiated_models(&provider, &model, cache);
-            let kind: String = row.try_get("kind")?;
+            // `kind` stores the provider connection's adapter id.
+            let adapter: String = row.try_get("kind")?;
+            let native_review_available =
+                crate::provider_adapter::ProviderAdapter::from_adapter_id(&adapter)
+                    .and_then(crate::provider_adapter::ProviderAdapter::review_transport)
+                    == Some(crate::provider_adapter::ReviewTransport::NativeAdapter);
             Ok(ProviderRouteAvailability {
                 provider,
-                native_review_available: kind == "codex",
-                kind,
+                adapter,
                 model,
                 models,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
                 has_credential: !row
                     .try_get::<String, _>("credential_ciphertext")?
                     .is_empty(),
+                native_review_available,
                 is_default: row.try_get::<i64, _>("is_default")? != 0,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    if native_review
-        && !providers
-            .iter()
-            .any(|provider| provider.provider == "codex")
-    {
-        // The dedicated reviewer container owns the ChatGPT login. Core has no
-        // provider credential for it; the reviewer adapter verifies its own
-        // auth and returns fail-closed evidence if unavailable.
-        providers.push(ProviderRouteAvailability {
-            provider: "codex".into(),
-            kind: "codex".into(),
-            model: "gpt-6-luna".into(),
-            models: vec!["gpt-6-luna".into()],
-            enabled: true,
-            has_credential: false,
-            native_review_available: true,
-            is_default: false,
-        });
+    if crate::provider_catalog::defaults::native_review_enabled() {
+        // A dedicated reviewer container may own a native adapter login that
+        // Core does not hold as a stored credential. Register any default seed
+        // connection exposing the native review transport when it is not
+        // already configured; the adapter still verifies its own auth.
+        let registry = crate::provider_catalog::ProviderRegistry::from_defaults()
+            .map_err(|_| Error::Conflict("default provider registry is invalid"))?;
+        for connection in registry.connections() {
+            let native_review = connection
+                .adapter()
+                .ok()
+                .and_then(crate::provider_adapter::ProviderAdapter::review_transport)
+                == Some(crate::provider_adapter::ReviewTransport::NativeAdapter);
+            if !native_review
+                || providers
+                    .iter()
+                    .any(|provider| provider.provider == connection.id)
+            {
+                continue;
+            }
+            let mut models = vec![connection.default_model.clone()];
+            for model in &connection.models {
+                if !models.iter().any(|seen| seen == model) {
+                    models.push(model.clone());
+                }
+            }
+            providers.push(ProviderRouteAvailability {
+                provider: connection.id.clone(),
+                adapter: connection.adapter.clone(),
+                model: connection.default_model.clone(),
+                models,
+                enabled: connection.enabled,
+                has_credential: false,
+                native_review_available: true,
+                is_default: connection.is_default,
+            });
+        }
     }
     Ok(providers)
 }
@@ -1011,8 +1034,14 @@ mod tests {
     #[tokio::test]
     async fn create_and_update_keep_immutable_revisions() {
         let (path, db) = temp_db("factory-execution-profiles-revisions").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-        configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
+        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
 
         let created = db
             .create_execution_profile(&content("Balanced"), "owner")
@@ -1081,8 +1110,14 @@ mod tests {
     #[tokio::test]
     async fn defaults_are_single_and_project_resolution_prefers_project() {
         let (path, db) = temp_db("factory-execution-profiles-defaults").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-        configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
+        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
         ensure_project_row(&db, "project-a").await;
         ensure_project_row(&db, "project-b").await;
 
@@ -1230,8 +1265,14 @@ mod tests {
     #[tokio::test]
     async fn codex_reviewer_route_is_executable_through_the_native_review_transport() {
         let (path, db) = temp_db("factory-execution-profiles-routing").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-        configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
+        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
 
         let mut cross = content("Cross provider");
         cross.roles.semantic_reviewer = route("codex", "gpt-6-luna");
@@ -1255,7 +1296,13 @@ mod tests {
     #[tokio::test]
     async fn discovered_model_makes_a_role_route_executable() {
         let (path, db) = temp_db("factory-execution-profiles-discovered").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         let mut content = content("Discovered");
         content.roles.semantic_reviewer = route("opencode-go", "reviewer-model");
         let draft = db
@@ -1273,7 +1320,7 @@ mod tests {
         db.record_provider_model_discovery(crate::provider_catalog::ProviderModelCatalogEntry {
             provider: "opencode-go".into(),
             status: crate::provider_catalog::ProviderDiscoveryStatus::Available,
-            source: crate::provider_catalog::ProviderCatalogSource::OpenCodeGoCatalogUrl,
+            source: crate::provider_catalog::ProviderCatalogSource::SiblingCatalogUrl,
             catalog_url: Some("https://opencode.ai/inference/go/v1/models".into()),
             models: vec!["reviewer-model".into()],
             detail: "test discovery".into(),
@@ -1287,7 +1334,7 @@ mod tests {
         db.record_provider_model_discovery(crate::provider_catalog::ProviderModelCatalogEntry {
             provider: "opencode-go".into(),
             status: crate::provider_catalog::ProviderDiscoveryStatus::Unreachable,
-            source: crate::provider_catalog::ProviderCatalogSource::OpenCodeGoCatalogUrl,
+            source: crate::provider_catalog::ProviderCatalogSource::SiblingCatalogUrl,
             catalog_url: Some("https://opencode.ai/inference/go/v1/models".into()),
             models: Vec::new(),
             detail: "HTTP 500".into(),
@@ -1301,10 +1348,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsupported_route_is_rejected_before_persistence() {
+    async fn malformed_route_is_rejected_before_persistence_and_custom_provider_is_accepted() {
         let (path, db) = temp_db("factory-execution-profiles-route").await;
         let mut invalid = content("Invalid");
-        invalid.roles.lead = route("other-provider", "deepseek-v4.1-flash");
+        invalid.roles.lead = route("other provider", "model-1");
         let error = db
             .create_execution_profile(&invalid, "owner")
             .await
@@ -1314,14 +1361,28 @@ mod tests {
             count(&db, "SELECT COUNT(*) FROM execution_profiles").await,
             0
         );
+
+        configure_provider(&db, "acme-local", "openai-chat-completions", "acme-model-1").await;
+        let mut custom = content("Custom provider");
+        custom.roles.lead = route("acme-local", "acme-model-1");
+        custom.roles.implementer = route("acme-local", "acme-model-1");
+        custom.roles.semantic_reviewer = route("acme-local", "acme-model-1");
+        let created = db.create_execution_profile(&custom, "owner").await.unwrap();
+        assert!(created.executable, "{:?}", created.warnings);
         let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
     async fn auto_start_risk_classes_are_part_of_the_validated_content() {
         let (path, db) = temp_db("factory-execution-profiles-autostart").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-        configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
+        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
         let mut profile = content("Autonomous");
         profile.auto_start = AutoStartPolicy {
             enabled: true,

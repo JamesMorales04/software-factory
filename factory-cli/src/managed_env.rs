@@ -94,14 +94,8 @@ impl CoreModelEnv {
     }
 
     pub(crate) fn summary(&self) -> String {
-        let provider = self
-            .file
-            .value("FACTORY_MODEL_PROVIDER")
-            .unwrap_or("opencode-go");
-        let model = self
-            .file
-            .value("FACTORY_MODEL_NAME")
-            .unwrap_or("deepseek-v4.1-flash");
+        let provider = self.file.value("FACTORY_MODEL_PROVIDER").unwrap_or("unset");
+        let model = self.file.value("FACTORY_MODEL_NAME").unwrap_or("unset");
         let endpoint = self
             .file
             .value("FACTORY_MODEL_URL")
@@ -364,9 +358,8 @@ fn validate_core_model(file: &EnvFile) -> Result<(), String> {
     }
     validate_secret_value("FACTORY_MODEL_TOKEN", token)?;
     for key in ["FACTORY_MODEL_PROVIDER", "FACTORY_MODEL_NAME"] {
-        if let Some(value) = file.value(key) {
-            validate_secret_value(key, value)?;
-        }
+        let value = file.required(key)?;
+        validate_secret_value(key, value)?;
     }
     for key in [
         "FACTORY_MODEL_TIMEOUT_SECS",
@@ -395,8 +388,14 @@ fn validate_core_model(file: &EnvFile) -> Result<(), String> {
 
 fn validate_provider(file: &EnvFile) -> Result<(), String> {
     let kind = file.required("FACTORY_PROVIDER_KIND")?;
-    if !matches!(kind, "fixture" | "opencode" | "codex") {
-        return Err("FACTORY_PROVIDER_KIND must be fixture, opencode or codex".to_owned());
+    if !matches!(
+        kind,
+        "fixture" | "openai-chat-completions" | "codex-app-server"
+    ) {
+        return Err(
+            "FACTORY_PROVIDER_KIND must be fixture, openai-chat-completions or codex-app-server"
+                .to_owned(),
+        );
     }
     let sandbox = file.required("FACTORY_PROVIDER_SANDBOX")?;
     let allow_test = boolean(file, "FACTORY_ALLOW_TEST_UPSTREAM", false)?;
@@ -437,7 +436,7 @@ fn validate_provider(file: &EnvFile) -> Result<(), String> {
         let egress_bridge = file.required("FACTORY_PROVIDER_EGRESS_BRIDGE")?;
         validate_absolute_file("FACTORY_PROVIDER_EGRESS_BRIDGE", egress_bridge)?;
     } else {
-        if matches!(kind, "opencode" | "codex") && sandbox == "bwrap" {
+        if matches!(kind, "openai-chat-completions" | "codex-app-server") && sandbox == "bwrap" {
             return Err(format!(
                 "FACTORY_PROVIDER_UPSTREAM_URL is required for the {kind} provider route"
             ));
@@ -475,7 +474,7 @@ fn validate_provider(file: &EnvFile) -> Result<(), String> {
             }
         }
     }
-    if kind == "codex" && sandbox == "bwrap" {
+    if kind == "codex-app-server" && sandbox == "bwrap" {
         for key in [
             "FACTORY_PROVIDER_CODEX_INPUT_COST_MICROS_PER_MILLION",
             "FACTORY_PROVIDER_CODEX_OUTPUT_COST_MICROS_PER_MILLION",
@@ -741,7 +740,7 @@ mod tests {
     }
 
     fn provider_content(temp: &TempDir) -> String {
-        let binary = temp.path().join("opencode");
+        let binary = temp.path().join("provider");
         let bridge = temp.path().join("provider-bridge");
         let egress = temp.path().join("egress-bridge");
         write_executable(&binary);
@@ -749,7 +748,7 @@ mod tests {
         write_executable(&egress);
         format!(
             "FACTORY_PROVIDER_SANDBOX=bwrap\n\
-             FACTORY_PROVIDER_KIND=opencode\n\
+             FACTORY_PROVIDER_KIND=openai-chat-completions\n\
              FACTORY_PROVIDER_BINARY={}\n\
              FACTORY_PROVIDER_BRIDGE={}\n\
              FACTORY_PROVIDER_EGRESS_BRIDGE={}\n\
@@ -796,6 +795,8 @@ mod tests {
         let base = [
             "FACTORY_MODEL_URL=http://127.0.0.1:9000/v1",
             "FACTORY_MODEL_TOKEN=deterministic-test-token-1234",
+            "FACTORY_MODEL_PROVIDER=opencode",
+            "FACTORY_MODEL_NAME=deepseek-v4.1-flash",
             "",
         ]
         .join("\n");
@@ -895,7 +896,7 @@ mod tests {
         write_private(&path, &provider_content(&temp));
         let config = load_provider_at(&path).expect("load provider env");
         let summary = config.summary();
-        assert!(summary.contains("kind=opencode"));
+        assert!(summary.contains("kind=openai-chat-completions"));
         assert!(summary.contains("sandbox=bwrap"));
         assert!(summary.contains("upstream=https://opencode.ai"));
         assert!(!summary.contains("super-secret-upstream-token"));
@@ -915,7 +916,7 @@ mod tests {
         let temp = TempDir::new();
         let path = temp.path().join("provider.env");
         let content = "FACTORY_PROVIDER_SANDBOX=unconfined\n\
-                       FACTORY_PROVIDER_KIND=opencode\n\
+                       FACTORY_PROVIDER_KIND=openai-chat-completions\n\
                        FACTORY_PROVIDER_BASE_URL=http://127.0.0.1:4123\n\
                        FACTORY_PROVIDER_PASSWORD=unconfined-password-1234\n";
         write_private(&path, content);
@@ -942,8 +943,8 @@ mod tests {
         write_private(
             &path,
             &provider_content(&temp).replace(
-                &temp.path().join("opencode").display().to_string(),
-                "opencode",
+                &temp.path().join("provider").display().to_string(),
+                "provider",
             ),
         );
         assert!(load_provider_at(&path).is_err());
@@ -958,7 +959,7 @@ mod tests {
         write_private(
             &path,
             &provider_content(&temp).replace(
-                "FACTORY_PROVIDER_KIND=opencode",
+                "FACTORY_PROVIDER_KIND=openai-chat-completions",
                 "FACTORY_PROVIDER_KIND=unknown",
             ),
         );
@@ -993,6 +994,33 @@ mod tests {
             ),
         );
         assert!(load_provider_at(&path).is_err());
+    }
+
+    #[test]
+    fn provider_file_accepts_fixture_and_rejects_retired_adapter_ids() {
+        let temp = TempDir::new();
+        let path = temp.path().join("provider.env");
+        write_private(
+            &path,
+            &provider_content(&temp).replace(
+                "FACTORY_PROVIDER_KIND=openai-chat-completions",
+                "FACTORY_PROVIDER_KIND=fixture",
+            ),
+        );
+        let config = load_provider_at(&path).expect("fixture provider env");
+        assert!(config.summary().contains("kind=fixture"));
+
+        for retired in ["opencode", "codex", "opencode-go"] {
+            write_private(
+                &path,
+                &provider_content(&temp).replace(
+                    "FACTORY_PROVIDER_KIND=openai-chat-completions",
+                    &format!("FACTORY_PROVIDER_KIND={retired}"),
+                ),
+            );
+            let error = load_provider_at(&path).expect_err("retired adapter id must fail closed");
+            assert!(error.contains("FACTORY_PROVIDER_KIND"), "{error}");
+        }
     }
 
     #[test]

@@ -14,10 +14,10 @@ call.
 Usage:
     real-recovery-bind.py --plan  --compose-project e2e-recovery --project-repository <url>
     real-recovery-bind.py --apply --compose-project e2e-recovery --project-repository <url> \
-        --core-api http://127.0.0.1:8899 --operator-token-file <0600 file> --output <0600 json>
+        --core-api http://127.0.0.1:8899 --output <0600 json>
 
-The input token file is only read into memory for the Authorization header; it
-is never printed or written to the interface JSON.
+Local Core access is direct (loopback / private Tailscale origin); no Factory
+login, device enrollment or operator token is used.
 """
 
 from __future__ import annotations
@@ -52,12 +52,13 @@ class BindError(Exception):
 
 
 class Api:
-    def __init__(self, base: str, token: str) -> None:
+    def __init__(self, base: str) -> None:
         self.base = base.rstrip("/")
-        self.token = token
         # Origin is a web origin: scheme + host + port, never the /core-api
         # path prefix. Core rejects a path-bearing Origin with 403.
         parts = urllib.parse.urlsplit(self.base)
+        if not parts.scheme or not parts.netloc:
+            raise BindError("--core-api must be an absolute URL")
         self.origin = (
             f"{parts.scheme}://{parts.netloc}"
             if parts.scheme and parts.netloc
@@ -77,7 +78,6 @@ class Api:
             data=data,
             method=method,
             headers={
-                "Authorization": f"Bearer {self.token}",
                 "Accept": "application/json",
                 "Content-Type": "application/json",
                 "Origin": self.origin,
@@ -119,18 +119,6 @@ def _validate_project_name(name: str) -> None:
         raise BindError("refusing to bind the installed product project")
     if not any(token in name for token in ("recovery", "uat")):
         raise BindError("--compose-project must be a disposable *recovery*/*uat* project")
-
-
-def _read_token(path: Path) -> str:
-    if not path.is_file():
-        raise BindError("--operator-token-file does not exist")
-    mode = path.stat().st_mode
-    if mode & 0o077:
-        raise BindError("--operator-token-file must not be group/world readable")
-    token = path.read_text(encoding="utf-8").strip()
-    if len(token) < 16:
-        raise BindError("--operator-token-file is too short to be an operator token")
-    return token
 
 
 def _same_list(left: Any, right: list[str]) -> bool:
@@ -261,9 +249,8 @@ def _verify_grant(
     for field in ("acknowledged",):
         if grant.get(field) is not True:
             problems.append(field)
-    for field in ("autonomous", "subscription_confirmed"):
-        if grant.get(field) is not False:
-            problems.append(field)
+    if grant.get("autonomous") is not True:
+        problems.append("autonomous")
 
     delegation_id = str(grant.get("delegation_id") or "")
     if not delegation_id or str(delegation.get("id") or "") != delegation_id:
@@ -274,8 +261,12 @@ def _verify_grant(
         problems.append("delegation.revision")
     if not str(delegation.get("contentHash") or ""):
         problems.append("delegation.contentHash")
-    if delegation.get("autonomousStart") is not False:
+    if delegation.get("autonomousStart") is not True:
         problems.append("delegation.autonomousStart")
+    if delegation.get("riskClasses") != ["R0"]:
+        problems.append("delegation.riskClasses")
+    if delegation.get("autonomousRiskClasses") != ["R0"]:
+        problems.append("delegation.autonomousRiskClasses")
     if _same_list(delegation.get("allowedPaths"), PROJECT_ALLOWED_PATHS) is False:
         problems.append("delegation.allowedPaths")
     if _same_list(delegation.get("capabilities"), PROJECT_CAPABILITIES) is False:
@@ -302,8 +293,6 @@ def _bind_grant(
         "expected_revision_hash": content_hash,
         "project_config_hash": str(config.get("configHash") or ""),
         "acknowledge": True,
-        "autonomous": False,
-        "subscription_confirmed": False,
         "idempotency_key": f"{args.idempotency_key}:grant:{project_id}",
     }
     result = api.post(f"/projects/{project_id}/execution-policy", payload)
@@ -339,7 +328,6 @@ def _interface(
         "base_commit": str(config.get("baseCommit") or ""),
         "git_dir": args.git_dir,
         "core_api": args.core_api,
-        "operator_token_file": args.operator_token_file,
         "core_database": args.core_database,
         "compose_project": args.compose_project,
         "provider": args.provider,
@@ -415,8 +403,6 @@ def plan_document(args: argparse.Namespace) -> dict[str, Any]:
                         "expected_revision_hash": "<profile contentHash>",
                         "project_config_hash": "<configHash>",
                         "acknowledge": True,
-                        "autonomous": False,
-                        "subscription_confirmed": False,
                         "idempotency_key": f"{args.idempotency_key}:grant:<project id>",
                     },
                 },
@@ -433,7 +419,6 @@ def plan_document(args: argparse.Namespace) -> dict[str, Any]:
                     "base_commit",
                     "git_dir",
                     "core_api",
-                    "operator_token_file",
                     "core_database",
                     "compose_project",
                     "provider",
@@ -454,7 +439,6 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--plan", action="store_true")
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--core-api")
-    parser.add_argument("--operator-token-file")
     parser.add_argument("--project-id")
     parser.add_argument("--project-repository")
     parser.add_argument("--compose-project", required=True)
@@ -486,15 +470,13 @@ def main(argv: list[str] | None = None) -> int:
             name
             for name, value in (
                 ("--core-api", args.core_api),
-                ("--operator-token-file", args.operator_token_file),
                 ("--output", args.output),
             )
             if not value
         ]
         if missing:
             raise BindError("missing required apply inputs: " + ", ".join(missing))
-        token = _read_token(Path(args.operator_token_file))
-        api = Api(args.core_api, token)
+        api = Api(args.core_api)
         project_id, config = _bind_project(api, args)
         profile = _bind_profile(api, args)
         grant = _bind_grant(api, args, project_id, config, profile)

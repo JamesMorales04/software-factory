@@ -3,10 +3,8 @@ import { mkdirSync } from "node:fs";
 import { chromium } from "../office/e2e-browser/node_modules/playwright-core/index.mjs";
 
 const base = process.env.FACTORY_OFFICE_URL || "http://127.0.0.1:8893";
-const code = process.env.FACTORY_ENROLLMENT_CODE;
 const executablePath = process.env.CHROMIUM_EXE;
 const evidence = process.env.S4A_BROWSER_EVIDENCE_DIR || "/tmp/factory-onboarding-smoke";
-if (!code) throw new Error("FACTORY_ENROLLMENT_CODE is required");
 if (!executablePath) throw new Error("CHROMIUM_EXE is required");
 mkdirSync(evidence, { recursive: true });
 
@@ -26,9 +24,6 @@ page.on("response", (response) => {
 });
 try {
   await page.goto(base, { waitUntil: "domcontentloaded" });
-  await page.getByText(/Factory first-run setup/i).waitFor({ timeout: 15000 });
-  await page.locator('.gate input[type="password"]').fill(code);
-  await page.getByRole("button", { name: "Enroll owner" }).click();
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor({ timeout: 15000 });
 
   await page.getByRole("link", { name: "Settings", exact: true }).click();
@@ -57,9 +52,8 @@ try {
   console.log(JSON.stringify({
     status: "PASS",
     base,
-    onboarding: "office-first",
+    access: "local-direct",
     project: "https://github.com/rust-lang/rust-by-example.git",
-    actionObjective: objective,
     screenshot: `${evidence}/onboarding-complete.png`,
   }));
 } finally {

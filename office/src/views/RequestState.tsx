@@ -1,9 +1,5 @@
 import { Badge, type BadgeTone } from "../components/ui/Badge";
-import type {
-  IntakeMode,
-  IntakeState,
-  PlanningReadinessView,
-} from "../coreApi";
+import type { IntakeState, PlanningReadinessView } from "../coreApi";
 import { useI18n } from "../i18n";
 
 const STATE_KEYS = {
@@ -32,11 +28,6 @@ const STATE_TONES: Record<IntakeState, BadgeTone> = {
   ASSESSED: "info",
 };
 
-const MODE_KEYS = {
-  REVIEW_PLAN: "request.mode.REVIEW_PLAN",
-  AUTONOMOUS: "request.mode.AUTONOMOUS",
-} as const satisfies Record<IntakeMode, string>;
-
 export function intakeStateTone(state: IntakeState | string): BadgeTone {
   if (state in STATE_TONES) return STATE_TONES[state as IntakeState];
   return "muted";
@@ -50,15 +41,6 @@ export function IntakeStateBadge({ state }: { state: IntakeState | string }) {
     <Badge tone={intakeStateTone(state)} className="request-state-badge">
       {label}
     </Badge>
-  );
-}
-
-export function IntakeModeBadge({ mode }: { mode: IntakeMode | string }) {
-  const { t } = useI18n();
-  const known = mode in MODE_KEYS ? MODE_KEYS[mode as IntakeMode] : null;
-  const label = known ? t(known) : mode.replaceAll("_", " ").toLowerCase();
-  return (
-    <Badge tone={mode === "AUTONOMOUS" ? "attention" : "muted"}>{label}</Badge>
   );
 }
 

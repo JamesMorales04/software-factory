@@ -85,7 +85,7 @@ pub fn plan_document() -> Value {
         "checks": [checks["status"].clone(), checks["version"].clone()],
         "authorized_micros": DEFAULT_AUTHORIZED_MICROS,
         "phases": [
-            "prepare disposable real-provider stack; verify the provider route and a new operator identity",
+            "prepare disposable real-provider stack; verify the provider route and a new local-owner identity",
             "use the pre-run-bound project, execution profile and grant; post the Lead intake",
             "record the request-scoped Owner subscription admission, run the bounded assessment and approve the exact frozen plan",
             "verify the approved ActionSpec checks against the exact contract before any intervention",
@@ -378,15 +378,7 @@ pub fn confirmed_by_matches(recorded_by: &str, file_by: &str) -> bool {
     if recorded_by == file_by {
         return true;
     }
-    if recorded_by == format!("operator-token:{file_by}") {
-        return true;
-    }
-    if let Some(rest) = recorded_by.strip_prefix("device:")
-        && let Some(device_id) = rest.strip_suffix(&format!(":{file_by}"))
-    {
-        return !device_id.is_empty() && !device_id.contains(':');
-    }
-    false
+    recorded_by == format!("local-owner:{file_by}")
 }
 
 fn is_git_sha(value: &str) -> bool {
@@ -1212,12 +1204,12 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_by_accepts_only_core_recorded_forms() {
+    fn confirmed_by_accepts_only_local_owner_forms() {
         assert!(confirmed_by_matches("file", "file"));
-        assert!(confirmed_by_matches("operator-token:file", "file"));
-        assert!(confirmed_by_matches("device:abc:file", "file"));
-        assert!(!confirmed_by_matches("device::file", "file"));
-        assert!(!confirmed_by_matches("device:a:b:file", "file"));
+        assert!(confirmed_by_matches("local-owner:file", "file"));
+        assert!(!confirmed_by_matches("operator-token:file", "file"));
+        assert!(!confirmed_by_matches("device:abc:file", "file"));
+        assert!(!confirmed_by_matches("local-owner:file2", "file"));
         assert!(!confirmed_by_matches("file2", "file"));
     }
 }

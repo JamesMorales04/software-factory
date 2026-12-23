@@ -165,11 +165,11 @@ class RecoveryOracleTests(unittest.TestCase):
     def test_confirmed_by_accepts_only_core_identity_forms(self):
         base = "Owner confirms Extra Usage OFF"
         self.assertTrue(real_recovery.confirmed_by_matches(base, base))
-        self.assertTrue(real_recovery.confirmed_by_matches(f"operator-token:{base}", base))
-        self.assertTrue(real_recovery.confirmed_by_matches(f"device:dev-1:{base}", base))
+        self.assertTrue(real_recovery.confirmed_by_matches(f"local-owner:{base}", base))
         self.assertFalse(real_recovery.confirmed_by_matches(f"other:{base}", base))
-        self.assertFalse(real_recovery.confirmed_by_matches(f"operator-token:other:{base}", base))
-        self.assertFalse(real_recovery.confirmed_by_matches(f"device:{base}", base))
+        self.assertFalse(real_recovery.confirmed_by_matches(f"local-owner:other:{base}", base))
+        self.assertFalse(real_recovery.confirmed_by_matches(f"operator-token:{base}", base))
+        self.assertFalse(real_recovery.confirmed_by_matches(f"device:dev-1:{base}", base))
 
     def test_quiescence_requires_settled_work_not_just_a_live_lease(self):
         sessions = [{"state": "ACTIVE", "turn_id": "turn-1"}]
@@ -293,7 +293,7 @@ class ApiOriginTests(unittest.TestCase):
             response.read.return_value = b"{}"
             response.status = 200
             urlopen.return_value.__enter__.return_value = response
-            api = real_recovery.Api(base, "test-token")
+            api = real_recovery.Api(base)
             getattr(api, method)(path, {}) if method == "post" else getattr(api, method)(path)
             urlopen.assert_called_once()
             return urlopen.call_args.args[0]
@@ -307,7 +307,7 @@ class ApiOriginTests(unittest.TestCase):
         ):
             request = self.request_with(base, "get", "/projects")
             self.assertEqual(request.get_header("Origin"), origin)
-            self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+            self.assertIsNone(request.get_header("Authorization"))
             self.assertEqual(request.full_url, base.rstrip("/") + "/projects")
 
     def test_post_status_uses_the_full_model_timeout(self):
@@ -316,7 +316,7 @@ class ApiOriginTests(unittest.TestCase):
             response.read.return_value = b"{}"
             response.status = 200
             urlopen.return_value.__enter__.return_value = response
-            api = real_recovery.Api("http://127.0.0.1:8901/core-api", "token")
+            api = real_recovery.Api("http://127.0.0.1:8901/core-api")
             status, _ = api.post_status("/intake/requests/intake-1/assess", {})
         self.assertEqual(status, 200)
         self.assertGreaterEqual(urlopen.call_args.kwargs.get("timeout", 0), 300)
@@ -332,13 +332,13 @@ class ApiOriginTests(unittest.TestCase):
             response.read.return_value = b"{}"
             response.status = 200
             urlopen.return_value.__enter__.return_value = response
-            api = real_recovery.Api("http://127.0.0.1:8901/core-api", "token")
+            api = real_recovery.Api("http://127.0.0.1:8901/core-api")
             api.post("/intake/requests/intake-1/assess", {})
         self.assertGreaterEqual(urlopen.call_args.kwargs.get("timeout", 0), 300)
 
     def test_relative_base_is_refused(self):
         with self.assertRaises(real_recovery.ScenarioError):
-            real_recovery.Api("/core-api", "token")
+            real_recovery.Api("/core-api")
 
 
 class FakeApi:
@@ -413,7 +413,7 @@ def profile_fixture(**overrides):
         "executable": True,
         **canonical,
         "autoStart": {
-            "enabled": False,
+            "enabled": True,
             "riskClasses": canonical["auto_start"]["risk_classes"],
         },
     }
@@ -462,12 +462,9 @@ class TimeoutApi(FakeApi):
 class FailurePathTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        token = Path(self.tmp.name) / "operator.token"
-        token.write_text("token", encoding="utf-8")
         self.args = argparse.Namespace(
             root=self.tmp.name,
             core_api="http://127.0.0.1:8901/core-api",
-            operator_token_file=str(token),
             project_id="project-1",
             profile_id="profile-1",
             authorization="owner-ref",
@@ -540,7 +537,7 @@ class FailurePathTests(unittest.TestCase):
             io.BytesIO(("{\"error\":\"" + message + "\"}").encode("utf-8")),
         )
         with mock.patch("urllib.request.urlopen", side_effect=error) as urlopen:
-            api = real_recovery.Api("http://127.0.0.1:8901/core-api", "token")
+            api = real_recovery.Api("http://127.0.0.1:8901/core-api")
             scenario = self.scenario
             scenario.api = api
             scenario.intake = "intake-1"
@@ -711,7 +708,6 @@ class FailurePathTests(unittest.TestCase):
         args = [
             "--execute",
             "--core-api", "http://127.0.0.1:8901/core-api",
-            "--operator-token-file", str(Path(self.tmp.name) / "operator.token"),
             "--project-id", "project-1",
             "--profile-id", "profile-1",
             "--authorization", "owner-ref",
@@ -760,12 +756,9 @@ class RealSchemaFailureTests(unittest.TestCase):
             connection.executescript(migration.read_text(encoding="utf-8"))
         connection.commit()
         connection.close()
-        token = Path(self.tmp.name) / "operator.token"
-        token.write_text("token", encoding="utf-8")
         self.args = argparse.Namespace(
             root=str(self.root),
             core_api="http://127.0.0.1:1",
-            operator_token_file=str(token),
             project_id="proj",
             profile_id="profile-1",
             authorization="owner-ref",
@@ -933,12 +926,9 @@ class RealSchemaFailureTests(unittest.TestCase):
 class OrchestratorConsumerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        token = Path(self.tmp.name) / "operator.token"
-        token.write_text("test-token", encoding="utf-8")
         self.args = argparse.Namespace(
             root=self.tmp.name,
             core_api="http://127.0.0.1:8899",
-            operator_token_file=str(token),
             project_id="project-1",
             profile_id="profile-1",
             authorization="owner-ref",
@@ -1049,7 +1039,7 @@ class OrchestratorConsumerTests(unittest.TestCase):
             "assumption": {
                 "extraUsage": "DISABLED",
                 "assumptionId": "owner-assumption-1",
-                "confirmedBy": "operator-token:Product Owner (test fixture text)",
+                "confirmedBy": "local-owner:Product Owner (test fixture text)",
             },
             "receiptSha256": "6" * 64,
             "expiresAtMs": 9_999_999_999_999,
@@ -1165,7 +1155,7 @@ class OrchestratorConsumerTests(unittest.TestCase):
         )
         self.assertEqual(
             set(intake_call[2]),
-            {"project_id", "objective", "execution_profile_id", "mode",
+            {"project_id", "objective", "execution_profile_id",
              "idempotency_key", "environment_constraints"},
         )
         admission_call = next(
@@ -1292,7 +1282,7 @@ class OrchestratorConsumerTests(unittest.TestCase):
                     "assumption": {
                         "extraUsage": "DISABLED",
                         "assumptionId": "owner-assumption-1",
-                        "confirmedBy": "operator-token:Product Owner (test fixture text)",
+                        "confirmedBy": "local-owner:Product Owner (test fixture text)",
                     },
                     "receiptSha256": "6" * 64,
                     "expiresAtMs": 9_999_999_999_999,
@@ -1555,7 +1545,7 @@ class OrchestratorConsumerTests(unittest.TestCase):
         variants = [
             profile_fixture(executable=False),
             profile_fixture(roles={**profile_fixture()["roles"], "lead": {"provider": "other", "model": "x", "reasoning": "medium"}}),
-            profile_fixture(autoStart={"enabled": True, "risk_classes": ["R0"]}),
+            profile_fixture(autoStart={"enabled": False, "risk_classes": []}),
             profile_fixture(progress={**profile_fixture()["progress"], "diagnoseAfterStagnantCheckpoints": 5}),
         ]
         for profile in variants:
@@ -1794,7 +1784,6 @@ class OrchestratorConsumerTests(unittest.TestCase):
         args = [
             "--execute",
             "--core-api", "http://127.0.0.1:8899",
-            "--operator-token-file", "/tmp/opencode/operator.token",
             "--project-id", "project-1",
             "--profile-id", "profile-1",
             "--authorization", "owner-ref",
@@ -1903,7 +1892,6 @@ class CliTests(unittest.TestCase):
         base = [
             "--dry-run",
             "--core-api", "http://127.0.0.1:8899/core-api",
-            "--operator-token-file", "/tmp/opencode/operator.token",
             "--project-id", "project-1",
             "--profile-id", "profile-1",
             "--authorization", "owner-ref",
@@ -1923,7 +1911,6 @@ class CliTests(unittest.TestCase):
         base = [
             "--dry-run",
             "--core-api", "http://127.0.0.1:8899/core-api",
-            "--operator-token-file", "/tmp/opencode/operator.token",
             "--project-id", "project-1",
             "--profile-id", "profile-1",
             "--authorization", "owner-ref",
@@ -1943,7 +1930,6 @@ class CliTests(unittest.TestCase):
         base = [
             "--dry-run",
             "--core-api", "http://127.0.0.1:8899/core-api",
-            "--operator-token-file", "/tmp/opencode/operator.token",
             "--project-id", "project-1",
             "--profile-id", "profile-1",
             "--authorization", "owner-ref",

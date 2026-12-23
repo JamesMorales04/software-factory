@@ -10,8 +10,8 @@
 //   5. quota exhaustion is a durable PAUSED outcome that resumes without
 //      re-approval, fallback or redispatch;
 //   6. list-rate equivalents are separated from provider-reported actual charge;
-//   7. the operator token and a credential-shaped response field never appear
-//      in stdout, stderr or the evidence file.
+//   7. a credential-shaped response field never appears in stdout, stderr or
+//      the evidence file, and the driver sends no Authorization header.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -43,7 +43,6 @@ import {
 import * as uatRuntime from "./real-provider-uat.mjs";
 
 const DRIVER = new URL("./real-provider-uat.mjs", import.meta.url);
-const TOKEN = "test-operator-token-0123456789abcdef0123456789abcdef";
 const PROVIDER_CREDENTIAL = "provider-credential-marker-must-never-appear";
 const TEMP_BASE = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
 const ROOT = mkdtempSync(join(TEMP_BASE, "factory-rp-uat-test-"));
@@ -59,13 +58,6 @@ function cleanEnv(overrides) {
     if (key.startsWith("FACTORY_")) delete env[key];
   }
   return { ...env, ...overrides };
-}
-
-function writeToken(mode = 0o600) {
-  const path = join(ROOT, `operator-${mode.toString(8)}.token`);
-  writeFileSync(path, `${TOKEN}\n`, { mode });
-  chmodSync(path, mode);
-  return path;
 }
 
 function validVerification(overrides = {}) {
@@ -119,7 +111,6 @@ function baseGate(port, overrides = {}) {
     FACTORY_REAL_PROVIDER_SUBSCRIPTION_EVIDENCE_FILE: writeVerification(),
     FACTORY_CORE_API_URL: `http://127.0.0.1:${port}/core-api`,
     FACTORY_REAL_PROVIDER_EVIDENCE_DIR: join(ROOT, "evidence"),
-    FACTORY_OPERATOR_TOKEN_FILE: writeToken(),
     ...overrides,
   };
 }
@@ -150,10 +141,9 @@ async function loadSimulatedRuntime() {
 }
 
 class FakeCoreInMemoryTransport {
-  constructor(token) {
-    this.token = token;
+  constructor() {
     this.calls = [];
-    this.secrets = new Set([token]);
+    this.secrets = new Set();
   }
 
   async request(method, path, body, options = {}) {
@@ -161,7 +151,7 @@ class FakeCoreInMemoryTransport {
     const request = {
       method,
       url: `/core-api${path}`,
-      headers: { authorization: `Bearer ${this.token}` },
+      headers: {},
       on(event, callback) {
         if (event === "data" && encodedBody) callback(Buffer.from(encodedBody));
         if (event === "end") callback();
@@ -198,8 +188,7 @@ class FakeCoreInMemoryTransport {
 
 async function runSimulation(args, env) {
   const run = await loadSimulatedRuntime();
-  const token = readFileSync(env.FACTORY_OPERATOR_TOKEN_FILE, "utf8").trim();
-  const client = new FakeCoreInMemoryTransport(token);
+  const client = new FakeCoreInMemoryTransport();
   let stdout = "";
   let stderr = "";
   const savedWrite = process.stdout.write;
@@ -263,8 +252,6 @@ function spawnAndCollect(command, args, env) {
 function assertRefused(result, code) {
   assert.notEqual(result.status, 0, `driver unexpectedly succeeded: ${result.stdout}`);
   assert.match(result.stderr, new RegExp(`code=${code}`), result.stderr);
-  assert.doesNotMatch(result.stderr, new RegExp(TOKEN));
-  assert.doesNotMatch(result.stdout, new RegExp(TOKEN));
 }
 
 let server;
@@ -290,6 +277,8 @@ const flow = {
   assessmentCalls: 0,
   providerCalls: 0,
   intakeBody: null,
+  profileBody: null,
+  policyBody: null,
   approveBody: null,
   resumeBody: null,
   githubWrite: false,
@@ -317,6 +306,8 @@ function resetFlow(overrides = {}) {
     assessmentCalls: 0,
     providerCalls: 0,
     intakeBody: null,
+    profileBody: null,
+    policyBody: null,
     approveBody: null,
     resumeBody: null,
     githubWrite: false,
@@ -393,7 +384,7 @@ function flowIntake() {
     id: "intake-1",
     projectId: "project-1",
     objective: flowProposal().objective,
-    mode: "REVIEW_PLAN",
+    mode: "AUTONOMOUS",
     state,
     stateDetail: paused
       ? "SUBSCRIPTION_QUOTA_EXHAUSTED"
@@ -677,8 +668,16 @@ async function handleFakeCoreRequest(request, response) {
       send(200, { healthy: true, version: "0.1.0" });
       return;
     }
-    if (path === "/setup/status") {
-      send(200, { required: false });
+    if (path === "/access/status") {
+      send(200, {
+        local: { status: "AVAILABLE" },
+        tailscale: {
+          enabled: false,
+          status: "DISABLED",
+          httpsEndpoint: null,
+          error: null,
+        },
+      });
       return;
     }
     if (path === `/funding/subscription/${PROVIDER}` && request.method === "GET") {
@@ -689,7 +688,7 @@ async function handleFakeCoreRequest(request, response) {
       if (flow.coreSubscriptionReadiness) {
         send(200, {
           provider: PROVIDER,
-          kind: "opencode",
+          kind: "openai-chat-completions",
           route: "GO_SUBSCRIPTION_INCLUDED",
           configured: true,
           enabled: true,
@@ -739,6 +738,7 @@ async function handleFakeCoreRequest(request, response) {
         providers: [
           {
             provider: PROVIDER,
+            adapter: "openai-chat-completions",
             configured: true,
             enabled: true,
             isDefault: true,
@@ -812,6 +812,7 @@ async function handleFakeCoreRequest(request, response) {
     }
     if (path === "/execution-profiles" && request.method === "POST") {
       flow.profileCalls += 1;
+      flow.profileBody = body;
       send(201, {
         id: "profile-1",
         revision: 1,
@@ -828,6 +829,7 @@ async function handleFakeCoreRequest(request, response) {
     }
     if (path === "/projects/project-1/execution-policy" && request.method === "POST") {
       flow.policyCalls += 1;
+      flow.policyBody = body;
       send(201, { id: "policy-1" });
       return;
     }
@@ -843,7 +845,7 @@ async function handleFakeCoreRequest(request, response) {
         actionId: "action-1",
         leadRequestId: "lead-1",
         state: "SUBMITTED",
-        mode: "REVIEW_PLAN",
+        mode: "AUTONOMOUS",
         objective: flowProposal().objective,
       });
       return;
@@ -1131,30 +1133,28 @@ test("dry-run preflight is read-only and records no inference", async () => {
   assert.equal(evidence.preflight.subscription.core_verification, "AVAILABLE_V3_SUBSCRIPTION_BINDING");
   assert.equal(evidence.preflight.subscription.core_subscription.core_verifiable, true);
   const serialized = JSON.stringify(evidence);
-  assert.doesNotMatch(serialized, new RegExp(TOKEN));
+  assert.doesNotMatch(serialized, /Bearer \S+/);
   assert.doesNotMatch(serialized, new RegExp(PROVIDER_CREDENTIAL));
-  assert.doesNotMatch(result.stdout, new RegExp(TOKEN));
-  assert.doesNotMatch(result.stderr, new RegExp(TOKEN));
+  assert.doesNotMatch(result.stdout, /Bearer \S+/);
+  assert.doesNotMatch(result.stderr, /Bearer \S+/);
   assert.equal(statSync(evidencePath).mode & 0o077, 0);
 });
 
 
 
-test("a Core error that echoes the operator token is redacted", async () => {
+test("legacy operator token env is ignored and no Authorization header is sent", async () => {
   requests = [];
-  healthMode = "echo-token";
-  try {
-    const env = baseGate(port, { FACTORY_REAL_PROVIDER_DRY_RUN: "1" });
-    const result = await runDriver(["preflight"], env);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /CORE_HTTP/);
-    assert.doesNotMatch(result.stderr, /rejected/);
-    assert.doesNotMatch(result.stderr, new RegExp(TOKEN));
-    assert.doesNotMatch(result.stdout, new RegExp(TOKEN));
-    assert.doesNotMatch(result.stderr, new RegExp(PROVIDER_CREDENTIAL));
-  } finally {
-    healthMode = "ok";
-  }
+  const env = baseGate(port, {
+    FACTORY_REAL_PROVIDER_DRY_RUN: "1",
+    FACTORY_OPERATOR_TOKEN: "legacy-operator-token-must-not-be-sent",
+  });
+  const result = await runDriver(["preflight"], env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(requests.length > 0, "preflight must read Core");
+  assert.ok(
+    requests.every((request) => request.authorization === ""),
+    "local Core access must not carry an operator Authorization header",
+  );
 });
 
 test("Core errors omit arbitrary JSON and non-JSON response bodies", async () => {
@@ -1173,17 +1173,6 @@ test("Core errors omit arbitrary JSON and non-JSON response bodies", async () =>
   } finally {
     healthMode = "ok";
   }
-});
-
-test("operator token files with group/other access are refused", async () => {
-  requests = [];
-  const env = baseGate(port, {
-    FACTORY_REAL_PROVIDER_DRY_RUN: "1",
-    FACTORY_OPERATOR_TOKEN_FILE: writeToken(0o644),
-  });
-  const result = await runDriver(["preflight"], env);
-  assertRefused(result, "OPERATOR_TOKEN_PERMISSIONS");
-  assert.equal(requests.length, 0);
 });
 
 test("plain HTTP is refused outside loopback", async () => {
@@ -1319,6 +1308,10 @@ test("fake-Core simulation exercises downstream flow without runtime acceptance"
   assert.equal(assessed.status, 0, assessed.stderr);
   assert.match(assessed.stdout, /FAKE_CORE_SIMULATION=SIMULATED_AWAITING_PLAN_APPROVAL/);
   assert.equal(flow.intakeBody.authorized_micros, undefined, "subscription request must not carry a USD authorization");
+  assert.equal("mode" in flow.intakeBody, false, "single AUTONOMOUS intake has no mode field");
+  assert.deepEqual(flow.profileBody.auto_start, { enabled: true, risk_classes: ["R0"] });
+  assert.equal("autonomous" in flow.policyBody, false);
+  assert.equal("subscription_confirmed" in flow.policyBody, false);
   const statePath = join(env.FACTORY_REAL_PROVIDER_EVIDENCE_DIR, "real-provider-uat-state.json");
   const planPath = join(env.FACTORY_REAL_PROVIDER_EVIDENCE_DIR, "plan.json");
   const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -1393,10 +1386,10 @@ test("fake-Core simulation exercises downstream flow without runtime acceptance"
   assert.equal(evidence.boundary.paid_fallback, "NONE");
   assert.equal(evidence.boundary.redispatch, "NONE");
   const serialized = JSON.stringify(evidence);
-  assert.doesNotMatch(serialized, new RegExp(TOKEN));
+  assert.doesNotMatch(serialized, /Bearer \S+/);
   assert.doesNotMatch(serialized, new RegExp(PROVIDER_CREDENTIAL));
-  assert.doesNotMatch(executed.stdout, new RegExp(TOKEN));
-  assert.doesNotMatch(executed.stderr, new RegExp(TOKEN));
+  assert.doesNotMatch(executed.stdout, /Bearer \S+/);
+  assert.doesNotMatch(executed.stderr, /Bearer \S+/);
   assert.equal(statSync(join(env.FACTORY_REAL_PROVIDER_EVIDENCE_DIR, "real-provider-uat-evidence.json")).mode & 0o077, 0);
 });
 

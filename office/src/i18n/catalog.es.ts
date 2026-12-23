@@ -68,7 +68,6 @@ export const es: Catalog = {
   "nav.agentOffice": "Oficina de agentes",
   "nav.runtime": "Actividad y telemetría",
   "nav.settings": "Configuración",
-  "nav.accessDevices": "Acceso y dispositivos",
   "nav.request": "Solicitud",
   "nav.projectFiles": "Archivos del proyecto",
   "nav.projectDetail": "Detalle del proyecto",
@@ -78,7 +77,6 @@ export const es: Catalog = {
 
   "shell.openSettings": "Abrir configuración",
   "shell.owner": "Propietario",
-  "shell.ownerSession": "Sesión local del propietario",
   "workspace.context": "Contexto del espacio de trabajo",
   "workspace.project": "Proyecto",
   "workspace.quality": "Perfil de calidad",
@@ -113,7 +111,6 @@ export const es: Catalog = {
   "shell.density.compact": "compacta",
   "shell.density.switch": "Densidad {density} — cambiar",
   "shell.density.switchAria": "Densidad {density}; cambiar de densidad",
-  "shell.lock": "Bloquear Office",
   "shell.health.healthy": "Core disponible",
   "shell.health.unreachable": "Core inaccesible",
   "shell.health.checking": "Comprobando Core",
@@ -127,35 +124,13 @@ export const es: Catalog = {
   "shell.command.hint":
     "Solo navegación. Las acciones de Office permanecen en su página autenticada.",
 
-  "app.connecting": "Contactando con Factory Core…",
-  "app.coreUnavailable": "Factory Core no está disponible.",
-  "app.setup.title": "Configura esta Factory",
-  "app.recover.title": "Recuperar el acceso local",
-  "app.setup.description":
-    "Ejecuta ./factory open en esta estación de trabajo. Introduce la confirmación única del propietario que proporciona. Se envía una sola vez por esta conexión local y nunca se coloca en la URL de la página.",
-  "app.recover.description":
-    "Introduce la confirmación única del propietario que proporciona ./factory recover. Este navegador no puede recuperar la propiedad por sí solo.",
-  "app.recover.unavailable":
-    "Este navegador no tiene una sesión de dispositivo activa. Ejecuta ./factory recover en la estación de trabajo para emitir una nueva confirmación única y vuelve a cargar esta página.",
-  "app.ownerCode.label": "Confirmación única del propietario",
-  "app.ownerCode.placeholder": "Código de confirmación",
-  "app.deviceName.label": "Nombre de este dispositivo",
-  "app.deviceName.placeholder": "Mi estación de trabajo",
-  "app.enroll": "Inscribir este dispositivo",
-  "app.enrolling": "Creando una sesión segura…",
-  "app.enroll.error": "No se pudo inscribir al propietario.",
-  "app.lock.error": "No se pudo finalizar esta sesión de dispositivo.",
-
   "home.title": "Inicio",
   "home.projects.error": "No se pudieron cargar los Proyectos desde Core.",
   "home.projects.retry": "Reintentar Proyectos",
   "home.lead.kicker": "Conversación con tu Lead",
-  "home.composer.title": "¿Qué quieres construir hoy?",
+  "home.composer.title": "¿Qué debe construir la Factory?",
   "home.composer.description":
-    "Cuéntale al Lead el resultado que quieres. Apruebas el plan antes de que empiece el trabajo.",
-  "home.composer.autopilotTitle": "¿Qué debe construir la Factory?",
-  "home.composer.autopilotDescription":
-    "Describe el resultado. El Lead evalúa, congela e inicia trabajo R0 bajo la política autónoma que habilitaste.",
+    "Describe el resultado. El Lead evalúa, planifica e inicia trabajo autónomo bajo tu política de ejecución.",
   "home.projects.loading": "Cargando Proyectos…",
   "home.projects.emptyTitle": "Registra primero un Proyecto",
   "home.projects.emptyDescription":
@@ -168,10 +143,6 @@ export const es: Catalog = {
   "home.objective.placeholder":
     "Describe qué quieres construir, corregir o mejorar…",
   "home.profile.label": "Perfil de ejecución",
-  "home.autopilot.unsupported":
-    "Este perfil declara inicio automático R0, pero la ejecución autónoma requiere actualmente rutas de suscripción OpenCode Go para el Lead y el implementador. El envío usará revisión manual del plan.",
-  "home.autopilot.hint":
-    "Este perfil ejecuta solicitudes R0 automáticamente: el Lead evalúa, congela e inicia sin aprobación por solicitud.",
   "home.profile.routes": "Detalle de rutas",
   "home.profile.routesHint":
     "Estas rutas forman parte de la revisión del perfil que Core congela para esta solicitud.",
@@ -193,45 +164,18 @@ export const es: Catalog = {
     "Este perfil está declarado pero no es ejecutable. Elige un perfil ejecutable o el predeterminado de Core.",
   "home.profile.notExecutableError":
     "El perfil de ejecución seleccionado no es ejecutable en esta compilación de Core. Elige otro perfil.",
-  "home.approval.title": "Aprobación explícita obligatoria.",
+  "home.approval.title": "Ejecución autónoma.",
   "home.approval.body":
-    "El Lead planifica; tú apruebas antes de que empiece el trabajo.",
-  "home.approval.autopilotTitle": "Piloto automático R0 habilitado.",
-  "home.approval.autopilotBody":
-    "El Lead evalúa, congela e inicia dentro de tu política; puedes cancelar en cualquier momento.",
-  "home.policy.title": "Habilitar ejecución gobernada",
-  "home.policy.autopilotTitle": "Habilitar ejecución autónoma R0",
+    "El Lead evalúa, planifica e inicia el trabajo dentro de tu política de ejecución; puedes cancelar en cualquier momento.",
+  "home.policy.title": "Confirmar ejecución autónoma",
   "home.policy.description":
-    "Core exige una política de ejecución explícita y acotada para este Proyecto y la revisión exacta del perfil antes de crear la solicitud de Lead. Esta concesión no es autónoma y se limita a trabajo R0; no habilita el inicio automático.",
-  "home.policy.autopilotDescription":
-    "Una política acotada autoriza al Lead a evaluar, congelar e iniciar trabajo R0 automáticamente para este Proyecto y la revisión exacta del perfil. También confirma que Extra Usage está DESACTIVADO. Puedes cancelar cualquier solicitud en todo momento.",
-  "home.policy.profile": "Perfil",
-  "home.policy.project": "Proyecto",
-  "home.policy.revision": "Revisión {revision}",
-  "home.policy.allowedPaths": "Rutas permitidas",
-  "home.policy.capabilities": "Capacidades",
-  "home.policy.implementerRoute": "Ruta del Implementador",
-  "home.policy.objectiveScope": "Alcance del objetivo",
-  "home.policy.none": "Ninguna",
-  "home.policy.risk": "riesgo {classes}",
-  "home.policy.autonomous": "inicio autónomo habilitado",
-  "home.policy.nonAutonomous": "no autónomo; requiere aprobación explícita",
-  "home.policy.grantLifetime": "Vigencia de la concesión",
-  "home.policy.grantLifetimeValue":
-    "Válida {days} días · {parallel} operación de implementación concurrente",
-  "home.policy.technical":
-    "Core también aplica tiempos máximos por operación, límites de solicitud y respuesta, límites de generación y supervisión determinista del progreso. Son límites técnicos de seguridad, no turnos, intentos, sesiones ni fechas límite de Campaña.",
-  "home.policy.scopeMissing":
-    "Core exigió una política de ejecución pero no devolvió el perfil y el alcance exactos del Proyecto. Actualiza la página e inténtalo de nuevo.",
+    "Core necesita tu confirmación antes de iniciar trabajo autónomo para este Proyecto y perfil de ejecución. Puedes cancelar la solicitud en cualquier momento.",
   "home.policy.acknowledge":
-    "Autorizo esta política de ejecución R0 no autónoma y acotada para la configuración exacta del Proyecto y la revisión del perfil mostradas.",
-  "home.policy.acknowledgeAutopilot":
-    "Autorizo la ejecución automática R0, confirmo que Extra Usage está DESACTIVADO y permito que el Lead evalúe, congele e inicie dentro de esta política.",
+    "Confirmo la ejecución autónoma para este Proyecto y perfil.",
   "home.policy.dismiss": "Ahora no",
   "home.policy.error": "No se pudo habilitar la política de ejecución.",
-  "home.policy.enable": "Habilitar ejecución gobernada",
-  "home.policy.enableAutopilot": "Habilitar ejecución autónoma R0",
-  "home.policy.enabling": "Habilitando ejecución gobernada…",
+  "home.policy.enable": "Confirmar y enviar",
+  "home.policy.enabling": "Confirmando…",
   "home.validation.project": "Selecciona un Proyecto.",
   "home.validation.objective":
     "Describe el resultado de ingeniería que quieres.",
@@ -333,9 +277,6 @@ export const es: Catalog = {
   "requests.filter.state": "Estado",
   "requests.filter.allStates": "Todos los estados",
   "requests.error.load": "No se pudieron cargar las solicitudes.",
-  "request.mode.REVIEW_PLAN": "Revisar plan",
-  "request.mode.AUTONOMOUS": "Autónoma",
-
   "request.workspace.description":
     "Solicitud del operador, evaluación derivada de Core y el plan exacto y el estado de autoridad que hay detrás de la ejecución.",
   "request.meta.request": "Solicitud",
@@ -368,12 +309,6 @@ export const es: Catalog = {
     "Ya se inició una Campaña ({id}). Usa el espacio de trabajo de Campañas para cancelarla.",
   "request.fenced.withoutId":
     "Ya se inició una Campaña. Usa el espacio de trabajo de Campañas para cancelarla.",
-  "request.notice.assessed":
-    "Core registró la evaluación. Revisa la propuesta y el plan congelado antes de autorizar.",
-  "request.notice.frozen":
-    "Core congeló el plan. La aprobación ahora exige el hash exacto del plan que se muestra abajo.",
-  "request.notice.approved":
-    "Core registró la aprobación. El estado de ejecución se muestra desde la proyección actualizada.",
   "request.notice.message": "Mensaje registrado por Core.",
   "request.notice.followUpStarted":
     "Core registró el mensaje y creó una solicitud de seguimiento.",
@@ -381,27 +316,8 @@ export const es: Catalog = {
     "Core registró la cancelación de la solicitud. Esto no cancela una Campaña autorizada.",
   "request.next.title": "Siguiente paso",
   "request.autopilot.status":
-    "El piloto automático del Lead está evaluando, congelando e iniciando esta solicitud R0 bajo la política autorizada por el propietario. Puedes cancelarla en cualquier momento; no se requiere aprobación por solicitud.",
+    "El Lead está evaluando, planificando e iniciando esta solicitud bajo tu política de ejecución. Puedes cancelar la solicitud en cualquier momento; no se requiere aprobación por solicitud.",
   "request.next.hint": "Operación propiedad de Core",
-  "request.next.assessDescription":
-    "Ejecuta la evaluación acotada con la ruta de Lead del perfil congelado. Si Core no tiene un modelo enrutable, devuelve un error explícito de no disponibilidad en lugar de usar una alternativa.",
-  "request.next.assess": "Ejecutar evaluación",
-  "request.subscription.title": "Confirmación del plan de suscripción",
-  "request.subscription.help":
-    "Para una suscripción de OpenCode Go, confirma que Extra Usage está desactivado en la consola del proveedor antes de ejecutar una evaluación real.",
-  "request.subscription.confirm":
-    "Confirmo que Extra Usage está DESACTIVADO para esta suscripción.",
-  "request.subscription.save": "Confirmar suscripción",
-  "request.subscription.persisted":
-    "Extra Usage está confirmado como DESACTIVADO para esta configuración de OpenCode Go desde {date}.",
-  "request.subscription.persistedHelp":
-    "La confirmación se guarda para esta cuenta y ruta del proveedor. No se vuelve a pedir salvo que cambien la credencial, el endpoint o la declaración.",
-  "request.subscription.saveOnce": "Confirmar una vez y guardar",
-  "request.subscription.savedOnce": "Confirmación de Extra Usage guardada.",
-  "request.subscription.revoke": "Revocar confirmación de Extra Usage",
-  "request.subscription.revoked": "Confirmación de Extra Usage revocada.",
-  "request.subscription.saving": "Confirmando…",
-  "request.subscription.confirmed": "Confirmación de suscripción registrada.",
   "settings.funding.title": "Estado de financiación del proveedor",
   "settings.funding.hint":
     "Evidencia de conexión del proveedor no acotada. No puede decidir una solicitud, conceder despacho ni verificar un derecho emitido por el proveedor.",
@@ -421,6 +337,8 @@ export const es: Catalog = {
     "La guarda de admisión de alcance existente de Core se cumple para esta solicitud exacta. La evidencia emitida por el proveedor sigue sin verificarse.",
   "request.funding.notAdmitted":
     "Core no ha admitido esta ruta de solicitud. Revisa la evidencia faltante y el texto de recuperación.",
+  "request.funding.metered":
+    "Este proveedor es de pago por API key con medición; no requiere admisión de suscripción. Core registra el uso sin un tope preautorizado salvo que se haya creado un sobre de inferencia opcional.",
   "request.funding.scope": "Alcance",
   "request.funding.scopeComplete":
     "Acotado a la solicitud (identidad de intake y Lead presentes)",
@@ -458,35 +376,6 @@ export const es: Catalog = {
   "request.funding.table.settingsRevision": "Revisión de configuración",
   "request.funding.table.transport": "Transporte",
   "request.funding.table.valid": "Válida",
-  "request.next.assessing": "Evaluando…",
-  "request.next.assessingDescription":
-    "Core informa de que hay una evaluación en curso. Esta vista no transmite el progreso; se actualiza desde Core.",
-  "request.next.refresh": "Actualizar solicitud",
-  "request.next.freezeDescription":
-    "Core propuso un plan pero no ha congelado su identidad ejecutable. Completa la evaluación para que Core derive y congele el primer ActionSpec antes de la aprobación.",
-  "request.next.freeze": "Completar la evaluación y congelar el plan",
-  "request.next.freezing": "Congelando…",
-  "request.next.readyNoProposal":
-    "Core informa de un plan listo sin una propuesta registrada. Actualiza la solicitud o inspecciona el registro de Lead.",
-  "request.next.awaitingNoPlan":
-    "Core informa de que espera aprobación sin un plan congelado. La aprobación no está disponible; actualiza o inspecciona el registro de Lead.",
-  "request.approval.description":
-    "Aprobar compone las operaciones existentes de inicio de Lead y autorización de Campaña. Core deriva la ruta del implementador y la autoridad acotada de la revisión exacta del perfil congelado.",
-  "request.approval.planHash": "Hash del plan",
-  "request.approval.profileRevision": "Revisión del perfil",
-  "request.approval.reasonFallback":
-    "Core no puede derivar una autorización para este plan.",
-  "request.approval.rationale": "Justificación de la aprobación",
-  "request.approval.rationaleHelp":
-    "Se registra con la autorización. No altera el plan congelado.",
-  "request.approval.reviewed":
-    "He revisado el alcance congelado, la ruta, el presupuesto y el plan de aceptación.",
-  "request.approval.record": "Registrando la aprobación…",
-  "request.approval.approve": "Aprobar el plan congelado e iniciar",
-  "request.approval.disabled":
-    "La aprobación está deshabilitada hasta que Core pueda derivar la autorización.",
-  "request.approval.planningDisabled":
-    "Completa la revisión del plan en el Director antes de aprobar.",
   "request.planning.incompleteTitle": "Revisión del plan incompleta",
   "request.planning.preparingTitle": "Preparación del plan en curso",
   "request.planning.waitingBody":
@@ -499,8 +388,6 @@ export const es: Catalog = {
     "Core informa de una solicitud bloqueada o fallida. La preparación y el refresco automáticos están detenidos; los hechos faltantes de abajo son el último estado confirmado por Core. Esta vista no cambia la solicitud.",
   "request.planning.stoppedRecovery":
     "Pulsa Reintentar ahora o recupera el foco para releer. No se afirma inicio ni preparación automática mientras Core está detenido.",
-  "request.planning.incompleteBody":
-    "Core requiere los artefactos de planificación y el plan de participantes antes de iniciar este plan congelado.",
   "request.planning.incompleteBodyAutopilot":
     "Core está preparando los artefactos de planificación y el plan de participantes para esta solicitud autónoma. La autoridad del owner solo se solicita si Core registra una revisión de plan pendiente.",
   "request.planning.participantMissingAutopilot":
@@ -528,8 +415,6 @@ export const es: Catalog = {
     "La revisión registrada del plan no vincula la revisión actual. Core no la trata como una decisión vigente del owner; recompila o revisa el plan actual en el Director.",
   "request.pollingPaused":
     "Core no responde a esta solicitud. El refresco automático se pausó tras fallos repetidos; se conserva la última proyección confirmada. Pulsa Reintentar ahora para releerla.",
-  "request.approval.environmentRequired":
-    "Core requiere un plan de entorno congelado antes de aprobar o iniciar (ENVIRONMENT_PLAN_REQUIRED).",
   "request.planning.unavailable":
     "Core no informó de la preparación de la revisión del plan. Recarga esta solicitud antes de aprobar.",
   "request.execution.title": "Ejecución",
@@ -1994,7 +1879,7 @@ export const es: Catalog = {
 
   "issues.intake.queue.title": "Cola de conciliación duradera",
   "issues.intake.queue.description":
-    "Un despacho comprueba directamente en GitHub que la instantánea siga vigente y puede crear una propuesta REVIEW_PLAN ordinaria. La ejecución sigue deshabilitada; una Campaña sigue requiriendo una aprobación explícita independiente.",
+    "Un despacho comprueba directamente en GitHub que la instantánea siga vigente y puede crear una propuesta autónoma ordinaria. La ejecución sigue deshabilitada; una Campaña sigue requiriendo una aprobación explícita independiente.",
   "issues.intake.queue.attempt": "intento {attempts}/{max}",
   "issues.intake.queue.next": " · próximo {date}",
   "issues.intake.queue.proposal": "Propuesta",
@@ -2021,24 +1906,23 @@ export const es: Catalog = {
   "settings.language.note":
     "La preferencia se guarda en este dispositivo y se aplica de inmediato.",
 
-  "access.loading": "Cargando acceso y sesiones de dispositivos…",
+  "access.loading": "Cargando estado de acceso…",
   "access.error.load": "El estado de acceso no está disponible.",
   "access.error.unknownTitle": "Estado de acceso desconocido",
   "access.error.unknownDescription": "Core no devolvió información de acceso.",
   "access.local.title": "Acceso local",
-  "access.local.description": "Estado de acceso de Office según Core",
+  "access.local.description":
+    "Acceso directo por loopback desde este equipo a Core.",
   "access.local.refresh": "Actualizar estado",
-  "access.local.sessionNote":
-    "Office usa una sesión de navegador independiente y revocable. La credencial de recuperación del operador no se guarda en este navegador.",
   "access.remote.title": "Acceso remoto privado",
   "access.remote.configured":
-    "El acceso remoto privado está configurado. Core no puede comprobar la salud de Tailscale a través del límite aislado de solo socket; abre el endpoint HTTPS privado para confirmar la ruta de Serve. Factory sigue exigiendo su propia sesión de dispositivo inscrita.",
+    "El acceso remoto privado está configurado. Core no puede sondear la salud de Tailscale a través de la frontera aislada solo de socket; abre el endpoint HTTPS privado para confirmar la ruta Serve. No se requiere inicio de sesión de Factory.",
   "access.remote.connected":
-    "Core puede alcanzar el endpoint privado de salud de Office. Esto solo confirma la ruta de Serve actual; Factory sigue exigiendo su propia sesión de dispositivo inscrita.",
+    "Core puede alcanzar el endpoint de salud privado de Office. Esto solo confirma la ruta Serve actual; no se requiere inicio de sesión de Factory.",
   "access.remote.disconnected":
     "Core no puede alcanzar el endpoint privado de salud de Office configurado. Revisa el servicio de Tailscale, la configuración de Serve y el endpoint HTTPS privado en `docs/operations/compose-deployment.md`.",
   "access.remote.unknown":
-    "No se pudo verificar la conectividad con Tailscale. Revisa el servicio y el endpoint HTTPS privado en `docs/operations/compose-deployment.md`. No trates la pertenencia a la tailnet como una sesión de Factory.",
+    "No se pudo verificar la conectividad de Tailscale. Revisa el servicio y el endpoint HTTPS privado en `docs/operations/compose-deployment.md`.",
   "access.remote.disabled":
     "El acceso remoto está deshabilitado. Para habilitarlo, sigue la configuración opcional del overlay de Tailscale en `docs/operations/compose-deployment.md`.",
   "access.remote.endpoint": "Endpoint HTTPS privado:",
@@ -2050,108 +1934,6 @@ export const es: Catalog = {
     "Configuración HTTPS de Tailscale y privacidad",
   "access.remote.guidance":
     "Habilita MagicDNS y los certificados HTTPS en la configuración de tu tailnet. Los nombres de host de los certificados de Tailscale se publican en los registros públicos de Certificate Transparency, por lo que el nombre de host del dispositivo puede ser visible públicamente. El certificado no publica Factory: Office permanece privado dentro de la tailnet y Funnel sigue deshabilitado.",
-  "access.devices.title": "Dispositivos inscritos",
-  "access.devices.description":
-    "Cada navegador y teléfono recibe su propia sesión.",
-  "access.devices.pair": "Emparejar dispositivo",
-  "access.devices.preparing": "Preparando…",
-  "access.devices.revokeAll": "Revocar todos los dispositivos",
-  "access.devices.revokeAllConfirm":
-    "¿Revocar todas las sesiones de dispositivos inscritos, incluido este dispositivo? Tendrás que inscribirlo de nuevo.",
-  "access.devices.emptyTitle": "No hay otros dispositivos inscritos",
-  "access.devices.emptyDescription":
-    "Empareja un teléfono u otro navegador para crear una sesión independiente.",
-  "access.devices.refreshNote":
-    "La lista de dispositivos se actualiza cada cinco segundos. La última actividad y la caducidad provienen de Core.",
-  "access.pairing.scanTitle": "Escanea con la cámara del teléfono",
-  "access.pairing.scanDescription":
-    "Confirma que este código coincide en ambas pantallas antes de aprobar el dispositivo pendiente.",
-  "access.pairing.verificationCode": "Código de verificación",
-  "access.pairing.expires": "Caduca",
-  "access.pairing.qrNote":
-    "El QR solo contiene un identificador de desafío aleatorio. No concede acceso. Aquí se requiere aprobación antes de que Core cree una sesión para el teléfono.",
-  "access.pairing.cancel": "Cancelar código de emparejamiento",
-  "access.pairing.createdNotice":
-    "Desafío creado. Caduca automáticamente y solo se puede usar una vez.",
-  "access.pairing.cancelledNotice":
-    "Código de emparejamiento cancelado. No se puede reclamar ni aprobar.",
-  "access.pairing.createError":
-    "No se pudo crear un desafío de emparejamiento.",
-  "access.pairing.cancelError":
-    "No se pudo cancelar el código de emparejamiento.",
-  "access.pairing.revokeAllError":
-    "No se pudieron revocar las sesiones de dispositivos.",
-  "access.pairing.qrError":
-    "No se pudo renderizar el código de emparejamiento.",
-  "access.pairing.qrAria":
-    "Código QR de emparejamiento de dispositivo de un solo uso",
-  "access.audit.title": "Actividad de seguridad",
-  "access.audit.description":
-    "Eventos recientes de sesiones y emparejamiento registrados por Core.",
-  "access.audit.emptyTitle": "Aún no hay eventos de seguridad",
-  "access.audit.emptyDescription":
-    "La creación, rotación y revocación de sesiones y las decisiones de emparejamiento aparecen aquí.",
-  "access.audit.by": "por {actor}",
-  "access.audit.unknownDevice": "Dispositivo desconocido",
-  "access.audit.created": "Sesión creada",
-  "access.audit.rotated": "Sesión rotada",
-  "access.audit.revoked": "Sesión revocada",
-  "access.audit.revokedAll": "Todas las sesiones revocadas",
-  "access.audit.claimed": "Emparejamiento reclamado",
-  "access.audit.approved": "Emparejamiento aprobado",
-  "access.audit.rejected": "Emparejamiento rechazado",
-  "access.audit.cancelled": "Emparejamiento cancelado",
-  "access.audit.consumed": "Emparejamiento completado",
-  "access.audit.revocationRequested": "Revocación solicitada",
-  "access.device.verifyCodeBefore": "Verifica el código",
-  "access.device.verifyCodeAfter": "en ambos dispositivos antes de aprobar.",
-  "access.device.enterCode": "Introduce el código que muestra el teléfono",
-  "access.device.confirmCodeAria":
-    "Confirma el código de verificación que muestra el teléfono",
-  "access.device.approvedWaiting":
-    "Aprobado. Se espera que el teléfono complete el intercambio de un solo uso; la aprobación caduca si no se recoge.",
-  "access.device.lastActivity": "Última actividad",
-  "access.device.expires": "caduca el {date}",
-  "access.device.approve": "Aprobar dispositivo",
-  "access.device.reject": "Rechazar",
-  "access.device.cancelApproval": "Cancelar aprobación",
-  "access.device.signOut": "Cerrar sesión",
-  "access.device.revoke": "Revocar",
-  "access.device.signOutConfirm":
-    "¿Cerrar la sesión de este dispositivo? Tendrás que inscribirlo de nuevo.",
-  "access.device.revokeConfirm": "¿Revocar la sesión del dispositivo {name}?",
-  "access.device.actionError": "Falló la acción sobre el dispositivo.",
-  "access.device.unavailable": "No disponible",
-
-  "pair.title": "Empareja este dispositivo",
-  "pair.missingChallenge":
-    "A este enlace de emparejamiento le falta su desafío de un solo uso. Pide al propietario que cree un nuevo código QR.",
-  "pair.waitingOwner":
-    "La aprobación está pendiente en el dispositivo del propietario inscrito. Verifica que el código coincida antes de aprobar.",
-  "pair.verificationCode": "Código de verificación",
-  "pair.waitingStatus":
-    "Esperando la aprobación del propietario. Mantén esta página abierta; esta solicitud de un solo uso no se guarda en el almacenamiento del navegador.",
-  "pair.approved": "Aprobación recibida. Abriendo Factory Office…",
-  "pair.rejected":
-    "El propietario rechazó esta solicitud de dispositivo. Pídele que cree un nuevo código de emparejamiento.",
-  "pair.expired":
-    "Esta solicitud de dispositivo caducó. Pide al propietario que cree un nuevo código de emparejamiento.",
-  "pair.cancelled":
-    "El propietario canceló esta solicitud de emparejamiento. Pídele que cree un nuevo código de emparejamiento.",
-  "pair.confirmOnOwner":
-    "Confirma esta solicitud en la Factory Office del propietario antes de que el teléfono reciba su propia sesión segura.",
-  "pair.deviceName": "Nombre del dispositivo",
-  "pair.deviceNamePlaceholder": "Mi teléfono",
-  "pair.defaultDeviceName": "Dispositivo móvil",
-  "pair.requesting": "Solicitando aprobación…",
-  "pair.request": "Solicitar aprobación del propietario",
-  "pair.errorStatus": "No se pudo comprobar el estado de la aprobación.",
-  "pair.errorClaim":
-    "Este desafío de emparejamiento no es válido o ha caducado.",
-  "pair.privacyNote":
-    "El identificador del desafío se elimina del historial del navegador antes de que Office contacte con Core. No concede acceso; se requiere la aprobación del propietario.",
-  "pair.return": "Volver a Factory",
-
   "decisions.title": "Bandeja de decisiones",
   "decisions.filter.project": "Proyecto",
   "decisions.filter.allProjects": "Todos los Proyectos",
@@ -2194,7 +1976,7 @@ export const es: Catalog = {
   "decisions.connectionError":
     "El navegador no pudo contactar con Factory Core.",
   "decisions.error.unauthorized":
-    "Esta sesión de dispositivo no está autorizada para leer decisiones. Vuelve a inscribir o desbloquear este dispositivo.",
+    "Core rechazó la solicitud (401). El acceso local a Core no está autorizado.",
   "decisions.severity.critical": "Crítico",
   "decisions.severity.attention": "Atención",
   "decisions.severity.info": "Información",
@@ -2279,7 +2061,7 @@ export const es: Catalog = {
   "decisions.action.offline":
     "El navegador no pudo contactar con Factory Core. La acción no se envió.",
   "decisions.action.unauthorized":
-    "Este dispositivo no está autorizado para esa operación de Core. Desbloquea o vuelve a inscribir el dispositivo.",
+    "Core rechazó esa operación (401/403). Revisa el acceso local a Core; ninguna sesión del navegador puede concederlo.",
   "decisions.action.busy": "Aplicando…",
   "decisions.action.close": "Cerrar",
   "decisions.action.planHash": "Hash exacto del plan",
@@ -3631,11 +3413,11 @@ export const es: Catalog = {
 
   "settings.title": "Configuración",
   "settings.description.access":
-    "Revisa el acceso local y remoto privado, empareja dispositivos de confianza y revoca sesiones.",
+    "Revisa el acceso local por loopback y el estado opcional de Tailscale privado. No se requiere inscripción ni inicio de sesión de Factory.",
   "settings.description.profiles":
     "Crea perfiles de ejecución versionados y propiedad de Core para los roles Lead, Implementador y Revisor semántico. Un perfil es configuración, no una autorización.",
   "settings.description.providers":
-    "Configura rutas de proveedor propiedad de Core y la política de revisión. Las credenciales se cifran en reposo y nunca se devuelven tras el envío. Una ruta configurada no es prueba de inferencia de código en vivo.",
+    "Configura las rutas de proveedor y la política de revisión propiedad de Core. Las credenciales nunca se devuelven tras el envío. Una ruta configurada no prueba inferencia de código en vivo.",
   "settings.loading": "Cargando configuración…",
   "settings.error.load": "No se pudo cargar la configuración de proveedores.",
   "settings.error.stale":
@@ -3647,7 +3429,7 @@ export const es: Catalog = {
   "settings.tabs.profiles": "Perfiles de ejecución",
   "settings.tabs.providers": "Proveedores y modelos",
   "settings.tabs.runtime": "Política del entorno",
-  "settings.tabs.access": "Acceso y dispositivos",
+  "settings.tabs.access": "Acceso",
   "settings.providers.emptyTitle": "Sin rutas de proveedor",
   "settings.providers.emptyDescription":
     "Core no devolvió ninguna entrada del catálogo de proveedores.",
@@ -3664,7 +3446,6 @@ export const es: Catalog = {
   "settings.provider.modelCurrentSuffix": " (actual)",
   "settings.provider.endpoint": "Endpoint",
   "settings.provider.authModes": "Modos de autenticación",
-  "settings.provider.chatgptOauth": "ChatGPT OAuth",
   "settings.provider.revision": "Revisión",
   "settings.provider.updated": "Actualizado",
   "settings.provider.verification.aria": "Ruta de verificación",
@@ -3720,7 +3501,7 @@ export const es: Catalog = {
   "settings.provider.credentialUnchanged": "sin cambios",
   "settings.provider.credentialPlaceholder": "clave API del proveedor",
   "settings.provider.credentialHelp":
-    "Core cifra las credenciales, nunca las devuelve al navegador ni las muestra en las filas de auditoría.",
+    "Core almacena la credencial sin devolverla al navegador ni mostrarla en las filas de auditoría.",
   "settings.provider.advancedRoute": "Ruta manual avanzada",
   "settings.provider.advancedRouteHint":
     "Usa estos controles solo cuando el proveedor no publique catálogo o documente un endpoint obligatorio. Un modelo manual permanece sin verificar hasta que un catálogo del proveedor lo respalde.",
@@ -3796,16 +3577,16 @@ export const es: Catalog = {
   "settings.boundaries.openRuntime": "Abrir diagnóstico del entorno",
   "settings.boundaries.credentials": "Credenciales del proveedor",
   "settings.boundaries.credentialsDetail":
-    "Cifradas por Core; nunca se devuelven a este navegador.",
+    "Almacenadas por Core; nunca se devuelven a este navegador.",
   "settings.boundaries.frozen": "Campañas congeladas",
   "settings.boundaries.frozenDetail":
     "Las revisiones del proveedor no reescriben un vínculo ya congelado de Campaña o Delegación.",
   "settings.boundaries.test": "Prueba de conexión",
   "settings.boundaries.testDetail":
     "Solo lee la lista de modelos del proveedor. No es inferencia de código.",
-  "settings.boundaries.oauth": "ChatGPT OAuth",
+  "settings.boundaries.oauth": "Autorización del proveedor",
   "settings.boundaries.oauthDetail":
-    "Los estados OAuth de proveedor no admitidos siguen visibles como bloqueados o no aplicables; Office no afirma autenticación de Codex en vivo.",
+    "Los estados de autorización de proveedor no admitidos siguen visibles como bloqueados o no aplicables; Office no afirma autenticación de proveedor en vivo.",
   "settings.boundaries.fingerprint": "Huella de la credencial",
   "settings.boundaries.fingerprintDetail":
     "Las filas de configuración incluyen una huella no secreta; el valor de la credencial nunca se muestra.",
@@ -3897,12 +3678,6 @@ export const es: Catalog = {
     "El proveedor de {role} {provider} no tiene credencial guardada; este perfil sigue siendo un borrador no ejecutable.",
   "execProfiles.warning.disabledProvider":
     "El proveedor de {role} {provider} está deshabilitado; este perfil sigue siendo un borrador no ejecutable.",
-  "execProfiles.warning.appServerProvider":
-    "La ruta de {role} necesita una pasarela de chat-completions; el App Server {kind} no tiene transporte de chat. Elige un proveedor compatible con OpenAI para este rol.",
-  "execProfiles.transport.chatReview":
-    "Transporte de revisión: pasarela de chat-completions",
-  "execProfiles.transport.nativeReview":
-    "Transporte de revisión: adaptador nativo",
   "execProfiles.progress.autonomyEnabled":
     "Activar diagnóstico autónomo y reparación acotada",
   "execProfiles.progress.autonomyHint":
@@ -3948,8 +3723,6 @@ export const es: Catalog = {
   "execProfiles.editor.reload": "Recargar revisión actual",
   "execProfiles.editor.draftWarning":
     "Este borrador no es ejecutable. Core rechaza vincular o usar un perfil hasta que se sustente cada ruta de rol.",
-  "execProfiles.editor.legacyV1":
-    "Esta es una revisión V1 histórica. Al guardarla se escribe una nueva revisión V2 con los valores técnicos predeterminados de Avanzado; los antiguos topes de turnos, intentos, sesiones, tokens, coste y fecha límite no se trasladan.",
   "execProfiles.editor.name": "Nombre",
   "execProfiles.editor.category": "Categoría",
   "execProfiles.editor.profileDescription": "Descripción",
@@ -4038,7 +3811,6 @@ export const es: Catalog = {
   "director.detail.assurance": "Assurance {value}",
   "director.detail.profile": "{name} · revisión {revision}",
   "director.detail.project": "Proyecto",
-  "director.detail.mode": "Modo",
   "director.detail.mechanism": "Mecanismo de decisión",
   "director.detail.plan": "Plan congelado",
   "director.detail.noPlan": "Todavía no hay plan congelado",
@@ -4103,7 +3875,7 @@ export const es: Catalog = {
   "request.repair.title": "Reparar desde este candidato",
   "request.repair.badge": "REPAIR_REQUIRED",
   "request.repair.description":
-    "Inicia una nueva solicitud gobernada desde el candidato rechazado exacto. Las reparaciones R0 y R1 están disponibles para el operador autenticado; R2 y R3 requieren decisión del propietario o un charter delegado. La base del Proyecto avanza a este candidato.",
+    "Inicia una nueva solicitud gobernada desde el candidato rechazado exacto. Las reparaciones R0 y R1 están disponibles para el operador local; R2 y R3 requieren decisión del propietario o un charter delegado. La base del Proyecto avanza a este candidato.",
   "request.repair.open": "Reparar este candidato…",
   "request.repair.reason": "Contexto del operador para la reparación",
   "request.repair.confirm":
@@ -5532,12 +5304,10 @@ export const es: Catalog = {
   "toolGrants.value.none": "ninguno",
   "toolGrants.value.yes": "Sí",
   "toolGrants.value.no": "No",
-  "toolGrants.error.unauthorized":
-    "Core rechazó la solicitud (401). Vuelve a iniciar sesión con una sesión de dispositivo autenticada.",
   "toolGrants.error.forbidden":
-    "Core rechazó la solicitud (403). Falló la comprobación CSRF u origen del navegador, o esta sesión de dispositivo no está autorizada para modificar permisos de herramientas.",
+    "Core rechazó la solicitud (403). La comprobación de origen de la solicitud o la política de Core denegó la operación.",
   "toolGrants.error.forbiddenCode":
-    "Core rechazó la solicitud (403) con el código {code}. Puede ser un fallo de CSRF/origen o una denegación de la política de Core; actualiza y revisa la política efectiva antes de reintentar.",
+    "Core rechazó la solicitud (403) con el código {code}. Puede ser un fallo de comprobación de origen o una denegación de la política de Core; actualiza y revisa la política efectiva antes de reintentar.",
   "toolGrants.error.notFound":
     "Core no encontró esta política, fuente, permiso, solicitud o Campaña (404).",
   "toolGrants.error.conflict":
@@ -5550,8 +5320,6 @@ export const es: Catalog = {
     "Este permiso ya no está ACTIVE. Core solo revoca permisos ACTIVE; actualiza para ver su estado terminal.",
   "toolGrants.error.policyDisabled":
     "La adquisición de herramientas está deshabilitada en la política efectiva. Core falla el despacho V3 de forma cerrada hasta que el Owner la habilite.",
-  "toolGrants.error.ownerSessionRequired":
-    "Core requiere una sesión de dispositivo del Owner autenticada para esta acción. El bearer compartido del operador no es una identidad del Owner.",
   "toolGrants.error.typed":
     "La solicitud a Core falló ({status}, {code}): {message}",
   "toolGrants.error.unknown": "La solicitud falló sin un error tipado de Core.",
@@ -5988,4 +5756,13 @@ export const es: Catalog = {
     "Unidades de trabajo con progreso supervisado",
   "campaignProgress.tracked.item":
     "{id}: {stagnant} estancada(s), {replans} replanificación(es) fallida(s), {advances} avance(s) verificado(s)",
+
+  "nav.accessStatus": "Estado de acceso",
+  "shell.localAccess": "Acceso local",
+  "settings.provider.authorization": "Autorización del proveedor",
+  "settings.funding.provider": "Proveedor",
+  "access.local.directNote":
+    "Office se abre directamente contra Core en este equipo. No se requieren inscripción, inicio de sesión, cookies ni sesiones de dispositivo de Factory.",
+  "access.refreshNote":
+    "El estado de acceso se lee desde Core. Tailscale sigue siendo la frontera de red privada y nunca requiere un inicio de sesión de Factory.",
 };

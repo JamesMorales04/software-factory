@@ -682,7 +682,7 @@ impl Database {
             .save_provider_settings(
                 &crate::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "model".into(),
                     base_url: "https://opencode.ai/inference/go/openai/v1".into(),
                     auth_mode: "api_key".into(),
@@ -708,7 +708,7 @@ impl Database {
         };
         let now = Utc::now().timestamp_millis();
         let binding = SubscriptionBinding {
-            route: SubscriptionRoute::OpenCodeGo,
+            route: SubscriptionRoute::new("opencode-go"),
             entitlement: ProviderEntitlement::Unknown {
                 reason: "fixture route".into(),
             },
@@ -1218,7 +1218,7 @@ mod tests {
             .save_provider_settings(
                 &crate::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "model".into(),
                     base_url: "https://opencode.ai/inference/go/openai/v1".into(),
                     auth_mode: "api_key".into(),
@@ -1240,7 +1240,7 @@ mod tests {
             .unwrap();
         let now = Utc::now().timestamp_millis();
         let binding = SubscriptionBinding {
-            route: SubscriptionRoute::OpenCodeGo,
+            route: SubscriptionRoute::new("opencode-go"),
             entitlement: ProviderEntitlement::Unknown {
                 reason: "test route".into(),
             },
@@ -1888,7 +1888,7 @@ mod tests {
         db.save_provider_settings(
             &crate::db::ProviderSettingsWrite {
                 provider: "opencode-go".into(),
-                kind: "opencode".into(),
+                kind: "openai-chat-completions".into(),
                 model: "model".into(),
                 base_url: "https://opencode.ai/inference/go/openai/v1".into(),
                 auth_mode: "api_key".into(),

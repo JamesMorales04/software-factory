@@ -1,0 +1,62 @@
+{
+  "schema": "factory.core-wave-evidence.v1",
+  "wave": "W1",
+  "recorded_at": "2026-12-22",
+  "result": "PASS",
+  "status": "IMPLEMENTER_SELF_TEST",
+  "scope": "Local direct access, optional private Tailscale access projection, provider adapter registry, single AUTONOMOUS intake mode and metered billable-provider funding",
+  "not_tested": [
+    "real Compose browser journey for local direct access",
+    "real private Tailscale Serve end-to-end access with no Factory login",
+    "live paid provider inference on a custom API-key provider",
+    "independent acceptance"
+  ],
+  "checks": [
+    {
+      "name": "core binary tests with test-support",
+      "command": "cargo test --locked -p factory-native --features test-support --bin factory-core",
+      "result": "171 passed (including metered custom-provider regression)"
+    },
+    {
+      "name": "Office component tests",
+      "command": "npm --prefix office run test",
+      "result": "588 passed"
+    },
+    {
+      "name": "Office typecheck, lint, typed lint and production build",
+      "result": "PASS"
+    },
+    {
+      "name": "factory-cli tests",
+      "command": "cargo test --locked -p factory-cli",
+      "result": "54 unit + 9 integration passed"
+    },
+    {
+      "name": "compose-init tests",
+      "command": "cargo test --locked -p factory-native --bin factory-compose-init",
+      "result": "2 passed"
+    },
+    {
+      "name": "Python E2E harness unit tests",
+      "command": "python3 -m unittest discover -s scripts/e2e/tests",
+      "result": "304 passed"
+    },
+    {
+      "name": "Office e2e-browser and real-provider-uat Node tests",
+      "command": "node --test office/e2e-browser/*.test.mjs scripts/real-provider-uat.test.mjs",
+      "result": "48 passed"
+    },
+    {
+      "name": "Office parity matrix",
+      "command": "python3 .github/scripts/check-office-parity.py",
+      "result": "PASS"
+    }
+  ],
+  "sources": [
+    "native/src/access_status.rs",
+    "native/src/bin/core.rs",
+    "office/src/views/AccessStatus.tsx",
+    "office/src/App.test.tsx",
+    "office/src/views/AccessStatus.test.tsx"
+  ]
+}

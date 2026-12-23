@@ -83,7 +83,7 @@ const balanced = {
   },
   operations,
   progress,
-  autoStart: { enabled: false, riskClasses: [] },
+  autoStart: { enabled: true, riskClasses: ["R0"] },
   executable: true,
   warnings: [],
   createdAt: "2026-10-27T10:00:00Z",
@@ -107,7 +107,7 @@ const request = (id, state, objective, updatedAt) => ({
   id,
   projectId: project.id,
   objective,
-  mode: "REVIEW_PLAN",
+  mode: "AUTONOMOUS",
   state,
   stateDetail: "Fixture state. Not live activity.",
   profile: {
@@ -298,14 +298,15 @@ function pathOf(route) {
 
 async function baseRoutes(route) {
   const path = pathOf(route);
-  if (path === "/setup/status")
-    return json(route, { required: false, version: "fixture" });
-  if (path === "/auth/session")
+  if (path === "/access/status")
     return json(route, {
-      authenticated: true,
-      status: "ACTIVE",
-      bootstrapAvailable: false,
-      csrfToken: "fixture-csrf",
+      local: { status: "AVAILABLE" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
+      },
     });
   if (path === "/health")
     return json(route, { healthy: true, version: "fixture" });

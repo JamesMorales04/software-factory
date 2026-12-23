@@ -123,7 +123,7 @@ pub struct ActionDraftRecord {
 /// Core-constructed proof that the deployment policy gate for autonomous start
 /// was applied. It is never deserialized from HTTP, model or Worker input and
 /// grants no other authority; the start transaction still validates the active
-/// delegation, autonomous R0 scope, plan, route and budgets.
+/// delegation, autonomous risk scope, plan, route and budgets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedAutonomyContext {
     _private: (),
@@ -1169,8 +1169,8 @@ impl Database {
     /// Start a frozen Lead plan under Core-constructed authority.
     ///
     /// Autonomous starts retain the deployment flag, active delegation,
-    /// autonomous-start permission and R0 scope. Operator starts permit a
-    /// non-autonomous delegation after an authenticated request-scoped
+    /// autonomous-start permission and the grant's risk scope. Operator starts
+    /// permit a non-autonomous delegation after an authenticated request-scoped
     /// approval but retain every common scope, risk, expiry, route, budget,
     /// execution-mode and frozen-identity check. Evidence, authorization,
     /// Campaign, Run and Attempt commit in one transaction.
@@ -1837,6 +1837,25 @@ fn operation_limits_within(
         && requested.max_in_flight_operations <= granted.max_in_flight_operations
 }
 
+fn parse_risk_class(value: &str) -> Option<crate::lead::RiskClass> {
+    match value {
+        "R0" => Some(crate::lead::RiskClass::R0),
+        "R1" => Some(crate::lead::RiskClass::R1),
+        "R2" => Some(crate::lead::RiskClass::R2),
+        "R3" => Some(crate::lead::RiskClass::R3),
+        _ => None,
+    }
+}
+
+fn risk_class_str(risk: crate::lead::RiskClass) -> &'static str {
+    match risk {
+        crate::lead::RiskClass::R0 => "R0",
+        crate::lead::RiskClass::R1 => "R1",
+        crate::lead::RiskClass::R2 => "R2",
+        crate::lead::RiskClass::R3 => "R3",
+    }
+}
+
 fn validate_profile_authorization(
     input: &NewCampaignAuthorization,
     profile: &crate::execution_profile::ExecutionProfileContent,
@@ -1855,11 +1874,9 @@ fn validate_profile_authorization(
             "authorization execution mode differs from the frozen assessment mechanism".into(),
         ));
     }
-    if input.risk_class != "R0" {
-        return Err(Error::Forbidden(
-            "operator approval is limited to R0 execution".into(),
-        ));
-    }
+    let requested_risk = parse_risk_class(&input.risk_class).ok_or_else(|| {
+        Error::Forbidden("risk class is not a recognized execution risk class".into())
+    })?;
     if input.delegation_id != grant.id {
         return Err(Error::Forbidden(
             "authorization delegation differs from the frozen request".into(),
@@ -1867,21 +1884,21 @@ fn validate_profile_authorization(
     }
     let autonomy_matches = match authority {
         StartAuthority::Operator(_) => {
-            !grant.autonomous_start && grant.autonomous_risk_classes.is_empty()
+            (!grant.autonomous_start && grant.autonomous_risk_classes.is_empty())
+                || crate::intake::grant_matches_profile_autonomy(profile, grant)
         }
         StartAuthority::Autonomous(_) => {
-            grant.autonomous_start
-                && grant
-                    .autonomous_risk_classes
-                    .contains(&crate::lead::RiskClass::R0)
-                && profile.auto_start.enabled
-                && profile
-                    .auto_start
-                    .risk_classes
-                    .contains(&crate::lead::RiskClass::R0)
+            crate::intake::execution_risk_permitted(profile, grant, requested_risk)
         }
     };
-    if grant.risk_classes != vec![crate::lead::RiskClass::R0]
+    let grant_risk_within_profile = profile.auto_start.enabled
+        && !grant.risk_classes.is_empty()
+        && grant
+            .risk_classes
+            .iter()
+            .all(|risk| profile.auto_start.risk_classes.contains(risk))
+        && grant.risk_classes.contains(&requested_risk);
+    if !grant_risk_within_profile
         || !autonomy_matches
         || grant.max_timeout_secs > profile.operations.tool_call_timeout_secs.get()
         || grant.max_parallel != 1
@@ -2086,9 +2103,9 @@ async fn start_lead_campaign_in_tx(
     // Lead units remain readable solely for legacy frozen plans without one.
     let graph = load_start_work_graph(connection, &request.id).await?;
     let units = start_work_units(proposal, graph.as_ref())?;
-    if proposal.risk_class != crate::lead::RiskClass::R0 {
+    if !grant.risk_classes.contains(&proposal.risk_class) {
         return Err(Error::Forbidden(
-            "explicit start is limited to a deterministically eligible R0 plan".into(),
+            "explicit start risk class is outside the delegation".into(),
         ));
     }
     let action = load_action_binding(connection, &request.action_id).await?;
@@ -2100,30 +2117,30 @@ async fn start_lead_campaign_in_tx(
             .bind(&request.action_id)
             .fetch_one(&mut *connection)
             .await?;
+    let proposal_risk = risk_class_str(proposal.risk_class);
+    let action_risk_matches =
+        action_classification.0 == "UNASSESSED" || action_classification.0 == proposal_risk;
     match authority {
         StartAuthority::Autonomous(_) => {
             grant.validate(Utc::now())?;
             if !grant.autonomous_start
-                || !grant
-                    .autonomous_risk_classes
-                    .contains(&crate::lead::RiskClass::R0)
+                || !grant.autonomous_risk_classes.contains(&proposal.risk_class)
             {
                 return Err(Error::Forbidden(
-                    "delegation does not authorize autonomous R0 start".into(),
+                    "delegation does not authorize autonomous start for this risk class".into(),
                 ));
             }
-            if !matches!(action_classification.0.as_str(), "R0" | "UNASSESSED") {
+            if !action_risk_matches {
                 return Err(Error::Forbidden(
-                    "autonomous start requires an R0 or unassessed action with an R0 frozen plan"
-                        .into(),
+                    "action risk is incompatible with the autonomous plan risk class".into(),
                 ));
             }
         }
         StartAuthority::Operator(_) => {
             grant.validate(Utc::now())?;
-            if !matches!(action_classification.0.as_str(), "R0" | "UNASSESSED") {
+            if !action_risk_matches {
                 return Err(Error::Forbidden(
-                    "action risk is incompatible with operator R0 approval".into(),
+                    "action risk is incompatible with the operator-approved plan risk class".into(),
                 ));
             }
         }
@@ -2241,10 +2258,22 @@ async fn start_lead_campaign_in_tx(
                     "authorization route differs from the frozen proposal route".into(),
                 ));
             }
+            let registry = super::provider_settings::load_provider_registry_in(connection).await?;
+            let provider_connection = registry
+                .require_enabled(&input.provider)
+                .map_err(|error| Error::Forbidden(error.to_string()))?;
             if input.monetary_envelope_id == super::authorization::NO_BILLABLE_ENVELOPE {
-                if subscription_admission_id.is_none() {
+                if subscription_admission_id.is_none() && provider_connection.funding.subscription {
                     return Err(Error::Forbidden(
-                        "provider authorization requires a real monetary envelope reference or an explicit subscription admission".into(),
+                        "subscription authorization requires an explicit subscription admission"
+                            .into(),
+                    ));
+                }
+                if !provider_connection.funding.subscription
+                    && !provider_connection.funding.billable
+                {
+                    return Err(Error::Forbidden(
+                        "provider funding metadata must declare billable or subscription".into(),
                     ));
                 }
             } else if subscription_admission_id.is_some() {
@@ -2272,12 +2301,14 @@ async fn start_lead_campaign_in_tx(
             } else {
                 NewCampaignAuthorization {
                     authorization_id: format!("lead-{}", request.id),
-                    risk_class: "R0".into(),
+                    risk_class: risk_class_str(proposal.risk_class).into(),
                     execution_mode: "FIXTURE".into(),
                     actor: "lead-autonomous-start".into(),
                     rationale: format!(
-                        "autonomous R0 FIXTURE start for plan {} by delegation {}",
-                        identity.plan.plan_hash, grant.id
+                        "autonomous {} FIXTURE start for plan {} by delegation {}",
+                        risk_class_str(proposal.risk_class),
+                        identity.plan.plan_hash,
+                        grant.id
                     ),
                     authorized_paths: identity.action_spec.allowed_paths.clone(),
                     provider: proposal.route.provider.clone(),
@@ -2341,7 +2372,7 @@ async fn start_lead_campaign_in_tx(
         serde_json::to_string(&serde_json::json!({
             "schema":"s4d-lead-start-policy-v1",
             "mode":mode,
-            "riskClass":"R0",
+            "riskClass":authorization_input.risk_class,
             "executionMode":authorization_input.execution_mode,
             "requestHash":identity.request_hash,
             "planHash":identity.plan_hash,
@@ -2452,7 +2483,8 @@ async fn start_lead_campaign_in_tx(
     .await?;
     campaign.status = "AUTHORIZED".into();
     if matches!(authority, StartAuthority::Operator(_)) {
-        sqlx::query::query("UPDATE actions SET risk='R0',status='AUTHORIZED' WHERE id=?1")
+        sqlx::query::query("UPDATE actions SET risk=?1,status='AUTHORIZED' WHERE id=?2")
+            .bind(&authorization_input.risk_class)
             .bind(&request.action_id)
             .execute(&mut *connection)
             .await?;
@@ -2599,7 +2631,21 @@ async fn start_lead_campaign_in_tx(
     // A billable V2 Campaign and its one operator-request envelope commit
     // together. The evidence row above establishes request ownership; a
     // missing, foreign or already-bound envelope rolls the whole start back.
-    if authorization_input.execution_mode == "TRUSTED_LOCAL_PROVIDER" && !subscription_admitted {
+    // A non-subscription API-key Campaign without an envelope is classified
+    // METERED instead: it is metered without a cumulative monetary cap.
+    let metered_billing = authorization_input.execution_mode == "TRUSTED_LOCAL_PROVIDER"
+        && !subscription_admitted
+        && authorization_input.monetary_envelope_id == super::authorization::NO_BILLABLE_ENVELOPE;
+    if !subscription_admitted && metered_billing {
+        super::inference_ledger::classify_campaign_metered_in_tx(
+            connection,
+            &campaign.id,
+            &policy_hash,
+        )
+        .await?;
+    } else if authorization_input.execution_mode == "TRUSTED_LOCAL_PROVIDER"
+        && !subscription_admitted
+    {
         super::inference_ledger::bind_campaign_inference_envelope_in_tx(
             connection,
             &crate::inference_ledger::CampaignEnvelopeBindingInput {
@@ -5841,7 +5887,27 @@ mod tests {
         proposal: LeadPlanProposal,
     }
 
+    async fn ensure_model_provider(db: &Database) {
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO provider_settings
+             (provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,
+              credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
+              max_output_tokens,max_cost_micros,input_micros_per_million,
+              output_micros_per_million,revision,updated_at)
+             VALUES ('opencode','openai-chat-completions','deepseek-v4.1-flash',
+                     'https://provider.example/v1','api_key','ciphertext','nonce',
+                     'fingerprint',1,0,4,100000,12000,500000,1000,2000,1,?1)",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
     async fn ready_lead(db: &Database, mechanism: &str) -> ReadyLead {
+        if mechanism == "MODEL" {
+            ensure_model_provider(db).await;
+        }
         let (acceptance, negative) = checks();
         let checks: Vec<SpecCheck> = acceptance.into_iter().chain(negative).collect();
         let allowed = vec!["src".to_string()];
@@ -6022,6 +6088,9 @@ mod tests {
         make_ready: bool,
         units: Option<Vec<LeadWorkUnit>>,
     ) -> DraftReady {
+        if mechanism == "MODEL" {
+            ensure_model_provider(db).await;
+        }
         let grant = operator_grant(db, &format!("operator-grant-{label}")).await;
         let config = db.project_config("project").await.unwrap();
         let (request, created) = db

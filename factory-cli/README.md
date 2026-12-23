@@ -17,9 +17,9 @@ factory stop [--purge]
 `start` validates Podman rootless and the local image, creates or reuses the
 data volume, runs the container with a read-only root, dropped capabilities,
 `no-new-privileges`, a loopback-only published port, no host network and no
-Podman socket, then waits for `/health`. It generates six distinct secrets
-(four role tokens plus the Attempt-grant and Supervisor-capability keys) into a
-private `0600` env file if absent and never prints token values.
+Podman socket, then waits for `/health`. It generates five distinct secrets
+(Worker bootstrap, Verifier, Reviewer, Attempt-grant and Supervisor-capability
+keys) into a private `0600` env file if absent and never prints token values.
 When `FACTORY_PROJECT_ROOTS` is set it also starts a private host Supervisor and
 Worker, creates a separate Supervisor token file, and stops both on
 `factory stop`.
@@ -53,8 +53,8 @@ port. `start` publishes only `127.0.0.1:<port>`.
 
 ## Managed live route configuration
 
-The six-key token env file is unchanged and remains the only source of Factory
-role tokens. Live model and provider routes are opt-in through two separate
+The five-key token env file is unchanged and remains the only source of Factory
+role and process tokens. Local Office access requires no operator token. Live model and provider routes are opt-in through two separate
 files; leaving either variable unset means no such route is configured.
 
 Both files must be absolute, regular, non-symlink files with mode `0600`,
@@ -87,7 +87,7 @@ fragment are rejected as inline-secret forms.
   `FACTORY_EVALUATION_MODEL_MAX_COST_MICROS`
 - `FACTORY_ENABLE_AUTONOMOUS_START` and `FACTORY_ALLOW_TEST_UPSTREAM`
 
-`FACTORY_MODEL_URL` and a token of at least 16 bytes are required. Plain HTTP is
+`FACTORY_MODEL_URL`, a token of at least 16 bytes, an exact `FACTORY_MODEL_PROVIDER` connection id and `FACTORY_MODEL_NAME` are required; there is no built-in provider or model default. Plain HTTP is
 accepted only for a loopback test upstream with
 `FACTORY_ALLOW_TEST_UPSTREAM=1`.
 

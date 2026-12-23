@@ -166,7 +166,9 @@ fn start_fails_closed_before_podman_when_the_provider_file_is_invalid() {
     write_private(
         &temp.path().join("model.env"),
         "FACTORY_MODEL_URL=https://provider.example/v1\n\
-         FACTORY_MODEL_TOKEN=super-secret-model-token\n",
+         FACTORY_MODEL_TOKEN=super-secret-model-token\n\
+         FACTORY_MODEL_PROVIDER=opencode-go\n\
+         FACTORY_MODEL_NAME=deepseek-v4.1-flash\n",
     );
     write_private(
         &temp.path().join("provider.env"),
@@ -192,13 +194,15 @@ fn start_fails_closed_before_podman_when_provider_config_has_no_host_worker() {
     write_private(
         &temp.path().join("model.env"),
         "FACTORY_MODEL_URL=https://provider.example/v1\n\
-         FACTORY_MODEL_TOKEN=super-secret-model-token\n",
+         FACTORY_MODEL_TOKEN=super-secret-model-token\n\
+         FACTORY_MODEL_PROVIDER=opencode-go\n\
+         FACTORY_MODEL_NAME=deepseek-v4.1-flash\n",
     );
     write_private(
         &temp.path().join("provider.env"),
         &format!(
             "FACTORY_PROVIDER_SANDBOX=bwrap\n\
-             FACTORY_PROVIDER_KIND=opencode\n\
+             FACTORY_PROVIDER_KIND=openai-chat-completions\n\
              FACTORY_PROVIDER_BINARY={}\n\
              FACTORY_PROVIDER_BRIDGE={}\n\
              FACTORY_PROVIDER_EGRESS_BRIDGE={}\n\
@@ -294,7 +298,9 @@ fn start_replaces_a_running_core_container_with_a_changed_model_fingerprint() {
     write_private(
         &model_path,
         "FACTORY_MODEL_URL=https://provider.example/v1\n\
-         FACTORY_MODEL_TOKEN=super-secret-model-token\n",
+         FACTORY_MODEL_TOKEN=super-secret-model-token\n\
+         FACTORY_MODEL_PROVIDER=opencode-go\n\
+         FACTORY_MODEL_NAME=deepseek-v4.1-flash\n",
     );
     let (bin, marker) = fake_running_podman(&temp);
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("health listener");
@@ -342,13 +348,15 @@ fn doctor_accepts_a_codex_provider_file_with_explicit_rates() {
     write_private(
         &temp.path().join("model.env"),
         "FACTORY_MODEL_URL=https://provider.example/v1\n\
-         FACTORY_MODEL_TOKEN=super-secret-model-token\n",
+         FACTORY_MODEL_TOKEN=super-secret-model-token\n\
+         FACTORY_MODEL_PROVIDER=opencode-go\n\
+         FACTORY_MODEL_NAME=deepseek-v4.1-flash\n",
     );
     write_private(
         &temp.path().join("provider.env"),
         &format!(
             "FACTORY_PROVIDER_SANDBOX=bwrap\n\
-             FACTORY_PROVIDER_KIND=codex\n\
+             FACTORY_PROVIDER_KIND=codex-app-server\n\
              FACTORY_PROVIDER_BINARY={}\n\
              FACTORY_PROVIDER_EGRESS_BRIDGE={}\n\
              FACTORY_PROVIDER_UPSTREAM_URL=https://api.openai.com/v1\n\
@@ -385,13 +393,15 @@ fn doctor_rejects_a_codex_provider_file_without_cost_rates() {
     write_private(
         &temp.path().join("model.env"),
         "FACTORY_MODEL_URL=https://provider.example/v1\n\
-         FACTORY_MODEL_TOKEN=super-secret-model-token\n",
+         FACTORY_MODEL_TOKEN=super-secret-model-token\n\
+         FACTORY_MODEL_PROVIDER=opencode-go\n\
+         FACTORY_MODEL_NAME=deepseek-v4.1-flash\n",
     );
     write_private(
         &temp.path().join("provider.env"),
         &format!(
             "FACTORY_PROVIDER_SANDBOX=bwrap\n\
-             FACTORY_PROVIDER_KIND=codex\n\
+             FACTORY_PROVIDER_KIND=codex-app-server\n\
              FACTORY_PROVIDER_BINARY={}\n\
              FACTORY_PROVIDER_EGRESS_BRIDGE={}\n\
              FACTORY_PROVIDER_UPSTREAM_URL=https://api.openai.com/v1\n\

@@ -5,13 +5,13 @@
 
 .DESCRIPTION
   Mirrors the Linux `./factory` launcher using Podman Machine and Compose:
-  builds/starts the stack, waits for Core health, prints the one-time
-  enrollment or recovery code, and opens Factory Office in the browser.
+  builds/starts the stack, waits for Core health, and opens Factory Office
+  directly in the browser. No code or login is required.
   It owns no Factory authority and holds no credentials.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("open", "recover")]
+    [ValidateSet("open")]
     [string]$Command = "open"
 )
 
@@ -64,27 +64,10 @@ try {
         throw "Factory Core did not become healthy. Inspect logs with: podman compose logs core"
     }
 
-    if ($Command -eq "recover") {
-        $code = (& podman compose exec -T core /usr/local/bin/factory-core issue-recovery-code | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($code)) {
-            throw "Unable to issue a recovery confirmation code."
-        }
-        Write-Host "Local recovery confirmation code (valid for 5 minutes): $code"
-        Write-Host "Enter this code once in Office to enroll this browser."
-    } else {
-        $code = (& podman compose exec -T core /usr/local/bin/factory-core issue-bootstrap-code | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0) {
-            throw "Unable to inspect enrollment state."
-        }
-        if ($code -ne "OWNER_ALREADY_ENROLLED" -and -not [string]::IsNullOrWhiteSpace($code)) {
-            Write-Host "Owner confirmation code (valid for 5 minutes): $code"
-            Write-Host "Enter this code once in Office to enroll this browser."
-        }
-    }
-
     $port = if ($env:FACTORY_PORT) { $env:FACTORY_PORT } else { "8893" }
     $officeUrl = "http://127.0.0.1:$port"
     Write-Host "Opening Factory Office at $officeUrl"
+    Write-Host "Factory Office opens directly; no code or login is required."
     try {
         Start-Process $officeUrl | Out-Null
     } catch {

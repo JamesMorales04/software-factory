@@ -1240,7 +1240,7 @@ async fn dispatch_inference_in_tx(
         .ok_or(Error::Forbidden(
             "worker dispatch campaign is not classified V2".into(),
         ))?;
-        if billing_mode != "V2" && billing_mode != "SUBSCRIPTION" {
+        if billing_mode != "V2" && billing_mode != "SUBSCRIPTION" && billing_mode != "METERED" {
             return Err(Error::Forbidden(
                 "worker dispatch campaign has no supported inference classification".into(),
             ));
@@ -2179,11 +2179,8 @@ pub(crate) async fn load_ledger_mode(
     InferenceLedgerMode::parse(&mode).map_err(ledger_error)
 }
 
-fn route_provider(route: crate::execution_policy::SubscriptionRoute) -> &'static str {
-    match route {
-        crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go",
-        crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex",
-    }
+fn route_provider(route: &crate::execution_policy::SubscriptionRoute) -> &str {
+    route.as_str()
 }
 
 /// Verify the persisted ENABLED policy at dispatch time. The stored digest,
@@ -2243,7 +2240,7 @@ async fn enabled_subscription_policy_in_tx(
         return Err(SubscriptionFundingRefusal::InvalidEvidence.into());
     }
     let now_ms = Utc::now().timestamp_millis();
-    let provider = route_provider(binding.route);
+    let provider = route_provider(&binding.route);
     let settings: Option<(i64, String)> = sqlx::query_as::query_as(
         "SELECT revision,base_url FROM provider_settings WHERE provider=?1",
     )
@@ -2256,8 +2253,9 @@ async fn enabled_subscription_policy_in_tx(
     if revision.to_string() != binding.settings_revision {
         return Err(SubscriptionFundingRefusal::InvalidEvidence.into());
     }
-    if provider == "opencode-go"
-        && !crate::provider_catalog::is_canonical_opencode_go_base_url(&base_url)
+    let registry = super::provider_settings::load_provider_registry_in(connection).await?;
+    if registry.canonical_subscription_base_url(provider).is_some()
+        && !registry.is_canonical_subscription_base_url(provider, &base_url)
         && !crate::provider_catalog::is_test_upstream_url(&base_url)
     {
         return Err(SubscriptionFundingRefusal::InvalidEvidence.into());
@@ -2423,7 +2421,7 @@ pub(crate) async fn require_subscription_route_in_tx(
     let Some(binding) = enabled_subscription_binding_in_tx(connection, campaign_id).await? else {
         return Ok(());
     };
-    if provider != route_provider(binding.route) || model != binding.model_id {
+    if provider != route_provider(&binding.route) || model != binding.model_id {
         return Err(SubscriptionFundingRefusal::InvalidEvidence.into());
     }
     Ok(())
@@ -2453,6 +2451,9 @@ pub(crate) async fn campaign_requirement_in_tx(
     if row.as_ref().is_some_and(|(mode,)| mode == "SUBSCRIPTION") {
         return Ok(CampaignInferenceRequirement::Subscription);
     }
+    if row.as_ref().is_some_and(|(mode,)| mode == "METERED") {
+        return Ok(CampaignInferenceRequirement::Metered);
+    }
     if row.as_ref().is_some_and(|(mode,)| mode == "V2") {
         let binding: Option<(String,)> = sqlx::query_as::query_as(
             "SELECT envelope_id FROM inference_campaign_bindings WHERE campaign_id=?1",
@@ -2481,6 +2482,29 @@ pub(crate) async fn campaign_requirement_in_tx(
         ));
     }
     Ok(CampaignInferenceRequirement::LegacyV1)
+}
+
+/// Classify one billable API-key Campaign as metered without a subscription
+/// admission or pre-authorized monetary envelope. No cumulative cap is implied.
+pub(super) async fn classify_campaign_metered_in_tx(
+    connection: &mut SqliteConnection,
+    campaign_id: &str,
+    evidence_sha256: &str,
+) -> Result<(), Error> {
+    sqlx::query::query(
+        "INSERT INTO inference_campaign_modes(campaign_id,mode,classified_at_ms,evidence_sha256)
+         VALUES (?1,'METERED',?2,?3)
+         ON CONFLICT(campaign_id) DO UPDATE SET mode='METERED',
+             classified_at_ms=excluded.classified_at_ms,
+             evidence_sha256=excluded.evidence_sha256
+         WHERE inference_campaign_modes.mode='V1'",
+    )
+    .bind(campaign_id)
+    .bind(Utc::now().timestamp_millis())
+    .bind(evidence_sha256)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
 }
 
 async fn classify_campaign_v2(
@@ -3194,7 +3218,7 @@ mod tests {
               credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
               max_output_tokens,max_cost_micros,input_micros_per_million,
               output_micros_per_million,revision,updated_at)
-             VALUES ('opencode-go','opencode','deepseek-v4.1-flash','http://127.0.0.1:9','api_key',
+             VALUES ('opencode-go','openai-chat-completions','deepseek-v4.1-flash','http://127.0.0.1:9','api_key',
                      'cipher','nonce','fingerprint',1,0,1,?1,?2,?3,1000000,0,?4,?5)
              ON CONFLICT(provider) DO UPDATE SET
                kind=excluded.kind,model=excluded.model,max_input_tokens=excluded.max_input_tokens,

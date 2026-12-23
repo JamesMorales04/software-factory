@@ -151,7 +151,6 @@ impl Database {
             let operation = from_row(row)?;
             let campaign_status: Option<String> = row.try_get("campaign_status")?;
             let gate_outcome: Option<String> = row.try_get("gate_outcome")?;
-            let intake_mode: Option<String> = row.try_get("intake_mode")?;
             let lead_state: Option<String> = row.try_get("lead_state")?;
             let withdrawn: Option<String> = row.try_get("withdrawn_request")?;
             let target = match (campaign_status.as_deref(), gate_outcome.as_deref()) {
@@ -163,7 +162,6 @@ impl Database {
                 (_, _) if withdrawn.is_some() => Some("CANCELLED"),
                 (_, _) if lead_state.as_deref() == Some("BLOCKED") => Some("BLOCKED"),
                 (_, _) if lead_state.as_deref() == Some("FAILED") => Some("FAILED"),
-                (_, _) if intake_mode.as_deref() == Some("REVIEW_PLAN") => Some("OBSERVED"),
                 _ => None,
             };
             if let Some(target) = target

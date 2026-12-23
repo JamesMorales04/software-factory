@@ -93,14 +93,15 @@ const STATUS_GROUPS: {
   { labelKey: "agentOffice.statusGroup.worker", values: ["REGISTERED"] },
 ];
 
-const KNOWN_PROVIDERS = ["opencode", "opencode-go", "codex", "fixture"];
-
 function resolveView(value: string | null): ViewId {
   return VIEW_IDS.includes(value as ViewId) ? (value as ViewId) : "floor";
 }
 
-function uniqueProviders(participants: ParticipantRecord[]): string[] {
-  const values = new Set(KNOWN_PROVIDERS);
+function uniqueProviders(
+  participants: ParticipantRecord[],
+  configured: string[],
+): string[] {
+  const values = new Set(configured.filter((value) => value !== ""));
   for (const participant of participants) {
     const route = participant.requested_route ?? participant.observed_route;
     if (route?.provider) values.add(route.provider);
@@ -122,6 +123,7 @@ export function AgentOffice() {
   const [page, setPage] = useState<ParticipantPage | null>(null);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [providerOptions, setProviderOptions] = useState<string[]>([]);
   const [selectedExtra, setSelectedExtra] = useState<ParticipantRecord | null>(
     null,
   );
@@ -135,22 +137,29 @@ export function AgentOffice() {
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current;
-    const [nextPage, nextCampaigns, nextProjects] = await Promise.all([
-      coreApi.listParticipants({
-        role: role || undefined,
-        status: status || undefined,
-        provider: provider || undefined,
-        campaignId: campaignId || undefined,
-        projectId: projectId || undefined,
-        limit: 200,
-      }),
-      optionsLoaded.current
-        ? Promise.resolve<Campaign[] | null>(null)
-        : coreApi.listCampaigns(),
-      optionsLoaded.current
-        ? Promise.resolve<Project[] | null>(null)
-        : coreApi.listProjects(),
-    ]);
+    const [nextPage, nextCampaigns, nextProjects, nextProviders] =
+      await Promise.all([
+        coreApi.listParticipants({
+          role: role || undefined,
+          status: status || undefined,
+          provider: provider || undefined,
+          campaignId: campaignId || undefined,
+          projectId: projectId || undefined,
+          limit: 200,
+        }),
+        optionsLoaded.current
+          ? Promise.resolve<Campaign[] | null>(null)
+          : coreApi.listCampaigns(),
+        optionsLoaded.current
+          ? Promise.resolve<Project[] | null>(null)
+          : coreApi.listProjects(),
+        optionsLoaded.current
+          ? Promise.resolve<string[] | null>(null)
+          : coreApi
+              .listProviders()
+              .then((result) => result.providers.map((entry) => entry.provider))
+              .catch(() => []),
+      ]);
     let extra: ParticipantRecord | null = null;
     if (
       participantId &&
@@ -175,6 +184,9 @@ export function AgentOffice() {
     }
     if (nextProjects) {
       setProjects(nextProjects);
+    }
+    if (nextProviders) {
+      setProviderOptions(nextProviders);
     }
     optionsLoaded.current = true;
     setSelectedExtra(extra);
@@ -272,7 +284,7 @@ export function AgentOffice() {
     role || status || provider || campaignId || projectId,
   );
   const showInspector = view !== "floor" || inspectorOpen;
-  const providers = uniqueProviders(participants);
+  const providers = uniqueProviders(participants, providerOptions);
 
   if (error && !page) {
     return (

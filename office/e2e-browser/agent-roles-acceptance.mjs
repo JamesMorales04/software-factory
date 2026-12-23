@@ -186,7 +186,6 @@ const state = {
   offline: false,
   delayRolesListMs: 0,
   rolesListRequests: 0,
-  csrfHeader: null,
   lastRoleSaveBody: null,
 };
 
@@ -496,16 +495,15 @@ async function mockCore(route) {
   const request = route.request();
   const url = new URL(request.url());
   const path = url.pathname.replace(/^\/core-api/, "");
-  state.csrfHeader = request.headers()["x-factory-csrf"] ?? state.csrfHeader;
-  if (path === "/setup/status")
-    return json(route, { required: false, version: "fixture" });
-  if (path === "/auth/session")
+  if (path === "/access/status")
     return json(route, {
-      authenticated: true,
-      status: "ACTIVE",
-      bootstrapAvailable: false,
-      csrfToken: "fixture-csrf",
-      device: { id: "fixture-device", name: "Fixture Owner" },
+      local: { status: "AVAILABLE" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
+      },
     });
   if (path === "/health")
     return json(route, { healthy: true, version: "fixture" });
@@ -975,13 +973,12 @@ try {
       assert.equal(state.roles.lead.configuredRoute.thinking, "high");
       assert.equal(state.lastRoleSaveBody.expectedRevision, 3);
       assert.equal("toolPack" in state.lastRoleSaveBody.route, false);
-      assert.equal(state.csrfHeader, "fixture-csrf");
     },
   );
 
   await check(
-    "csrf-recovery",
-    "shows typed CSRF failure and retries",
+    "core-403-recovery",
+    "shows typed Core 403 failure and retries",
     async () => {
       await editRole("Implementer");
       const editor = page.getByTestId("agent-role-editor");

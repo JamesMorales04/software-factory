@@ -144,7 +144,6 @@ export function validatePageMutations(
     if (isReadOnlyMethod(method)) continue;
     const key = `${method} ${path}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
-    if (method === "POST" && path === "/auth/bootstrap") continue;
     if (method === "POST" && path === "/projects") continue; // UI project import
     if (method === "POST" && path === "/intake/requests") continue;
     if (
@@ -635,9 +634,9 @@ export function assertCampaignAuthorization(authorization) {
   if (risk !== "R0") {
     throw new Error(`Campaign risk class must be R0, observed ${risk}`);
   }
-  if (authorization.provider !== "opencode-go") {
+  if (authorization.provider !== "opencode") {
     throw new Error(
-      `Campaign provider must be opencode-go, observed ${authorization.provider}`,
+      `Campaign provider must be opencode, observed ${authorization.provider}`,
     );
   }
   return {

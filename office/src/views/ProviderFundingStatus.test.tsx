@@ -4,7 +4,7 @@ import { I18nProvider } from "../i18n";
 import { ProviderFundingStatus } from "./ProviderFundingStatus";
 
 const mocks = vi.hoisted(() => ({
-  getSubscriptionFunding: vi.fn(),
+  getProviderFundingStatus: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -12,34 +12,31 @@ vi.mock("../coreApi", () => ({
 }));
 
 const status = {
-  scope: "UNSCOPED_PROVIDER_STATUS" as const,
-  requestScoped: false as const,
-  provider: "opencode-go",
-  kind: "opencode",
-  route: "GO_SUBSCRIPTION_INCLUDED",
+  provider: "provider-a",
+  scope: "PROVIDER_STATUS",
+  requestScoped: false,
+  kind: "openai-compatible",
+  route: "configured-route",
   configured: true,
   enabled: true,
-  model: "deepseek-v4.1-flash",
+  model: "model-a",
   settingsRevision: 7,
   authenticationClass: "API_KEY",
-  coreVerifiable: false as const,
-  admissible: false as const,
+  coreVerifiable: false,
+  admissible: false,
   entitlement: "NOT_RECORDED",
-  extraUsage: "OWNER_ASSUMED_DISABLED_PENDING_ADMISSION",
+  extraUsage: "UNKNOWN",
   balanceFallback: "NOT_RECORDED",
-  noChargeRoute: "EXACT_SUBSCRIPTION_ROUTE_ONLY",
+  noChargeRoute: "NOT_RECORDED",
   quota: {
     state: "UNKNOWN",
     reason: "NO_PROVIDER_QUOTA_OBSERVATION_REQUIRED",
   },
-  missingEvidence: [
-    "OWNER_CONFIRMED_EXTRA_USAGE_ASSUMPTION",
-    "EXPLICIT_BOUNDED_SUBSCRIPTION_ADMISSION",
-  ],
-  note: "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign.",
+  missingEvidence: ["PROVIDER_EVIDENCE"],
+  note: "Provider status is scoped to this provider.",
 };
 
-function renderStatus(provider = "opencode-go") {
+function renderStatus(provider = "provider-a") {
   return render(
     <I18nProvider initialLocale="en">
       <ProviderFundingStatus provider={provider} />
@@ -49,37 +46,35 @@ function renderStatus(provider = "opencode-go") {
 
 describe("ProviderFundingStatus", () => {
   beforeEach(() => {
-    mocks.getSubscriptionFunding.mockReset().mockResolvedValue(status);
+    mocks.getProviderFundingStatus.mockReset().mockResolvedValue(status);
   });
 
-  it("shows the unscoped status without a verified or admissible claim", async () => {
+  it("shows provider-scoped status without a verified or admissible claim", async () => {
     renderStatus();
-    expect(await screen.findByText("UNSCOPED_PROVIDER_STATUS")).toBeDefined();
+    expect(await screen.findByText("PROVIDER_STATUS")).toBeDefined();
     expect(screen.getByText("NOT VERIFIED")).toBeDefined();
     expect(screen.getByText("Not satisfied")).toBeDefined();
-    expect(
-      screen.getByText("OWNER_ASSUMED_DISABLED_PENDING_ADMISSION"),
-    ).toBeDefined();
-    expect(
-      screen.getByText(/cannot decide a request or Campaign/),
-    ).toBeDefined();
-    expect(mocks.getSubscriptionFunding).toHaveBeenCalledWith("opencode-go");
+    expect(screen.getByText("UNKNOWN")).toBeDefined();
+    expect(screen.getByText(/scoped to this provider/)).toBeDefined();
+    expect(mocks.getProviderFundingStatus).toHaveBeenCalledWith("provider-a");
   });
 
-  it("does not query non-subscription providers", () => {
-    renderStatus("fixture");
-    expect(mocks.getSubscriptionFunding).not.toHaveBeenCalled();
-    expect(screen.queryByText("UNSCOPED_PROVIDER_STATUS")).toBeNull();
+  it("queries any provider id without a provider allowlist", async () => {
+    renderStatus("fixture-provider");
+    expect(await screen.findByText("PROVIDER_STATUS")).toBeDefined();
+    expect(mocks.getProviderFundingStatus).toHaveBeenCalledWith(
+      "fixture-provider",
+    );
   });
 
   it("renders an unavailable state without inventing funding", async () => {
-    mocks.getSubscriptionFunding.mockRejectedValue(new Error("offline"));
+    mocks.getProviderFundingStatus.mockRejectedValue(new Error("offline"));
     renderStatus();
     expect(
       await screen.findByText(
         /funding status is unavailable from this Core build/,
       ),
     ).toBeDefined();
-    expect(screen.queryByText("UNSCOPED_PROVIDER_STATUS")).toBeNull();
+    expect(screen.queryByText("PROVIDER_STATUS")).toBeNull();
   });
 });

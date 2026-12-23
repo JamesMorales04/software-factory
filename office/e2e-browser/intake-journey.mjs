@@ -2,10 +2,10 @@
 //
 // Starts the real Rust Core with a local OpenAI-compatible fake model gateway.
 // The model response is deterministic test data, not live inference. Core,
-// authorization, freezing, operator approval, SQLite and the browser are real.
+// authorization, freezing, autonomous preparation, SQLite and the browser are real.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -40,8 +40,6 @@ const fixtureProviderBin =
 const full = process.env.FACTORY_INTAKE_FULL === "1";
 const live = process.env.FACTORY_LIVE_PROVIDER === "1";
 const token = () => randomBytes(32).toString("hex");
-const operator = token();
-const enrollmentCode = randomBytes(16).toString("hex");
 const bootstrap = token();
 const verifier = token();
 const supervisorToken = token();
@@ -59,7 +57,6 @@ mkdirSync(tempBase, { recursive: true });
 const temp = mkdtempSync(join(tempBase, "factory-intake-e2e-"));
 const repository = join(temp, "repo");
 const database = join(temp, "factory.sqlite");
-const enrollmentCodeFile = join(temp, "enrollment-code");
 const masterKeyFile = join(temp, "master-key");
 const supervisorWork = join(temp, "sw");
 const supervisorState = join(temp, "ss");
@@ -149,18 +146,10 @@ function liveProviderConfiguration() {
 }
 
 const liveConfig = live ? liveProviderConfiguration() : null;
-const provider = liveConfig?.provider ?? "opencode-go";
+const provider = liveConfig?.provider ?? "opencode";
 const model = liveConfig?.model ?? "deepseek-v4.1-flash";
 
 mkdirSync(repository, { recursive: true });
-writeFileSync(
-  enrollmentCodeFile,
-  JSON.stringify({
-    codeSha256: createHash("sha256").update(enrollmentCode).digest("hex"),
-    expiresAtMs: Date.now() + 10 * 60 * 1000,
-  }),
-  { mode: 0o600 },
-);
 writeFileSync(masterKeyFile, masterKey, { mode: 0o600 });
 
 function git(args) {
@@ -282,11 +271,10 @@ const vitePort = await freePort();
 const modelPort = live ? null : await freePort();
 const modelUrl = liveConfig?.modelUrl ?? `http://127.0.0.1:${modelPort}/v1`;
 
-async function coreApi(path, options = {}, bearer = operator) {
+async function coreApi(path, options = {}) {
   const response = await fetch(`${coreUrl}${path}`, {
     ...options,
     headers: {
-      authorization: `Bearer ${bearer}`,
       "content-type": "application/json",
       ...(options.headers || {}),
     },
@@ -299,14 +287,6 @@ async function coreApi(path, options = {}, bearer = operator) {
     );
   }
   return body;
-}
-
-async function admitTestSubscriptionScope(scope) {
-  assert.ok(scope, "test subscription scope");
-  await coreApi("/test-support/subscription-dispatch-admissions", {
-    method: "POST",
-    body: JSON.stringify({ scope }),
-  });
 }
 
 function checks() {
@@ -732,20 +712,18 @@ function coreEnvironment() {
   return {
     ...process.env,
     FACTORY_DATABASE: database,
-    FACTORY_PROVIDER_KIND: live ? "opencode" : "fixture",
+    FACTORY_PROVIDER_KIND: live ? "openai-chat-completions" : "fixture",
     FACTORY_BIND: `127.0.0.1:${corePort}`,
-    FACTORY_OPERATOR_TOKEN: operator,
-    FACTORY_ENROLLMENT_CODE_FILE: enrollmentCodeFile,
     FACTORY_ATTEMPT_GRANT_KEY: attemptGrantKey,
     FACTORY_WORKER_BOOTSTRAP_TOKEN: bootstrap,
     FACTORY_VERIFIER_TOKEN: verifier,
     FACTORY_VERIFIER_PRINCIPAL: verifierPrincipal,
     FACTORY_REVIEWER_IDENTITIES_FILE: reviewerIdentitiesFile,
     FACTORY_ENVIRONMENT_TEST_BUILDER: "1",
-    // Fixture-only browser lane: it explicitly opts into the test-support
-    // ActionSpec environment placeholder and removes it before the real
-    // environment plan/spec binds, so the lane never inherits a host value.
-    FACTORY_TEST_ENVIRONMENT_BINDING: "1",
+    // The single AUTONOMOUS lane binds the real compiled/frozen environment;
+    // the test-support ActionSpec placeholder is explicitly disabled so the
+    // lane never inherits a host value or needs a test-only cleanup call.
+    FACTORY_TEST_ENVIRONMENT_BINDING: "0",
     FACTORY_MASTER_KEY_FILE: masterKeyFile,
     // Managed project registration is permitted only inside the operator
     // approved root. The fixture repository lives under this temp root.
@@ -757,7 +735,7 @@ function coreEnvironment() {
     FACTORY_MODEL_NAME: model,
     FACTORY_MODEL_TIMEOUT_SECS: "30",
     ...(live ? {} : { FACTORY_ALLOW_TEST_UPSTREAM: "1" }),
-    FACTORY_ENABLE_AUTONOMOUS_START: "0",
+    FACTORY_ENABLE_AUTONOMOUS_START: "1",
     FACTORY_LEAD_FIXTURE_ASSESSOR: "0",
   };
 }
@@ -843,10 +821,6 @@ try {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   await page.goto(viteUrl);
-  await page.getByRole("heading", { name: "Set up this Factory" }).waitFor();
-  await page.getByLabel("One-time owner confirmation").fill(enrollmentCode);
-  await page.getByLabel("This device name").fill("Intake E2E");
-  await page.getByRole("button", { name: "Enroll this device" }).click();
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
 
   const project = await coreApi("/projects", {
@@ -866,15 +840,14 @@ try {
       active: true,
     }),
   });
-  // The Owner-confirmed subscription admission binds the exact frozen Lead and
-  // Implementer routes. Both must therefore use the same admitted
-  // opencode-go subscription pair; the journey does not manufacture a second
-  // billable route or bypass the admission contract.
+  // The fixture route is a non-subscription OpenAI-compatible connection;
+  // live mode uses the explicitly supplied provider route.
   const leadModel = model;
   const leadProvider = provider;
   await coreApi(`/settings/providers/${encodeURIComponent(provider)}`, {
     method: "PUT",
     body: JSON.stringify({
+      adapter: "openai-chat-completions",
       model,
       baseUrl: liveConfig?.providerBaseUrl ?? modelUrl,
       credential:
@@ -928,7 +901,7 @@ try {
         escalateAfterUnsuccessfulReplans: 1,
         observationTimeoutSecs: 60,
       },
-      auto_start: { enabled: false, risk_classes: [] },
+      auto_start: { enabled: true, risk_classes: ["R0"] },
     }),
   });
   await coreApi(`/execution-profiles/${profile.id}/default`, {
@@ -952,12 +925,12 @@ try {
   await page.getByLabel("Your instruction to the Lead").fill(objective);
   await page.getByRole("button", { name: "Send to Lead" }).click();
   await page
-    .getByRole("heading", { name: "Enable governed execution" })
+    .getByRole("heading", { name: "Confirm autonomous execution" })
     .waitFor();
   await page
-    .getByLabel(/I authorize this bounded non-autonomous R0 execution policy/)
+    .getByLabel(/I confirm autonomous execution for this Project and profile/)
     .check();
-  await page.getByRole("button", { name: "Enable governed execution" }).click();
+  await page.getByRole("button", { name: "Confirm and send" }).click();
   try {
     await page.waitForURL(/#\/requests\//);
   } catch (error) {
@@ -973,140 +946,61 @@ try {
   const intake = await coreApi(
     `/intake/requests/${encodeURIComponent(requestId)}`,
   );
-  assert.ok(intake.leadRequestId, "Lead request id for test admission");
-  if (!live) {
-    await admitTestSubscriptionScope(requestId);
-    await admitTestSubscriptionScope(intake.leadRequestId);
-  }
-  const now = Date.now();
-  const admission = await coreApi(
-    `/intake/requests/${encodeURIComponent(requestId)}/subscription-admission`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        assumption_id: `wave3-${live ? "live" : "e2e"}-${requestId}`,
-        confirmed_by: "Product Owner",
-        confirmed_at_ms: now,
-        valid_until_ms: now + 24 * 60 * 60 * 1000,
-        extra_usage_disabled: true,
-        statement:
-          "Product Owner confirms OpenCode Go Extra Usage is disabled in the web Console",
-        test_profile_id: "wave3-real-model-2026-11",
-        idempotency_key: `wave3-${live ? "live" : "e2e"}-admission-${requestId}`,
-      }),
-    },
-  );
-  const subscriptionAdmissionId = admission.admissionId;
-  assert.ok(subscriptionAdmissionId, "subscription admission id");
+  assert.ok(intake.leadRequestId, "Lead request id");
 
-  await page.getByRole("button", { name: "Run assessment" }).click();
-  try {
-    await waitForValue(
-      () => coreApi(`/intake/requests/${encodeURIComponent(requestId)}`),
-      (value) => value.state === "AWAITING_APPROVAL",
-      "intake AWAITING_APPROVAL",
-      30_000,
+  if (live) {
+    const now = Date.now();
+    const admission = await coreApi(
+      `/intake/requests/${encodeURIComponent(requestId)}/subscription-admission`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          assumption_id: `wave3-live-${requestId}`,
+          confirmed_by: "Product Owner",
+          confirmed_at_ms: now,
+          valid_until_ms: now + 24 * 60 * 60 * 1000,
+          extra_usage_disabled: true,
+          statement:
+            "Product Owner confirms provider Extra Usage is disabled in the console",
+          test_profile_id: "wave3-real-model-2026-11",
+          idempotency_key: `wave3-live-admission-${requestId}`,
+        }),
+      },
     );
-  } catch (error) {
-    console.error(
-      "INTAKE DEBUG PROJECTION",
-      JSON.stringify(
-        await coreApi(`/intake/requests/${encodeURIComponent(requestId)}`),
-      ),
-    );
-    console.error("INTAKE DEBUG PAGE", await page.locator("body").innerText());
-    throw error;
+    assert.ok(admission.admissionId, "subscription admission id");
   }
-  const planHash = await coreApi(
-    `/intake/requests/${encodeURIComponent(requestId)}`,
-  );
-  assert.equal(planHash.state, "AWAITING_APPROVAL");
-  assert.ok(planHash.plan?.plan_hash, "frozen plan hash");
 
-  // Assessment freezes the Lead plan. Semantic triage is the Director
-  // operation that supplies the bounded expected-unit signal; without it Core
-  // truthfully routes a small existing-project request DIRECT. Run it so the
-  // DELEGATED planning lane below is backed by a typed Core response.
-  const triage = await coreApi(
-    `/agentic/requests/${encodeURIComponent(requestId)}/assess`,
-    { method: "POST" },
+  const prepared = await waitForValue(
+    () => coreApi(`/intake/requests/${encodeURIComponent(requestId)}`),
+    (value) =>
+      Boolean(value.campaignId) ||
+      ["BLOCKED", "FAILED", "REJECTED", "CANCELLED"].includes(value.state),
+    "autonomous preparation",
+    180_000,
   );
-  assert.equal(triage.decision?.route, "DELEGATED", "semantic triage route");
-  assert.equal(
-    triage.assessment?.expectedWorkUnits,
-    1,
-    "semantic triage expected work units",
+  assert.ok(
+    prepared.campaignId,
+    `autonomous preparation stopped at ${prepared.state}: ${prepared.stateDetail ?? ""}`,
   );
-  // The planning lane still has to compile its artifacts and participant plan,
-  // and Core must freeze the exact environment before approval. The browser
-  // exercises the operator approval; the deterministic Director APIs below are
-  // the same operations the Director uses and are not a second authority.
-  //
-  // test-support installs a placeholder ActionSpec environment at Action
-  // creation. Remove it before the real environment plan/spec binds the exact
-  // Action; the route does not exist in production builds.
-  const cleared = await coreApi(
-    `/test-support/intake/${encodeURIComponent(requestId)}/clear-fixture-environment`,
-    { method: "POST" },
-  );
-  assert.equal(
-    cleared?.cleared,
-    true,
-    "the fixture lane must clear its own opt-in placeholder before the real bind",
-  );
-  const planned = await coreApi(
-    `/agentic/requests/${encodeURIComponent(requestId)}/plan`,
-    { method: "POST" },
-  );
-  const compiledPlan = planned.planning?.plan;
-  assert.ok(compiledPlan?.contentSha256, "compiled plan hash");
-  assert.ok(compiledPlan?.revision > 0, "compiled plan revision");
-  const participants = await coreApi(
-    `/agentic/requests/${encodeURIComponent(requestId)}/participants`,
-    { method: "POST" },
-  );
-  assert.equal(
-    participants.compiled?.reviewerCount,
-    participants.compiled?.reviewerRoles?.length,
-    "the participant plan staffs every required reviewer role",
-  );
+  assert.equal(prepared.mode, "AUTONOMOUS");
+  assert.equal(prepared.proposal?.route?.provider, provider);
+  assert.equal(prepared.proposal?.route?.model, model);
+  assert.ok(prepared.assessment, "Core-recorded Lead assessment");
+  const planHash = { plan: { plan_hash: prepared.plan?.plan_hash ?? null } };
+  assert.ok(planHash.plan.plan_hash, "Core must freeze an exact plan hash");
+
   const planning = await coreApi(
     `/agentic/requests/${encodeURIComponent(requestId)}/planning`,
   );
   assert.equal(planning.lane, "DELEGATED", "bounded existing project lane");
   assert.deepEqual(planning.missingArtifacts, [], "all planning artifacts");
   assert.equal(planning.participantPlan.ready, true, "participant plan ready");
-  // This bounded DELEGATED lane has no owner-required signal, so Core's
-  // deterministic policy records AUTO_APPROVED. The browser still requires the
-  // explicit operator approval below; this assertion prevents a silent skip.
   assert.equal(
     planning.reviewStatus,
     "AUTO_APPROVED",
     "deterministic plan review status",
   );
   assert.equal(planning.reviewApproved, true, "plan review approved");
-  let environment = await coreApi(
-    `/agentic/requests/${encodeURIComponent(requestId)}/environment`,
-  );
-  if (environment.status !== "FROZEN") {
-    assert.ok(environment.planSha256, "environment plan hash");
-    assert.ok(environment.planRevision > 0, "environment plan revision");
-    environment = await coreApi(
-      `/agentic/requests/${encodeURIComponent(requestId)}/environment/review`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          planSha256: environment.planSha256,
-          planRevision: environment.planRevision,
-        }),
-      },
-    );
-  }
-  assert.equal(environment.status, "FROZEN", "environment frozen");
-  assert.ok(
-    environment.specSha256,
-    "the environment spec binds the exact plan",
-  );
   const readyPlanning = await waitForValue(
     () =>
       coreApi(`/agentic/requests/${encodeURIComponent(requestId)}/planning`),
@@ -1115,54 +1009,28 @@ try {
   );
   assert.equal(readyPlanning.reviewApproved, true);
 
-  await page.reload();
-  await page.getByLabel("Approval rationale").waitFor();
-  await waitForValue(
-    () => page.getByLabel("Approval rationale").isEnabled(),
-    (enabled) => enabled === true,
-    "approval rationale enabled",
-    30_000,
+  const environment = await coreApi(
+    `/agentic/requests/${encodeURIComponent(requestId)}/environment`,
+  );
+  assert.equal(environment.status, "FROZEN", "environment frozen");
+  assert.ok(
+    environment.specSha256,
+    "the environment spec binds the exact plan",
   );
 
-  if (live) {
-    await coreApi(`/intake/requests/${encodeURIComponent(requestId)}/approve`, {
-      method: "POST",
-      body: JSON.stringify({
-        expected_plan_hash: planHash.plan.plan_hash,
-        rationale: "Reviewed the exact frozen live-model plan.",
-        subscription_admission_id: subscriptionAdmissionId,
-        idempotency_key: `wave3-live-approve-${requestId}`,
-      }),
-    });
-    await page.goto(`${viteUrl}/#/requests/${requestId}`);
-    await page
-      .getByRole("link", { name: /Open Campaign/ })
-      .first()
-      .waitFor({
-        timeout: 30000,
-      });
-  } else {
-    await page
-      .getByLabel("Approval rationale")
-      .fill("Reviewed the exact frozen plan.");
-    await page.getByLabel("I reviewed the frozen scope").check();
-    await page
-      .getByRole("button", { name: "Approve frozen plan and start" })
-      .click();
-    await page
-      .getByRole("link", { name: /Open Campaign/ })
-      .first()
-      .waitFor({ timeout: 30000 });
-  }
-
-  const projection = await coreApi(
-    `/intake/requests/${encodeURIComponent(requestId)}`,
+  const projection = await waitForValue(
+    () => coreApi(`/intake/requests/${encodeURIComponent(requestId)}`),
+    (value) => value.state === "EXECUTING" && Boolean(value.campaignId),
+    "EXECUTING Campaign",
+    120_000,
   );
-  assert.equal(projection.state, "EXECUTING");
   assert.ok(projection.campaignId, "campaign id");
-  if (!live) {
-    await admitTestSubscriptionScope(projection.campaignId);
-  }
+  await page.goto(`${viteUrl}/#/requests/${requestId}`);
+  await page
+    .getByRole("link", { name: /Open Campaign/ })
+    .first()
+    .waitFor({ timeout: 120_000 });
+
   const campaign = await coreApi(
     `/campaigns/${encodeURIComponent(projection.campaignId)}`,
   );

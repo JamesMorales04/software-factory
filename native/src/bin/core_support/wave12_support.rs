@@ -10,15 +10,15 @@ use std::{
 };
 
 use axum::{
-    Extension, Json,
+    Json,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::{App, authorized, operator_principal};
+use super::App;
 
 /// The browser harness arms the fault only for this exact seeded retry request.
 /// The map is therefore bounded to a single entry and cannot grow with caller
@@ -56,15 +56,8 @@ fn overrides() -> &'static Mutex<HashMap<String, Value>> {
     TRACE_OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub async fn seed(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+pub async fn seed(State(app): State<Arc<App>>) -> Response {
+    let principal = super::LOCAL_OWNER_ACTOR.to_owned();
     // The Owner Extra Usage journey needs an enabled opencode-go configuration.
     // The credential is fixture material encrypted with this Core's master key;
     // no provider call is made and no real secret is used.
@@ -78,7 +71,7 @@ pub async fn seed(
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://opencode.ai/inference/go/openai/v1".into(),
                     auth_mode: "api_key".into(),
@@ -109,14 +102,7 @@ pub async fn seed(
     Json(manifest).into_response()
 }
 
-pub async fn arm_trace_failure(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+pub async fn arm_trace_failure(State(_app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     if !trace_fault_id_allowed(&id) {
         return (
             StatusCode::BAD_REQUEST,

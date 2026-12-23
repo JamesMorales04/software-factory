@@ -138,7 +138,7 @@ export const NAV_GROUPS: NavGroup[] = [
         labelKey: "nav.settings",
         icon: Settings,
         keywords:
-          "providers models credentials runtime policy profiles access devices sessions tailscale pairing agents roles supervisor fallback capability probe",
+          "providers models credentials runtime policy profiles access status tailscale agents roles supervisor fallback capability probe",
       },
     ],
   },
@@ -186,7 +186,7 @@ export function routeLabel(
   if (pathname.startsWith("/agents/")) return t("nav.agentParticipant");
   if (pathname === "/director") return t("nav.director");
   if (pathname === "/settings" && matchesQuery(search, "tab=access")) {
-    return t("nav.accessDevices");
+    return t("nav.accessStatus");
   }
   const item = NAV_ITEMS.find(
     (candidate) =>

@@ -15,15 +15,11 @@ import { ownerDecisionOutcome } from "./toolGrantResolution";
 
 function errorText(cause: unknown, t: ReturnType<typeof useI18n>["t"]): string {
   if (cause instanceof CoreApiError) {
-    if (cause.code === "OWNER_DEVICE_SESSION_REQUIRED") {
-      return t("toolGrants.error.ownerSessionRequired");
-    }
     if (cause.status === 403) {
       return cause.code
         ? t("toolGrants.error.forbiddenCode", { code: cause.code })
         : t("toolGrants.error.forbidden");
     }
-    if (cause.status === 401) return t("toolGrants.error.unauthorized");
     return t("toolGrants.error.typed", {
       status: cause.status,
       code: cause.code ?? "—",

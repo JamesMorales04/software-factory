@@ -47,25 +47,23 @@ pub struct IntakeExecutionPolicyTerms {
 /// Derive the exact bounded grant terms from one profile revision. The
 /// execution-policy writer and the `EXECUTION_POLICY_REQUIRED` projection both
 /// use this function so the acknowledgement cannot disagree with the grant.
-/// Autonomous execution is currently limited to the OpenCode Go subscription
-/// route. Both the Lead assessment and the implementer must be admitted by the
-/// same owner-confirmed subscription scope; another provider has no automatic
-/// per-request inference envelope in this product.
-pub fn autonomous_subscription_profile(profile: &ExecutionProfileContent) -> bool {
-    profile.roles.lead.provider == "opencode-go"
-        && profile.roles.implementer.provider == "opencode-go"
-}
-
+/// Autonomous execution is profile/provider-agnostic: it derives from the
+/// executable profile's explicit `autoStart` risk classes, never from a
+/// provider name or subscription assumption.
 pub fn execution_policy_terms(profile: &ExecutionProfileContent) -> IntakeExecutionPolicyTerms {
+    let risk_classes = if profile.auto_start.enabled {
+        profile.auto_start.risk_classes.clone()
+    } else {
+        Vec::new()
+    };
     IntakeExecutionPolicyTerms {
         objective_classes: vec![
             ObjectiveClass::Feature,
             ObjectiveClass::Maintenance,
             ObjectiveClass::Refactor,
         ],
-        risk_classes: vec![RiskClass::R0],
-        autonomous_start: profile.auto_start.enabled
-            && profile.auto_start.risk_classes.contains(&RiskClass::R0),
+        autonomous_start: profile.auto_start.enabled && !risk_classes.is_empty(),
+        risk_classes,
         validity_days: EXECUTION_POLICY_VALIDITY_DAYS,
         max_parallel: EXECUTION_POLICY_MAX_PARALLEL,
         max_timeout_secs: profile.operations.tool_call_timeout_secs.get(),
@@ -74,17 +72,60 @@ pub fn execution_policy_terms(profile: &ExecutionProfileContent) -> IntakeExecut
     }
 }
 
+/// Risk classes the profile explicitly permits for autonomous start. A profile
+/// with auto-start disabled authorizes none.
+pub fn profile_auto_start_risk_classes(profile: &ExecutionProfileContent) -> &[RiskClass] {
+    if profile.auto_start.enabled {
+        &profile.auto_start.risk_classes
+    } else {
+        &[]
+    }
+}
+
+/// Determine whether a grant's risk envelope is strictly inside the profile's
+/// active auto-start envelope. There is no built-in R0 default: every permitted
+/// class must be declared by the profile and by the autonomous grant.
+pub fn grant_matches_profile_autonomy(
+    profile: &ExecutionProfileContent,
+    grant: &StandingDelegationV2,
+) -> bool {
+    let permitted = profile_auto_start_risk_classes(profile);
+    !permitted.is_empty()
+        && !grant.risk_classes.is_empty()
+        && grant
+            .risk_classes
+            .iter()
+            .all(|risk| permitted.contains(risk))
+        && grant.autonomous_start
+        && !grant.autonomous_risk_classes.is_empty()
+        && grant
+            .autonomous_risk_classes
+            .iter()
+            .all(|risk| grant.risk_classes.contains(risk) && permitted.contains(risk))
+}
+
+/// Deterministic authorization check for one requested risk class. Both the
+/// profile's auto-start risk classes and the exact grant's autonomous risk
+/// classes must include it. Local reversible R1 is allowed when configured.
+pub fn execution_risk_permitted(
+    profile: &ExecutionProfileContent,
+    grant: &StandingDelegationV2,
+    risk_class: RiskClass,
+) -> bool {
+    grant_matches_profile_autonomy(profile, grant)
+        && grant.risk_classes.contains(&risk_class)
+        && grant.autonomous_risk_classes.contains(&risk_class)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IntakeMode {
-    ReviewPlan,
     Autonomous,
 }
 
 impl IntakeMode {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::ReviewPlan => "REVIEW_PLAN",
             Self::Autonomous => "AUTONOMOUS",
         }
     }
@@ -238,21 +279,22 @@ pub struct IntakeExecutionScope {
     pub operations: OperationLimits,
 }
 
-/// Derive the implementation scope for an explicit operator approval. This
-/// never broadens the frozen plan or delegation. Insufficient scope is a typed
-/// refusal; the caller must not invent a cap or silently widen authority.
+/// Derive the implementation scope for one autonomous approval. This never
+/// broadens the frozen plan or delegation. The requested risk class must be
+/// permitted by both the profile's auto-start configuration and the grant's
+/// risk list. Insufficient scope is a typed refusal; the caller must not
+/// invent a cap or silently widen authority.
 pub fn validate_execution_scope(
     profile: &ExecutionProfileContent,
     proposal: &LeadPlanProposal,
     grant: &StandingDelegationV2,
     behavior: &IntakeMode,
 ) -> Result<IntakeExecutionScope, IntakeScopeError> {
-    // Autonomous submission mode never widens this derivation. It remains an
-    // intent label; the start transaction separately requires
-    // StartAuthority::Autonomous and the autonomous R0 grant binding.
+    // Autonomous submission is the only mode; risk/profile/grant authority is
+    // still the sole source of start permission.
     let _ = behavior;
-    if proposal.risk_class != RiskClass::R0 || !grant.risk_classes.contains(&RiskClass::R0) {
-        return Err(IntakeScopeError::NotR0);
+    if !execution_risk_permitted(profile, grant, proposal.risk_class) {
+        return Err(IntakeScopeError::RiskNotPermitted);
     }
     let implementer = &profile.roles.implementer;
     if implementer.provider != grant.route.provider
@@ -275,7 +317,7 @@ pub fn validate_execution_scope(
         return Err(IntakeScopeError::OperationTimeout);
     }
     Ok(IntakeExecutionScope {
-        risk_class: RiskClass::R0,
+        risk_class: proposal.risk_class,
         route: grant.route.clone(),
         allowed_paths: grant.allowed_paths.clone(),
         capabilities: grant.capabilities.clone(),
@@ -288,7 +330,7 @@ pub fn validate_execution_scope(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntakeScopeError {
-    NotR0,
+    RiskNotPermitted,
     RouteMismatch,
     ParallelUnavailable,
     OperationTimeout,
@@ -297,7 +339,7 @@ pub enum IntakeScopeError {
 impl IntakeScopeError {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::NotR0 => "AUTHORIZATION_UNAVAILABLE_RISK",
+            Self::RiskNotPermitted => "AUTHORIZATION_UNAVAILABLE_RISK",
             Self::RouteMismatch => "AUTHORIZATION_UNAVAILABLE_ROUTE",
             Self::ParallelUnavailable => "AUTHORIZATION_UNAVAILABLE_CAPACITY",
             Self::OperationTimeout => "AUTHORIZATION_UNAVAILABLE_OPERATION_TIMEOUT",
@@ -320,10 +362,13 @@ mod tests {
     use chrono::Utc;
     use std::num::NonZeroU32;
 
+    const PROVIDER: &str = "opencode";
+    const MODEL: &str = "deepseek-v4.1-flash";
+
     fn route() -> ExecutionRoleRoute {
         ExecutionRoleRoute {
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
+            provider: PROVIDER.into(),
+            model: MODEL.into(),
             reasoning: Some(ReasoningEffort::Medium),
         }
     }
@@ -361,8 +406,8 @@ mod tests {
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
-                enabled: false,
-                risk_classes: Vec::new(),
+                enabled: true,
+                risk_classes: vec![RiskClass::R0, RiskClass::R1],
             },
         }
     }
@@ -399,8 +444,8 @@ mod tests {
                 timeout_secs: 300,
             },
             route: ProviderRoute {
-                provider: "opencode-go".into(),
-                model: "deepseek-v4.1-flash".into(),
+                provider: PROVIDER.into(),
+                model: MODEL.into(),
                 mode: "build".into(),
             },
             max_repair_cycles: 0,
@@ -432,12 +477,12 @@ mod tests {
             objective_classes: vec![ObjectiveClass::Feature],
             allowed_paths: vec!["src".into()],
             capabilities: vec![crate::lead::Capability::RepositoryEdit],
-            risk_classes: vec![RiskClass::R0],
-            autonomous_start: false,
-            autonomous_risk_classes: Vec::new(),
+            risk_classes: vec![RiskClass::R0, RiskClass::R1],
+            autonomous_start: true,
+            autonomous_risk_classes: vec![RiskClass::R0, RiskClass::R1],
             route: ProviderRoute {
-                provider: "opencode-go".into(),
-                model: "deepseek-v4.1-flash".into(),
+                provider: PROVIDER.into(),
+                model: MODEL.into(),
                 mode: "build".into(),
             },
             max_timeout_secs: 300,
@@ -452,20 +497,51 @@ mod tests {
     }
 
     #[test]
-    fn autonomous_subscription_profile_requires_both_subscription_routes() {
-        let mut profile = profile();
-        assert!(autonomous_subscription_profile(&profile));
-        profile.roles.lead.provider = "opencode".into();
-        assert!(!autonomous_subscription_profile(&profile));
-        profile.roles.lead = route();
-        profile.roles.implementer.provider = "codex".into();
-        assert!(!autonomous_subscription_profile(&profile));
+    fn single_autonomous_mode_has_no_review_plan_variant() {
+        assert_eq!(IntakeMode::Autonomous.as_str(), "AUTONOMOUS");
+        assert_eq!(
+            serde_json::to_value(IntakeMode::Autonomous).unwrap(),
+            serde_json::json!("AUTONOMOUS")
+        );
+        assert!(serde_json::from_str::<IntakeMode>("\"REVIEW_PLAN\"").is_err());
+    }
+
+    #[test]
+    fn autonomy_is_provider_agnostic_and_profile_driven() {
+        let profile = profile();
+        let grant = grant();
+        let terms = execution_policy_terms(&profile);
+        assert!(terms.autonomous_start);
+        assert_eq!(terms.risk_classes, vec![RiskClass::R0, RiskClass::R1]);
+        assert!(grant_matches_profile_autonomy(&profile, &grant));
+
+        let mut custom_provider = profile.clone();
+        custom_provider.roles.lead.provider = "custom-lead".into();
+        custom_provider.roles.implementer.provider = "custom-implementer".into();
+        let mut custom_grant = grant.clone();
+        custom_grant.route.provider = "custom-implementer".into();
+        custom_grant.content_hash = custom_grant.compute_content_hash();
+        assert!(grant_matches_profile_autonomy(
+            &custom_provider,
+            &custom_grant
+        ));
+        assert!(execution_risk_permitted(
+            &custom_provider,
+            &custom_grant,
+            RiskClass::R1
+        ));
+
+        let mut disabled = profile;
+        disabled.auto_start.enabled = false;
+        assert!(!execution_policy_terms(&disabled).autonomous_start);
+        assert!(execution_policy_terms(&disabled).risk_classes.is_empty());
+        assert!(!grant_matches_profile_autonomy(&disabled, &grant));
     }
 
     #[test]
     fn scope_is_explicit_and_has_no_productivity_counters() {
         let scope =
-            validate_execution_scope(&profile(), &proposal(), &grant(), &IntakeMode::ReviewPlan)
+            validate_execution_scope(&profile(), &proposal(), &grant(), &IntakeMode::Autonomous)
                 .unwrap();
         assert_eq!(scope.risk_class, RiskClass::R0);
         assert_eq!(scope.allowed_paths, vec!["src".to_owned()]);
@@ -493,13 +569,54 @@ mod tests {
     }
 
     #[test]
-    fn non_r0_plan_is_not_operator_startable() {
+    fn r1_plan_is_authorized_when_profile_and_grant_permit_it() {
         let mut proposal = proposal();
         proposal.risk_class = RiskClass::R1;
+        let scope =
+            validate_execution_scope(&profile(), &proposal, &grant(), &IntakeMode::Autonomous)
+                .unwrap();
+        assert_eq!(scope.risk_class, RiskClass::R1);
+    }
+
+    #[test]
+    fn risk_outside_profile_or_grant_is_refused() {
+        let mut proposal = proposal();
+        proposal.risk_class = RiskClass::R2;
         assert_eq!(
-            validate_execution_scope(&profile(), &proposal, &grant(), &IntakeMode::ReviewPlan),
-            Err(IntakeScopeError::NotR0)
+            validate_execution_scope(&profile(), &proposal, &grant(), &IntakeMode::Autonomous),
+            Err(IntakeScopeError::RiskNotPermitted)
         );
+
+        let mut narrow_profile = profile();
+        narrow_profile.auto_start.risk_classes = vec![RiskClass::R0];
+        let mut r1 = proposal;
+        r1.risk_class = RiskClass::R1;
+        assert_eq!(
+            validate_execution_scope(&narrow_profile, &r1, &grant(), &IntakeMode::Autonomous),
+            Err(IntakeScopeError::RiskNotPermitted)
+        );
+
+        let mut narrow_grant = grant();
+        narrow_grant.risk_classes = vec![RiskClass::R0];
+        narrow_grant.autonomous_risk_classes = vec![RiskClass::R0];
+        narrow_grant.content_hash = narrow_grant.compute_content_hash();
+        assert_eq!(
+            validate_execution_scope(&profile(), &r1, &narrow_grant, &IntakeMode::Autonomous),
+            Err(IntakeScopeError::RiskNotPermitted)
+        );
+    }
+
+    #[test]
+    fn scope_allows_allow_all_paths_and_empty_capabilities() {
+        let mut grant = grant();
+        grant.allowed_paths.clear();
+        grant.capabilities.clear();
+        grant.content_hash = grant.compute_content_hash();
+        let scope =
+            validate_execution_scope(&profile(), &proposal(), &grant, &IntakeMode::Autonomous)
+                .unwrap();
+        assert!(scope.allowed_paths.is_empty());
+        assert!(scope.capabilities.is_empty());
     }
 
     #[test]
@@ -507,14 +624,14 @@ mod tests {
         let mut mismatched = profile();
         mismatched.roles.implementer.model = "other-model".into();
         assert_eq!(
-            validate_execution_scope(&mismatched, &proposal(), &grant(), &IntakeMode::ReviewPlan),
+            validate_execution_scope(&mismatched, &proposal(), &grant(), &IntakeMode::Autonomous),
             Err(IntakeScopeError::RouteMismatch)
         );
 
         let mut parallel = proposal();
         parallel.max_parallel = 2;
         assert_eq!(
-            validate_execution_scope(&profile(), &parallel, &grant(), &IntakeMode::ReviewPlan),
+            validate_execution_scope(&profile(), &parallel, &grant(), &IntakeMode::Autonomous),
             Err(IntakeScopeError::ParallelUnavailable)
         );
     }
@@ -525,7 +642,7 @@ mod tests {
         grant.max_timeout_secs = 60;
         grant.content_hash = grant.compute_content_hash();
         assert_eq!(
-            validate_execution_scope(&profile(), &proposal(), &grant, &IntakeMode::ReviewPlan),
+            validate_execution_scope(&profile(), &proposal(), &grant, &IntakeMode::Autonomous),
             Err(IntakeScopeError::OperationTimeout)
         );
 
@@ -536,7 +653,7 @@ mod tests {
                 &profile(),
                 &long,
                 &grant_with_timeout(600),
-                &IntakeMode::ReviewPlan
+                &IntakeMode::Autonomous
             )
             .is_ok(),
             "a Campaign wall-clock hint is not authority"

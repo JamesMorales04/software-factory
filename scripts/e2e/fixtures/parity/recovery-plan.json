@@ -33,7 +33,7 @@
   "objective": "Implement src/app.py with two functions. status() must return exactly {'service': 'factory-e2e', 'status': 'ok'} and version() must return exactly {'version': '1.0'}. Both frozen checks must pass. Use only the Python 3.12 standard library; do not add third-party dependencies. The project is MIT-licensed. Commit only the required source change.",
   "p4": "the frozen ProgressSupervisor replay test remains the negative control",
   "phases": [
-    "prepare disposable real-provider stack; verify the provider route and a new operator identity",
+    "prepare disposable real-provider stack; verify the provider route and a new local-owner identity",
     "use the pre-run-bound project, execution profile and grant; post the Lead intake",
     "record the request-scoped Owner subscription admission, run the bounded assessment and approve the exact frozen plan",
     "verify the approved ActionSpec checks against the exact contract before any intervention",

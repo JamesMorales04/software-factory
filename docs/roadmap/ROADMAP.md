@@ -393,7 +393,7 @@ Decision: `approved`
 ### Deterministic acceptance
 
 - A clean Linux host starts the stack with one Compose command and no host Rust Node OpenCode or Codex installation
-- first-run Office enrollment provider settings project import checks delegation campaign automatic verifier reviewer and gate are exercised without paid inference
+- direct local Office access provider settings project import execution policy campaign automatic verifier reviewer and gate are exercised without paid inference
 - restart preserves durable state and the dedicated engine cleans managed child containers
 
 ### Real acceptance
@@ -423,7 +423,7 @@ Decision: `approved`
 - CAP-050 — Campaign operational workspace (approved, in_progress)
 - CAP-051 — Runtime operational console (approved, in_progress)
 - CAP-052 — Provider and runtime Settings workspace (approved, in_progress)
-- CAP-054 — Personal Access and Device Sessions (approved, in_progress)
+- CAP-054 — Local Direct Access and Optional Private Tailscale Access (approved, in_progress)
 - CAP-055 — Provider-agnostic reviewer selection and bounded autonomy (proposed, in_progress)
 - CAP-056 — Owner-granted autonomous R0 intake (approved, in_progress)
 

@@ -839,7 +839,7 @@ describe("AgentRoles", () => {
     ).toBe("301");
   });
 
-  it("shows a typed CSRF failure and recovers on retry", async () => {
+  it("shows a typed 403 failure and recovers on retry", async () => {
     const user = userEvent.setup();
     const { CoreApiError } = await import("../coreApi");
     mocks.updateAgentRole.mockRejectedValueOnce(

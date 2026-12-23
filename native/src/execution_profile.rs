@@ -107,32 +107,6 @@ impl ReasoningEffort {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SupportedExecutionRoute {
-    pub provider: &'static str,
-    pub model: &'static str,
-}
-
-/// Baseline tested-route registry. `opencode` and `opencode-go` are distinct
-/// provider connections. These routes are always substantiated for their
-/// provider; additional model IDs become routable only through Core-owned
-/// provider model discovery. Extend the registry only with a tested adapter.
-pub const SUPPORTED_ROUTES: &[SupportedExecutionRoute] = &[
-    SupportedExecutionRoute {
-        provider: "opencode",
-        model: "deepseek-v4.1-flash",
-    },
-    SupportedExecutionRoute {
-        provider: "opencode-go",
-        model: "deepseek-v4.1-flash",
-    },
-    SupportedExecutionRoute {
-        provider: "codex",
-        model: "gpt-6-luna",
-    },
-];
-
 /// Route and reasoning selection for one model-backed role. Request bounds are
 /// technical operation limits on the profile, not replenishing role allowances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,12 +294,13 @@ impl ExecutionProfileContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRouteAvailability {
     pub provider: String,
-    pub kind: String,
+    /// Adapter id from the provider connection registry.
+    pub adapter: String,
     /// The model selected for worker provider sessions and the legacy default
     /// gateway. It is one substantiated model, not the only one.
     pub model: String,
     /// Every model ID Core can currently substantiate for this connection:
-    /// the configured model, baseline tested registry routes and real discovery
+    /// the configured model, registry connection models and real discovery
     /// results. A model outside this set is not routable.
     pub models: Vec<String>,
     pub enabled: bool,
@@ -338,8 +313,10 @@ pub struct ProviderRouteAvailability {
     pub is_default: bool,
 }
 
-/// Merge the configured model, tested registry routes and discovered models for
-/// one provider connection, preserving first-seen order.
+/// Merge the configured model, seed registry connection models and discovered
+/// models for one provider connection, preserving first-seen order. Custom
+/// connections (for example `acme-local`) are substantiated by their configured
+/// model and discovery results; no provider/model allowlist is consulted.
 pub fn substantiated_models(
     provider: &str,
     configured_model: &str,
@@ -352,11 +329,13 @@ pub fn substantiated_models(
         }
     };
     push(configured_model);
-    for route in SUPPORTED_ROUTES
-        .iter()
-        .filter(|route| route.provider == provider)
+    if let Ok(registry) = provider_catalog::ProviderRegistry::from_defaults()
+        && let Some(connection) = registry.connection(provider)
     {
-        push(route.model);
+        push(&connection.default_model);
+        for model in &connection.models {
+            push(model);
+        }
     }
     for model in cache.models(provider) {
         push(model);
@@ -369,9 +348,10 @@ pub fn substantiated_models(
 /// A role is routable only when its provider connection exists, is enabled,
 /// has a stored credential, the adapter implements the role transport, and the
 /// model is substantiated for that connection. Lead assessment and semantic
-/// review need the OpenAI-compatible chat adapter; implementation needs the
-/// Worker provider-session adapter. A Codex App Server connection is executable
-/// for implementation but not for one-shot assessment or review in this build.
+/// review need the chat-completions adapter; implementation needs the
+/// Worker provider-session adapter. A native provider-session connection is
+/// executable for implementation but not for one-shot assessment or review in
+/// this build.
 pub fn evaluate_executability(
     content: &ExecutionProfileContent,
     availability: &[ProviderRouteAvailability],
@@ -411,13 +391,13 @@ pub fn evaluate_executability(
                 route.provider
             ));
         }
-        match ProviderAdapter::from_kind(&provider.kind) {
+        match ProviderAdapter::from_adapter_id(&provider.adapter) {
             None => warnings.push(format!(
-                "{} route {}/{} cannot run because provider kind {} has no implemented adapter",
+                "{} route {}/{} cannot run because adapter {} has no implemented transport",
                 role.as_str(),
                 route.provider,
                 route.model,
-                provider.kind
+                provider.adapter
             )),
             Some(adapter) if role == ExecutionRole::Implementer => {
                 if !adapter.supports_provider_session() {
@@ -425,7 +405,7 @@ pub fn evaluate_executability(
                         "implementer route {}/{} cannot run because the {} adapter has no provider session",
                         route.provider,
                         route.model,
-                        provider.kind
+                        provider.adapter
                     ));
                 }
             }
@@ -444,18 +424,18 @@ pub fn evaluate_executability(
                         "semanticReviewer route {}/{} cannot run because the {} adapter has no available review transport",
                         route.provider,
                         route.model,
-                        provider.kind
+                        provider.adapter
                     ));
                 }
             }
             Some(adapter) => {
                 if !adapter.supports_chat_completions() {
                     warnings.push(format!(
-                        "{} route {}/{} cannot execute a one-shot model call in this build: the {} adapter is not an OpenAI-compatible model gateway",
+                        "{} route {}/{} cannot execute a one-shot model call in this build: the {} adapter does not support one-shot chat completions",
                         role.as_str(),
                         route.provider,
                         route.model,
-                        provider.kind
+                        provider.adapter
                     ));
                 }
             }
@@ -507,13 +487,10 @@ fn validate_route(
     role: ExecutionRole,
     route: &ExecutionRoleRoute,
 ) -> Result<(), ExecutionProfileError> {
-    if provider_catalog::entry(&route.provider).is_none() {
-        return Err(ExecutionProfileError::UnsupportedRoute(format!(
-            "{} route provider {:?} is not a configured Core provider connection",
-            role.as_str(),
-            route.provider
-        )));
-    }
+    // Shape/bounds only. Whether the provider connection exists, is enabled
+    // and advertises the model is derived by evaluate_executability from the
+    // configured provider registry, never from a static provider allowlist.
+    validate_provider_id(role, &route.provider)?;
     provider_catalog::validate_model(&route.model).map_err(|message| {
         ExecutionProfileError::UnsupportedRoute(format!(
             "{} route {}/{} model is invalid: {message}",
@@ -522,6 +499,21 @@ fn validate_route(
             route.model
         ))
     })?;
+    Ok(())
+}
+
+fn validate_provider_id(role: ExecutionRole, provider: &str) -> Result<(), ExecutionProfileError> {
+    if provider.is_empty()
+        || provider.len() > 200
+        || provider.trim() != provider
+        || provider.chars().any(char::is_whitespace)
+        || provider.chars().any(char::is_control)
+    {
+        return Err(ExecutionProfileError::UnsupportedRoute(format!(
+            "{} route provider {provider:?} is not a bounded identifier",
+            role.as_str()
+        )));
+    }
     Ok(())
 }
 
@@ -624,13 +616,7 @@ impl LegacyExecutionProfileContentV1 {
                 &self.roles.semantic_reviewer,
             ),
         ] {
-            if provider_catalog::entry(&route.provider).is_none() {
-                return Err(ExecutionProfileError::UnsupportedRoute(format!(
-                    "{} legacy route provider {:?} is not a configured Core provider connection",
-                    role.as_str(),
-                    route.provider
-                )));
-            }
+            validate_provider_id(role, &route.provider)?;
             provider_catalog::validate_model(&route.model).map_err(|message| {
                 ExecutionProfileError::UnsupportedRoute(format!(
                     "{} legacy route {}/{} model is invalid: {message}",
@@ -680,6 +666,9 @@ fn sha256_hex(raw: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::execution_policy::ProgressPolicy;
+    use crate::provider_adapter::{
+        CODEX_APP_SERVER_ADAPTER_ID, OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+    };
     use std::num::NonZeroU32;
 
     fn route(provider: &str, model: &str) -> ExecutionRoleRoute {
@@ -713,12 +702,12 @@ mod tests {
     fn valid_content() -> ExecutionProfileContent {
         ExecutionProfileContent {
             name: "Balanced".into(),
-            description: "Default supported routes".into(),
+            description: "Data-driven routes".into(),
             category: ExecutionProfileCategory::Balanced,
             roles: ExecutionProfileRoles {
-                lead: route("opencode-go", "deepseek-v4.1-flash"),
-                implementer: route("opencode-go", "deepseek-v4.1-flash"),
-                semantic_reviewer: route("codex", "gpt-6-luna"),
+                lead: route("acme-local", "acme-model-1"),
+                implementer: route("acme-local", "acme-model-1"),
+                semantic_reviewer: route("acme-local", "acme-model-1"),
             },
             operations: operations(),
             progress: progress_policy(),
@@ -762,38 +751,43 @@ mod tests {
     }
 
     #[test]
-    fn unknown_provider_is_rejected_but_an_unadvertised_model_stays_a_draft() {
-        let mut content = valid_content();
-        content.roles.lead = route("unknown-provider", "deepseek-v4.1-flash");
-        assert!(matches!(
-            content.validate(),
-            Err(ExecutionProfileError::UnsupportedRoute(_))
-        ));
-
-        let mut content = valid_content();
-        content.roles.lead = route("opencode-go", "not advertised");
-        assert!(content.validate().is_err());
-
-        let mut content = valid_content();
-        content.roles.semantic_reviewer = route("codex", "gpt-6-luna-typo");
+    fn custom_provider_is_accepted_and_unknown_route_stays_a_non_executable_draft() {
+        let content = valid_content();
         content.validate().unwrap();
+
+        let mut unknown = valid_content();
+        unknown.roles.lead = route("unknown-provider", "acme-model-1");
+        unknown.validate().unwrap();
+        let (executable, warnings) = evaluate_executability(&unknown, &[]);
+        assert!(!executable);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("is not configured")),
+            "{warnings:?}"
+        );
+
+        let mut bad_model = valid_content();
+        bad_model.roles.lead = route("acme-local", "not advertised");
+        assert!(bad_model.validate().is_err());
+
+        let mut long_model = valid_content();
+        long_model.roles.semantic_reviewer = route("acme-local", "unknown-but-valid-model");
+        long_model.validate().unwrap();
         let (executable, warnings) = evaluate_executability(
-            &content,
-            &[
-                availability(
-                    "opencode-go",
-                    "opencode",
-                    "deepseek-v4.1-flash",
-                    &["deepseek-v4.1-flash"],
-                ),
-                availability("codex", "codex", "gpt-6-luna", &["gpt-6-luna"]),
-            ],
+            &long_model,
+            &[availability(
+                "acme-local",
+                OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                "acme-model-1",
+                &["acme-model-1"],
+            )],
         );
         assert!(!executable);
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains("is not advertised by codex")),
+                .any(|warning| warning.contains("is not advertised by acme-local")),
             "{warnings:?}"
         );
     }
@@ -801,7 +795,6 @@ mod tests {
     #[test]
     fn bounds_and_auto_start_policy_are_strict() {
         let mut content = valid_content();
-        // NonZeroU32 cannot represent zero; prove the maximum bound instead.
         content.operations.max_in_flight_operations =
             NonZeroU32::new(MAX_IN_FLIGHT_OPERATIONS + 1).unwrap();
         assert!(content.validate().is_err());
@@ -859,9 +852,9 @@ mod tests {
             description: "historical".into(),
             category: ExecutionProfileCategory::Balanced,
             roles: LegacyExecutionProfileRolesV1 {
-                lead: legacy_route("opencode-go", "deepseek-v4.1-flash"),
-                implementer: legacy_route("opencode-go", "deepseek-v4.1-flash"),
-                semantic_reviewer: legacy_route("opencode-go", "deepseek-v4.1-flash"),
+                lead: legacy_route("acme-local", "acme-model-1"),
+                implementer: legacy_route("acme-local", "acme-model-1"),
+                semantic_reviewer: legacy_route("acme-local", "acme-model-1"),
             },
             budgets: LegacyCampaignBudgetsV1 {
                 max_attempts: 3,
@@ -898,23 +891,32 @@ mod tests {
     }
 
     #[test]
-    fn distinct_role_routes_are_executable_with_their_own_adapters() {
+    fn roles_route_independently_to_non_default_providers_and_adapters() {
         let mut content = valid_content();
-        content.roles.semantic_reviewer = route("opencode", "deepseek-v4.1-flash");
+        content.roles.lead = route("lead-connection", "lead-model");
+        content.roles.implementer = route("worker-connection", "worker-model");
+        content.roles.semantic_reviewer = route("review-connection", "review-model");
+        content.validate().unwrap();
         let (executable, warnings) = evaluate_executability(
             &content,
             &[
                 availability(
-                    "opencode-go",
-                    "opencode",
-                    "deepseek-v4.1-flash",
-                    &["deepseek-v4.1-flash"],
+                    "lead-connection",
+                    OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                    "lead-model",
+                    &["lead-model"],
                 ),
                 availability(
-                    "opencode",
-                    "opencode",
-                    "deepseek-v4.1-flash",
-                    &["deepseek-v4.1-flash"],
+                    "worker-connection",
+                    CODEX_APP_SERVER_ADAPTER_ID,
+                    "worker-model",
+                    &["worker-model"],
+                ),
+                availability(
+                    "review-connection",
+                    CODEX_APP_SERVER_ADAPTER_ID,
+                    "review-model",
+                    &["review-model"],
                 ),
             ],
         );
@@ -925,14 +927,14 @@ mod tests {
     #[test]
     fn one_provider_can_route_different_discovered_models_per_role() {
         let mut content = valid_content();
-        content.roles.semantic_reviewer = route("opencode-go", "reviewer-model");
+        content.roles.semantic_reviewer = route("acme-local", "reviewer-model");
         let (executable, warnings) = evaluate_executability(
             &content,
             &[availability(
-                "opencode-go",
-                "opencode",
-                "deepseek-v4.1-flash",
-                &["deepseek-v4.1-flash", "reviewer-model"],
+                "acme-local",
+                OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                "acme-model-1",
+                &["acme-model-1", "reviewer-model"],
             )],
         );
         assert!(executable, "{warnings:?}");
@@ -940,42 +942,51 @@ mod tests {
     }
 
     #[test]
-    fn codex_is_not_a_one_shot_gateway_but_can_implement() {
+    fn native_adapter_cannot_run_one_shot_roles_but_can_implement() {
         let mut content = valid_content();
-        content.roles.lead = route("codex", "gpt-6-luna");
+        content.roles.lead = route("native-connection", "native-model");
         let (executable, warnings) = evaluate_executability(
             &content,
             &[
                 availability(
-                    "opencode-go",
-                    "opencode",
-                    "deepseek-v4.1-flash",
-                    &["deepseek-v4.1-flash"],
+                    "acme-local",
+                    OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                    "acme-model-1",
+                    &["acme-model-1"],
                 ),
-                availability("codex", "codex", "gpt-6-luna", &["gpt-6-luna"]),
+                availability(
+                    "native-connection",
+                    CODEX_APP_SERVER_ADAPTER_ID,
+                    "native-model",
+                    &["native-model"],
+                ),
             ],
         );
         assert!(!executable);
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains("not an OpenAI-compatible model gateway")),
+                .any(|warning| warning.contains("does not support one-shot chat completions")),
             "{warnings:?}"
         );
 
         let mut permitted = valid_content();
-        permitted.roles.semantic_reviewer = route("opencode-go", "deepseek-v4.1-flash");
-        permitted.roles.implementer = route("codex", "gpt-6-luna");
+        permitted.roles.implementer = route("native-connection", "native-model");
         let (executable, warnings) = evaluate_executability(
             &permitted,
             &[
                 availability(
-                    "opencode-go",
-                    "opencode",
-                    "deepseek-v4.1-flash",
-                    &["deepseek-v4.1-flash"],
+                    "acme-local",
+                    OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                    "acme-model-1",
+                    &["acme-model-1"],
                 ),
-                availability("codex", "codex", "gpt-6-luna", &["gpt-6-luna"]),
+                availability(
+                    "native-connection",
+                    CODEX_APP_SERVER_ADAPTER_ID,
+                    "native-model",
+                    &["native-model"],
+                ),
             ],
         );
         assert!(executable, "{warnings:?}");
@@ -983,17 +994,36 @@ mod tests {
     }
 
     #[test]
-    fn missing_disabled_or_credentialless_providers_are_not_executable() {
-        let mut content = valid_content();
-        content.roles.semantic_reviewer = route("opencode-go", "deepseek-v4.1-flash");
-
+    fn unknown_adapter_fails_closed() {
+        let content = valid_content();
         let (executable, warnings) = evaluate_executability(
             &content,
             &[availability(
-                "opencode-go",
-                "opencode",
-                "deepseek-v4.1-flash",
-                &["deepseek-v4.1-flash"],
+                "acme-local",
+                "unknown-adapter",
+                "acme-model-1",
+                &["acme-model-1"],
+            )],
+        );
+        assert!(!executable);
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| warning.contains("no implemented transport")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn missing_disabled_or_credentialless_providers_are_not_executable() {
+        let content = valid_content();
+        let (executable, warnings) = evaluate_executability(
+            &content,
+            &[availability(
+                "acme-local",
+                OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                "acme-model-1",
+                &["acme-model-1"],
             )],
         );
         assert!(executable, "{warnings:?}");
@@ -1008,10 +1038,10 @@ mod tests {
         );
 
         let mut provider = availability(
-            "opencode-go",
-            "opencode",
-            "deepseek-v4.1-flash",
-            &["deepseek-v4.1-flash"],
+            "acme-local",
+            OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+            "acme-model-1",
+            &["acme-model-1"],
         );
         provider.enabled = false;
         provider.has_credential = false;
@@ -1030,20 +1060,35 @@ mod tests {
     }
 
     #[test]
-    fn substantiated_models_merge_the_registry_with_discovery() {
+    fn substantiated_models_merge_configuration_defaults_and_discovery() {
         let mut cache = provider_catalog::ProviderModelCache::default();
         cache.record(provider_catalog::ProviderModelCatalogEntry {
-            provider: "opencode-go".into(),
+            provider: "acme-local".into(),
             status: provider_catalog::ProviderDiscoveryStatus::Available,
-            source: provider_catalog::ProviderCatalogSource::OpenCodeGoCatalogUrl,
-            catalog_url: Some("https://opencode.ai/inference/go/v1/models".into()),
-            models: vec!["discovered-model".into(), "deepseek-v4.1-flash".into()],
+            source: provider_catalog::ProviderCatalogSource::ModelsEndpoint,
+            catalog_url: Some("https://acme.example/v1/models".into()),
+            models: vec!["discovered-model".into(), "configured-model".into()],
             detail: "ok".into(),
             discovered_at: "2026-10-28T00:00:00Z".into(),
             credential_signal: provider_catalog::ProviderCredentialSignal::NotObserved,
             last_known: None,
         });
-        let models = substantiated_models("opencode-go", "configured-model", &cache);
+        let models = substantiated_models("acme-local", "configured-model", &cache);
+        assert_eq!(models, ["configured-model", "discovered-model"]);
+
+        let mut seed_cache = provider_catalog::ProviderModelCache::default();
+        seed_cache.record(provider_catalog::ProviderModelCatalogEntry {
+            provider: "opencode-go".into(),
+            status: provider_catalog::ProviderDiscoveryStatus::Available,
+            source: provider_catalog::ProviderCatalogSource::SiblingCatalogUrl,
+            catalog_url: Some("https://opencode.ai/inference/go/v1/models".into()),
+            models: vec!["discovered-model".into()],
+            detail: "ok".into(),
+            discovered_at: "2026-10-28T00:00:00Z".into(),
+            credential_signal: provider_catalog::ProviderCredentialSignal::NotObserved,
+            last_known: None,
+        });
+        let models = substantiated_models("opencode-go", "configured-model", &seed_cache);
         assert_eq!(
             models,
             [
@@ -1052,26 +1097,25 @@ mod tests {
                 "discovered-model"
             ]
         );
-        assert_eq!(
-            substantiated_models("opencode", "deepseek-v4.1-flash", &cache),
-            ["deepseek-v4.1-flash"]
-        );
     }
 
     fn availability(
         provider: &str,
-        kind: &str,
+        adapter: &str,
         model: &str,
         models: &[&str],
     ) -> ProviderRouteAvailability {
+        let native_review_available = ProviderAdapter::from_adapter_id(adapter)
+            .and_then(ProviderAdapter::review_transport)
+            == Some(crate::provider_adapter::ReviewTransport::NativeAdapter);
         ProviderRouteAvailability {
             provider: provider.into(),
-            kind: kind.into(),
+            adapter: adapter.into(),
             model: model.into(),
             models: models.iter().map(|model| (*model).to_owned()).collect(),
             enabled: true,
             has_credential: true,
-            native_review_available: kind == "codex",
+            native_review_available,
             is_default: false,
         }
     }

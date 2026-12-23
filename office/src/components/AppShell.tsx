@@ -1,6 +1,5 @@
 import {
   Command,
-  Lock,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -87,15 +86,7 @@ function NavLinkItem({
   );
 }
 
-export function AppShell({
-  children,
-  onLock,
-  deviceName = "",
-}: {
-  children: ReactNode;
-  onLock: () => void;
-  deviceName?: string;
-}) {
+export function AppShell({ children }: { children: ReactNode }) {
   const { theme, setTheme, density, setDensity } = useTheme();
   const { t } = useI18n();
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -261,16 +252,9 @@ export function AppShell({
                 <UserRound size={16} />
               </span>
               <span className="sidebar-user-copy">
-                <strong>{deviceName || t("shell.owner")}</strong>
-                <span>{t("shell.ownerSession")}</span>
+                <strong>{t("shell.owner")}</strong>
+                <span>{t("shell.localAccess")}</span>
               </span>
-              <IconButton
-                label={t("shell.lock")}
-                className="sidebar-user-lock"
-                onClick={onLock}
-              >
-                <Lock size={16} aria-hidden="true" />
-              </IconButton>
             </div>
             <fieldset
               className="sidebar-preferences"

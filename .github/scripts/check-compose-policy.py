@@ -435,8 +435,8 @@ def main(path: str) -> int:
                     "openspec-validate: FACTORY_CORE_URL must target Core on the "
                     "control network via core-control"
                 )
-            if environment.get("FACTORY_OPERATOR_TOKEN_FILE") != "/config/operator.token":
-                fail("openspec-validate: the operator token must be read from its file")
+            if any("OPERATOR_TOKEN" in key for key in environment):
+                fail("openspec-validate: local operator auth tokens are retired")
             if environment.get("FACTORY_OPENSPEC_WORKSPACE") != "/workspace":
                 fail("openspec-validate: the isolated workspace path is required")
             if "FACTORY_OPENSPEC_REQUEST_ID" not in environment:

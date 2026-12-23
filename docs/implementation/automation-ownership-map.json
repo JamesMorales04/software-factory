@@ -85,16 +85,16 @@
     "apiHardening": [
       "all JSON reads cap 1MiB before/stream including get/wait/import",
       "status/uppercase-code-only bounded errors",
-      "mutating bearer required from env or exact 0600 file before network, never argv",
+      "local direct Core HTTP; no Factory operator token or bearer header",
       "project id validated before path",
       "unknown flags including --bearer error",
       "timeout 1..=3600 and specific TIMEOUT error",
       "freeze requires project_id/base/config hash",
-      "freeze/delegate and enroll/settings/intake/assess/approve require fixture mode before network; Rust-shadow client marker only",
+      "access/settings/intake/assess/approve require fixture mode before network; Rust-shadow client marker only",
       "delegate expiry microseconds",
       "Rust shadow test-support admissions require FACTORY_E2E_PROVIDER=fixture or FACTORY_PROVIDER_KIND=fixture; this is a client marker, not proof of remote Core/Worker fixture; real boundary remains Core build/feature/bearer",
-      "unit identifier/error/flag/expiry tests plus HTTP mock tests for success/header/401/body-cap/chunked-cap/token-before-network/redirect/timeout/discriminating-state-write-positive-and-PUT-failure; executed in the coordinator test binary",
-      "enroll uses fixed Compose exec argv, captured stdout, create_new/O_NOFOLLOW mode-0600 code file, no log/argv code, owned-run path confinement, inode-bound unlink; tests execute; start remains host up partial",
+      "unit identifier/error/flag/expiry tests plus HTTP mock tests for success/no-auth-header/401/body-cap/chunked-cap/redirect/timeout/discriminating-state-write-positive-and-PUT-failure; executed in the coordinator test binary",
+      "access checks GET /access/status local AVAILABLE and waits for Compose Worker registration; no bootstrap code",
       "shadow stdout says DONE not PASS"
     ],
     "hostBootstrap": {
@@ -104,8 +104,7 @@
         "up",
         "down",
         "restart-core",
-        "bootstrap-code",
-        "status",
+                "status",
         "init-run",
         "prepare",
         "start",
@@ -124,7 +123,7 @@
       "noSocket": true,
       "productDependency": false,
       "credentials": {
-        "bind": "operator token from FACTORY_OPERATOR_TOKEN or owned 0600 regular file 1..=4096 bytes, never argv/Debug; output 0600",
+        "bind": "direct local Core HTTP; no Factory operator token; output 0600",
         "provision": "--apply CLI-BLOCKED; no product default source; disposable synthetic check PASS; rollback removes token and checks master.key",
         "redaction": "authorization/cookie/password/secret/token assignments and standalone Bearer redacted; bounded status/code only"
       },
@@ -196,9 +195,9 @@
       "shadowRustNotCanonical": [
         "prepare Git/model layout",
         "import project/config",
-        "enroll fixed bootstrap code channel",
-        "freeze action",
-        "delegate bounded grant",
+        "direct local /access/status readiness check",
+        "settings profiles/providers and policy",
+        "intake AUTONOMOUS request with local access",
         "settings profiles/providers",
         "intake request/context",
         "assess",
@@ -208,7 +207,7 @@
         "summary diagnostic projection"
       ],
       "pythonCanonicalUntilAtomicCutover": [
-        "prepare/start/enroll/import/freeze/delegate/settings/intake/assess/approve/gate/restart/summary stage bodies",
+        "prepare/start/access/import/settings/intake/assess/approve/gate/restart/summary stage bodies",
         "common recovery/manifest/HTTP helpers",
         "real-recovery/bind/provision checks",
         "independent unit/integration tests"
@@ -281,7 +280,7 @@
         "python3 scripts/e2e/scenario.py (host CI)",
         "scripts/ci/quality-harness.sh:28-29"
       ],
-      "resources": "Podman/Compose, ports, Git, run dirs, volumes, cookies, model fixture",
+      "resources": "Podman/Compose, ports, Git, run dirs, volumes, model fixture",
       "cleanup": "Ownership sentinel plus down -v and rmtree; refuse unowned dirs (common.py:153-204,1881-1904)",
       "target": "KEEP Python; do not lift assertions into xtask",
       "firstAction": "Keep authoritative runner",
@@ -622,7 +621,7 @@
         "docs/implementation/real-gen2-recovery-scenario.md:55",
         "scripts/e2e/tests/test_real_recovery_provision.py"
       ],
-      "resources": "Podman volumes read-only source, tool image, /tmp/opencode, operator token",
+      "resources": "Podman volumes read-only source, tool image, /tmp/opencode",
       "cleanup": "No EXIT trap; operator.token removal is manual",
       "target": "KEEP manual; add trap before any reuse",
       "firstAction": "Fix credential cleanup",

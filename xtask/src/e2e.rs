@@ -20,7 +20,7 @@ const SUITES: &[(&str, &str)] = &[
     ),
     (
         "intake",
-        "unified request, policy, assessment, freeze and operator approval with a deterministic fake model",
+        "unified AUTONOMOUS request, policy, preparation and frozen Campaign with a deterministic fake model",
     ),
     (
         "intake-full",

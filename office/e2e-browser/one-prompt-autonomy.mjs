@@ -11,7 +11,6 @@
 //
 // Required environment (phase=run):
 //   FACTORY_OFFICE_URL        upstream Office/Core URL, e.g. http://core:8765
-//   FACTORY_BOOTSTRAP_CODE    one-time owner confirmation
 //   FACTORY_EVIDENCE_DIR      evidence directory (private)
 //   FACTORY_MODEL_CONTEXT     path inside the browser container, e.g. /model/context.json
 //   FACTORY_GIT_REPOSITORY    fixture Git URL, e.g. http://git-fixture:8080/repo.git
@@ -22,8 +21,6 @@
 // Optional:
 //   FACTORY_UAT_NEGATIVE      no-policy | license-header | funding-false
 //   FACTORY_UAT_RELOAD_PREPARATION=1
-//   FACTORY_UAT_ALLOW_ENROLLED=1
-//   FACTORY_STORAGE_STATE     private storageState path (run writes, verify reads)
 //   FACTORY_UAT_SNAPSHOT      private snapshot path (run writes, verify reads)
 //   FACTORY_UAT_TIMEOUT_SECS  gate/preparation bound (default 1800)
 //
@@ -31,13 +28,7 @@
 // never independent acceptance and never certified isolation.
 
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer as createTcpServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -76,9 +67,6 @@ const timeoutMs = Number(process.env.FACTORY_UAT_TIMEOUT_SECS || "1800") * 1000;
 const snapshotPath =
   process.env.FACTORY_UAT_SNAPSHOT?.trim() ||
   join(evidenceDir, "oneprompt-snapshot.json");
-const storageStatePath =
-  process.env.FACTORY_STORAGE_STATE?.trim() ||
-  join(evidenceDir, "oneprompt-storage-state.json");
 const objective =
   process.env.FACTORY_UAT_OBJECTIVE?.trim() ||
   "Add a deterministic one-prompt candidate in src/provider.txt and cover it with the frozen checks.";
@@ -88,11 +76,6 @@ const composeProject =
   "unknown-oneprompt-project";
 
 assertNoPreKnownRequestId(process.env);
-if (process.env.FACTORY_COOKIE_JAR) {
-  fail(
-    "FACTORY_COOKIE_JAR is not part of this contract; use FACTORY_STORAGE_STATE",
-  );
-}
 if (!["run", "verify-restart"].includes(phase)) {
   fail(`unsupported FACTORY_UAT_PHASE: ${phase}`);
 }
@@ -109,7 +92,6 @@ if (
   fail(`unsupported FACTORY_UAT_NEGATIVE: ${negative}`);
 }
 mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
-mkdirSync(dirname(storageStatePath), { recursive: true, mode: 0o700 });
 mkdirSync(dirname(snapshotPath), { recursive: true, mode: 0o700 });
 
 const MANUAL_CONTROL_LABELS = [
@@ -119,8 +101,8 @@ const MANUAL_CONTROL_LABELS = [
   "Justificación de la aprobación",
   "Approve frozen plan and start",
   "Aprobar el plan congelado e iniciar",
-  "Enable governed execution",
-  "Habilitar ejecución gobernada",
+  "Confirm autonomous execution",
+  "Confirmar ejecución autónoma",
   "Open Director plan review (Compile plan / Record participant plan)",
   "Abrir la revisión del plan en el Director (Compilar plan / Registrar plan de participantes)",
 ];
@@ -296,22 +278,16 @@ async function shot(name) {
   record.screenshots.push({ name, path });
 }
 
-// A real same-origin Core request from the enrolled page. Setup calls carry the
-// driver marker so the constructive contract can prove the driver did not seed
-// workflow state. The page UI's own calls never carry this marker.
+// A real same-origin Core request from the local direct-access page. Setup
+// calls carry the driver marker so the constructive contract can prove the
+// driver did not seed workflow state. The page UI's own calls never carry this
+// marker.
 async function core(method, path, body, { driver = true } = {}) {
   const marker = driver ? "1" : "";
   const result = await page.evaluate(
     async ({ method, path, body, marker }) => {
-      const csrf = document.cookie
-        .split("; ")
-        .find((item) => item.startsWith("factory_csrf="))
-        ?.slice("factory_csrf=".length);
       const headers = { "content-type": "application/json" };
       if (marker) headers["x-oneprompt-driver"] = marker;
-      if (!["GET", "HEAD"].includes(method) && csrf) {
-        headers["x-factory-csrf"] = decodeURIComponent(csrf);
-      }
       const response = await fetch(`/core-api${path}`, {
         method,
         credentials: "same-origin",
@@ -376,28 +352,12 @@ async function requireLicenseFixtureOrBlock() {
   return true;
 }
 
-async function enrollIfNeeded({ requireFresh }) {
+async function openHome() {
   await page.goto(`${proxy.url}/`, { waitUntil: "domcontentloaded" });
-  const setup = page.getByRole("heading", { name: "Set up this Factory" });
-  const home = page.getByRole("heading", { name: "Home", level: 1 });
-  if (await isVisible(setup)) {
-    const bootstrap = process.env.FACTORY_BOOTSTRAP_CODE?.trim();
-    if (!bootstrap)
-      fail("FACTORY_BOOTSTRAP_CODE is required for first-run enrollment");
-    await setup.waitFor({ timeout: 30_000 });
-    await page.getByLabel("One-time owner confirmation").fill(bootstrap);
-    await page.getByLabel("This device name").fill("One-prompt autonomy lane");
-    await page.getByRole("button", { name: "Enroll this device" }).click();
-    await home.waitFor({ timeout: 30_000 });
-    record.assertions.owner_enrollment = "PASS";
-    return;
-  }
-  if (requireFresh && process.env.FACTORY_UAT_ALLOW_ENROLLED !== "1") {
-    fail(
-      "the stack is already enrolled; the one-prompt lane requires a fresh disposable stack",
-    );
-  }
-  await home.waitFor({ timeout: 30_000 });
+  await page
+    .getByRole("heading", { name: "Home", level: 1 })
+    .waitFor({ timeout: 30_000 });
+  record.assertions.direct_local_access = "PASS";
 }
 
 async function importProject() {
@@ -431,24 +391,21 @@ async function configureProjectAndProfile(projectId) {
   }
   record.assertions.project_configuration = "PASS";
 
-  await core("PUT", "/settings/providers/opencode-go", {
+  await core("PUT", "/settings/providers/opencode", {
+    adapter: "openai-chat-completions",
     model: "deepseek-v4.1-flash",
     baseUrl: `${fixtureUrl}/v1`,
     credential: "compose-fixture-credential-0123456789",
     enabled: true,
     isDefault: true,
-    maxTurns: 16,
     maxInputTokens: 100000,
     maxOutputTokens: 12000,
-    maxCostMicros: 500000,
-    inputMicrosPerMillion: 1000,
-    outputMicrosPerMillion: 2000,
   });
   await core("PUT", "/settings/runtime", { semanticReviewEnabled: true });
   record.assertions.provider_configuration = "PASS";
 
   const role = {
-    provider: "opencode-go",
+    provider: "opencode",
     model: "deepseek-v4.1-flash",
     reasoning: "medium",
   };
@@ -507,7 +464,7 @@ function writeModelContext(projectId, projectConfig) {
     qualityProfile: "generic",
     allowedPaths: ["src"],
     capabilities: ["repository-edit", "generic-toolchain"],
-    provider: "opencode-go",
+    provider: "opencode",
     model: "deepseek-v4.1-flash",
     checks: [
       {
@@ -591,15 +548,16 @@ async function homeAndSubmit(projectId, profile) {
   await shot("home-one-prompt.png");
   await page.getByRole("button", { name: "Send to Lead" }).click();
   const dialog = page.getByRole("heading", {
-    name: "Enable autonomous R0 execution",
+    name: "Confirm autonomous execution",
     level: 3,
   });
   await dialog.waitFor({ timeout: 30_000 });
   const policyText = await page.locator(".home-policy").innerText();
-  if (!policyText.includes("src"))
-    fail("policy scope does not show the src allowed path");
-  if (!policyText.toLowerCase().includes("autonomous start enabled")) {
-    fail("policy scope does not show autonomous start enabled");
+  if (!policyText.toLowerCase().includes("confirmation")) {
+    fail("policy dialog does not explain the required confirmation");
+  }
+  if (!policyText.toLowerCase().includes("autonomous work")) {
+    fail("policy dialog does not explain autonomous work");
   }
   record.assertions.policy_dialog = "PASS";
   await shot("policy-dialog.png");
@@ -628,11 +586,11 @@ async function deferPolicyAndAssertNoState() {
 
 async function enablePolicyAndOpenRequest() {
   await page
-    .getByRole("checkbox", { name: /I authorize automatic R0 execution/ })
+    .getByRole("checkbox", {
+      name: /I confirm autonomous execution for this Project and profile/,
+    })
     .check();
-  await page
-    .getByRole("button", { name: "Enable autonomous R0 execution" })
-    .click();
+  await page.getByRole("button", { name: "Confirm and send" }).click();
   await page.waitForURL(/#\/requests\/[^/?]+/, { timeout: 180_000 });
   const requestId = page.url().match(/#\/requests\/([^/?]+)/)?.[1];
   if (!requestId) fail("request creation did not expose a request identity");
@@ -911,8 +869,8 @@ async function runPositive() {
   stage = "license-fixture";
   if (negative !== "no-policy" && !(await requireLicenseFixtureOrBlock()))
     return;
-  stage = "first-run-enrollment";
-  await enrollIfNeeded({ requireFresh: true });
+  stage = "open-home";
+  await openHome();
   stage = "project-import";
   const projectId = await importProject();
   stage = "project-profile-setup";
@@ -971,8 +929,6 @@ async function runPositive() {
   record.counters.delta = assertCounterDelta(before.counters, after.counters);
   const snapshot = await collectSnapshot(campaignId, completed.projection);
   writeJson(snapshotPath, snapshot);
-  const state = await context.storageState();
-  writeJson(storageStatePath, state);
   record.ids = { ...record.ids, ...snapshot.ids };
   record.plan = { ...record.plan, ...snapshot.plan };
   record.assertions.fixture_counters = "PASS";
@@ -987,19 +943,11 @@ async function runPositive() {
 
 async function runVerifyRestart() {
   if (!existsSync(snapshotPath)) fail("restart snapshot is missing");
-  if (!existsSync(storageStatePath)) fail("restart storageState is missing");
   const before = readJson(snapshotPath);
-  stage = "restart-reauthentication";
+  stage = "restart-direct-access";
   await page.goto(`${proxy.url}/#/requests/${before.ids.request_id}`, {
     waitUntil: "domcontentloaded",
   });
-  if (
-    await isVisible(page.getByRole("heading", { name: "Set up this Factory" }))
-  ) {
-    fail(
-      "the enrolled session did not survive the Core restart; no second bootstrap is allowed",
-    );
-  }
   await page
     .getByRole("heading", { name: "Request", level: 1 })
     .waitFor({ timeout: 30_000 })
@@ -1084,7 +1032,7 @@ async function runVerifyRestart() {
   if (
     await isVisible(
       page.getByRole("heading", {
-        name: "Enable autonomous R0 execution",
+        name: "Confirm autonomous execution",
         level: 3,
       }),
     )
@@ -1111,9 +1059,6 @@ async function runVerifyRestart() {
   record.assertions.restart_identity = "PASS";
   record.assertions.restart_no_second_model = "PASS";
   record.result = "PASS";
-  if (process.env.FACTORY_UAT_KEEP_STORAGE !== "1") {
-    rmSync(storageStatePath, { force: true });
-  }
 }
 
 async function runNegativeLicenseHeader() {
@@ -1123,7 +1068,7 @@ async function runNegativeLicenseHeader() {
     fail("license lane requires FACTORY_UAT_NEGATIVE=license-header");
   stage = "license-fixture";
   if (!(await requireLicenseFixtureOrBlock())) return;
-  await enrollIfNeeded({ requireFresh: true });
+  await openHome();
   const projectId = await importProject();
   const { projectConfig, profile } =
     await configureProjectAndProfile(projectId);
@@ -1171,7 +1116,7 @@ async function runNegativeLicenseHeader() {
 async function runLeaseNegative() {
   stage = "license-fixture";
   if (!(await requireLicenseFixtureOrBlock())) return;
-  await enrollIfNeeded({ requireFresh: true });
+  await openHome();
   const projectId = await importProject();
   const { projectConfig, profile } =
     await configureProjectAndProfile(projectId);
@@ -1208,7 +1153,7 @@ async function runLeaseNegative() {
 async function runLicenseWaitOwner() {
   stage = "license-fixture";
   if (!(await requireLicenseFixtureOrBlock())) return;
-  await enrollIfNeeded({ requireFresh: true });
+  await openHome();
   const projectId = await importProject();
   const { projectConfig, profile } =
     await configureProjectAndProfile(projectId);
@@ -1357,10 +1302,6 @@ async function main() {
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   const options = { viewport: { width: 1440, height: 1000 } };
-  if (phase === "verify-restart") {
-    if (!existsSync(storageStatePath)) fail("restart storageState is missing");
-    options.storageState = readJson(storageStatePath);
-  }
   context = await browser.newContext(options);
   context.setDefaultTimeout(15_000);
   context.setDefaultNavigationTimeout(30_000);
@@ -1457,9 +1398,10 @@ async function main() {
 }
 
 async function runFundingObservation() {
-  await enrollIfNeeded({ requireFresh: false });
+  await openHome();
   stage = "funding-configuration";
   await core("PUT", "/settings/providers/opencode-go", {
+    adapter: "openai-chat-completions",
     model: "deepseek-v4.1-flash",
     baseUrl: `${fixtureUrl}/v1`,
     credential: "compose-fixture-credential-0123456789",

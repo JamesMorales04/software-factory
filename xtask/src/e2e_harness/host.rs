@@ -1146,7 +1146,6 @@ impl<'a> Host<'a> {
         ] {
             let _ = remove_known_child(&self.config.run_dir, &child);
         }
-        let _ = fs::remove_file(self.config.cookie_jar());
         let snapshots = if status != "PASS" {
             // A failed stack teardown must not destroy the only evidence copy.
             "KEPT".to_string()
@@ -1895,9 +1894,7 @@ mod tests {
             "p_factory-codex-home"
         ));
         assert!(snapshot_volume_may_contain_credentials("p_codex-home"));
-        assert!(snapshot_volume_may_contain_credentials(
-            "p_operator-identity"
-        ));
+        assert!(snapshot_volume_may_contain_credentials("p_owner-identity"));
         assert!(!snapshot_volume_may_contain_credentials(
             "p_factory-reviewer-security-state"
         ));
@@ -1978,7 +1975,6 @@ mod tests {
         assert_eq!(skipped["status"], "SKIPPED");
         let mut state = super::super::common::State::load_or_create(&config.state_path()).unwrap();
         super::super::common::ensure_run_identity(&config, &mut state).unwrap();
-        fs::write(config.run_dir.join("bootstrap-code"), "x").unwrap();
         fs::create_dir_all(&config.snapshot_dir).unwrap();
         fs::write(config.snapshot_dir.join("index.json"), "{}").unwrap();
         let cleaned = host.cleanup().unwrap();

@@ -8,23 +8,24 @@ Quality Gate boundaries remain in Core.
 
 ## Contract
 
-- `factory.local.json` (repo root or `~/.config/factory/`) is the portable local
-  config, git-ignored; it holds all durable config and secrets needed to rebuild
-  an installation. It is not a backup of work state (Campaigns, workspaces,
-  candidates, receipts, audit, sessions).
-- `factory.example.json` is versioned and carries placeholders/defaults for
-  every portable field. It is a shared file: only the orchestrator edits it;
-  request the exact diff in the handoff.
+- Portable local config follows the accepted contract: git-ignored local file
+  with all durable configuration and secrets needed to rebuild an installation,
+  plus a versioned example with placeholders for every field. It is not a
+  backup of work state (Campaigns, workspaces, candidates, receipts, audit,
+  sessions).
+- `factory.example.json`/canonical schema/example may be a shared, coordinated
+  file; follow task ownership or return the exact patch to its owner.
 - Runtime config is JSON with environment-variable overrides; precedence
-  `env > config > defaults`. Document exact names; forbid committed secrets.
-- Secrets are local clear text in `factory.local.json` (recommended `0600`).
-  There is no master key or encryption-at-rest design for single-user local.
-  Do not add one; never log raw secrets.
+  `env > config > defaults` unless the accepted contract says otherwise.
+  Document exact names; forbid committed secrets and secret logging.
+- Secret storage follows the accepted ADR/contract. Do not add encryption-at-
+  rest, master-key or vault infrastructure unless an explicit decision requires
+  it; never log raw secrets.
 - The portable schema accepts **only the current version**. Unknown fields and
   wrong versions fail closed; no legacy converter, alias or dual schema.
 - Import validates the whole file, applies all sections or none, requires Core
   idle or a fresh volume, and restores config—not work state. Export excludes
-  work-state rows and secrets never appear in logs/events.
+  work-state rows and secrets never appear in logs/events/committed files.
 
 ## Required trace for every new field
 
@@ -33,20 +34,20 @@ field is incomplete unless all of these exist and agree:
 
 1. Rust type with validation and a current schema version.
 2. Portable schema/serialization (unknown-field rejection).
-3. Default or explicit absence semantics (for optional Owner budgets, `null` =
+3. Default or explicit absence semantics (optional Owner budgets: `null` =
    unlimited and visibly represented).
-4. `factory.example.json` example/default.
-5. Atomic export/import (temp + flush + rename or equivalent; validate before
-   replace; canonical ordering/hash stable).
+4. Example/default in the canonical example file.
+5. Atomic export/import (validate before replace; canonical ordering/hash
+   stable).
 6. Runtime env override where applicable, documented.
-7. Documentation (owned shared docs updated by orchestrator) and, when the
-   capability is user-facing, Office parity/tracker updates via orchestrator.
+7. Documentation and, when user-facing, parity/capability/tracker updates via
+   the file owner.
 8. Tests: round-trip, export/import atomic failure, schema rejection, default.
 
 ## Inventory procedure
 
 1. Search for existing structures and config sources before adding a field:
-   `native/src`, `native/fixtures`, schema builders, `factory.example.json`,
+   `native/src`, `native/fixtures`, schema builders, canonical example,
    `migrations`, env lookups (`FACTORY_`) and Office config forms/types.
 2. Map the field to its owner: project, profile, provider, tool registry,
    platform, workflow, environment, access/network or budget/no-progress.
@@ -78,9 +79,10 @@ Exceptions are allowed only inside clearly named `registry`, `defaults` or
 
 - [ ] Field in portable schema, example, defaults, export/import and docs.
 - [ ] Current-version-only validation; legacy input rejected.
-- [ ] Runtime override documented; no secret stored/committed.
-- [ ] No master-key/encryption-at-rest added for single-user local.
+- [ ] Runtime override documented; no secret in logs/committed files.
+- [ ] Secret-storage/encryption behavior matches accepted ADR/contract.
 - [ ] No provider/model/stack/ecosystem/language/platform/docs-path/methodology
       literal in policy or domain logic outside named registry/defaults/fixtures.
-- [ ] Dependencies/knowledge are generic and Nix-first, not Cargo-only.
-- [ ] Shared `factory.example.json` change handed to orchestrator.
+- [ ] Dependencies/knowledge are generic and stack-agnostic, not one-ecosystem
+      only.
+- [ ] Shared canonical example/schema change coordinated with its owner.

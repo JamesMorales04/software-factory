@@ -7,8 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) const TOKEN_KEYS: [&str; 6] = [
-    "FACTORY_OPERATOR_TOKEN",
+pub(crate) const TOKEN_KEYS: [&str; 5] = [
     "FACTORY_WORKER_BOOTSTRAP_TOKEN",
     "FACTORY_VERIFIER_TOKEN",
     "FACTORY_REVIEWER_TOKEN",
@@ -350,7 +349,23 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
         assert!(ensure(&path).is_err());
 
-        fs::write(&path, "FACTORY_OPERATOR_TOKEN=short\n").expect("write");
+        fs::write(&path, "FACTORY_WORKER_BOOTSTRAP_TOKEN=short\n").expect("write");
         assert!(ensure(&path).is_err());
+    }
+
+    #[test]
+    fn rejects_the_retired_operator_token_key_even_in_an_otherwise_valid_file() {
+        let temp = TempDir::new();
+        let path = temp.path().join("core.env");
+        let mut content = TOKEN_KEYS
+            .iter()
+            .enumerate()
+            .map(|(index, key)| format!("{key}={}\n", format!("{:02x}", index).repeat(32)))
+            .collect::<String>();
+        content.push_str(&format!("FACTORY_OPERATOR_TOKEN={}\n", "ab".repeat(32)));
+        fs::write(&path, content).expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let error = ensure(&path).expect_err("retired operator token must be rejected");
+        assert!(error.contains("FACTORY_OPERATOR_TOKEN"), "{error}");
     }
 }

@@ -66,8 +66,8 @@ fn profile_content() -> ExecutionProfileContent {
             autonomy: Default::default(),
         },
         auto_start: AutoStartPolicy {
-            enabled: false,
-            risk_classes: Vec::new(),
+            enabled: true,
+            risk_classes: vec![crate::lead::RiskClass::R0],
         },
     }
 }
@@ -76,7 +76,7 @@ async fn configure_provider(db: &Database) {
     db.save_provider_settings(
         &ProviderSettingsWrite {
             provider: "opencode-go".into(),
-            kind: "opencode".into(),
+            kind: "openai-chat-completions".into(),
             model: "deepseek-v4.1-flash".into(),
             base_url: "https://provider.example/v1".into(),
             auth_mode: "api_key".into(),
@@ -145,8 +145,6 @@ async fn fixture() -> Fixture {
             expected_revision_hash: &profile.content_hash,
             project_config_hash: &config.config_hash,
             acknowledge: true,
-            autonomous: false,
-            subscription_confirmed: false,
             idempotency_key: "issue-delivery-policy",
             principal_id: "operator-token",
             principal_label: None,
@@ -215,7 +213,7 @@ async fn create_request(fixture: &Fixture, key: &str, numbers: &[(u64, IssueRole
             "project",
             "Deliver the selected issues.",
             Some(&fixture.profile.id),
-            IntakeMode::ReviewPlan,
+            IntakeMode::Autonomous,
             key,
             "operator-token",
             &selections,

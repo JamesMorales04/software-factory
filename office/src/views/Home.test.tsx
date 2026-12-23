@@ -113,7 +113,6 @@ const summary: IntakeRequestSummary = {
   id: "request-1",
   projectId: "project-1",
   objective: "Add a CSV export endpoint",
-  mode: "REVIEW_PLAN",
   state: "AWAITING_APPROVAL",
   stateDetail: "Frozen plan ready for explicit start",
   profile: {
@@ -296,7 +295,7 @@ describe("Home", () => {
     await screen.findByRole("heading", { name: "Home" });
     expect(
       screen.getByRole("heading", {
-        name: "What do you want to build today?",
+        name: "What should the Factory build?",
       }),
     ).toBeDefined();
     expect(screen.getByText("Conversation with your Lead")).toBeDefined();
@@ -304,7 +303,7 @@ describe("Home", () => {
     expect(screen.getByLabelText("Your instruction to the Lead")).toBeDefined();
     expect(screen.getByLabelText("Execution profile")).toBeDefined();
     expect(screen.queryByRole("radio", { name: /Autonomous/ })).toBeNull();
-    expect(screen.getByText(/Explicit approval required/)).toBeDefined();
+    expect(screen.getByText(/Autonomous execution/)).toBeDefined();
     const thread = await screen.findByTestId("home-thread");
     expect(within(thread).getByText("Your Lead")).toBeDefined();
     expect(
@@ -469,13 +468,13 @@ describe("Home", () => {
     await screen.findByRole("heading", { name: "Inicio" });
     expect(
       screen.getByRole("heading", {
-        name: "¿Qué quieres construir hoy?",
+        name: "¿Qué debe construir la Factory?",
       }),
     ).toBeDefined();
     expect(screen.getByLabelText("Proyecto")).toBeDefined();
     expect(screen.getByLabelText("Tu instrucción al Lead")).toBeDefined();
     expect(screen.getByLabelText("Perfil de ejecución")).toBeDefined();
-    expect(screen.getByText(/Aprobación explícita obligatoria/)).toBeDefined();
+    expect(screen.getByText(/Ejecución autónoma/)).toBeDefined();
     const recent = await screen.findByTestId("home-recent");
     expect(within(recent).getByText("Pendiente de aprobación")).toBeDefined();
     expect(screen.getByText("Estado de la Factory")).toBeDefined();
@@ -512,7 +511,7 @@ describe("Home", () => {
     expect(mocks.createIntakeRequest).not.toHaveBeenCalled();
   });
 
-  it("submits the selected Project and profile with explicit review-plan intent", async () => {
+  it("submits the selected Project and profile without a mode", async () => {
     renderHome();
     await screen.findByLabelText("Execution profile");
     await userEvent.selectOptions(
@@ -528,16 +527,20 @@ describe("Home", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
     expect(await screen.findByText("Request workspace probe")).toBeDefined();
-    expect(mocks.createIntakeRequest).toHaveBeenCalledWith({
+    const sent = mocks.createIntakeRequest.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(sent).toEqual({
       project_id: "project-1",
       objective: "Add a CSV export endpoint.",
       execution_profile_id: "profile-1",
-      mode: "REVIEW_PLAN",
       idempotency_key: "idem-test",
     });
+    expect(sent).not.toHaveProperty("mode");
   });
 
-  it("sends the Lead instruction without environment constraints", async () => {
+  it("sends the Lead instruction without environment constraints or mode", async () => {
     renderHome();
     await screen.findByLabelText("Execution profile");
     expect(screen.queryByText("Environment constraints (optional)")).toBeNull();
@@ -555,51 +558,22 @@ describe("Home", () => {
     expect(sent).toMatchObject({
       project_id: "project-1",
       objective: "Create a pinned Python environment.",
-      mode: "REVIEW_PLAN",
     });
     expect(sent).not.toHaveProperty("environment_constraints");
+    expect(sent).not.toHaveProperty("mode");
   });
 
-  it("submits autonomous mode when the selected profile enables R0 auto-start", async () => {
-    mocks.listExecutionProfiles.mockResolvedValue({
-      profiles: [
-        {
-          ...profile,
-          autoStart: { enabled: true, riskClasses: ["R0"] },
-        },
-      ],
-      supportedRoutes: [],
-    });
-    renderHome();
-    await screen.findByLabelText("Execution profile");
-    await userEvent.selectOptions(
-      screen.getByLabelText("Execution profile"),
-      "profile-1",
-    );
-    expect(
-      screen.getByText(/This profile runs R0 requests automatically/),
-    ).toBeDefined();
-    await userEvent.type(
-      screen.getByLabelText("Your instruction to the Lead"),
-      "Add a CSV export endpoint.",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
-    expect(mocks.createIntakeRequest).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "AUTONOMOUS" }),
-    );
-  });
-
-  it("falls back to manual review for an unsupported autonomous route", async () => {
+  it("keeps submissions autonomous for any provider route without a mode", async () => {
     mocks.listExecutionProfiles.mockResolvedValue({
       profiles: [
         {
           ...profile,
           roles: {
-            lead: { ...roleRoute, provider: "opencode" },
-            implementer: { ...roleRoute, provider: "opencode" },
-            semanticReviewer: { ...roleRoute, provider: "opencode" },
+            lead: { ...roleRoute, provider: "provider-a" },
+            implementer: { ...roleRoute, provider: "provider-a" },
+            semanticReviewer: { ...roleRoute, provider: "provider-b" },
           },
-          autoStart: { enabled: true, riskClasses: ["R0"] },
+          autoStart: { enabled: false, riskClasses: [] },
         },
       ],
       supportedRoutes: [],
@@ -611,16 +585,23 @@ describe("Home", () => {
       "profile-1",
     );
     expect(
-      screen.getByText(/autonomous execution currently requires OpenCode Go/),
-    ).toBeDefined();
+      screen.queryByText(/autonomous execution currently requires/),
+    ).toBeNull();
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
       "Add a CSV export endpoint.",
     );
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
-    expect(mocks.createIntakeRequest).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "REVIEW_PLAN" }),
-    );
+    const sent = mocks.createIntakeRequest.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(sent).toMatchObject({
+      project_id: "project-1",
+      objective: "Add a CSV export endpoint.",
+      execution_profile_id: "profile-1",
+    });
+    expect(sent).not.toHaveProperty("mode");
   });
 
   it("disables duplicate submission while Core creates the request", async () => {
@@ -688,7 +669,6 @@ describe("Home", () => {
     expect(mocks.createIntakeRequest).toHaveBeenCalledWith({
       project_id: "project-1",
       objective: "Add a CSV export endpoint.",
-      mode: "REVIEW_PLAN",
       idempotency_key: "idem-test",
     });
   });
@@ -837,7 +817,7 @@ describe("Home", () => {
     ).toBeDefined();
   });
 
-  it("offers an explicit governed-execution grant and retries the same request", async () => {
+  it("offers a simple non-technical execution confirmation and retries the same request", async () => {
     mocks.createIntakeRequest
       .mockRejectedValueOnce(
         new CoreApiError(409, "execution policy required", {
@@ -894,25 +874,25 @@ describe("Home", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
     expect(
       await screen.findByRole("heading", {
-        name: "Enable governed execution",
+        name: "Confirm autonomous execution",
       }),
     ).toBeDefined();
-    expect(screen.getAllByText(/Balanced · Revision 3/).length).toBeGreaterThan(
-      0,
-    );
-    expect(screen.getByText(/repository-edit/)).toBeDefined();
-    expect(screen.getByText(/feature, maintenance, refactor/)).toBeDefined();
-    expect(screen.getByText(/Valid 30 days/)).toBeDefined();
     expect(
-      screen.getByText(/non-autonomous; explicit approval required/),
+      screen.getByText(
+        /Core needs your confirmation before it can start autonomous work/,
+      ),
     ).toBeDefined();
+    expect(screen.queryByText(/repository-edit/)).toBeNull();
+    expect(screen.queryByText(/allowedPaths|Allowed paths/i)).toBeNull();
+    expect(screen.queryByText(/Capabilities/i)).toBeNull();
+    expect(screen.queryByText(/Implementer route/i)).toBeNull();
     const enable = screen.getByRole("button", {
-      name: "Enable governed execution",
+      name: "Confirm and send",
     });
     expect((enable as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(
       screen.getByRole("checkbox", {
-        name: /I authorize this bounded non-autonomous R0 execution policy/,
+        name: /I confirm autonomous execution for this Project and profile/,
       }),
     );
     expect((enable as HTMLButtonElement).disabled).toBe(false);
@@ -929,25 +909,20 @@ describe("Home", () => {
     );
     expect(await screen.findByText("Request workspace probe")).toBeDefined();
     expect(mocks.createIntakeRequest).toHaveBeenCalledTimes(2);
-    expect(mocks.createIntakeRequest).toHaveBeenLastCalledWith({
+    const last = mocks.createIntakeRequest.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(last).toEqual({
       project_id: "project-1",
       objective: "Add a CSV export endpoint.",
       execution_profile_id: "profile-1",
-      mode: "REVIEW_PLAN",
       idempotency_key: "idem-test",
     });
+    expect(last).not.toHaveProperty("mode");
   });
 
-  it("shows the autonomous policy copy and can be dismissed without losing the objective", async () => {
-    mocks.listExecutionProfiles.mockResolvedValue({
-      profiles: [
-        {
-          ...profile,
-          autoStart: { enabled: true, riskClasses: ["R0"] },
-        },
-      ],
-      supportedRoutes: [],
-    });
+  it("shows the confirmation can be dismissed without losing the objective", async () => {
     mocks.createIntakeRequest.mockRejectedValueOnce(
       new CoreApiError(409, "autonomous policy required", {
         code: "AUTONOMOUS_POLICY_REQUIRED",
@@ -957,48 +932,18 @@ describe("Home", () => {
           reason: "AUTONOMOUS_POLICY_REQUIRED",
         },
         scope: {
-          project: {
-            id: "project-1",
-            configHash: "config-hash",
-            repository: "https://github.com/acme/factory.git",
-            baseCommit: "0123456789abcdef0123456789abcdef01234567",
-            allowedPaths: ["src"],
-            capabilities: ["repository-edit"],
-            qualityProfile: "generic",
-          },
+          project: { id: "project-1", configHash: "config-hash" },
           profile: {
             id: "profile-1",
-            revisionId: "revision-1",
             revision: 3,
             name: "Balanced",
             contentHash: "profile-hash",
-            schemaVersion: 2,
-            executable: true,
-            warnings: [],
-            operations,
-            progress,
-            autoStart: { enabled: true, riskClasses: ["R0"] },
-            implementer: roleRoute,
-            grantTerms: {
-              objectiveClasses: ["feature", "maintenance", "refactor"],
-              riskClasses: ["R0"],
-              autonomousStart: true,
-              validityDays: 30,
-              maxParallel: 1,
-              maxTimeoutSecs: 600,
-              progress,
-              operations,
-            },
           },
         },
       }),
     );
     renderHome();
     await screen.findByLabelText("Execution profile");
-    await userEvent.selectOptions(
-      screen.getByLabelText("Execution profile"),
-      "profile-1",
-    );
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
       "Add a CSV export endpoint.",
@@ -1006,27 +951,13 @@ describe("Home", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
     expect(
       await screen.findByRole("heading", {
-        name: "Enable autonomous R0 execution",
+        name: "Confirm autonomous execution",
       }),
     ).toBeDefined();
-    expect(
-      screen.getByText(/One bounded policy authorizes the Lead/),
-    ).toBeDefined();
-    expect(
-      screen.getByRole("checkbox", {
-        name: /I authorize automatic R0 execution/,
-      }),
-    ).toBeDefined();
-    expect(
-      screen.getByRole("button", {
-        name: "Enable autonomous R0 execution",
-      }),
-    ).toBeDefined();
-    expect(screen.getByText(/autonomous start enabled/)).toBeDefined();
     await userEvent.click(screen.getByRole("button", { name: "Not now" }));
     expect(
       screen.queryByRole("heading", {
-        name: "Enable autonomous R0 execution",
+        name: "Confirm autonomous execution",
       }),
     ).toBeNull();
     expect(
@@ -1045,101 +976,28 @@ describe("Home", () => {
     ).toBe("Add a CSV export endpoint.");
   });
 
-  it("enables the autonomous policy with the one-time subscription confirmation", async () => {
-    mocks.listExecutionProfiles.mockResolvedValue({
-      profiles: [
-        {
-          ...profile,
-          autoStart: { enabled: true, riskClasses: ["R0"] },
+  it("surfaces a policy exception message when Core omits confirmation scope", async () => {
+    mocks.createIntakeRequest.mockRejectedValueOnce(
+      new CoreApiError(409, "owner exception required", {
+        code: "AUTONOMOUS_POLICY_REQUIRED",
+        authorization: {
+          required: true,
+          available: false,
+          reason: "AUTONOMOUS_POLICY_REQUIRED",
         },
-      ],
-      supportedRoutes: [],
-    });
-    mocks.createIntakeRequest
-      .mockRejectedValueOnce(
-        new CoreApiError(409, "autonomous policy required", {
-          code: "AUTONOMOUS_POLICY_REQUIRED",
-          authorization: {
-            required: true,
-            available: false,
-            reason: "AUTONOMOUS_POLICY_REQUIRED",
-          },
-          scope: {
-            project: {
-              id: "project-1",
-              configHash: "config-hash",
-              repository: "https://github.com/acme/factory.git",
-              baseCommit: "0123456789abcdef0123456789abcdef01234567",
-              allowedPaths: ["src"],
-              capabilities: ["repository-edit"],
-              qualityProfile: "generic",
-            },
-            profile: {
-              id: "profile-1",
-              revisionId: "revision-1",
-              revision: 3,
-              name: "Balanced",
-              contentHash: "profile-hash",
-              schemaVersion: 2,
-              executable: true,
-              warnings: [],
-              operations,
-              progress,
-              autoStart: { enabled: true, riskClasses: ["R0"] },
-              implementer: roleRoute,
-              grantTerms: {
-                objectiveClasses: ["feature", "maintenance", "refactor"],
-                riskClasses: ["R0"],
-                autonomousStart: true,
-                validityDays: 30,
-                maxParallel: 1,
-                maxTimeoutSecs: 600,
-                progress,
-                operations,
-              },
-            },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(projection);
-    renderHome();
-    await screen.findByLabelText("Execution profile");
-    await userEvent.selectOptions(
-      screen.getByLabelText("Execution profile"),
-      "profile-1",
+        scope: { project: null, profile: null },
+      }),
     );
+    renderHome();
+    await screen.findByLabelText("Your instruction to the Lead");
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
       "Add a CSV export endpoint.",
     );
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
-    await screen.findByRole("heading", {
-      name: "Enable autonomous R0 execution",
-    });
-    await userEvent.click(
-      screen.getByRole("checkbox", {
-        name: /I authorize automatic R0 execution/,
-      }),
-    );
-    await userEvent.click(
-      screen.getByRole("button", { name: "Enable autonomous R0 execution" }),
-    );
-    await waitFor(() =>
-      expect(mocks.enableExecutionPolicy).toHaveBeenCalledWith("project-1", {
-        execution_profile_id: "profile-1",
-        expected_revision: 3,
-        expected_revision_hash: "profile-hash",
-        project_config_hash: "config-hash",
-        acknowledge: true,
-        autonomous: true,
-        subscription_confirmed: true,
-        idempotency_key: "idem-test",
-      }),
-    );
-    await waitFor(() =>
-      expect(mocks.createIntakeRequest).toHaveBeenLastCalledWith(
-        expect.objectContaining({ mode: "AUTONOMOUS" }),
-      ),
-    );
+    expect(await screen.findByText("owner exception required")).toBeDefined();
+    expect(
+      screen.queryByRole("heading", { name: "Confirm autonomous execution" }),
+    ).toBeNull();
   });
 });

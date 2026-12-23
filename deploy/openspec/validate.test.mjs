@@ -28,16 +28,8 @@ const job = path.join(here, "validate.mjs");
 const fixture = JSON.parse(
   readFileSync(path.join(here, "fixtures", "openspec-read-model.json"), "utf8"),
 );
-const token = "test-operator-token-0123456789abcdef";
-
 function tempRoot() {
   return mkdtempSync(path.join(tmpdir(), "factory-openspec-job-"));
-}
-
-function writeToken(root) {
-  const tokenFile = path.join(root, "operator.token");
-  writeFileSync(tokenFile, `${token}\n`, { encoding: "utf8", mode: 0o600 });
-  return tokenFile;
 }
 
 function fakeOpenSpec(root, { version = "1.16.1", failValidate = false } = {}) {
@@ -72,14 +64,20 @@ exit 9
 }
 
 async function startFakeCore({
-  expectedToken = token,
   rawBody = null,
   stalledBody = false,
+  status = 200,
 } = {}) {
+  const requests = [];
   const server = createServer((request, response) => {
-    if (request.headers.authorization !== `Bearer ${expectedToken}`) {
-      response.writeHead(401, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: "unauthorized", code: "UNAUTHORIZED" }));
+    requests.push({
+      method: request.method,
+      url: request.url,
+      authorization: request.headers.authorization,
+    });
+    if (status !== 200) {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "failure", code: "CORE_UNAVAILABLE" }));
       return;
     }
     if (
@@ -109,6 +107,7 @@ async function startFakeCore({
   const { port } = server.address();
   return {
     url: `http://127.0.0.1:${port}`,
+    requests,
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections?.();
@@ -124,7 +123,6 @@ function runJob({ coreUrl, root, bin, workspace, extraEnv = {} }) {
         ...process.env,
         PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
         FACTORY_CORE_URL: coreUrl,
-        FACTORY_OPERATOR_TOKEN_FILE: path.join(root, "operator.token"),
         FACTORY_OPENSPEC_REQUEST_ID: fixture.requestId,
         FACTORY_OPENSPEC_WORKSPACE: workspace,
         FAKE_OPENSPEC_MARKER: path.join(root, "openspec-invoked"),
@@ -172,7 +170,6 @@ test("validates a Core-rendered change and cleans its workspace", async () => {
   const core = await startFakeCore();
   try {
     const bin = fakeOpenSpec(root);
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,
@@ -181,6 +178,8 @@ test("validates a Core-rendered change and cleans its workspace", async () => {
     });
     assert.equal(completed.status, 0, completed.stderr);
     assert.equal(result.status, "PASS");
+    assert.equal(core.requests.length, 1);
+    assert.equal(core.requests[0].authorization, undefined);
     assert.equal(result.openspecVersion, "1.16.1");
     assert.equal(result.changeId, fixture.changeId);
     assert.equal(result.revision, fixture.revision);
@@ -212,7 +211,6 @@ test("returns a non-zero machine result when openspec validate fails", async () 
   const core = await startFakeCore();
   try {
     const bin = fakeOpenSpec(root, { failValidate: true });
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,
@@ -240,7 +238,6 @@ test("rejects a response whose file does not match the Core manifest hash", asyn
   const core = await startFakeCore({ rawBody: JSON.stringify(tampered) });
   try {
     const bin = fakeOpenSpec(root);
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,
@@ -259,13 +256,12 @@ test("rejects a response whose file does not match the Core manifest hash", asyn
   }
 });
 
-test("surfaces a typed Core authorization failure without leaking the token", async () => {
+test("surfaces a typed Core HTTP failure without a Factory credential", async () => {
   const root = tempRoot();
   const workspace = path.join(root, "workspace");
-  const core = await startFakeCore({ expectedToken: "different-token" });
+  const core = await startFakeCore({ status: 503 });
   try {
     const bin = fakeOpenSpec(root);
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,
@@ -274,9 +270,9 @@ test("surfaces a typed Core authorization failure without leaking the token", as
     });
     assert.equal(completed.status, 1);
     assert.equal(result.code, "CORE_HTTP_ERROR");
-    assert.match(result.error, /HTTP 401/);
-    assert.equal(completed.stdout.includes(token), false);
-    assert.equal(completed.stderr.includes(token), false);
+    assert.match(result.error, /HTTP 503/);
+    assert.equal(core.requests.length, 1);
+    assert.equal(core.requests[0].authorization, undefined);
   } finally {
     await core.close();
     rmSync(root, { recursive: true, force: true });
@@ -289,7 +285,6 @@ test("rejects an unpinned OpenSpec version before validating", async () => {
   const core = await startFakeCore();
   try {
     const bin = fakeOpenSpec(root, { version: "1.15.0" });
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,
@@ -317,7 +312,6 @@ test("rejects bare and escaped Core responses before invoking openspec", async (
     const core = await startFakeCore({ rawBody });
     try {
       const bin = fakeOpenSpec(root);
-      writeToken(root);
       const { completed, result } = await runJob({
         coreUrl: core.url,
         root,
@@ -347,7 +341,6 @@ test("rejects a mismatched Core request identity before invoking openspec", asyn
   const core = await startFakeCore({ rawBody: JSON.stringify(mismatched) });
   try {
     const bin = fakeOpenSpec(root);
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,
@@ -374,7 +367,6 @@ test("times out while reading a stalled Core response body", async () => {
   const core = await startFakeCore({ stalledBody: true });
   try {
     const bin = fakeOpenSpec(root);
-    writeToken(root);
     const { completed, result } = await runJob({
       coreUrl: core.url,
       root,

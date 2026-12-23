@@ -1575,7 +1575,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     seed_test_provider(
         &database,
         "opencode",
-        "opencode",
+        "openai-chat-completions",
         "deepseek-v4.1-flash",
         &model_url,
     )
@@ -1971,7 +1971,13 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
         1,
     );
     seed_v2_grant(&database, &grant).await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let classified = operator(
         &client,
         reqwest::Method::POST,
@@ -4206,7 +4212,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
     seed_provider_settings(
         &root.join("factory.sqlite"),
         "opencode",
-        "opencode",
+        "openai-chat-completions",
         "deepseek-v4.1-flash",
     )
     .await;
@@ -4957,7 +4963,13 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
         &v2_grant("codex-grant", &project_id, "codex", "gpt-6-luna", true, 1),
     )
     .await;
-    seed_provider_settings(&root.join("factory.sqlite"), "codex", "codex", "gpt-6-luna").await;
+    seed_provider_settings(
+        &root.join("factory.sqlite"),
+        "codex",
+        "codex-app-server",
+        "gpt-6-luna",
+    )
+    .await;
     start_request_scoped_provider_campaign_with_tools(
         &client,
         &base_url,
@@ -5006,7 +5018,7 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
         .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
-        .env("FACTORY_PROVIDER_KIND", "codex")
+        .env("FACTORY_PROVIDER_KIND", "codex-app-server")
         .env("FACTORY_FIXTURE_CODEX_GATEWAY", "1")
         .env(
             "FACTORY_PROVIDER_BINARY",
@@ -5246,7 +5258,13 @@ async fn codex_real_executable_reaches_a_candidate_and_binds_upstream_requests()
         &v2_grant("codex-grant", &project_id, "codex", "gpt-6-luna", true, 1),
     )
     .await;
-    seed_provider_settings(&root.join("factory.sqlite"), "codex", "codex", "gpt-6-luna").await;
+    seed_provider_settings(
+        &root.join("factory.sqlite"),
+        "codex",
+        "codex-app-server",
+        "gpt-6-luna",
+    )
+    .await;
     start_request_scoped_provider_campaign(
         &client,
         &base_url,
@@ -5306,7 +5324,7 @@ async fn codex_real_executable_reaches_a_candidate_and_binds_upstream_requests()
         .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
-        .env("FACTORY_PROVIDER_KIND", "codex")
+        .env("FACTORY_PROVIDER_KIND", "codex-app-server")
         .env("FACTORY_PROVIDER_BINARY", &codex)
         .env("FACTORY_PROVIDER_SESSION_ROOT", &provider_session_root)
         .env("FACTORY_PROVIDER_UPSTREAM_URL", &mock_url)
@@ -5610,7 +5628,13 @@ async fn recovery_worker_cleans_an_orphaned_provider_session_after_restart() {
         ),
     )
     .await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let started = start_request_scoped_provider_campaign(
         &client,
         &base_url,
@@ -5920,7 +5944,13 @@ async fn worker_gateway_call_is_bound_to_the_live_lease_and_audited() {
         ),
     )
     .await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let started = start_request_scoped_provider_campaign_with_tools(
         &client,
         &base_url,
@@ -6180,9 +6210,21 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
         configured.text().await.unwrap_or_default()
     );
 
-    seed_provider_settings(&database, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-    seed_provider_settings(&database, "codex", "codex", "gpt-6-luna").await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode-go",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
+    seed_provider_settings(&database, "codex", "codex-app-server", "gpt-6-luna").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
 
     let profile_response = operator(
         &client,
@@ -6243,8 +6285,6 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             "expected_revision": profile_revision,
             "expected_revision_hash": profile_hash,
             "project_config_hash": config_hash,
-            "autonomous": true,
-            "subscription_confirmed": true,
             "acknowledge": true,
             "idempotency_key": "repair-consumer-policy"
         })),

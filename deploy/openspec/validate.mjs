@@ -157,31 +157,6 @@ async function readBoundedBody(response) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function readOperatorToken() {
-  const tokenFile =
-    process.env.FACTORY_OPERATOR_TOKEN_FILE ?? "/config/operator.token";
-  let token;
-  try {
-    token = readFileSync(tokenFile, "utf8").trim();
-  } catch {
-    throw new ValidationError(
-      "TOKEN_UNREADABLE",
-      "the operator token file is not readable",
-    );
-  }
-  if (
-    token.length === 0 ||
-    token.length > 4096 ||
-    /[\s\x00-\x1f]/.test(token)
-  ) {
-    throw new ValidationError(
-      "TOKEN_INVALID",
-      "the operator token file is empty or malformed",
-    );
-  }
-  return token;
-}
-
 async function fetchProjection() {
   const requestId = process.env.FACTORY_OPENSPEC_REQUEST_ID ?? "";
   if (
@@ -204,7 +179,6 @@ async function fetchProjection() {
       "FACTORY_CORE_URL must be an http(s) origin",
     );
   }
-  const token = readOperatorToken();
   const timeoutMs = Number(
     process.env.FACTORY_OPENSPEC_FETCH_TIMEOUT_MS ?? FETCH_TIMEOUT_MS,
   );
@@ -220,7 +194,6 @@ async function fetchProjection() {
         `${coreUrl}/agentic/requests/${encodeURIComponent(requestId)}/openspec`,
         {
           method: "GET",
-          headers: { authorization: `Bearer ${token}` },
           redirect: "error",
           signal: controller.signal,
         },

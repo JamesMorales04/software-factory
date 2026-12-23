@@ -25,7 +25,7 @@ use crate::workspace::path_covered;
 use chrono::Utc;
 use sqlx_sqlite::SqliteConnection;
 
-use crate::lead::validate_repository_paths;
+use crate::lead::{RiskClass, validate_repository_paths};
 
 /// Semantic reference used by FIXTURE execution, which performs no billable
 /// provider inference and therefore has no ledger envelope or balance. It is a
@@ -479,11 +479,9 @@ pub(super) async fn authorize_campaign_in_tx(
         return Err(Error::Invalid("campaign authorization input"));
     }
     validate_operation_limits(&input.operations)?;
-    if input.risk_class != "R0" {
-        return Err(Error::Forbidden(
-            "only R0 execution is enabled; R1-R3 require protected approval".into(),
-        ));
-    }
+    let risk_class = parse_risk_class(&input.risk_class).ok_or_else(|| {
+        Error::Forbidden("risk class is not a recognized execution risk class".into())
+    })?;
     let fixture = input.execution_mode == "FIXTURE";
     let provider = input.execution_mode == "TRUSTED_LOCAL_PROVIDER";
     if !fixture && !provider {
@@ -674,19 +672,14 @@ pub(super) async fn authorize_campaign_in_tx(
             "FIXTURE execution cannot satisfy a frozen dependency plan; no candidate is authorized. Use TRUSTED_LOCAL_PROVIDER or remove the dependency plan".into(),
         ));
     }
-    if action_spec.allowed_paths.is_empty() {
-        return Err(Error::Forbidden(
-            "campaign action has no frozen allowed-path scope".into(),
-        ));
-    }
-    if let Some(path) = action_spec
+    if !action_spec
         .allowed_paths
         .iter()
-        .find(|path| !path_covered(path, &input.authorized_paths))
+        .all(|path| path_covered(path, &input.authorized_paths))
     {
-        return Err(Error::Forbidden(format!(
-            "action path {path:?} is outside the campaign authorized paths"
-        )));
+        return Err(Error::Forbidden(
+            "the ActionSpec paths exceed the campaign authorized paths".into(),
+        ));
     }
     if provider {
         let allowed = ["write_file", "run_command", "gateway_call"];
@@ -726,9 +719,9 @@ pub(super) async fn authorize_campaign_in_tx(
                 "provider route does not match the standing delegation".into(),
             ));
         }
-        if !grant.risk_classes.contains(&crate::lead::RiskClass::R0) {
+        if !grant.risk_classes.contains(&risk_class) {
             return Err(Error::Forbidden(
-                "standing delegation does not authorize R0".into(),
+                "standing delegation does not authorize the requested risk class".into(),
             ));
         }
         if action_spec
@@ -840,7 +833,8 @@ pub(super) async fn authorize_campaign_in_tx(
         .bind(campaign_id)
         .execute(&mut *transaction)
         .await?;
-    sqlx::query::query("UPDATE actions SET risk='R0' WHERE id=?1")
+    sqlx::query::query("UPDATE actions SET risk=?1 WHERE id=?2")
+        .bind(&input.risk_class)
         .bind(&action_id)
         .execute(&mut *transaction)
         .await?;
@@ -849,8 +843,8 @@ pub(super) async fn authorize_campaign_in_tx(
         campaign_id,
         "campaign.authorized",
         &format!(
-            "authorization={} policy={} risk=R0 mode={}",
-            input.authorization_id, policy.policy_id, input.execution_mode
+            "authorization={} policy={} risk={} mode={}",
+            input.authorization_id, policy.policy_id, input.risk_class, input.execution_mode
         ),
     )
     .await?;
@@ -898,8 +892,19 @@ pub(super) fn decode_execution_policy(json: &str) -> Result<ExecutionPolicyV2, E
     }
 }
 
+fn parse_risk_class(value: &str) -> Option<RiskClass> {
+    match value {
+        "R0" => Some(RiskClass::R0),
+        "R1" => Some(RiskClass::R1),
+        "R2" => Some(RiskClass::R2),
+        "R3" => Some(RiskClass::R3),
+        _ => None,
+    }
+}
+
 fn scope_digest(input: &NewCampaignAuthorization) -> String {
     let canonical = serde_json::json!({
+        "riskClass": input.risk_class,
         "authorizedPaths": input.authorized_paths,
         "provider": input.provider,
         "model": input.model,
@@ -1221,7 +1226,7 @@ mod tests {
 
     fn subscription_policy() -> ExecutionPolicyV3 {
         let binding = crate::execution_policy::SubscriptionBinding {
-            route: crate::execution_policy::SubscriptionRoute::OpenCodeGo,
+            route: crate::execution_policy::SubscriptionRoute::new("opencode-go"),
             entitlement: crate::execution_policy::ProviderEntitlement::Unknown {
                 reason: "not verified in milestone one".into(),
             },
@@ -1267,7 +1272,7 @@ mod tests {
         spec.dependencies_required = true;
         spec.dependency_plan = None;
         let spec_json = serde_json::to_string(&spec).unwrap();
-        let spec_sha256 = crate::device_session::sha256_hex(&spec_json);
+        let spec_sha256 = crate::hashing::sha256_hex(&spec_json);
         sqlx::query::query(
             "UPDATE action_specs SET spec_json=?1,spec_sha256=?2 WHERE action_id=?3",
         )
@@ -1318,7 +1323,7 @@ mod tests {
         spec.dependencies_required = true;
         spec.dependency_plan = Some(plan);
         let spec_json = serde_json::to_string(&spec).unwrap();
-        let spec_sha256 = crate::device_session::sha256_hex(&spec_json);
+        let spec_sha256 = crate::hashing::sha256_hex(&spec_json);
         sqlx::query::query(
             "UPDATE action_specs SET spec_json=?1,spec_sha256=?2 WHERE action_id=?3",
         )

@@ -7,7 +7,7 @@ the command-center information architecture, design system and several modules
 are in progress. This document is not evidence that a planned view exists.
 
 **Authority:** Core owns state, authorization, budgets, evidence and acceptance.
-Office is an authenticated projection/client. It never writes SQLite, controls
+Office is a local-direct projection/client. The single local Owner has no Factory login, enrollment, session cookie, CSRF token, recovery code or device pairing; internal service tokens stay out of Office. It never writes SQLite, controls
 Workers directly, reads provider credentials or grants authority.
 
 ## Product job

@@ -12,7 +12,6 @@ without a new host dependency.
 
 from __future__ import annotations
 
-import http.cookiejar
 import json
 import os
 import re
@@ -255,16 +254,6 @@ class Config:
     @property
     def model_dir(self) -> Path:
         return self.run_dir / "model"
-
-    @property
-    def cookie_jar(self) -> Path:
-        return self.run_dir / "cookies.txt"
-
-    @property
-    def storage_state(self) -> Path:
-        """Playwright storageState JSON exported from the driver cookie jar."""
-
-        return self.run_dir / "cookies.storage.json"
 
     @property
     def state_path(self) -> Path:
@@ -939,77 +928,11 @@ class Compose:
 
 
 class Api:
-    """Cookie/CSRF-aware client for the real Core HTTP API."""
+    """Direct local Core HTTP client (no cookies, sessions or CSRF)."""
 
     def __init__(self, config: Config):
         self.config = config
-        self.jar = http.cookiejar.LWPCookieJar(str(config.cookie_jar))
-        if config.cookie_jar.exists():
-            try:
-                self.jar.load(ignore_discard=True, ignore_expires=True)
-            except (OSError, http.cookiejar.LoadError):
-                # A stale jar is not an authorization bypass; the stage that
-                # needs the session will fail closed with a Core 401/403.
-                self.jar = http.cookiejar.LWPCookieJar(str(config.cookie_jar))
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.jar)
-        )
         self.last_response = ""
-
-    def _save(self) -> None:
-        ensure_dir(self.config.cookie_jar.parent)
-        try:
-            self.jar.save(ignore_discard=True, ignore_expires=True)
-            os.chmod(self.config.cookie_jar, 0o600)
-        except OSError:
-            pass
-        self._write_storage_state()
-
-    def storage_state(self) -> dict[str, Any]:
-        """Playwright storageState for the exact session cookies in this jar.
-
-        The browser lane must consume the same authenticated session the driver
-        produced. Exporting from the already-parsed LWP cookie jar avoids a
-        second, divergent cookie parser. Cookie values are never logged.
-        """
-
-        cookies = []
-        for cookie in self.jar:
-            rest = getattr(cookie, "_rest", {}) or {}
-            same_site = rest.get("SameSite") or rest.get("samesite")
-            if same_site not in {"Strict", "Lax", "None"}:
-                same_site = None
-            entry: dict[str, Any] = {
-                "name": cookie.name,
-                "value": cookie.value,
-                "domain": cookie.domain or "",
-                "path": cookie.path or "/",
-                "expires": int(cookie.expires) if cookie.expires else -1,
-                "httpOnly": bool(
-                    cookie.has_nonstandard_attr("HttpOnly")
-                    or rest.get("HttpOnly") in (True, "True", "true")
-                ),
-                "secure": bool(cookie.secure),
-            }
-            if same_site:
-                entry["sameSite"] = same_site
-            cookies.append(entry)
-        return {"cookies": cookies, "origins": []}
-
-    def _write_storage_state(self) -> None:
-        path = self.config.storage_state
-        ensure_dir(path.parent)
-        payload = json.dumps(self.storage_state(), indent=2, sort_keys=True) + "\n"
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(payload, encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        temporary.replace(path)
-
-    def csrf(self) -> str:
-        for cookie in self.jar:
-            if cookie.name == "factory_csrf":
-                return cookie.value
-        return ""
 
     def request(
         self,
@@ -1027,10 +950,6 @@ class Api:
             headers["Content-Type"] = "application/json"
         if origin:
             headers["Origin"] = self.config.base
-        if method.upper() not in {"GET", "HEAD", "OPTIONS"}:
-            csrf = self.csrf()
-            if csrf:
-                headers["x-factory-csrf"] = csrf
         request = urllib.request.Request(
             f"{self.config.base}{path}",
             data=data,
@@ -1038,7 +957,7 @@ class Api:
             method=method.upper(),
         )
         try:
-            with self.opener.open(request, timeout=timeout or 60) as response:
+            with urllib.request.urlopen(request, timeout=timeout or 60) as response:
                 payload = response.read().decode("utf-8")
                 self.last_response = payload
         except urllib.error.HTTPError as error:
@@ -1049,7 +968,6 @@ class Api:
             ) from error
         except urllib.error.URLError as error:
             raise ScenarioError(f"HTTP transport failure for {method.upper()} {path}: {error}") from error
-        self._save()
         return payload
 
     def json(self, method: str, path: str, body: Any | None = None, **kwargs: Any) -> Any:
@@ -1070,7 +988,6 @@ class Api:
 
     def text(self, path: str) -> str:
         return self.request("GET", path)
-
 
 def wait_url(url: str, timeout: int | None, *, interval: float = 1.0) -> None:
     deadline = None if timeout is None else time.monotonic() + timeout
@@ -1898,8 +1815,4 @@ def cleanup(config: Config, compose: Compose) -> dict[str, Any]:
     shutil.rmtree(config.git_dir, ignore_errors=True)
     shutil.rmtree(config.model_dir, ignore_errors=True)
     shutil.rmtree(config.run_dir / "tmp", ignore_errors=True)
-    try:
-        config.cookie_jar.unlink(missing_ok=True)
-    except OSError:
-        pass
     return {"status": status, "exitCode": exit_code, "stderr": stderr}

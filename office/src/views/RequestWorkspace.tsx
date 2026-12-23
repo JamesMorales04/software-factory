@@ -19,7 +19,6 @@ import {
   type LeadQuestion,
   newIdempotencyKey,
   type PlanSummary,
-  type ProviderExtraUsageView,
 } from "../coreApi";
 import { shortId } from "../format";
 import { useI18n } from "../i18n";
@@ -29,7 +28,6 @@ import { RequestAssessment } from "./RequestAssessment";
 import { RequestPlan } from "./RequestPlan";
 import {
   currentPlanningReview,
-  IntakeModeBadge,
   IntakeStateBadge,
   isTerminalIntakeState,
   supportsIntakeFollowUp,
@@ -72,12 +70,6 @@ export function RequestWorkspace() {
   const [notice, setNotice] = useState<string | null>(null);
   const [fencedCampaignId, setFencedCampaignId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [rationale, setRationale] = useState("");
-  const [approvedScope, setApprovedScope] = useState(false);
-  const [extraUsageConfirmed, setExtraUsageConfirmed] = useState(false);
-  const [extraUsage, setExtraUsage] = useState<ProviderExtraUsageView | null>(
-    null,
-  );
   const [messageBody, setMessageBody] = useState("");
   const [cancelOpen, setCancelOpen] = useState(false);
   const [repairOpen, setRepairOpen] = useState(false);
@@ -191,20 +183,6 @@ export function RequestWorkspace() {
 
   useEffect(() => {
     latestRequestId.current = requestId;
-    let active = true;
-    coreApi
-      .getProviderExtraUsage("opencode-go")
-      .then((view) => {
-        if (active && latestRequestId.current === requestId)
-          setExtraUsage(view);
-      })
-      .catch(() => {
-        if (active && latestRequestId.current === requestId)
-          setExtraUsage(null);
-      });
-    return () => {
-      active = false;
-    };
   }, [requestId]);
 
   useEffect(() => {
@@ -216,9 +194,6 @@ export function RequestWorkspace() {
     setActionError(null);
     setNotice(null);
     setFencedCampaignId(null);
-    setRationale("");
-    setApprovedScope(false);
-    setExtraUsageConfirmed(false);
     setMessageBody("");
     setCancelOpen(false);
     setCancelReason("");
@@ -387,8 +362,6 @@ export function RequestWorkspace() {
     "BLOCKED",
     "FAILED",
   ].includes(data.state);
-  const authorizationAvailable = data.authorization.available;
-  const isAutopilot = data.mode === "AUTONOMOUS";
   const offline = connectionError !== null;
   const planning = data.planning ?? null;
   const planningReady = planning?.ready === true;
@@ -396,8 +369,7 @@ export function RequestWorkspace() {
   const participantPlan = planning?.participantPlan ?? null;
   const participantPlanIncomplete =
     participantPlan?.required === true && participantPlan.ready !== true;
-  const planningIncomplete =
-    !terminal && !planningReady && (isAutopilot || data.plan !== null);
+  const planningIncomplete = !terminal && !planningReady;
   const reviewBinding = currentPlanningReview(planning);
   const planningReviewStatus = reviewBinding.status;
   const coreStopped = data.state === "BLOCKED" || data.state === "FAILED";
@@ -414,20 +386,14 @@ export function RequestWorkspace() {
       ? t("request.planning.rejectedTitle")
       : coreStopped
         ? t("request.planning.stoppedTitle")
-        : isAutopilot
-          ? t("request.planning.preparingTitle")
-          : t("request.planning.incompleteTitle");
+        : t("request.planning.preparingTitle");
   const planningCalloutBody = planningWaitingForOwner
     ? t("request.planning.waitingBody")
     : planningRejected
       ? t("request.planning.rejectedBody")
       : coreStopped
         ? t("request.planning.stoppedBody")
-        : isAutopilot
-          ? t("request.planning.incompleteBodyAutopilot")
-          : t("request.planning.incompleteBody");
-  const environmentReady =
-    !data.environment?.required || data.environment.status === "FROZEN";
+        : t("request.planning.incompleteBodyAutopilot");
   const planningProblemValues = participantPlan
     ? [
         ...participantPlan.missingRoles,
@@ -435,112 +401,6 @@ export function RequestWorkspace() {
         ...participantPlan.missingAssignments,
       ]
     : [];
-  const approvalReady =
-    data.state === "AWAITING_APPROVAL" && data.plan !== null;
-  const approveDisabled =
-    busy !== null ||
-    offline ||
-    !approvalReady ||
-    !planningReady ||
-    !environmentReady ||
-    rationale.trim() === "" ||
-    !approvedScope;
-
-  async function assess() {
-    if (!data) return;
-    await runAction(
-      "assess",
-      async () => {
-        await coreApi.assessIntakeRequest(data.id);
-      },
-      t("request.notice.assessed"),
-    );
-  }
-
-  async function saveExtraUsageDeclaration() {
-    if (!extraUsageConfirmed) return;
-    await runAction(
-      "extra-usage",
-      async () => {
-        const next = await coreApi.declareProviderExtraUsage("opencode-go", {
-          statement:
-            "I confirm OpenCode Go Extra Usage is disabled for this Factory provider configuration.",
-          idempotency_key: newIdempotencyKey(),
-        });
-        setExtraUsage(next);
-        setExtraUsageConfirmed(false);
-      },
-      t("request.subscription.savedOnce"),
-    );
-  }
-
-  async function revokeExtraUsageDeclaration() {
-    await runAction(
-      "extra-usage",
-      async () => {
-        const next = await coreApi.revokeProviderExtraUsage("opencode-go");
-        setExtraUsage(next);
-      },
-      t("request.subscription.revoked"),
-    );
-  }
-
-  async function confirmSubscription() {
-    const persisted = extraUsage?.active === true;
-    if (!data || (!persisted && !extraUsageConfirmed)) return;
-    await runAction(
-      "subscription",
-      async () => {
-        const now = Date.now();
-        await coreApi.createIntakeSubscriptionAdmission(data.id, {
-          assumption_id: `owner-${data.id}-${now}`,
-          confirmed_by: "Product Owner",
-          confirmed_at_ms: now,
-          valid_until_ms: now + 24 * 60 * 60 * 1000,
-          extra_usage_disabled: persisted ? undefined : true,
-          statement:
-            "I confirm OpenCode Go Extra Usage is disabled for this Factory subscription route.",
-          test_profile_id: "opencode-go-subscription",
-          idempotency_key: newIdempotencyKey(),
-        });
-      },
-      t("request.subscription.confirmed"),
-    );
-  }
-
-  async function completeAssessment() {
-    if (!data) return;
-    await runAction(
-      "freeze",
-      async () => {
-        await coreApi.assessIntakeRequest(data.id);
-      },
-      t("request.notice.frozen"),
-    );
-  }
-
-  async function approve(event: React.FormEvent) {
-    event.preventDefault();
-    if (!data?.plan) return;
-    if (!authorizationAvailable || rationale.trim() === "" || !approvedScope) {
-      return;
-    }
-    const planHash = data.plan.plan_hash;
-    const ok = await runAction(
-      "approve",
-      async () => {
-        await coreApi.approveIntakeRequest(data.id, {
-          expected_plan_hash: planHash,
-          rationale: rationale.trim(),
-        });
-      },
-      t("request.notice.approved"),
-    );
-    if (ok) {
-      setRationale("");
-      setApprovedScope(false);
-    }
-  }
 
   async function sendMessage(event: React.FormEvent) {
     event.preventDefault();
@@ -714,7 +574,6 @@ export function RequestWorkspace() {
         actions={
           <>
             <IntakeStateBadge state={data.state} />
-            <IntakeModeBadge mode={data.mode} />
             {data.campaignId && (
               <Link
                 className={buttonClass("secondary")}
@@ -828,7 +687,7 @@ export function RequestWorkspace() {
                             ? planningProblemValues.join(", ")
                             : t("request.planning.participantAssignments"),
                       })
-                    : isAutopilot && !coreStopped
+                    : !coreStopped
                       ? t("request.planning.participantMissingAutopilot")
                       : t("request.planning.participantMissing")}
                 </p>
@@ -864,11 +723,9 @@ export function RequestWorkspace() {
           )}
           {planningWaitingForOwner ? (
             <>
-              {isAutopilot && (
-                <p className="muted">
-                  {t("request.planning.autopilotWaitingOwner")}
-                </p>
-              )}
+              <p className="muted">
+                {t("request.planning.autopilotWaitingOwner")}
+              </p>
               <Link
                 className={buttonClass("secondary")}
                 to={`/director?request=${encodeURIComponent(data.id)}`}
@@ -878,11 +735,7 @@ export function RequestWorkspace() {
             </>
           ) : planningRejected ? (
             <>
-              {isAutopilot && (
-                <p className="muted">
-                  {t("request.planning.autopilotRejected")}
-                </p>
-              )}
+              <p className="muted">{t("request.planning.autopilotRejected")}</p>
               <Link
                 className={buttonClass("secondary")}
                 to={`/director?request=${encodeURIComponent(data.id)}`}
@@ -909,15 +762,8 @@ export function RequestWorkspace() {
                 </Link>
               </div>
             </>
-          ) : isAutopilot ? (
-            <p className="muted">{t("request.planning.autopilotFreshness")}</p>
           ) : (
-            <Link
-              className={buttonClass("secondary")}
-              to={`/director?request=${encodeURIComponent(data.id)}`}
-            >
-              {t("request.planning.openDirector")}
-            </Link>
+            <p className="muted">{t("request.planning.autopilotFreshness")}</p>
           )}
         </div>
       )}
@@ -965,213 +811,9 @@ export function RequestWorkspace() {
                 <h2>{t("request.next.title")}</h2>
                 <span className="muted">{t("request.next.hint")}</span>
               </div>
-              {isAutopilot ? (
-                <p className="ui-callout ui-callout--info" role="status">
-                  {t("request.autopilot.status")}
-                </p>
-              ) : (
-                <>
-                  {data.state === "SUBMITTED" && (
-                    <>
-                      <p className="muted">
-                        {t("request.next.assessDescription")}
-                      </p>
-                      <Button
-                        variant="primary"
-                        disabled={busy !== null || offline}
-                        onClick={() => void assess()}
-                      >
-                        {busy === "assess"
-                          ? t("request.next.assessing")
-                          : t("request.next.assess")}
-                      </Button>
-                      <details className="request-subscription">
-                        <summary>{t("request.subscription.title")}</summary>
-                        <p className="muted">
-                          {t("request.subscription.help")}
-                        </p>
-                        {extraUsage?.active && extraUsage.declaration ? (
-                          <>
-                            <p className="muted" role="status">
-                              {t("request.subscription.persisted").replace(
-                                "{date}",
-                                formatDate(extraUsage.declaration.declaredAt),
-                              )}
-                            </p>
-                            <p className="muted">
-                              {t("request.subscription.persistedHelp")}
-                            </p>
-                            <Button
-                              variant="secondary"
-                              disabled={busy !== null || offline}
-                              onClick={() => void revokeExtraUsageDeclaration()}
-                            >
-                              {busy === "extra-usage"
-                                ? t("request.subscription.saving")
-                                : t("request.subscription.revoke")}
-                            </Button>
-                          </>
-                        ) : (
-                          <>
-                            <Checkbox
-                              label={t("request.subscription.confirm")}
-                              checked={extraUsageConfirmed}
-                              onChange={(event) =>
-                                setExtraUsageConfirmed(event.target.checked)
-                              }
-                              disabled={busy !== null || offline}
-                            />
-                            <Button
-                              variant="secondary"
-                              disabled={
-                                busy !== null || offline || !extraUsageConfirmed
-                              }
-                              onClick={() => void saveExtraUsageDeclaration()}
-                            >
-                              {busy === "extra-usage"
-                                ? t("request.subscription.saving")
-                                : t("request.subscription.saveOnce")}
-                            </Button>
-                          </>
-                        )}
-                        <Button
-                          variant="secondary"
-                          disabled={
-                            busy !== null ||
-                            offline ||
-                            (!extraUsage?.active && !extraUsageConfirmed)
-                          }
-                          onClick={() => void confirmSubscription()}
-                        >
-                          {busy === "subscription"
-                            ? t("request.subscription.saving")
-                            : t("request.subscription.save")}
-                        </Button>
-                      </details>
-                    </>
-                  )}
-                  {data.state === "ASSESSING" && (
-                    <>
-                      <p className="muted" role="status">
-                        {t("request.next.assessingDescription")}
-                      </p>
-                      <Button
-                        disabled={busy !== null}
-                        onClick={() => void load(true)}
-                      >
-                        {t("request.next.refresh")}
-                      </Button>
-                    </>
-                  )}
-                  {data.state === "PLAN_READY" &&
-                    (data.proposal ? (
-                      <>
-                        <p className="muted">
-                          {t("request.next.freezeDescription")}
-                        </p>
-                        <Button
-                          variant="primary"
-                          disabled={busy !== null || offline}
-                          onClick={() => void completeAssessment()}
-                        >
-                          {busy === "freeze"
-                            ? t("request.next.freezing")
-                            : t("request.next.freeze")}
-                        </Button>
-                      </>
-                    ) : (
-                      <p className="muted">
-                        {t("request.next.readyNoProposal")}
-                      </p>
-                    ))}
-                  {data.state === "AWAITING_APPROVAL" &&
-                    (data.plan === null ? (
-                      <p className="ui-callout ui-callout--danger">
-                        {t("request.next.awaitingNoPlan")}
-                      </p>
-                    ) : (
-                      <form
-                        className="request-approval"
-                        onSubmit={(event) => void approve(event)}
-                      >
-                        <p className="muted">
-                          {t("request.approval.description")}
-                        </p>
-                        <dl className="request-facts">
-                          <div>
-                            <dt>{t("request.approval.planHash")}</dt>
-                            <dd>
-                              <code title={data.plan.plan_hash}>
-                                {data.plan.plan_hash}
-                              </code>
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("request.approval.profileRevision")}</dt>
-                            <dd>
-                              {data.profile.name} r{data.profile.revision} ·{" "}
-                              <code title={data.profile.contentHash}>
-                                {shortId(data.profile.contentHash, 12)}
-                              </code>
-                            </dd>
-                          </div>
-                        </dl>
-                        {!authorizationAvailable && (
-                          <p className="ui-callout ui-callout--danger">
-                            {data.authorization.reason ??
-                              t("request.approval.reasonFallback")}
-                          </p>
-                        )}
-                        {!environmentReady && (
-                          <p className="ui-callout ui-callout--attention">
-                            {t("request.approval.environmentRequired")}
-                          </p>
-                        )}
-                        <Textarea
-                          label={t("request.approval.rationale")}
-                          value={rationale}
-                          onChange={(event) => setRationale(event.target.value)}
-                          disabled={
-                            offline || !planningReady || !environmentReady
-                          }
-                          help={t("request.approval.rationaleHelp")}
-                          required
-                        />
-                        <Checkbox
-                          label={t("request.approval.reviewed")}
-                          checked={approvedScope}
-                          onChange={(event) =>
-                            setApprovedScope(event.target.checked)
-                          }
-                          disabled={
-                            offline || !planningReady || !environmentReady
-                          }
-                        />
-                        <div className="request-form-actions">
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={approveDisabled}
-                          >
-                            {busy === "approve"
-                              ? t("request.approval.record")
-                              : t("request.approval.approve")}
-                          </Button>
-                          {!authorizationAvailable && (
-                            <span className="muted">
-                              {t("request.approval.disabled")}
-                            </span>
-                          )}
-                          {authorizationAvailable && !planningReady && (
-                            <span className="muted">
-                              {t("request.approval.planningDisabled")}
-                            </span>
-                          )}
-                        </div>
-                      </form>
-                    ))}
-                </>
-              )}
+              <p className="ui-callout ui-callout--info" role="status">
+                {t("request.autopilot.status")}
+              </p>
             </Panel>
           )}
 

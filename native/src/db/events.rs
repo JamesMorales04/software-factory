@@ -247,7 +247,7 @@ mod tests {
              (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
               profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
               submission_json,submission_hash,idempotency_key,created_at,updated_at)
-             VALUES (?1,'project','objective','REVIEW_PLAN','profile','profile-revision',1,
+             VALUES (?1,'project','objective','AUTONOMOUS','profile','profile-revision',1,
                      'hash','profile','action','delegation','lead',NULL,'{}','hash',?2,?3,?3)",
         )
         .bind(request_id)

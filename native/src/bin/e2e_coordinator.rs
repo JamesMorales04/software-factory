@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
@@ -27,12 +26,10 @@ const SECRET_VALUES: &str = r"(-----BEGIN [A-Z ]*PRIVATE KEY-----|bearer\s+[a-z0
 #[derive(Clone, PartialEq, Eq)]
 struct Common {
     url: String,
-    bearer: Option<String>,
 }
 
 struct Api {
     base: String,
-    bearer: Option<String>,
     timeout: Duration,
 }
 
@@ -40,7 +37,6 @@ impl Api {
     fn new(common: &Common, timeout: Duration) -> Self {
         Self {
             base: common.url.trim_end_matches('/').to_string(),
-            bearer: common.bearer.clone(),
             timeout,
         }
     }
@@ -51,22 +47,9 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, String> {
-        if method != reqwest::Method::GET
-            && self
-                .bearer
-                .as_deref()
-                .is_none_or(|token| token.trim().is_empty())
-        {
-            return Err(format!(
-                "mutating request {path} requires a non-empty operator token from env/file before network"
-            ));
-        }
         let mut request = client_timeout(self.timeout)?
             .request(method, format!("{}{}", self.base, path))
             .header("content-type", "application/json");
-        if let Some(token) = &self.bearer {
-            request = request.bearer_auth(token);
-        }
         if let Some(body) = body {
             request = request.json(&body);
         }
@@ -99,32 +82,6 @@ impl Api {
 
     async fn put(&self, path: &str, body: Value) -> Result<Value, String> {
         self.request(reqwest::Method::PUT, path, Some(body)).await
-    }
-
-    async fn bootstrap(&self, code: &str) -> Result<Value, String> {
-        let path = "/auth/bootstrap";
-        let response = client_timeout(self.timeout)?
-            .post(format!("{}{path}", self.base))
-            .json(&serde_json::json!({"code": code, "deviceName": "Compose E2E"}))
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    format!("HTTP {path} TIMEOUT")
-                } else {
-                    format!("HTTP {path} failed: {error}")
-                }
-            })?;
-        let status = response.status();
-        let bytes = read_bounded_response(response, path).await?;
-        if !status.is_success() {
-            return Err(api_error_message(status.as_u16(), path, &bytes));
-        }
-        if bytes.is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_slice::<Value>(&bytes)
-            .map_err(|error| format!("HTTP {path} returned invalid JSON: {error}"))
     }
 }
 
@@ -228,16 +185,12 @@ async fn run(args: &[String]) -> Result<(), String> {
             )
             .await
         }
-        Some("enroll") => {
-            reject_unknown_flags(
-                &args[1..],
-                &["--state", "--url", "--code-file", "--timeout-secs"],
-            )?;
+        Some("access") => {
+            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
             let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
-            enroll_stage(
+            access_stage(
                 &PathBuf::from(flag(&args[1..], "--state")?),
                 &parse_common(&args[1..])?,
-                &PathBuf::from(flag(&args[1..], "--code-file")?),
                 timeout,
             )
             .await
@@ -246,16 +199,6 @@ async fn run(args: &[String]) -> Result<(), String> {
             reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
             let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
             freeze_stage(
-                &PathBuf::from(flag(&args[1..], "--state")?),
-                &parse_common(&args[1..])?,
-                timeout,
-            )
-            .await
-        }
-        Some("delegate") => {
-            reject_unknown_flags(&args[1..], &["--state", "--url", "--timeout-secs"])?;
-            let timeout = Duration::from_secs(timeout_secs(&args[1..], 60)?);
-            delegate_stage(
                 &PathBuf::from(flag(&args[1..], "--state")?),
                 &parse_common(&args[1..])?,
                 timeout,
@@ -345,9 +288,8 @@ Usage:
   factory-e2e-core cassette --path FILE
   factory-e2e-core prepare --run-dir DIR [--cassette FILE]
   factory-e2e-core import  --state FILE --url URL [--timeout-secs N]
-  factory-e2e-core enroll   --state FILE --url URL --code-file FILE [--timeout-secs N]
+  factory-e2e-core access   --state FILE --url URL [--timeout-secs N]
   factory-e2e-core freeze   --state FILE --url URL [--timeout-secs N]
-  factory-e2e-core delegate --state FILE --url URL [--timeout-secs N]
   factory-e2e-core settings --state FILE --url URL [--timeout-secs N]
   factory-e2e-core intake   --state FILE --url URL [--timeout-secs N]
   factory-e2e-core assess   --state FILE --url URL [--timeout-secs N]
@@ -356,9 +298,9 @@ Usage:
   factory-e2e-core restart  --state FILE --url URL [--timeout-secs N]
   factory-e2e-core summary  --state FILE --artifacts DIR
 
-Tokens come only from FACTORY_OPERATOR_TOKEN or FACTORY_E2E_TOKEN_FILE mode 0600;
-never from argv. This binary runs inside Compose. It has no Podman/Compose client
-and no socket."
+Local Office access is direct: this binary uses no Factory operator token,
+login, session cookie or enrollment code. This binary runs inside Compose. It
+has no Podman/Compose client and no socket."
     );
 }
 
@@ -388,42 +330,7 @@ fn parse_common(args: &[String]) -> Result<Common, String> {
             "URL host {host:?} is not an allowed Compose/loopback host"
         ));
     }
-    Ok(Common {
-        url,
-        bearer: credential_token()?,
-    })
-}
-
-fn credential_token() -> Result<Option<String>, String> {
-    if let Ok(token) = env::var("FACTORY_OPERATOR_TOKEN")
-        && !token.trim().is_empty()
-    {
-        return Ok(Some(token));
-    }
-    let Ok(path) = env::var("FACTORY_E2E_TOKEN_FILE") else {
-        return Ok(None);
-    };
-    let metadata =
-        fs::metadata(&path).map_err(|error| format!("cannot stat token file: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o777 != 0o600 {
-            return Err("token file must have mode exactly 0600".into());
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-    }
-    let token = fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read token file: {error}"))?
-        .trim()
-        .to_string();
-    if token.is_empty() {
-        return Err("token file is empty".into());
-    }
-    Ok(Some(token))
+    Ok(Common { url })
 }
 
 fn flag(args: &[String], name: &str) -> Result<String, String> {
@@ -524,11 +431,7 @@ fn api_error_message(status: u16, path: &str, body: &[u8]) -> String {
 }
 
 fn request(common: &Common) -> Result<reqwest::RequestBuilder, String> {
-    let mut builder = client()?.get(&common.url);
-    if let Some(token) = &common.bearer {
-        builder = builder.bearer_auth(token);
-    }
-    Ok(builder)
+    Ok(client()?.get(&common.url))
 }
 
 async fn wait_health(common: &Common, deadline: Instant) -> Result<(), String> {
@@ -698,140 +601,42 @@ async fn admit_scope(api: &Api, scope: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn read_bootstrap_code(
-    state_path: &Path,
-    code_file: &Path,
-) -> Result<(String, fs::Metadata), String> {
-    use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-
-    let run_dir = state_path
-        .parent()
-        .ok_or_else(|| "state file has no parent run directory".to_string())?;
-    let expected = run_dir.join("bootstrap-code");
-    if code_file != expected.as_path()
-        || code_file.file_name().and_then(|name| name.to_str()) != Some("bootstrap-code")
-    {
-        return Err("bootstrap code file must be exactly <run-dir>/bootstrap-code".into());
-    }
-    if !run_dir.join("run.json").is_file() {
-        return Err("bootstrap code requires an owned run marker".into());
-    }
-    let link = fs::symlink_metadata(code_file)
-        .map_err(|error| format!("cannot inspect bootstrap code: {error}"))?;
-    if link.file_type().is_symlink() || !link.is_file() {
-        return Err("bootstrap code must be a regular file, not a symlink".into());
-    }
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(code_file)
-        .map_err(|error| format!("cannot open bootstrap code without following links: {error}"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("cannot stat opened bootstrap code: {error}"))?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o777 != 0o600
-        || metadata.len() > 4096
-    {
-        return Err("bootstrap code must be regular, owned, mode 0600 and <=4096 bytes".into());
-    }
-    let mut code = String::new();
-    file.read_to_string(&mut code)
-        .map_err(|error| format!("cannot read bootstrap code: {error}"))?;
-    Ok((code.trim().to_string(), metadata))
-}
-
-#[cfg(unix)]
-fn remove_bootstrap_code(
-    state_path: &Path,
-    code_file: &Path,
-    opened: &fs::Metadata,
-) -> Result<(), String> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::io::AsRawFd;
-
-    let run_dir = state_path
-        .parent()
-        .ok_or_else(|| "state file has no parent run directory".to_string())?;
-    let current = fs::symlink_metadata(code_file)
-        .map_err(|error| format!("cannot re-inspect bootstrap code: {error}"))?;
-    if !current.file_type().is_file()
-        || current.dev() != opened.dev()
-        || current.ino() != opened.ino()
-        || current.nlink() != opened.nlink()
-    {
-        return Err("bootstrap code path changed before safe unlink; left in place".into());
-    }
-    let parent = fs::File::open(run_dir)
-        .map_err(|error| format!("cannot open owned run directory: {error}"))?;
-    let name = CString::new(
-        code_file
-            .file_name()
-            .ok_or_else(|| "bootstrap code has no file name".to_string())?
-            .as_bytes(),
-    )
-    .map_err(|_| "bootstrap code name contains NUL".to_string())?;
-    let result = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "safe bootstrap code unlink failed: {}",
-            std::io::Error::last_os_error()
-        ))
-    }
-}
-
-async fn enroll_stage(
-    state_path: &Path,
-    common: &Common,
-    code_file: &Path,
-    timeout: Duration,
-) -> Result<(), String> {
+async fn access_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
     require_fixture_mode()?;
-    #[cfg(not(unix))]
+    let mut state = read_json(state_path)?;
+    let api = Api::new(common, timeout);
+    let access = api.get("/access/status").await?;
+    if access
+        .get("local")
+        .and_then(|local| local.get("status"))
+        .and_then(Value::as_str)
+        != Some("AVAILABLE")
     {
-        let _ = (state_path, common, code_file, timeout);
-        return Err("secure bootstrap code channel requires unix".into());
+        return Err("local direct access is not reported AVAILABLE by Core".into());
     }
-    #[cfg(unix)]
-    {
-        let (code, metadata) = read_bootstrap_code(state_path, code_file)?;
-        if code.is_empty() || code == "OWNER_ALREADY_ENROLLED" {
-            return Err("bootstrap code is empty or the owner is already enrolled".into());
+    let deadline = Instant::now() + timeout;
+    loop {
+        let workers = api.get("/workers").await?;
+        if workers.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|worker| worker.to_string().contains("compose-worker"))
+        }) {
+            break;
         }
-        let mut state = read_json(state_path)?;
-        let api = Api::new(common, timeout);
-        api.bootstrap(&code).await?;
-        let setup = api.get("/setup/status").await?;
-        if setup.get("required").and_then(Value::as_bool) != Some(false) {
-            return Err("enrollment did not clear the setup requirement".into());
+        if Instant::now() >= deadline {
+            return Err("Compose Worker did not register before the deadline".into());
         }
-        let deadline = Instant::now() + timeout;
-        loop {
-            let workers = api.get("/workers").await?;
-            if workers.as_array().is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|worker| worker.to_string().contains("compose-worker"))
-            }) {
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err("Compose Worker did not register before the deadline".into());
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        remove_bootstrap_code(state_path, code_file, &metadata)?;
-        state_set(&mut state, "enrolled_at", Value::Number(timestamp().into()))?;
-        write_json(state_path, &state)?;
-        println!("e2e-core: shadow enroll DONE");
-        Ok(())
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    state_set(
+        &mut state,
+        "access_checked_at",
+        Value::Number(timestamp().into()),
+    )?;
+    write_json(state_path, &state)?;
+    println!("e2e-core: shadow access DONE");
+    Ok(())
 }
 
 async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> Result<(), String> {
@@ -865,57 +670,6 @@ async fn freeze_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
     Ok(())
 }
 
-fn delegate_expiry() -> String {
-    (Utc::now() + ChronoDuration::days(1)).to_rfc3339_opts(SecondsFormat::Micros, true)
-}
-
-async fn delegate_stage(
-    state_path: &Path,
-    common: &Common,
-    timeout: Duration,
-) -> Result<(), String> {
-    require_fixture_mode()?;
-    let state = read_json(state_path)?;
-    let api = Api::new(common, timeout);
-    let project_id = path_id(&state_string(&state, "project_id")?)?;
-    let expires = delegate_expiry();
-    api.post(
-        "/delegations",
-        serde_json::json!({
-            "delegation": {
-                "id": "e2e-grant",
-                "principalId": "owner",
-                "auditId": "e2e",
-                "projectId": project_id,
-                "revision": 1,
-                "contentHash": "",
-                "objectiveClasses": ["feature"],
-                "allowedPaths": ["src"],
-                "capabilities": ["repository-edit", "generic-toolchain"],
-                "riskClasses": ["R0", "R1"],
-                "autonomousStart": false,
-                "autonomousRiskClasses": [],
-                "route": {"provider": "opencode", "model": "deepseek-v4.1-flash", "mode": "build"},
-                "maxAttempts": 2,
-                "maxTimeoutSecs": 300,
-                "maxRepairCycles": 0,
-                "maxWallClockSecs": 1800,
-                "maxParallel": 1,
-                "maxSessions": 16,
-                "maxRequests": 4,
-                "maxCumulativeSessions": 32,
-                "maxCumulativeAttempts": 32,
-                "expiresAt": expires
-            },
-            "idempotency_key": "e2e-delegation"
-        }),
-    )
-    .await?;
-    write_json(state_path, &state)?;
-    println!("e2e-core: shadow delegate DONE");
-    Ok(())
-}
-
 async fn settings_stage(
     state_path: &Path,
     common: &Common,
@@ -927,30 +681,22 @@ async fn settings_stage(
     let project_id = path_id(&state_string(&state, "project_id")?)?;
     let config_hash = state_string(&state, "project_config_hash")?;
     let role = serde_json::json!({
-        "provider": "opencode-go",
+        "provider": "opencode",
         "model": "deepseek-v4.1-flash",
         "reasoning": "medium"
     });
-    for (provider, base, default) in [
-        (
-            "opencode",
-            "https://opencode.ai/inference/go/openai/v1",
-            false,
-        ),
-        ("opencode-go", "http://model-fixture:8080/v1", true),
-    ] {
-        api.put(
-            &format!("/settings/providers/{provider}"),
-            serde_json::json!({
-                "model": "deepseek-v4.1-flash",
-                "baseUrl": base,
-                "credential": "compose-fixture-credential-0123456789",
-                "enabled": true,
-                "isDefault": default
-            }),
-        )
-        .await?;
-    }
+    api.put(
+        "/settings/providers/opencode",
+        serde_json::json!({
+            "adapter": "openai-chat-completions",
+            "model": "deepseek-v4.1-flash",
+            "baseUrl": "http://model-fixture:8080/v1",
+            "credential": "compose-fixture-credential-0123456789",
+            "enabled": true,
+            "isDefault": true
+        }),
+    )
+    .await?;
     api.put(
         "/settings/runtime",
         serde_json::json!({"semanticReviewEnabled": true}),
@@ -977,7 +723,7 @@ async fn settings_stage(
                     "escalateAfterUnsuccessfulReplans": 1,
                     "observationTimeoutSecs": 300
                 },
-                "auto_start": {"enabled": false, "risk_classes": []}
+                "auto_start": {"enabled": true, "risk_classes": ["R0"]}
             }),
         )
         .await?;
@@ -1029,6 +775,37 @@ async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
     let profile_id = path_id(&state_string(&state, "profile_id")?)?;
     let objective =
         "Add the deterministic Compose fixture candidate and cover it with frozen checks.";
+    let model_dir = PathBuf::from(state_string(&state, "model_dir")?);
+    fs::create_dir_all(&model_dir).map_err(|error| format!("cannot create model dir: {error}"))?;
+    let context_path = model_dir.join("context.json");
+    let base_revision = state_string(&state, "project_base_commit")?;
+    let project_config_hash = state_string(&state, "project_config_hash")?;
+    let model_context = |intake_id: &str, action_id: &str, lead_request_id: &str| {
+        serde_json::json!({
+            "schema": "factory-compose-model-fixture-v1",
+            "projectId": project_id.clone(),
+            "intakeRequestId": intake_id,
+            "requestId": lead_request_id,
+            "actionId": action_id,
+            "objective": objective,
+            "baseRevision": base_revision,
+            "projectConfigHash": project_config_hash,
+            "qualityProfile": "generic",
+            "allowedPaths": ["src"],
+            "capabilities": ["repository-edit", "generic-toolchain"],
+            "provider": "opencode",
+            "model": "deepseek-v4.1-flash",
+            "checks": [
+                {"id":"build","kind":"build","description":"deterministic build","command":["true"],"expectExit":0,"timeoutSecs":30},
+                {"id":"test","kind":"test","description":"deterministic test","command":["true"],"expectExit":0,"timeoutSecs":30},
+                {"id":"functional","kind":"functional","description":"provider candidate content exists","command":["grep","-q","provider candidate","src/provider.txt"],"expectExit":0,"timeoutSecs":30},
+                {"id":"negative","kind":"negative","description":"absent content is rejected","command":["grep","-q","absent","src/provider.txt"],"expectExit":1,"timeoutSecs":30}
+            ]
+        })
+    };
+    // The single AUTONOMOUS mode enqueues autopilot immediately after the POST,
+    // so the deterministic template must exist before the request is created.
+    write_json(&context_path, &model_context("", "", ""))?;
     let created = api
         .post(
             "/intake/requests",
@@ -1036,7 +813,6 @@ async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
                 "project_id": project_id,
                 "objective": objective,
                 "execution_profile_id": profile_id,
-                "mode": "REVIEW_PLAN",
                 "idempotency_key": "e2e-intake-request",
                 "authorized_micros": 5000000
             }),
@@ -1048,30 +824,15 @@ async fn intake_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
     for scope in [intake_id.as_str(), lead_request_id.as_str(), "*"] {
         admit_scope(&api, scope).await?;
     }
-    let model_dir = PathBuf::from(state_string(&state, "model_dir")?);
-    let context = serde_json::json!({
-        "schema": "factory-compose-model-fixture-v1",
-        "projectId": project_id.clone(),
-        "intakeRequestId": intake_id.clone(),
-        "requestId": lead_request_id.clone(),
-        "actionId": action_id.clone(),
-        "objective": objective,
-        "baseRevision": state_string(&state, "project_base_commit")?,
-        "projectConfigHash": state_string(&state, "project_config_hash")?,
-        "qualityProfile": "generic",
-        "allowedPaths": ["src"],
-        "capabilities": ["repository-edit", "generic-toolchain"],
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
-        "checks": [
-            {"id":"build","kind":"build","description":"deterministic build","command":["true"],"expectExit":0,"timeoutSecs":30},
-            {"id":"test","kind":"test","description":"deterministic test","command":["true"],"expectExit":0,"timeoutSecs":30},
-            {"id":"functional","kind":"functional","description":"provider candidate content exists","command":["grep","-q","provider candidate","src/provider.txt"],"expectExit":0,"timeoutSecs":30},
-            {"id":"negative","kind":"negative","description":"absent content is rejected","command":["grep","-q","absent","src/provider.txt"],"expectExit":1,"timeoutSecs":30}
-        ]
-    });
-    fs::create_dir_all(&model_dir).map_err(|error| format!("cannot create model dir: {error}"))?;
-    write_json(&model_dir.join("context.json"), &context)?;
+    let exact_context = model_context(&intake_id, &action_id, &lead_request_id);
+    write_json(&context_path, &exact_context)?;
+    let contexts_dir = model_dir.join("contexts");
+    fs::create_dir_all(&contexts_dir)
+        .map_err(|error| format!("cannot create model contexts dir: {error}"))?;
+    write_json(
+        &contexts_dir.join(format!("{lead_request_id}.json")),
+        &exact_context,
+    )?;
     for (key, value) in [
         ("intake_id", Value::String(intake_id)),
         ("intake_action_id", Value::String(action_id)),
@@ -1099,28 +860,48 @@ async fn assess_stage(state_path: &Path, common: &Common, timeout: Duration) -> 
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let intake_id = path_id(&state_string(&state, "intake_id")?)?;
-    let assessed = api
-        .post(&format!("/intake/requests/{intake_id}/assess"), Value::Null)
-        .await?;
-    if assessed.get("state").and_then(Value::as_str) != Some("AWAITING_APPROVAL") {
-        return Err("intake assessment did not reach AWAITING_APPROVAL".into());
+    let deadline = Instant::now() + timeout;
+    loop {
+        let projection = api.get(&format!("/intake/requests/{intake_id}")).await?;
+        if let Some(plan_hash) = projection
+            .pointer("/plan/plan_hash")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            state_set(
+                &mut state,
+                "plan_hash",
+                Value::String(plan_hash.to_string()),
+            )?;
+            state_set(
+                &mut state,
+                "assessment_state",
+                projection
+                    .get("state")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("PLAN_READY".into())),
+            )?;
+            write_json(state_path, &state)?;
+            println!("e2e-core: shadow assess DONE");
+            return Ok(());
+        }
+        if matches!(
+            projection.get("state").and_then(Value::as_str),
+            Some("BLOCKED" | "FAILED" | "REJECTED" | "CANCELLED")
+        ) {
+            return Err(format!(
+                "autonomous intake did not produce a frozen plan: state={:?} detail={:?}",
+                projection.get("state"),
+                projection.get("stateDetail")
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                "autonomous intake produced no frozen plan hash before the deadline".into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let plan_hash = assessed
-        .get("plan")
-        .and_then(|plan| plan.get("plan_hash"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "intake assessment produced no plan hash".to_string())?
-        .to_string();
-    state_set(&mut state, "plan_hash", Value::String(plan_hash))?;
-    state_set(
-        &mut state,
-        "assessment_state",
-        Value::String("AWAITING_APPROVAL".into()),
-    )?;
-    write_json(state_path, &state)?;
-    println!("e2e-core: shadow assess DONE");
-    Ok(())
 }
 
 async fn approve_stage(
@@ -1132,38 +913,66 @@ async fn approve_stage(
     let mut state = read_json(state_path)?;
     let api = Api::new(common, timeout);
     let intake_id = path_id(&state_string(&state, "intake_id")?)?;
-    let plan_hash = state_string(&state, "plan_hash")?;
     let expected_profile = state_string(&state, "profile_revision_id")?;
-    let approved = api
-        .post(
-            &format!("/intake/requests/{intake_id}/approve"),
-            serde_json::json!({
-                "expected_plan_hash": plan_hash,
-                "rationale": "Reviewed the exact frozen Compose intake plan.",
-                "idempotency_key": "e2e-intake-approve",
-                "authorized_micros": 5000000
-            }),
-        )
-        .await?;
-    let campaign_id = path_id(&state_string(&approved, "campaignId")?)?;
-    let tasks = approved
-        .get("campaign")
-        .and_then(|campaign| campaign.get("tasks"))
-        .and_then(Value::as_array)
-        .filter(|tasks| !tasks.is_empty())
-        .ok_or_else(|| "intake approval returned no tasks".to_string())?;
-    let attempt_id = path_id(&state_string(&tasks[0], "attempt_id")?)?;
-    let profile_revision = approved
-        .get("profile")
-        .and_then(|profile| profile.get("revisionId"))
+    let deadline = Instant::now() + timeout;
+    let projection = loop {
+        let current = api.get(&format!("/intake/requests/{intake_id}")).await?;
+        if current
+            .get("campaignId")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+        {
+            break current;
+        }
+        if matches!(
+            current.get("state").and_then(Value::as_str),
+            Some("BLOCKED" | "FAILED" | "REJECTED" | "CANCELLED")
+        ) {
+            return Err(format!(
+                "autonomous intake did not start a Campaign: state={:?} detail={:?}",
+                current.get("state"),
+                current.get("stateDetail")
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err("autonomous intake produced no Campaign before the deadline".into());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let campaign_id = path_id(&state_string(&projection, "campaignId")?)?;
+    let profile_revision = projection
+        .pointer("/profile/revisionId")
         .and_then(Value::as_str)
-        .ok_or_else(|| "intake approval returned no profile revision".to_string())?;
+        .ok_or_else(|| "intake projection returned no profile revision".to_string())?;
     if profile_revision != expected_profile {
         return Err("intake Campaign profile revision mismatch".into());
     }
+    let mut tasks = projection
+        .pointer("/campaign/tasks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if tasks.is_empty() {
+        let campaign = api.get(&format!("/campaigns/{campaign_id}")).await?;
+        tasks = campaign
+            .get("tasks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+    }
+    let attempt_id = tasks
+        .first()
+        .and_then(|task| task.get("attempt_id").or_else(|| task.get("attemptId")))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "autonomous intake returned no Attempt identity".to_string())?;
     admit_scope(&api, &campaign_id).await?;
     state_set(&mut state, "campaign_id", Value::String(campaign_id))?;
-    state_set(&mut state, "attempt_id", Value::String(attempt_id))?;
+    state_set(
+        &mut state,
+        "attempt_id",
+        Value::String(attempt_id.to_string()),
+    )?;
     write_json(state_path, &state)?;
     println!("e2e-core: shadow approve DONE");
     Ok(())
@@ -2045,7 +1854,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mock_http_success_and_authorization_header() {
+    async fn mock_http_success_without_authorization_header() {
         let body = br#"{"ok":true}"#;
         let mut response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -2054,16 +1863,10 @@ mod tests {
         .into_bytes();
         response.extend_from_slice(body);
         let (url, captured, server) = mock_server_capture(response);
-        let api = Api::new(
-            &Common {
-                url,
-                bearer: Some("top-secret".into()),
-            },
-            Duration::from_secs(2),
-        );
+        let api = Api::new(&Common { url }, Duration::from_secs(2));
         assert_eq!(api.get("/x").await.unwrap()["ok"].as_bool(), Some(true));
         let request = captured.lock().unwrap().to_lowercase();
-        assert!(request.contains("authorization: bearer top-secret"));
+        assert!(!request.contains("authorization:"));
         server.join().unwrap();
     }
 
@@ -2077,7 +1880,7 @@ mod tests {
         )
         .into_bytes();
         let (url, server) = mock_server(response);
-        let api = Api::new(&Common { url, bearer: None }, Duration::from_secs(2));
+        let api = Api::new(&Common { url }, Duration::from_secs(2));
         let error = api.get("/x").await.unwrap_err();
         assert!(error.contains("exceeds"));
         server.join().unwrap();
@@ -2209,10 +2012,7 @@ mod tests {
                 _ => (500, r#"{"code":"UNEXPECTED_REQUEST"}"#),
             }
         });
-        let common = Common {
-            url,
-            bearer: Some("test-token".into()),
-        };
+        let common = Common { url };
         import_stage(&state_path, &common, Duration::from_secs(2))
             .await
             .unwrap();
@@ -2235,7 +2035,7 @@ mod tests {
         assert!(requests[2].body.contains("\"expectedRevision\":7"));
         assert!(requests[2].body.contains("\"allowedPaths\":[\"src\"]"));
         for request in &requests {
-            assert!(request.headers.contains("authorization: bearer test-token"));
+            assert!(!request.headers.to_lowercase().contains("authorization:"));
         }
         let state = read_json(&state_path).unwrap();
         assert_eq!(
@@ -2261,10 +2061,7 @@ mod tests {
                 _ => (500, r#"{"code":"UNEXPECTED_REQUEST"}"#),
             }
         });
-        let common = Common {
-            url,
-            bearer: Some("test-token".into()),
-        };
+        let common = Common { url };
         let error = import_stage(&state_path, &common, Duration::from_secs(2))
             .await
             .unwrap_err();
@@ -2289,13 +2086,7 @@ mod tests {
         .into_bytes();
         response.extend_from_slice(body);
         let (url, server) = mock_server(response);
-        let api = Api::new(
-            &Common {
-                url: url.clone(),
-                bearer: None,
-            },
-            Duration::from_secs(2),
-        );
+        let api = Api::new(&Common { url: url.clone() }, Duration::from_secs(2));
         let error = api.get("/x").await.unwrap_err();
         assert!(error.contains("401 code=UNAUTHORIZED"));
         assert!(!error.contains("secret body"));
@@ -2312,33 +2103,17 @@ mod tests {
         .into_bytes();
         response.extend_from_slice(&body);
         let (url, server) = mock_server(response);
-        let api = Api::new(&Common { url, bearer: None }, Duration::from_secs(2));
+        let api = Api::new(&Common { url }, Duration::from_secs(2));
         let error = api.get("/x").await.unwrap_err();
         assert!(error.contains("exceeds"));
         server.join().unwrap();
     }
 
     #[tokio::test]
-    async fn mutating_request_without_token_fails_before_network() {
-        let api = Api::new(
-            &Common {
-                url: "http://127.0.0.1:9".into(),
-                bearer: None,
-            },
-            Duration::from_secs(1),
-        );
-        let error = api
-            .post("/projects", serde_json::json!({"x": 1}))
-            .await
-            .unwrap_err();
-        assert!(error.contains("before network"));
-    }
-
-    #[tokio::test]
     async fn mock_http_redirect_is_not_followed() {
         let response = b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
         let (url, server) = mock_server(response);
-        let api = Api::new(&Common { url, bearer: None }, Duration::from_secs(2));
+        let api = Api::new(&Common { url }, Duration::from_secs(2));
         let error = api.get("/x").await.unwrap_err();
         assert!(error.contains("302"));
         server.join().unwrap();
@@ -2362,84 +2137,12 @@ mod tests {
         let api = Api::new(
             &Common {
                 url: format!("http://{address}"),
-                bearer: None,
             },
             Duration::from_millis(20),
         );
         let error = api.get("/x").await.unwrap_err();
         assert!(error.contains("TIMEOUT"));
         server.join().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn bootstrap_code_channel_rejects_symlink_mode_and_outside_paths() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let root = env::temp_dir().join(format!("factory-bootstrap-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        fs::write(
-            root.join("run.json"),
-            "project=factory-e2e-test\nport=19091\n",
-        )
-        .unwrap();
-        let state = root.join("state.json");
-        fs::write(&state, "{}").unwrap();
-        let code_path = root.join("bootstrap-code");
-        fs::write(&code_path, "ABC123").unwrap();
-        fs::set_permissions(&code_path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_bootstrap_code(&state, &code_path).unwrap().0, "ABC123");
-
-        fs::set_permissions(&code_path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read_bootstrap_code(&state, &code_path).is_err());
-
-        let outside = root.join("outside-code");
-        fs::write(&outside, "OUTSIDE").unwrap();
-        fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(read_bootstrap_code(&state, &outside).is_err());
-
-        fs::remove_file(&code_path).unwrap();
-        symlink(&outside, &code_path).unwrap();
-        assert!(read_bootstrap_code(&state, &code_path).is_err());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn bootstrap_code_unlink_is_inode_bound() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let root = env::temp_dir().join(format!("factory-bootstrap-unlink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        fs::write(
-            root.join("run.json"),
-            "project=factory-e2e-test\nport=19091\n",
-        )
-        .unwrap();
-        let state = root.join("state.json");
-        fs::write(&state, "{}").unwrap();
-        let code_path = root.join("bootstrap-code");
-        let victim = root.join("victim");
-        fs::write(&code_path, "ABC123").unwrap();
-        fs::write(&victim, "KEEP").unwrap();
-        fs::set_permissions(&code_path, fs::Permissions::from_mode(0o600)).unwrap();
-        let (_, opened) = read_bootstrap_code(&state, &code_path).unwrap();
-        fs::remove_file(&code_path).unwrap();
-        symlink(&victim, &code_path).unwrap();
-        assert!(remove_bootstrap_code(&state, &code_path, &opened).is_err());
-        assert_eq!(fs::read_to_string(&victim).unwrap(), "KEEP");
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn delegate_expiry_is_rfc3339_with_microseconds() {
-        let expires = delegate_expiry();
-        let parsed = chrono::DateTime::parse_from_rfc3339(&expires).unwrap();
-        assert!(parsed.with_timezone(&Utc) > Utc::now());
-        assert!(expires.ends_with('Z'));
-        assert!(expires.contains('.'));
     }
 
     #[test]
@@ -2503,7 +2206,7 @@ mod tests {
                 _ => (500, r#"{"code":"UNEXPECTED_REQUEST"}"#),
             }
         });
-        let common = Common { url, bearer: None };
+        let common = Common { url };
         gate_stage(&state_path, &common, Duration::from_secs(2))
             .await
             .unwrap();

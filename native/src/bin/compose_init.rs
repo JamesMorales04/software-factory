@@ -60,7 +60,6 @@ const REVIEWER_IDENTITIES: &[(&str, &str, &str, &str)] = &[
 ];
 
 const CORE_SECRETS: &[&str] = &[
-    "operator.token",
     "worker-bootstrap.token",
     "verifier.token",
     "reviewer-functional.token",
@@ -98,10 +97,13 @@ const RUNTIME_SECRETS: &[&str] = &[
     "runtime-broker-provider.token",
     "runtime-broker-environment.token",
 ];
-// The profile-gated OpenSpec validation job reads the latest durable
-// projection through the operator-authenticated Core endpoint. It receives only
-// the operator token, not Core's master key or the other role credentials.
-const OPENSPEC_SECRETS: &[&str] = &["operator.token"];
+// The profile-gated OpenSpec validation job uses the local/Tailscale access
+// boundary, not a Factory credential. It receives no Core secret.
+const OPENSPEC_SECRETS: &[&str] = &[];
+
+/// Credentials retired with the removed local user-auth layer. Existing
+/// configuration volumes are scrubbed idempotently on startup.
+const RETIRED_SECRETS: &[&str] = &["operator.token", "runtime-broker.token"];
 
 struct Placement {
     directory: PathBuf,
@@ -197,12 +199,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for placement in &placements {
         prepare_directory(&placement.directory, uid)?;
         let _ = fs::remove_file(placement.directory.join(".ready"));
-        // Remove the retired shared credential; callers now use owner tokens.
-        let _ = fs::remove_file(placement.directory.join("runtime-broker.token"));
+        for retired in RETIRED_SECRETS {
+            let _ = fs::remove_file(placement.directory.join(retired));
+        }
     }
     for directory in [&data, &projects, &provider_sessions, &office_socket] {
         prepare_directory(directory, uid)?;
     }
+    // Local Office access has no enrollment/bootstrap code; remove a retired
+    // code file left in an older data volume.
+    let _ = fs::remove_file(data.join("enrollment-code"));
     prepare_directory(&codex_home, uid)?;
     #[cfg(unix)]
     {
@@ -367,4 +373,80 @@ fn random_hex(bytes: usize) -> Result<String, Box<dyn std::error::Error>> {
         .fill(&mut buffer)
         .map_err(|_| "system randomness unavailable")?;
     Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CORE_SECRETS, OPENSPEC_SECRETS, RETIRED_SECRETS, REVIEWER_ARCHITECTURE_SECRETS,
+        REVIEWER_CODE_QUALITY_SECRETS, REVIEWER_FUNCTIONAL_SECRETS, REVIEWER_IDENTITIES,
+        REVIEWER_OPERABILITY_SECRETS, REVIEWER_SECURITY_SECRETS, REVIEWER_TESTING_SECRETS,
+        RUNTIME_SECRETS, SUPERVISOR_SECRETS, VERIFIER_SECRETS, WORKER_SECRETS,
+    };
+
+    fn placements() -> Vec<&'static [&'static str]> {
+        vec![
+            CORE_SECRETS,
+            WORKER_SECRETS,
+            SUPERVISOR_SECRETS,
+            VERIFIER_SECRETS,
+            REVIEWER_FUNCTIONAL_SECRETS,
+            REVIEWER_ARCHITECTURE_SECRETS,
+            REVIEWER_CODE_QUALITY_SECRETS,
+            REVIEWER_SECURITY_SECRETS,
+            REVIEWER_TESTING_SECRETS,
+            REVIEWER_OPERABILITY_SECRETS,
+            RUNTIME_SECRETS,
+            OPENSPEC_SECRETS,
+        ]
+    }
+
+    #[test]
+    fn local_user_auth_credentials_are_not_generated_or_placed() {
+        assert!(!CORE_SECRETS.contains(&"operator.token"));
+        assert_eq!(OPENSPEC_SECRETS.len(), 0);
+        for placement in placements() {
+            for retired in RETIRED_SECRETS {
+                assert!(
+                    !placement.contains(retired),
+                    "retired credential {retired} must not be placed"
+                );
+            }
+            for legacy in ["operator.token", "enrollment-code"] {
+                assert!(!placement.contains(&legacy), "{legacy} must not be placed");
+            }
+        }
+    }
+
+    #[test]
+    fn internal_service_tokens_remain_distinctly_placed() {
+        for secret in [
+            "worker-bootstrap.token",
+            "verifier.token",
+            "attempt-grant.key",
+            "master.key",
+            "runtime-broker-environment.token",
+            "supervisor.token",
+            "supervisor-capability.key",
+            "runtime-broker-provider.token",
+            "runtime-broker-supervisor.token",
+            "runtime-broker-verifier.token",
+        ] {
+            assert!(
+                placements()
+                    .iter()
+                    .any(|placement| placement.contains(&secret)),
+                "internal secret {secret} must still be placed"
+            );
+        }
+        for (_, token, principal, role) in REVIEWER_IDENTITIES {
+            assert!(!token.is_empty() && !principal.is_empty() && !role.is_empty());
+            assert!(
+                placements()
+                    .iter()
+                    .any(|placement| placement.contains(token)),
+                "reviewer token {token} must be placed"
+            );
+        }
+    }
 }

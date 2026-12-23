@@ -62,7 +62,7 @@ async fn configure_provider(db: &Database) {
     db.save_provider_settings(
         &ProviderSettingsWrite {
             provider: "opencode-go".into(),
-            kind: "opencode".into(),
+            kind: "openai-chat-completions".into(),
             model: "deepseek-v4.1-flash".into(),
             base_url: "https://provider.example/v1".into(),
             auth_mode: "api_key".into(),
@@ -819,7 +819,7 @@ async fn reconcile_creates_review_plan_proposal_without_campaign_or_provider_cal
         .unwrap();
     assert_eq!(result.status, "RECONCILED");
     let intake = result.intake.expect("intake proposal");
-    assert_eq!(intake.mode, crate::intake::IntakeMode::ReviewPlan);
+    assert_eq!(intake.mode, crate::intake::IntakeMode::Autonomous);
     assert!(intake.objective.contains("BEGIN UNTRUSTED GITHUB ISSUE"));
     assert!(intake.objective.contains("evil.example"));
     assert_eq!(

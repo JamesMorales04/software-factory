@@ -332,7 +332,7 @@ describe("Decision Inbox", () => {
 
     expect(
       await screen.findByText(
-        "This device is not authorized for that Core operation. Unlock or re-enroll this device.",
+        "Core rejected that operation (401/403). Check local Core access; no browser session can grant it.",
       ),
     ).toBeDefined();
     expect(
@@ -593,7 +593,7 @@ describe("Decision Inbox", () => {
     renderInbox();
     expect(
       await screen.findByText(
-        "This device session is not authorized to read decisions. Re-enroll or unlock this device.",
+        "Core rejected the request (401). Local Core access is not authorized.",
       ),
     ).toBeDefined();
     expect(screen.queryByText("Needs action")).toBeNull();

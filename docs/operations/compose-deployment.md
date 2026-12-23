@@ -205,9 +205,8 @@ FACTORY_OPENSPEC_REQUEST_ID=<request-id> \
 
 - builds from [`deploy/openspec/Dockerfile`](../../deploy/openspec/Dockerfile)
   with the official `@fission-ai/openspec@1.16.1` package on Node 22.23.2;
-- reads the operator token from `/config/operator.token` in the dedicated
-  `factory-config-openspec` volume (never from the command line or an
-  environment value);
+- uses the local direct-access boundary to Core on the private control network
+  (no Factory operator token, session cookie or recovery code);
 - joins only `factory-control`, calls
   `GET /agentic/requests/{id}/openspec` on Core, and has no egress network;
 - writes `openspec/changes/<change-id>/...` into a private tmpfs workspace,
@@ -249,7 +248,7 @@ Archiving is a projection transition only. It never accepts a candidate, closes
 a finding or grants delivery authority. A drift failure is surfaced to the
 operator; Core does not rewrite the stored artifact or archive it.
 
-## First-run enrollment
+## Start and local access
 
 Start and open Office with the host launcher:
 
@@ -259,59 +258,40 @@ Start and open Office with the host launcher:
 
 The launcher selects the installed `podman-compose` provider when the Podman
 Compose wrapper would otherwise choose an unavailable Docker-socket provider,
-waits for Core health, and only then issues a random, single-use confirmation
-code that expires after five minutes. Enter it once in Office to enroll this
-browser. It is never put in a URL, request log or browser history. Core stores
-only the code digest and expiry, consumes the code on success, and issues a
-persistent HttpOnly device session. The session and CSRF cookies are
-SameSite=Strict; session tokens are stored only as SHA-256 digests. Browser
-mutations require exact Origin validation and a CSRF header. HTTPS origins
-receive Secure cookies. Local HTTP is accepted only on loopback.
+waits for Core health, and opens the local Office endpoint directly. There is
+no Factory enrollment, login, browser session cookie, CSRF token, recovery code
+or device pairing flow. Worker, Verifier, Reviewer, Supervisor and runtime-broker
+calls continue to use the internal service tokens managed by
+`factory-compose-init`; they are never exposed to Office.
 
-To recover after losing every enrolled device, run:
-
-```sh
-./factory recover
-```
-
-This protected local operation revokes all device sessions and issues a new
-five-minute confirmation code. The permanent operator credential remains an
-internal recovery/API mechanism and is not part of browser onboarding. Existing
-Projects, Campaigns, credentials and evidence are retained by the additive
-session migration.
+`GET /access/status` reports the local/Tailscale access projection without
+authenticating the caller. Optional private remote access is the Tailscale
+Serve overlay below; tailnet membership is the boundary and no Factory login is
+added. Local access stays on loopback.
 
 ## Configure providers and models
 
 Office → **Settings → Providers & Models**:
 
-1. Select OpenCode Go or Codex.
+1. Configure a provider connection by id/adapter: implemented adapters are
+   `openai-chat-completions` and `codex-app-server`; `fixture` is a test-only
+   seam. Provider ids and models are data, including custom provider ids.
 2. Set model and base URL (HTTPS; loopback HTTP is test-only).
-3. Submit the provider API key. It is encrypted at rest and never returned.
-4. Choose budgets and, if intended, the default Core model route.
-5. **Test connection** reads only the provider `/models` list. A model list
-   does not certify access, pricing or inference capability.
+3. Submit the provider API key/token. It is encrypted at rest by the current
+   implementation and never returned.
+4. Choose optional technical bounds, pricing/funding metadata and, if intended,
+   the default Core model route.
+5. **Test connection** reads only the provider `/models` list or configured
+   sibling catalog. A model list does not certify access, pricing or inference
+   capability.
 6. **Revoke credential** clears the secret, disables the route and records an
    audit entry.
 
-The base stack defaults to the live OpenCode adapter. If no matching provider
-settings are saved, the Worker fails closed rather than running the deterministic
-fixture. The fixture adapter is enabled only by the deterministic E2E override
-(`FACTORY_PROVIDER_KIND=fixture`); it is not a silent fallback for a live route.
-
-Semantic Reviewer model calls are separately disabled by default under
-**Review & runtime policy**. Core rejects semantic model calls and MODEL
-reviewer receipts while the policy is disabled. Enabling them authorizes
-Core-budgeted model calls for each candidate review and may incur provider
-charges. The reviewer binary performs deterministic pre-review before any
-model request; Core enforces the policy and budget but cannot prove that
-internal ordering against a compromised reviewer token.
-
-Codex status is explicit:
-
-- API-key transport is the only supported Codex authentication mode.
-- Native ChatGPT OAuth remains **BLOCKED** by the credential boundary.
-- Containerized Codex live stdio transport is not implemented; deterministic
-  host/bwrap Codex regressions remain.
+Compose defaults use the `openai-chat-completions` adapter. If no matching
+provider settings are saved, the Worker fails closed rather than running the
+deterministic fixture. The fixture adapter is enabled only by the deterministic
+E2E override (`FACTORY_PROVIDER_KIND=fixture`); it is not a silent fallback for
+a live route.
 
 ## Projects, checks and delegations
 
@@ -380,33 +360,26 @@ FACTORY_E2E_KEEP=1 PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose \
 ```
 
 `FACTORY_E2E_KEEP=1` leaves the dedicated `software-factory-e2e` stack running.
-For this developer-only browser smoke, issue a short-lived local recovery code
-and pass it through the environment. The code is captured by the shell variable
-and is not printed by these commands:
+For this developer-only browser smoke, open the direct local Office URL:
 
 ```sh
-CODE="$(podman exec software-factory-e2e_core_1 /usr/local/bin/factory-core issue-recovery-code)"
 FACTORY_OFFICE_URL=http://127.0.0.1:8894 \
-FACTORY_BOOTSTRAP_CODE="$CODE" \
 CHROMIUM_EXE=/absolute/path/to/chrome \
 FACTORY_BROWSER_NO_SANDBOX=1 \
   node scripts/compose-agent-office-smoke.mjs
-unset CODE
 ```
 
-The smoke enrolls its isolated browser context through the one-time confirmation
-flow, then inspects real Implementer/Verifier/Reviewer/Worker participants,
-reads the recorded tool-event projection, preserves participant context across
-reload, opens the Campaign WorkGraph (empty or populated), and checks document
-overflow at 1440/834/390 px. It writes evidence under
+The smoke opens the isolated browser context directly, then inspects real
+Implementer/Verifier/Reviewer/Worker participants, reads the recorded
+tool-event projection, preserves participant context across reload, opens the
+Campaign WorkGraph (empty or populated), and checks document overflow at
+1440/834/390 px. It writes evidence under
 `/tmp/factory-agent-office-smoke` unless `S4A_BROWSER_EVIDENCE_DIR` is set.
-The managed-session harness and the existing `cargo xtask e2e office` journey passed against implementation `f2d1be5` together with session
-persistence across Core restart, logout revocation, local recovery and a safe
-migration copy from schema 23 to 24; see
-[personal-access-auth-2026-10-28.json](../evidence/personal-access-auth-2026-10-28.json).
+Historical enrollment/session evidence under `docs/evidence/` predates the
+local direct-access change and is not current product behavior. Real
+Core/Compose browser acceptance for W1 local access remains **NOT_TESTED**;
 Tailscale remote HTTPS, mobile-data access, paid inference, independent review
-and isolation remain **NOT_TESTED**. The short-lived confirmation is for this
-local test harness and is not part of normal onboarding.
+and isolation also remain **NOT_TESTED**.
 Tear down the kept stack with:
 
 ```sh
@@ -421,7 +394,7 @@ podman compose -p software-factory-e2e -f compose.yaml -f compose.e2e.yaml down 
 - `podman compose logs <service>` is the first diagnostic.
 - Provider containers have a broker-side lifetime reaper and a 64 MiB per-file
   limit. Total engine-volume quota is an open hardening item.
-- Core `/health`, `/setup/status` and authenticated projections identify
+- Core `/health`, `/access/status` and projection endpoints identify
   configuration and authorization state.
 - Office shows provider connection status, missing-model status, campaign
   errors, gate outcome and cleanup state.
@@ -444,7 +417,9 @@ the bundle volume transfers its root filesystem to the dedicated engine.
 
 ## Windows target design (not claimed)
 
-The container provider entrypoint implements OpenCode and the deterministic
+The container provider entrypoint implements the `openai-chat-completions`
+adapter (OpenCode server), fails with a clear message for unsupported
+`codex-app-server` in-container dispatch, and implements the deterministic
 fixture adapter. The Worker fetches the assigned provider route only while the
 attempt is `LEASED`, the owning Campaign is `AUTHORIZED`, the Worker holds the
 exact lease generation and the authorization deadline has not passed. **Live
@@ -501,12 +476,14 @@ console and accept its disclosure. Certificate Transparency makes the selected
 machine name and tailnet DNS name publicly visible; choose a non-sensitive
 machine name before enabling it. Once the node is authenticated and Serve is
 active, open the exact HTTPS origin from a phone with the Tailscale app
-connected to the same tailnet. Core still requires a separately enrolled
-Factory device session; tailnet membership alone grants no Factory access.
+connected to the same tailnet. Tailnet membership is the private remote-access
+boundary; no Factory enrollment or device session is required or trusted.
 
 The overlay uses the pinned official Tailscale image, userspace networking,
 a persistent `factory-tailscale-state` volume, and private Tailscale Serve on
-HTTPS 443. Tailscale joins only its outbound `factory-tailscale-uplink`
+HTTPS 443. Factory adds no login, enrollment, session cookie or trusted
+Tailscale identity header: Office opens directly through the exact private
+HTTPS origin. Tailscale joins only its outbound `factory-tailscale-uplink`
 network; it shares no network with Core and cannot reach any Core TCP listener.
 Every bridge network sets `isolate=true`; the control network is non-internal
 with `no_default_route=true` because Netavark does not isolate `internal`
@@ -526,7 +503,7 @@ only to Core's restricted Office listener through the dedicated
 `factory-office-socket` Unix domain socket volume, mounted read-only in
 Tailscale. The listener omits Worker, Supervisor, verifier, reviewer, and
 Quality Gate role/control routes; the socket is not published on the host.
-Because Core has no network path to Tailscale, Access & Devices reports the
+Because Core has no network path to Tailscale, `/access/status` reports the
 private endpoint as `CONFIGURED` rather than claiming live Serve connectivity;
 open the exact HTTPS origin to confirm it. Tailscale's sanitized `/healthz`
 endpoint is not probed by Core and has no host publication. Metrics are
@@ -540,11 +517,10 @@ podman compose -f compose.yaml -f compose.tailscale.yaml down
 ```
 
 The node can be removed from the tailnet in the Tailscale admin console; remove
-`factory-tailscale-state` only after revoking that node. Author-run evidence at
-candidate `e17eb80` covers authenticated HTTPS Serve through the real tailnet
-userspace path, Secure session cookies, denial of the control routes under both
-URL forms and path variants, and node identity persistence across restart; see
-[personal-access-tailscale-2026-10-28.json](../evidence/personal-access-tailscale-2026-10-28.json).
+`factory-tailscale-state` only after revoking that node. Historical Tailscale evidence at candidate `e17eb80` covered the private Serve
+isolated-socket topology and denial of control routes; Factory login/session
+behavior from that evidence is superseded by ADR-0051. Re-verification of
+local-direct plus private Serve without login remains **NOT_TESTED**.
 Mobile-data access from a phone remains **USER_PENDING**; independent review
 and deployment remain **NOT_TESTED**. Do not infer them from Compose rendering
 or a browser mock.

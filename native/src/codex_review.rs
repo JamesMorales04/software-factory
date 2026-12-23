@@ -26,7 +26,7 @@ use crate::{
     codex_auth::{
         APP_SERVER_PROVIDER, CodexAuthError, CodexHome, require_chatgpt, require_review_model,
     },
-    device_session::sha256_hex,
+    hashing::sha256_hex,
     protocol::{
         JsonRpc, ReviewStartParams, ReviewTarget, ThreadStartParams, ThreadTokenUsageUpdatedParams,
         review_item_text, review_text,

@@ -1838,9 +1838,10 @@ async fn reviewer_selection_for_candidate_in_tx(
             "reviewer provider {provider} is disabled"
         )));
     }
-    let adapter = crate::provider_adapter::ProviderAdapter::from_kind(&kind).ok_or_else(|| {
-        Error::Unavailable(format!("reviewer provider kind {kind} is unsupported"))
-    })?;
+    let adapter =
+        crate::provider_adapter::ProviderAdapter::from_adapter_id(&kind).ok_or_else(|| {
+            Error::Unavailable(format!("reviewer provider kind {kind} is unsupported"))
+        })?;
     match adapter.review_transport() {
         Some(crate::provider_adapter::ReviewTransport::ChatCompletions) => {
             if credential.is_empty() {

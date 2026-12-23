@@ -183,7 +183,7 @@ pub fn import_archive(
     // The target is deterministic for one idempotency key and archive digest so
     // a transport retry replays the same Project registration. Reusing the key
     // for different bytes is refused before extraction or registration.
-    let key_hash = crate::device_session::sha256_hex(idempotency_key);
+    let key_hash = crate::hashing::sha256_hex(idempotency_key);
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let content_hash = format!("{:x}", hasher.finalize());

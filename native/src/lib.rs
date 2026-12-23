@@ -2,6 +2,7 @@
 compile_error!("feature `test-support` is restricted to debug test builds");
 
 pub mod acceptance_oracle;
+pub mod access_status;
 pub mod agent_capability_probe;
 pub mod agent_handoff;
 pub mod agent_roles;
@@ -11,6 +12,7 @@ pub mod agentic;
 pub mod attempt_grant;
 pub mod autonomy;
 pub mod autonomy_charter;
+pub mod autonomy_exception;
 pub mod browser;
 pub mod candidate_diff;
 pub mod cheap_ops;
@@ -24,7 +26,6 @@ pub mod dependencies;
 pub mod dependency_broker;
 pub mod dependency_egress;
 pub mod dependency_service;
-pub mod device_session;
 pub mod environment_builder;
 pub mod evaluation;
 pub mod execution;
@@ -34,6 +35,7 @@ pub mod funding_status;
 pub mod git_adapter;
 pub mod github;
 pub mod github_sync;
+pub mod hashing;
 pub mod inference_ledger;
 pub mod intake;
 pub mod issue_intake;
@@ -95,5 +97,3 @@ pub mod verification_contract;
 pub mod workflow;
 pub mod workspace;
 pub mod workspace_archive;
-
-pub mod device_pairing;

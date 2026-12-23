@@ -71,8 +71,6 @@ function findChromium() {
 }
 
 const NOW = "2026-11-26T10:00:00Z";
-const CSRF = "fixture-csrf";
-
 const DEFAULT_POLICY = {
   enabled: true,
   trustedSources: [
@@ -335,7 +333,6 @@ const state = {
   grantRevokeCalls: 0,
   registerCalls: 0,
   trustCalls: 0,
-  csrfSeen: false,
 };
 
 const requests = [
@@ -720,15 +717,6 @@ function json(routeHandler, body, status = 200) {
   });
 }
 
-function requireCsrf(request, routeHandler) {
-  const value = request.headers()["x-factory-csrf"] ?? "";
-  state.csrfSeen = value === CSRF;
-  if (!state.csrfSeen) {
-    return json(routeHandler, { error: "CSRF required" }, 403);
-  }
-  return null;
-}
-
 function filterGrants(url) {
   return state.grants.filter((grant) => {
     for (const key of ["campaignId", "attemptId", "toolId", "state"]) {
@@ -745,23 +733,15 @@ async function mockCore(routeHandler) {
   const path = url.pathname.replace(/^\/core-api/, "");
   const method = request.method();
 
-  if (path === "/setup/status")
-    return json(routeHandler, { required: false, version: "fixture" });
-  if (path === "/auth/session")
-    return routeHandler.fulfill({
-      status: 200,
-      contentType: "application/json",
-      headers: {
-        "set-cookie":
-          "factory_device=fixture-owner; Path=/; SameSite=Lax; HttpOnly",
+  if (path === "/access/status")
+    return json(routeHandler, {
+      local: { status: "AVAILABLE" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
       },
-      body: JSON.stringify({
-        authenticated: true,
-        status: "ACTIVE",
-        bootstrapAvailable: false,
-        csrfToken: CSRF,
-        device: { id: "fixture-device", name: "Fixture Owner" },
-      }),
     });
   if (path === "/health")
     return json(routeHandler, { healthy: true, version: "fixture" });
@@ -782,8 +762,6 @@ async function mockCore(routeHandler) {
       ],
     });
   if (path === "/agent-tools/policy" && method === "PUT") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     state.policyPutCalls += 1;
     const body = JSON.parse(request.postData() || "{}");
     if (body.expectedRevision !== state.policyRevision) {
@@ -816,8 +794,6 @@ async function mockCore(routeHandler) {
     return json(routeHandler, policyView());
   }
   if (path === "/agent-tools/policy/reset" && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     state.policyResetCalls += 1;
     const body = JSON.parse(request.postData() || "{}");
     if (typeof body.reason !== "string" || body.reason.trim() === "") {
@@ -832,8 +808,6 @@ async function mockCore(routeHandler) {
   if (path === "/agent-tools/catalog/sources" && method === "GET")
     return json(routeHandler, { sources: state.sources });
   if (path === "/agent-tools/catalog/sources" && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     state.registerCalls += 1;
     const body = JSON.parse(request.postData() || "{}");
     const source = {
@@ -854,8 +828,6 @@ async function mockCore(routeHandler) {
     /^\/agent-tools\/catalog\/sources\/([^/]+)\/trust$/,
   );
   if (trustMatch && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     state.trustCalls += 1;
     const source = state.sources.find(
       (entry) => entry.sourceId === decodeURIComponent(trustMatch[1]),
@@ -874,8 +846,6 @@ async function mockCore(routeHandler) {
     return json(routeHandler, { grants: filterGrants(url) });
   const revokeMatch = path.match(/^\/agent-tools\/grants\/([^/]+)\/revoke$/);
   if (revokeMatch && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     state.grantRevokeCalls += 1;
     const grant = state.grants.find(
       (entry) => entry.grantId === decodeURIComponent(revokeMatch[1]),
@@ -918,11 +888,13 @@ async function mockCore(routeHandler) {
     /^\/agent-tools\/owner-requests\/([^/]+)\/decision$/,
   );
   if (ownerDecisionMatch && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     if (state.rejectNextOwnerDecision) {
       state.rejectNextOwnerDecision = false;
-      return json(routeHandler, { error: "CSRF/origin denied" }, 403);
+      return json(
+        routeHandler,
+        { error: "Core rejected the owner decision" },
+        403,
+      );
     }
     state.ownerDecisionCalls += 1;
     const owner = state.ownerRequests.find(
@@ -1113,7 +1085,7 @@ try {
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     const text = message.text();
-    // The journey intentionally exercises one 403 CSRF/origin denial and one
+    // The journey intentionally exercises one Core 403 denial and one
     // stale-revision 409. Chromium logs every failed fetch as a console error;
     // those two expected statuses are not unexpected application errors.
     if (/Failed to load resource.*status of (403|404|409)/.test(text)) return;
@@ -1167,10 +1139,8 @@ try {
   await page.getByText(/Core saved policy revision/).waitFor();
   record(
     "policy-save",
-    "save sends the exact revision with CSRF and renders the new revision",
-    state.policyPutCalls === 1 &&
-      state.csrfSeen &&
-      state.policy.maxGrantsPerAttempt === 6
+    "save sends the exact revision and renders the new revision",
+    state.policyPutCalls === 1 && state.policy.maxGrantsPerAttempt === 6
       ? "PASS"
       : "FAIL",
   );
@@ -1369,7 +1339,7 @@ try {
   await page.getByText(/Core rejected the request \(403\)/).waitFor();
   record(
     "owner-403",
-    "a CSRF/origin denial is shown as a typed 403 without changing the request",
+    "a Core 403 denial is shown as a typed error without changing the request",
     state.ownerRequests.find((entry) => entry.ownerRequestId === "owner-2")
       ?.state === "PENDING"
       ? "PASS"
@@ -1597,7 +1567,7 @@ try {
     finished_at: finishedAt,
     routes: ["/tool-grants", "/campaigns/c1?tab=agentRuntime"],
     core_base:
-      "f6198104 (S2d auto-replan, Owner-gated arbitrary exec and Owner device authority)",
+      "f6198104 (S2d auto-replan, Owner-gated arbitrary exec; local direct access)",
     viewports: [1440, 834, 390, 320],
     screenshots,
     console_errors: consoleErrors,
@@ -1613,8 +1583,6 @@ try {
       provider_calls: false,
       paid_inference: false,
       credential: "not present",
-      csrf: "x-factory-csrf required on every fixture mutation",
-      owner_session: "fixture Owner device session only",
     },
     evidence: {
       level: "IMPLEMENTER_SELF_TEST",
@@ -1647,7 +1615,7 @@ try {
         )
         .join("\n") +
       `\n\n## Honest limits\n\n` +
-      `- Core was not started; the fixture reproduces the S2d DTO shapes, status codes and CSRF/403/409 paths.\n` +
+      `- Core was not started; the fixture reproduces the S2d DTO shapes and 403/409 status paths.\n` +
       `- No real Campaign, policy revision, catalog source, grant or Owner decision exists.\n` +
       `- No provider, model, credential or paid inference was used.\n` +
       `- Independent verification and the Quality Gate remain \`NOT_TESTED\`.\n`,

@@ -66,7 +66,6 @@ export const en = {
   "nav.agentOffice": "Agent Office",
   "nav.runtime": "Activity & telemetry",
   "nav.settings": "Settings",
-  "nav.accessDevices": "Access & Devices",
   "nav.request": "Request",
   "nav.projectFiles": "Project files",
   "nav.projectDetail": "Project detail",
@@ -76,7 +75,6 @@ export const en = {
 
   "shell.openSettings": "Open settings",
   "shell.owner": "Owner",
-  "shell.ownerSession": "Local owner session",
   "workspace.context": "Workspace context",
   "workspace.project": "Project",
   "workspace.quality": "Quality profile",
@@ -110,7 +108,6 @@ export const en = {
   "shell.density.compact": "compact",
   "shell.density.switch": "{density} density — switch",
   "shell.density.switchAria": "{density} density; switch density",
-  "shell.lock": "Lock Office",
   "shell.health.healthy": "Core healthy",
   "shell.health.unreachable": "Core unreachable",
   "shell.health.checking": "Checking Core",
@@ -123,35 +120,13 @@ export const en = {
   "shell.command.hint":
     "Navigation only. Office actions remain on their authenticated page.",
 
-  "app.connecting": "Contacting Factory Core…",
-  "app.coreUnavailable": "Factory Core is unavailable.",
-  "app.setup.title": "Set up this Factory",
-  "app.recover.title": "Recover local access",
-  "app.setup.description":
-    "Run ./factory open on this workstation. Enter the one-time owner confirmation it provides. It is sent once over this local connection and is never placed in the page URL.",
-  "app.recover.description":
-    "Enter the one-time owner confirmation provided by ./factory recover. This browser cannot recover ownership by itself.",
-  "app.recover.unavailable":
-    "This browser has no active device session. Run ./factory recover on the workstation to issue a new one-time confirmation, then reload this page.",
-  "app.ownerCode.label": "One-time owner confirmation",
-  "app.ownerCode.placeholder": "Confirmation code",
-  "app.deviceName.label": "This device name",
-  "app.deviceName.placeholder": "My workstation",
-  "app.enroll": "Enroll this device",
-  "app.enrolling": "Creating secure session…",
-  "app.enroll.error": "Owner enrollment failed.",
-  "app.lock.error": "Unable to end this device session.",
-
   "home.title": "Home",
   "home.projects.error": "Projects could not be loaded from Core.",
   "home.projects.retry": "Retry projects",
   "home.lead.kicker": "Conversation with your Lead",
-  "home.composer.title": "What do you want to build today?",
+  "home.composer.title": "What should the Factory build?",
   "home.composer.description":
-    "Tell the Lead the outcome you want. You approve the plan before any work starts.",
-  "home.composer.autopilotTitle": "What should the Factory build?",
-  "home.composer.autopilotDescription":
-    "Describe the outcome. The Lead assesses, freezes and starts R0 work under the autonomous policy you enabled.",
+    "Describe the outcome. The Lead assesses, plans and starts autonomous work under your execution policy.",
   "home.projects.loading": "Loading Projects…",
   "home.projects.emptyTitle": "Register a Project first",
   "home.projects.emptyDescription":
@@ -164,10 +139,6 @@ export const en = {
   "home.objective.placeholder":
     "Describe what you want to build, fix or improve…",
   "home.profile.label": "Execution profile",
-  "home.autopilot.unsupported":
-    "This profile declares R0 auto-start, but autonomous execution currently requires OpenCode Go subscription routes for both the Lead and the implementer. Sending will use manual plan review.",
-  "home.autopilot.hint":
-    "This profile runs R0 requests automatically: the Lead assesses, freezes and starts without per-request approval.",
   "home.profile.routes": "Route detail",
   "home.profile.routesHint":
     "These routes are part of the profile revision Core freezes for this request.",
@@ -188,44 +159,18 @@ export const en = {
     "This profile is declared but not executable. Choose an executable profile or the Core default.",
   "home.profile.notExecutableError":
     "The selected execution profile is not executable in this Core build. Choose another profile.",
-  "home.approval.title": "Explicit approval required.",
-  "home.approval.body": "The Lead plans; you approve before any work starts.",
-  "home.approval.autopilotTitle": "Autopilot R0 enabled.",
-  "home.approval.autopilotBody":
-    "The Lead assesses, freezes and starts within your policy; you can cancel at any time.",
-  "home.policy.title": "Enable governed execution",
-  "home.policy.autopilotTitle": "Enable autonomous R0 execution",
+  "home.approval.title": "Autonomous execution.",
+  "home.approval.body":
+    "The Lead assesses, plans and starts work within your execution policy; you can cancel at any time.",
+  "home.policy.title": "Confirm autonomous execution",
   "home.policy.description":
-    "Core requires an explicit, bounded execution policy for this Project and exact profile revision before it can create the Lead request. This grant is non-autonomous and limited to R0 work; it does not enable auto-start.",
-  "home.policy.autopilotDescription":
-    "One bounded policy authorizes the Lead to assess, freeze and start R0 work automatically for this Project and exact profile revision. It also confirms Extra Usage is OFF. You can cancel any request at any time.",
-  "home.policy.profile": "Profile",
-  "home.policy.project": "Project",
-  "home.policy.revision": "Revision {revision}",
-  "home.policy.allowedPaths": "Allowed paths",
-  "home.policy.capabilities": "Capabilities",
-  "home.policy.implementerRoute": "Implementer route",
-  "home.policy.objectiveScope": "Objective scope",
-  "home.policy.none": "None",
-  "home.policy.risk": "risk {classes}",
-  "home.policy.autonomous": "autonomous start enabled",
-  "home.policy.nonAutonomous": "non-autonomous; explicit approval required",
-  "home.policy.grantLifetime": "Grant lifetime",
-  "home.policy.grantLifetimeValue":
-    "Valid {days} days · {parallel} concurrent implementation operation",
-  "home.policy.technical":
-    "Core also enforces per-operation timeouts, request/response bounds, generation limits and deterministic progress supervision. These are technical safety limits, not turn, attempt, session or campaign deadlines.",
-  "home.policy.scopeMissing":
-    "Core required an execution policy but did not return the exact profile and Project scope. Refresh the page and try again.",
+    "Core needs your confirmation before it can start autonomous work for this Project and execution profile. You can cancel the request at any time.",
   "home.policy.acknowledge":
-    "I authorize this bounded non-autonomous R0 execution policy for the exact Project configuration and profile revision shown.",
-  "home.policy.acknowledgeAutopilot":
-    "I authorize automatic R0 execution, confirm Extra Usage is OFF, and allow the Lead to assess, freeze and start within this policy.",
+    "I confirm autonomous execution for this Project and profile.",
   "home.policy.dismiss": "Not now",
   "home.policy.error": "The execution policy could not be enabled.",
-  "home.policy.enable": "Enable governed execution",
-  "home.policy.enableAutopilot": "Enable autonomous R0 execution",
-  "home.policy.enabling": "Enabling governed execution…",
+  "home.policy.enable": "Confirm and send",
+  "home.policy.enabling": "Confirming…",
   "home.validation.project": "Select a Project.",
   "home.validation.objective": "Describe the engineering outcome you want.",
   "home.request.error": "The request could not be submitted.",
@@ -321,9 +266,6 @@ export const en = {
   "requests.filter.state": "State",
   "requests.filter.allStates": "All states",
   "requests.error.load": "Requests could not be loaded.",
-  "request.mode.REVIEW_PLAN": "Review plan",
-  "request.mode.AUTONOMOUS": "Autonomous",
-
   "request.workspace.description":
     "Operator request, Core-derived assessment and the exact plan and authority state behind execution.",
   "request.meta.request": "Request",
@@ -356,12 +298,6 @@ export const en = {
     "A Campaign already started ({id}). Use the Campaign workspace for cancellation.",
   "request.fenced.withoutId":
     "A Campaign already started. Use the Campaign workspace for cancellation.",
-  "request.notice.assessed":
-    "Core recorded the assessment. Review the proposal and frozen plan before authorizing.",
-  "request.notice.frozen":
-    "Core froze the plan. Approval now requires the exact plan hash shown below.",
-  "request.notice.approved":
-    "Core recorded the approval. Execution state is shown from the refreshed projection.",
   "request.notice.message": "Message recorded by Core.",
   "request.notice.followUpStarted":
     "Core recorded the message and created one follow-up request.",
@@ -369,27 +305,8 @@ export const en = {
     "Core recorded the request cancellation. This does not cancel an authorized Campaign.",
   "request.next.title": "Next step",
   "request.autopilot.status":
-    "Lead autopilot is assessing, freezing and starting this R0 request under the owner-granted policy. You can cancel the request at any time; no per-request approval is required.",
+    "The Lead is assessing, planning and starting this request under your execution policy. You can cancel the request at any time; no per-request approval is required.",
   "request.next.hint": "Core-owned operation",
-  "request.next.assessDescription":
-    "Run the bounded assessment with the frozen profile's Lead route. If Core has no routable model, it returns an explicit unavailable error rather than falling back.",
-  "request.next.assess": "Run assessment",
-  "request.subscription.title": "Subscription plan confirmation",
-  "request.subscription.help":
-    "For an OpenCode Go subscription, confirm that Extra Usage is off in the provider console before running a live assessment.",
-  "request.subscription.confirm":
-    "I confirm Extra Usage is OFF for this subscription.",
-  "request.subscription.save": "Confirm subscription",
-  "request.subscription.persisted":
-    "Extra Usage is confirmed OFF for this OpenCode Go configuration since {date}.",
-  "request.subscription.persistedHelp":
-    "The confirmation is stored for this provider account and route. You are not asked again unless the credential, endpoint or declaration changes.",
-  "request.subscription.saveOnce": "Confirm once and save",
-  "request.subscription.savedOnce": "Extra Usage confirmation saved.",
-  "request.subscription.revoke": "Revoke Extra Usage confirmation",
-  "request.subscription.revoked": "Extra Usage confirmation revoked.",
-  "request.subscription.saving": "Confirming…",
-  "request.subscription.confirmed": "Subscription confirmation recorded.",
   "settings.funding.title": "Provider funding status",
   "settings.funding.hint":
     "Unscoped provider connection evidence. This cannot decide a request, grant dispatch or verify provider-issued entitlement.",
@@ -408,6 +325,8 @@ export const en = {
     "The existing Core scope-admission guard is satisfied for this exact request. Provider-issued evidence is still not verified.",
   "request.funding.notAdmitted":
     "Core has not admitted this request route. Review the missing evidence and recovery text below.",
+  "request.funding.metered":
+    "This provider is billable API-key metered; no subscription admission is required. Core records usage without a pre-authorized cap unless an optional inference envelope was created.",
   "request.funding.scope": "Scope",
   "request.funding.scopeComplete":
     "Request-scoped (intake and Lead identity present)",
@@ -444,35 +363,6 @@ export const en = {
   "request.funding.table.settingsRevision": "Settings revision",
   "request.funding.table.transport": "Transport",
   "request.funding.table.valid": "Valid",
-  "request.next.assessing": "Assessing…",
-  "request.next.assessingDescription":
-    "Core reports an assessment in progress. This view does not stream progress; it refreshes from Core.",
-  "request.next.refresh": "Refresh request",
-  "request.next.freezeDescription":
-    "Core proposed a plan but has not frozen its executable identity. Complete the assessment so Core derives and freezes the first ActionSpec before approval.",
-  "request.next.freeze": "Complete assessment and freeze plan",
-  "request.next.freezing": "Freezing…",
-  "request.next.readyNoProposal":
-    "Core reports a ready plan without a recorded proposal. Refresh the request or inspect the Lead record.",
-  "request.next.awaitingNoPlan":
-    "Core reports awaiting approval without a frozen plan. Approval is unavailable; refresh or inspect the Lead record.",
-  "request.approval.description":
-    "Approving composes the existing Lead start and Campaign authorization operations. Core derives the implementer route and bounded authority from the exact frozen profile revision.",
-  "request.approval.planHash": "Plan hash",
-  "request.approval.profileRevision": "Profile revision",
-  "request.approval.reasonFallback":
-    "Core cannot derive an authorization for this plan.",
-  "request.approval.rationale": "Approval rationale",
-  "request.approval.rationaleHelp":
-    "Recorded with the authorization. It does not alter the frozen plan.",
-  "request.approval.reviewed":
-    "I reviewed the frozen scope, route and acceptance plan.",
-  "request.approval.record": "Recording approval…",
-  "request.approval.approve": "Approve frozen plan and start",
-  "request.approval.disabled":
-    "Approval is disabled until Core can derive the authorization.",
-  "request.approval.planningDisabled":
-    "Complete the plan review in the Director before approval.",
   "request.planning.incompleteTitle": "Plan review incomplete",
   "request.planning.preparingTitle": "Plan preparation in progress",
   "request.planning.waitingBody":
@@ -485,8 +375,6 @@ export const en = {
     "Core reports a blocked or failed request. Automatic preparation and refresh are stopped; the missing facts below are Core's last confirmed state. This view does not change the request.",
   "request.planning.stoppedRecovery":
     "Use Retry now or return focus to re-read. No automatic start or preparation is claimed while Core is stopped.",
-  "request.planning.incompleteBody":
-    "Core requires the planning artifacts and the participant plan before this frozen plan can start.",
   "request.planning.incompleteBodyAutopilot":
     "Core is preparing the planning artifacts and participant plan for this autonomous request. Owner authority is requested only if Core records a pending plan review.",
   "request.planning.participantMissingAutopilot":
@@ -514,8 +402,6 @@ export const en = {
     "The recorded plan review does not bind the current plan revision. Core does not treat it as a current owner decision; recompile or review the current plan in Director.",
   "request.pollingPaused":
     "Core is not answering this request. Automatic refresh paused after repeated failures; the last confirmed projection is preserved. Press Retry now to read it again.",
-  "request.approval.environmentRequired":
-    "Core requires a frozen environment plan before approval or start (ENVIRONMENT_PLAN_REQUIRED).",
   "request.planning.unavailable":
     "Core did not report plan-review readiness. Reload this request before approving.",
   "request.execution.title": "Execution",
@@ -1934,7 +1820,7 @@ export const en = {
 
   "issues.intake.queue.title": "Durable reconciliation queue",
   "issues.intake.queue.description":
-    "A dispatch performs one direct GitHub freshness read and may create one ordinary REVIEW_PLAN proposal. Execution stays disabled; a Campaign still requires separate explicit approval.",
+    "A dispatch performs one direct GitHub freshness read and may create one ordinary autonomous proposal. Execution stays disabled; a Campaign still requires separate explicit approval.",
   "issues.intake.queue.attempt": "attempt {attempts}/{max}",
   "issues.intake.queue.next": " · next {date}",
   "issues.intake.queue.proposal": "Proposal",
@@ -1961,24 +1847,23 @@ export const en = {
   "settings.language.note":
     "The preference is stored on this device and applied immediately.",
 
-  "access.loading": "Loading access and device sessions…",
+  "access.loading": "Loading access status…",
   "access.error.load": "Access status is unavailable.",
   "access.error.unknownTitle": "Access status unknown",
   "access.error.unknownDescription": "Core did not return access information.",
   "access.local.title": "Local access",
-  "access.local.description": "Office access state from Core",
+  "access.local.description":
+    "Direct loopback access from this computer to Core.",
   "access.local.refresh": "Refresh status",
-  "access.local.sessionNote":
-    "Office uses an independent, revocable browser session. The operator recovery credential is not stored in this browser.",
   "access.remote.title": "Private remote access",
   "access.remote.configured":
-    "Private remote access is configured. Core cannot probe Tailscale health across the isolated socket-only boundary; open the private HTTPS endpoint to confirm the Serve path. Factory still requires its own enrolled device session.",
+    "Private remote access is configured. Core cannot probe Tailscale health across the isolated socket-only boundary; open the private HTTPS endpoint to confirm the Serve path. No Factory login is required.",
   "access.remote.connected":
-    "Core can reach the private Office health endpoint. This confirms the current Serve path only; Factory still requires its own enrolled device session.",
+    "Core can reach the private Office health endpoint. This confirms the current Serve path only; no Factory login is required.",
   "access.remote.disconnected":
     "Core cannot reach the configured private Office health endpoint. Check the Tailscale service, Serve configuration, and private HTTPS endpoint in `docs/operations/compose-deployment.md`.",
   "access.remote.unknown":
-    "Tailscale connectivity could not be verified. Check the service and private HTTPS endpoint in `docs/operations/compose-deployment.md`. Do not treat tailnet membership as a Factory session.",
+    "Tailscale connectivity could not be verified. Check the service and private HTTPS endpoint in `docs/operations/compose-deployment.md`.",
   "access.remote.disabled":
     "Remote access is disabled. To enable it, follow the optional Tailscale overlay setup in `docs/operations/compose-deployment.md`.",
   "access.remote.endpoint": "Private HTTPS endpoint:",
@@ -1989,102 +1874,6 @@ export const en = {
   "access.remote.guidanceTitle": "Tailscale HTTPS setup and privacy",
   "access.remote.guidance":
     "Enable MagicDNS and HTTPS certificates in your tailnet settings. Tailscale certificate hostnames are published in public Certificate Transparency logs, so the device hostname can be visible publicly. The certificate does not publish Factory itself: Office stays private to the tailnet, and Funnel remains disabled.",
-  "access.devices.title": "Enrolled devices",
-  "access.devices.description":
-    "Each browser and phone receives its own session.",
-  "access.devices.pair": "Pair device",
-  "access.devices.preparing": "Preparing…",
-  "access.devices.revokeAll": "Revoke all devices",
-  "access.devices.revokeAllConfirm":
-    "Revoke every enrolled device session, including this device? You will need to enroll again.",
-  "access.devices.emptyTitle": "No other devices enrolled",
-  "access.devices.emptyDescription":
-    "Pair a phone or another browser to create an independent session.",
-  "access.devices.refreshNote":
-    "Device list refreshes every five seconds. Last activity and expiry come from Core.",
-  "access.pairing.scanTitle": "Scan with the phone camera",
-  "access.pairing.scanDescription":
-    "Confirm that this code matches on both screens before approving the pending device.",
-  "access.pairing.verificationCode": "Verification code",
-  "access.pairing.expires": "Expires",
-  "access.pairing.qrNote":
-    "The QR contains only a random challenge identifier. It grants no access. Approval is required here before Core creates a phone session.",
-  "access.pairing.cancel": "Cancel pairing code",
-  "access.pairing.createdNotice":
-    "Challenge created. It expires automatically and can be used once.",
-  "access.pairing.cancelledNotice":
-    "Pairing code cancelled. It cannot be claimed or approved.",
-  "access.pairing.createError": "Could not create a pairing challenge.",
-  "access.pairing.cancelError": "Could not cancel the pairing code.",
-  "access.pairing.revokeAllError": "Could not revoke device sessions.",
-  "access.pairing.qrError": "The pairing code could not be rendered.",
-  "access.pairing.qrAria": "One-time device pairing QR code",
-  "access.audit.title": "Security activity",
-  "access.audit.description":
-    "Recent session and pairing events recorded by Core.",
-  "access.audit.emptyTitle": "No security events yet",
-  "access.audit.emptyDescription":
-    "Session creation, rotation, revocation and pairing decisions appear here.",
-  "access.audit.by": "by {actor}",
-  "access.audit.unknownDevice": "Unknown device",
-  "access.audit.created": "Session created",
-  "access.audit.rotated": "Session rotated",
-  "access.audit.revoked": "Session revoked",
-  "access.audit.revokedAll": "All sessions revoked",
-  "access.audit.claimed": "Pairing claimed",
-  "access.audit.approved": "Pairing approved",
-  "access.audit.rejected": "Pairing rejected",
-  "access.audit.cancelled": "Pairing cancelled",
-  "access.audit.consumed": "Pairing completed",
-  "access.audit.revocationRequested": "Revocation requested",
-  "access.device.verifyCodeBefore": "Verify code",
-  "access.device.verifyCodeAfter": "on both devices before approval.",
-  "access.device.enterCode": "Enter the code shown on the phone",
-  "access.device.confirmCodeAria":
-    "Confirm the verification code shown on the phone",
-  "access.device.approvedWaiting":
-    "Approved. Waiting for the phone to finish the one-time exchange; the approval expires if it is not picked up.",
-  "access.device.lastActivity": "Last activity",
-  "access.device.expires": "expires {date}",
-  "access.device.approve": "Approve device",
-  "access.device.reject": "Reject",
-  "access.device.cancelApproval": "Cancel approval",
-  "access.device.signOut": "Sign out",
-  "access.device.revoke": "Revoke",
-  "access.device.signOutConfirm":
-    "Sign out this device? You will need to enroll it again.",
-  "access.device.revokeConfirm": "Revoke {name}'s device session?",
-  "access.device.actionError": "Device action failed.",
-  "access.device.unavailable": "Unavailable",
-
-  "pair.title": "Pair this device",
-  "pair.missingChallenge":
-    "This pairing link is missing its one-time challenge. Ask the owner to create a new QR code.",
-  "pair.waitingOwner":
-    "Approval is waiting on the enrolled owner device. Verify that the code matches before approving.",
-  "pair.verificationCode": "Verification code",
-  "pair.waitingStatus":
-    "Waiting for owner approval. Keep this page open; this one-time request is not saved in browser storage.",
-  "pair.approved": "Approval received. Opening Factory Office…",
-  "pair.rejected":
-    "The owner rejected this device request. Ask them to create a new pairing code.",
-  "pair.expired":
-    "This device request expired. Ask the owner to create a new pairing code.",
-  "pair.cancelled":
-    "The owner cancelled this pairing request. Ask them to create a new pairing code.",
-  "pair.confirmOnOwner":
-    "Confirm this request on the owner’s Factory Office before the phone receives its own secure session.",
-  "pair.deviceName": "Device name",
-  "pair.deviceNamePlaceholder": "My phone",
-  "pair.defaultDeviceName": "Mobile device",
-  "pair.requesting": "Requesting approval…",
-  "pair.request": "Request owner approval",
-  "pair.errorStatus": "Approval status could not be checked.",
-  "pair.errorClaim": "This pairing challenge is invalid or expired.",
-  "pair.privacyNote":
-    "The challenge identifier is removed from browser history before Office contacts Core. It grants no access; owner approval is required.",
-  "pair.return": "Return to Factory",
-
   "decisions.title": "Decision Inbox",
   "decisions.filter.project": "Project",
   "decisions.filter.allProjects": "All Projects",
@@ -2124,7 +1913,7 @@ export const en = {
     "Actions are unavailable while Core is unreachable.",
   "decisions.connectionError": "The browser could not reach Factory Core.",
   "decisions.error.unauthorized":
-    "This device session is not authorized to read decisions. Re-enroll or unlock this device.",
+    "Core rejected the request (401). Local Core access is not authorized.",
   "decisions.severity.critical": "Critical",
   "decisions.severity.attention": "Attention",
   "decisions.severity.info": "Info",
@@ -2208,7 +1997,7 @@ export const en = {
   "decisions.action.offline":
     "The browser could not reach Factory Core. The action was not submitted.",
   "decisions.action.unauthorized":
-    "This device is not authorized for that Core operation. Unlock or re-enroll this device.",
+    "Core rejected that operation (401/403). Check local Core access; no browser session can grant it.",
   "decisions.action.busy": "Applying…",
   "decisions.action.close": "Close",
   "decisions.action.planHash": "Exact plan hash",
@@ -3505,11 +3294,11 @@ export const en = {
 
   "settings.title": "Settings",
   "settings.description.access":
-    "Review local and private remote access, pair trusted devices, and revoke sessions.",
+    "Review local loopback access and optional private Tailscale status. No Factory enrollment or login is required.",
   "settings.description.profiles":
     "Create versioned, Core-owned execution profiles for the Lead, Implementer and Semantic Reviewer roles. A profile is configuration, not an authorization.",
   "settings.description.providers":
-    "Configure Core-owned provider routes and review policy. Credentials are encrypted at rest and never returned after submission. A configured route is not proof of live coding inference.",
+    "Configure Core-owned provider routes and review policy. Credentials are never returned after submission. A configured route is not proof of live coding inference.",
   "settings.loading": "Loading settings…",
   "settings.error.load": "Failed to load provider settings.",
   "settings.error.stale": "The displayed configuration may be stale.",
@@ -3520,7 +3309,7 @@ export const en = {
   "settings.tabs.profiles": "Execution profiles",
   "settings.tabs.providers": "Providers & models",
   "settings.tabs.runtime": "Runtime policy",
-  "settings.tabs.access": "Access & Devices",
+  "settings.tabs.access": "Access",
   "settings.providers.emptyTitle": "No provider routes",
   "settings.providers.emptyDescription":
     "Core did not return a provider catalog entry.",
@@ -3537,7 +3326,6 @@ export const en = {
   "settings.provider.modelCurrentSuffix": " (current)",
   "settings.provider.endpoint": "Endpoint",
   "settings.provider.authModes": "Auth modes",
-  "settings.provider.chatgptOauth": "ChatGPT OAuth",
   "settings.provider.revision": "Revision",
   "settings.provider.updated": "Updated",
   "settings.provider.verification.aria": "Verification path",
@@ -3593,7 +3381,7 @@ export const en = {
   "settings.provider.credentialUnchanged": "unchanged",
   "settings.provider.credentialPlaceholder": "provider API key",
   "settings.provider.credentialHelp":
-    "Credentials are encrypted by Core, never returned to the browser and never rendered in audit rows.",
+    "Core stores the credential without returning it to the browser or rendering it in audit rows.",
   "settings.provider.advancedRoute": "Advanced manual route",
   "settings.provider.advancedRouteHint":
     "Use these controls only when the provider publishes no catalog or documents a required endpoint. A manual model stays unverified until the provider catalog substantiates it.",
@@ -3665,16 +3453,16 @@ export const en = {
   "settings.boundaries.openRuntime": "Open Runtime diagnostics",
   "settings.boundaries.credentials": "Provider credentials",
   "settings.boundaries.credentialsDetail":
-    "Encrypted by Core; never returned to this browser.",
+    "Stored by Core; never returned to this browser.",
   "settings.boundaries.frozen": "Frozen Campaigns",
   "settings.boundaries.frozenDetail":
     "Provider revisions do not rewrite an already frozen Campaign or Delegation binding.",
   "settings.boundaries.test": "Connection test",
   "settings.boundaries.testDetail":
     "Reads the provider model list only. It is not coding inference.",
-  "settings.boundaries.oauth": "ChatGPT OAuth",
+  "settings.boundaries.oauth": "Provider authorization",
   "settings.boundaries.oauthDetail":
-    "Unsupported provider OAuth states remain visible as blocked or not applicable; Office does not claim live Codex authentication.",
+    "Unsupported provider authorization states remain visible as blocked or not applicable; Office does not claim live provider authentication.",
   "settings.boundaries.fingerprint": "Credential fingerprint",
   "settings.boundaries.fingerprintDetail":
     "Configuration rows carry a non-secret fingerprint; the credential value is never rendered.",
@@ -3757,11 +3545,6 @@ export const en = {
     "The {role} provider {provider} has no stored credential; this profile stays a non-executable draft.",
   "execProfiles.warning.disabledProvider":
     "The {role} provider {provider} is disabled; this profile stays a non-executable draft.",
-  "execProfiles.warning.appServerProvider":
-    "The {role} route needs a chat-completions gateway; the {kind} App Server has no chat transport. Choose an OpenAI-compatible provider for this role.",
-  "execProfiles.transport.chatReview":
-    "Review transport: chat-completions gateway",
-  "execProfiles.transport.nativeReview": "Review transport: native adapter",
   "execProfiles.progress.autonomyEnabled":
     "Enable autonomous diagnosis and bounded repair",
   "execProfiles.progress.autonomyHint":
@@ -3806,8 +3589,6 @@ export const en = {
   "execProfiles.editor.reload": "Reload current revision",
   "execProfiles.editor.draftWarning":
     "This draft is not executable. Core refuses to bind or use a profile until every role route is substantiated.",
-  "execProfiles.editor.legacyV1":
-    "This is a historical V1 revision. Saving it writes a new V2 revision with the technical defaults shown in Advanced; the old turn, attempt, session, token, cost and deadline caps are not carried forward.",
   "execProfiles.editor.name": "Name",
   "execProfiles.editor.category": "Category",
   "execProfiles.editor.profileDescription": "Description",
@@ -3888,7 +3669,6 @@ export const en = {
   "director.detail.assurance": "Assurance {value}",
   "director.detail.profile": "{name} · revision {revision}",
   "director.detail.project": "Project",
-  "director.detail.mode": "Mode",
   "director.detail.mechanism": "Decision mechanism",
   "director.detail.plan": "Frozen plan",
   "director.detail.noPlan": "No frozen plan yet",
@@ -3953,7 +3733,7 @@ export const en = {
   "request.repair.title": "Repair from this candidate",
   "request.repair.badge": "REPAIR_REQUIRED",
   "request.repair.description":
-    "Start a new governed request from the exact rejected candidate. R0 and R1 repairs are available to the authenticated operator; R2 and R3 require an owner decision or delegated charter. The Project base advances to this candidate.",
+    "Start a new governed request from the exact rejected candidate. R0 and R1 repairs are available to the local operator; R2 and R3 require an owner decision or delegated charter. The Project base advances to this candidate.",
   "request.repair.open": "Repair this candidate…",
   "request.repair.reason": "Operator context for the repair",
   "request.repair.confirm":
@@ -5344,12 +5124,10 @@ export const en = {
   "toolGrants.value.none": "none",
   "toolGrants.value.yes": "Yes",
   "toolGrants.value.no": "No",
-  "toolGrants.error.unauthorized":
-    "Core rejected the request (401). Sign in again with an authenticated device session.",
   "toolGrants.error.forbidden":
-    "Core rejected the request (403). A browser CSRF token or origin check failed, or this device session is not authorized to mutate tool grants.",
+    "Core rejected the request (403). The request origin check or Core policy denied the operation.",
   "toolGrants.error.forbiddenCode":
-    "Core rejected the request (403) with code {code}. This can be a CSRF/origin failure or a Core policy denial; refresh and review the effective policy before retrying.",
+    "Core rejected the request (403) with code {code}. This can be an origin check failure or a Core policy denial; refresh and review the effective policy before retrying.",
   "toolGrants.error.notFound":
     "Core did not find this policy, source, grant, request or Campaign (404).",
   "toolGrants.error.conflict":
@@ -5362,8 +5140,6 @@ export const en = {
     "This grant is no longer ACTIVE. Core only revokes ACTIVE grants; refresh to see its terminal state.",
   "toolGrants.error.policyDisabled":
     "Tool acquisition is disabled in the effective policy. Core fails V3 dispatch closed until the Owner enables it.",
-  "toolGrants.error.ownerSessionRequired":
-    "Core requires an authenticated Owner device session for this action. The shared operator bearer is not an Owner identity.",
   "toolGrants.error.typed": "Core request failed ({status}, {code}): {message}",
   "toolGrants.error.unknown": "The request failed without a typed Core error.",
   "toolGrants.source.owner": "Changed by Owner",
@@ -5781,6 +5557,15 @@ export const en = {
   "campaignProgress.tracked.title": "Tracked progress work items",
   "campaignProgress.tracked.item":
     "{id}: {stagnant} stagnant, {replans} unsuccessful replans, {advances} verified advances",
+
+  "nav.accessStatus": "Access status",
+  "shell.localAccess": "Local access",
+  "settings.provider.authorization": "Provider authorization",
+  "settings.funding.provider": "Provider",
+  "access.local.directNote":
+    "Office opens directly against Core on this computer. No Factory enrollment, sign-in, cookies or device sessions are required.",
+  "access.refreshNote":
+    "Access status is read from Core. Tailscale remains the private-network boundary and never requires a Factory login.",
 } as const;
 
 export type MessageKey = keyof typeof en;

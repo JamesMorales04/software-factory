@@ -2062,7 +2062,7 @@ async fn attach_finding_request(fixture: &CandidateFixture) -> String {
          (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
           profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
           submission_json,submission_hash,idempotency_key,created_at,updated_at)
-         VALUES (?1,?2,'objective','REVIEW_PLAN',?3,?4,1,'hash','profile',?5,?6,?7,?8,
+         VALUES (?1,?2,'objective','AUTONOMOUS',?3,?4,1,'hash','profile',?5,?6,?7,?8,
                  '{}','hash',?9,?10,?10)",
     )
     .bind(&request_id)
@@ -2722,7 +2722,7 @@ async fn codex_app_server_review_requires_exact_provenance_without_a_reservation
     enable_semantic_review(
         &fixture,
         "codex",
-        "codex",
+        "codex-app-server",
         "gpt-6-luna",
         "https://api.openai.com/v1",
     )
@@ -2793,7 +2793,7 @@ async fn codex_app_server_failure_receipt_preserves_unknown_usage() {
     enable_semantic_review(
         &fixture,
         "codex",
-        "codex",
+        "codex-app-server",
         "gpt-6-luna",
         "https://api.openai.com/v1",
     )
@@ -2838,7 +2838,7 @@ async fn model_review_approval_requires_matching_settled_reservation() {
     enable_semantic_review(
         &fixture,
         "opencode",
-        "opencode",
+        "openai-chat-completions",
         "deepseek-v4.1-flash",
         "https://gateway.example/v1",
     )
@@ -3146,7 +3146,7 @@ async fn enabled_semantic_review_blocks_a_late_deterministic_reviewer_pass() {
         .save_provider_settings(
             &ProviderSettingsWrite {
                 provider: "opencode-go".into(),
-                kind: "opencode".into(),
+                kind: "openai-chat-completions".into(),
                 model: "deepseek-v4.1-flash".into(),
                 base_url: "https://opencode.ai/inference/go/openai/v1".into(),
                 auth_mode: "api_key".into(),
@@ -3317,7 +3317,7 @@ async fn model_review_findings_and_provenance_survive_restart() {
     enable_semantic_review(
         &fixture,
         "opencode",
-        "opencode",
+        "openai-chat-completions",
         "deepseek-v4.1-flash",
         "https://gateway.example/v1",
     )
@@ -4213,7 +4213,7 @@ async fn authorization_rejects_unratified_risk_and_execution_modes() {
         .create_campaign(&action.id, "campaign-key")
         .await
         .unwrap();
-    for (risk, mode) in [("R1", "FIXTURE"), ("R0", "ISOLATED")] {
+    for (risk, mode) in [("R4", "FIXTURE"), ("R0", "ISOLATED")] {
         let result = db
             .authorize_campaign(
                 &campaign.id,
@@ -5076,7 +5076,7 @@ async fn owner_confirmed_campaign_admission_enables_subscription_mode() {
           credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
           max_output_tokens,max_cost_micros,input_micros_per_million,
           output_micros_per_million,revision,updated_at)
-         VALUES ('opencode-go','opencode','deepseek-v4.1-flash','https://example.invalid/v1',
+         VALUES ('opencode-go','openai-chat-completions','deepseek-v4.1-flash','https://example.invalid/v1',
                  'api_key','ciphertext','nonce','fingerprint',1,0,4,100000,12000,500000,
                  1000,2000,1,?1)",
     )

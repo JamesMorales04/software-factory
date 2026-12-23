@@ -363,10 +363,6 @@ impl Config {
         self.run_dir.join("model")
     }
 
-    pub fn cookie_jar(&self) -> PathBuf {
-        self.run_dir.join("cookies.txt")
-    }
-
     pub fn state_path(&self) -> PathBuf {
         self.run_dir.join("state.json")
     }
@@ -441,8 +437,7 @@ pub fn sanitize_podman_environment(environment: &mut BTreeMap<String, String>) {
 pub fn sanitize_secret_environment(environment: &mut BTreeMap<String, String>) {
     environment.retain(|key, _| {
         let upper = key.to_ascii_uppercase();
-        !(upper == "FACTORY_OPERATOR_TOKEN"
-            || upper == "GITHUB_TOKEN"
+        !(upper == "GITHUB_TOKEN"
             || upper == "GH_TOKEN"
             || upper == "OPENAI_API_KEY"
             || upper.ends_with("_TOKEN")
@@ -1010,7 +1005,7 @@ pub fn host_identity() -> (u32, u32) {
 pub fn reject_root_identity(uid: u32) -> Result<()> {
     if uid == 0 {
         return Err(
-            "refusing lifecycle command as root: bootstrap code and run directories must be owned \
+            "refusing lifecycle command as root: run directories must be owned \
              by the invoking non-root developer user"
                 .into(),
         );
@@ -1412,7 +1407,6 @@ mod tests {
     fn secret_environment_is_scrubbed_before_compose() {
         let mut environment = BTreeMap::new();
         for key in [
-            "FACTORY_OPERATOR_TOKEN",
             "GITHUB_TOKEN",
             "OPENAI_API_KEY",
             "MY_SECRET",
@@ -1423,7 +1417,6 @@ mod tests {
             environment.insert(key.into(), "value".into());
         }
         sanitize_secret_environment(&mut environment);
-        assert!(!environment.contains_key("FACTORY_OPERATOR_TOKEN"));
         assert!(!environment.contains_key("GITHUB_TOKEN"));
         assert!(!environment.contains_key("OPENAI_API_KEY"));
         assert!(!environment.contains_key("MY_SECRET"));

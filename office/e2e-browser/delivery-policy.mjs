@@ -11,7 +11,6 @@ import { chromium } from "playwright-core";
 const base = process.env.FACTORY_OFFICE_URL || "http://127.0.0.1:8893";
 const projectId = process.env.FACTORY_DELIVERY_PROJECT_ID;
 const campaignId = process.env.FACTORY_DELIVERY_CAMPAIGN_ID;
-const enrollmentCode = process.env.FACTORY_BOOTSTRAP_CODE;
 const executablePath = process.env.CHROMIUM_EXE || findChromium();
 
 if (!projectId || !campaignId) {
@@ -48,23 +47,8 @@ page.on("console", (message) => {
   if (message.type() === "error") errors.push(message.text());
 });
 
-async function signIn() {
+async function openOffice() {
   await page.goto(base, { waitUntil: "domcontentloaded" });
-  const heading = page.getByRole("heading", {
-    name: /Set up this Factory|Recover local access/,
-  });
-  if (await heading.isVisible().catch(() => false)) {
-    if (!enrollmentCode) {
-      throw new Error("FACTORY_BOOTSTRAP_CODE is required for first-run setup");
-    }
-    await page
-      .getByRole("textbox", { name: "One-time owner confirmation" })
-      .fill(enrollmentCode);
-    await page
-      .getByRole("textbox", { name: "This device name" })
-      .fill("Delivery policy E2E");
-    await page.getByRole("button", { name: "Enroll this device" }).click();
-  }
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
 }
 
@@ -76,7 +60,7 @@ async function assertNoOverflow(label) {
 }
 
 try {
-  await signIn();
+  await openOffice();
 
   await page.goto(`${base}/#/projects/${projectId}`, {
     waitUntil: "domcontentloaded",

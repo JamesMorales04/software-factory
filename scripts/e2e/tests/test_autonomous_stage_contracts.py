@@ -141,7 +141,7 @@ class Api:
                     "worker_id": "compose-worker",
                     "generation": 1,
                     "state": "ACTIVE",
-                    "provider": "opencode-go",
+                    "provider": "opencode",
                     "model": "deepseek-v4.1-flash",
                 }
             ]
@@ -151,7 +151,7 @@ class Api:
                     "requestId": "i1",
                     "graphJson": json.dumps({"units": [{"unit_id": "u1"}]}),
                     "graphSha256": GRAPH_SHA,
-                    "plannerProvider": "opencode-go",
+                    "plannerProvider": "opencode",
                     "plannerModel": "deepseek-v4.1-flash",
                 }
             }

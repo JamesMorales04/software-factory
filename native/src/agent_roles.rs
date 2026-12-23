@@ -1814,7 +1814,7 @@ mod tests {
     fn provider() -> AgentProviderAvailability {
         AgentProviderAvailability {
             provider: "opencode-go".into(),
-            kind: "opencode".into(),
+            kind: "openai-chat-completions".into(),
             base_url: "https://opencode.ai/inference/go/openai/v1".into(),
             enabled: true,
             has_credential: true,

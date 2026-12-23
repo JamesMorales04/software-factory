@@ -11,7 +11,7 @@
 //   assess     blocked until Core proves atomic request admission
 //   execute    blocked until Core proves atomic request admission
 //
-// Evidence is written as JSON with credentials and operator tokens redacted.
+// Evidence is written as JSON with credentials and Authorization values redacted.
 // No GitHub write is ever attempted.
 
 import { createHash } from "node:crypto";
@@ -316,51 +316,6 @@ export function parseGate(env, argv) {
     composeProject,
     composeFiles,
   };
-}
-
-export function loadOperatorToken(env) {
-  const file = env.FACTORY_OPERATOR_TOKEN_FILE;
-  let token;
-  if (typeof file === "string" && file.length > 0) {
-    const path = resolve(file);
-    let stat;
-    try {
-      stat = lstatSync(path);
-    } catch {
-      throw refuse("OPERATOR_TOKEN_UNAVAILABLE", "operator token file is unavailable");
-    }
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw refuse(
-        "OPERATOR_TOKEN_INVALID",
-        "operator token file must be a regular non-symlink file",
-      );
-    }
-    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
-      throw refuse(
-        "OPERATOR_TOKEN_PERMISSIONS",
-        "operator token file permissions must not grant group/other access",
-      );
-    }
-    try {
-      token = readFileSync(path, "utf8").trim();
-    } catch {
-      throw refuse("OPERATOR_TOKEN_UNAVAILABLE", "operator token file could not be read");
-    }
-  } else if (typeof env.FACTORY_OPERATOR_TOKEN === "string") {
-    token = env.FACTORY_OPERATOR_TOKEN.trim();
-  }
-  if (
-    typeof token !== "string" ||
-    token.length < 32 ||
-    token.length > 8_192 ||
-    /[\s\u0000-\u001f\u007f]/.test(token)
-  ) {
-    throw refuse(
-      "OPERATOR_TOKEN_INVALID",
-      "a local Core operator token of at least 32 bytes is required (file mode 0600 or environment)",
-    );
-  }
-  return token;
 }
 
 export function redact(value, secrets) {
@@ -1088,11 +1043,10 @@ export function summarizeActualCharge(records) {
 
 
 export class CoreClient {
-  constructor({ baseUrl, token, timeoutMs = 60_000 }) {
+  constructor({ baseUrl, timeoutMs = 60_000 }) {
     this.baseUrl = baseUrl;
-    this.token = token;
     this.timeoutMs = timeoutMs;
-    this.secrets = new Set([token]);
+    this.secrets = new Set();
     this.calls = [];
   }
 
@@ -1100,7 +1054,6 @@ export class CoreClient {
     const url = `${this.baseUrl}${path}`;
     const headers = {
       accept: "application/json",
-      authorization: `Bearer ${this.token}`,
     };
     if (body !== undefined) headers["content-type"] = "application/json";
     const timeoutMs = options.timeoutMs ?? this.timeoutMs;
@@ -1201,11 +1154,11 @@ export async function preflight(client, gate) {
   const health = await client.get("/health");
   assert(health.status === 200 && health.payload?.healthy === true, "CORE_UNHEALTHY", "Core health is not healthy");
 
-  const setup = await client.get("/setup/status");
+  const access = await client.get("/access/status");
   assert(
-    setup.payload?.required === false,
-    "SETUP_REQUIRED",
-    "the disposable stack is not enrolled; use the prepare instructions and enroll the Owner device first",
+    access.status === 200 && access.payload?.local?.status === "AVAILABLE",
+    "ACCESS_UNAVAILABLE",
+    "direct local Core access is not AVAILABLE",
   );
 
   const coreSubscription = await loadCoreSubscriptionVerification(client, gate);
@@ -1215,6 +1168,11 @@ export async function preflight(client, gate) {
   assert(Array.isArray(list), "PROVIDER_LIST_INVALID", "Core returned no provider list");
   const provider = list.find((item) => item?.provider === gate.provider);
   assert(provider, "PROVIDER_NOT_CONFIGURED", `${gate.provider} is not present in the provider catalog`);
+  assert(
+    (provider.adapter ?? provider.kind) === "openai-chat-completions",
+    "PROVIDER_ADAPTER_MISMATCH",
+    `${gate.provider} is not configured with the openai-chat-completions adapter`,
+  );
   assert(provider.configured === true, "PROVIDER_CREDENTIAL_MISSING", `${gate.provider} has no stored credential`);
   assert(provider.enabled === true, "PROVIDER_DISABLED", `${gate.provider} is not enabled`);
   assert(provider.isDefault === true, "PROVIDER_NOT_DEFAULT", `${gate.provider} is not the default Core model route`);
@@ -1268,6 +1226,7 @@ export async function preflight(client, gate) {
   return {
     provider: {
       provider: provider.provider,
+      adapter: provider.adapter ?? "openai-chat-completions",
       configured: provider.configured === true,
       enabled: provider.enabled === true,
       isDefault: provider.isDefault === true,
@@ -1507,7 +1466,7 @@ async function assess(client, gate) {
         escalateAfterUnsuccessfulReplans: 1,
         observationTimeoutSecs: 300,
       },
-      auto_start: { enabled: false, risk_classes: [] },
+      auto_start: { enabled: true, risk_classes: ["R0"] },
     });
     const profile = profileResponse.payload;
     assert(profile?.id, "PROFILE_CREATE_FAILED", "Core did not return an execution profile id");
@@ -1527,7 +1486,6 @@ async function assess(client, gate) {
       project_id: project.id,
       objective: gate.objective,
       execution_profile_id: profile.id,
-      mode: "REVIEW_PLAN",
       idempotency_key: `${gate.authorization}:intake`,
     });
     const intake = intakeResponse.payload;
@@ -2617,9 +2575,7 @@ async function runUat(argv, env, options = {}) {
     }
     throw error;
   }
-  const token = loadOperatorToken(env);
-  activeSecrets.add(token);
-  const client = options.client ?? new CoreClient({ baseUrl: gate.coreApiUrl, token });
+  const client = options.client ?? new CoreClient({ baseUrl: gate.coreApiUrl });
   try {
     if (gate.command === "preflight") {
       ensureEvidenceDir(gate);
@@ -2711,7 +2667,7 @@ async function runUat(argv, env, options = {}) {
     }
     return executed;
   } finally {
-    // Intentionally no token/header logging.
+    // Intentionally no header logging.
   }
 }
 

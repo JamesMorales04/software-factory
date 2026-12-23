@@ -948,7 +948,7 @@ impl Database {
         self.save_provider_settings(
             &super::ProviderSettingsWrite {
                 provider: provider.into(),
-                kind: "opencode".into(),
+                kind: "openai-chat-completions".into(),
                 model: model.into(),
                 base_url: "https://provider.example/v1".into(),
                 auth_mode: "api_key".into(),
@@ -2348,7 +2348,13 @@ mod tests {
     #[tokio::test]
     async fn target_model_is_unverified_until_a_real_probe_records_evidence() {
         let (path, db) = temp_db("factory-agent-roles-capability-probe").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         let triage = db.agent_role_view("triage").await.unwrap();
         let route = enabled_route(&triage);
         let error = db
@@ -2486,7 +2492,13 @@ mod tests {
     async fn probe_leases_are_single_flight_and_old_outcomes_never_regress() {
         use std::sync::Arc;
         let (path, db) = temp_db("factory-agent-roles-probe-order").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         let db = Arc::new(db);
         let first = {
             let db = Arc::clone(&db);
@@ -2625,7 +2637,13 @@ mod tests {
     #[tokio::test]
     async fn legacy_verification_is_unverified_until_a_v2_probe_applies() {
         let (path, db) = temp_db("factory-agent-roles-legacy-verified").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         sqlx::query::query(
             "UPDATE agent_model_capabilities
              SET verified_supports_structured_output=1,
@@ -2673,7 +2691,13 @@ mod tests {
     #[tokio::test]
     async fn probe_application_requires_known_usage_limits_and_applied_evidence() {
         let (path, db) = temp_db("factory-agent-roles-probe-application").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
 
         let authorization =
             issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
@@ -2870,7 +2894,13 @@ mod tests {
     #[tokio::test]
     async fn probe_authorization_actor_and_terminal_state_are_enforced() {
         let (path, db) = temp_db("factory-agent-roles-probe-authorization").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         let authorization =
             issue_probe_authorization(&db, "opencode-go", "deepseek-v4.1-flash").await;
         let lease = db
@@ -2977,7 +3007,13 @@ mod tests {
     #[tokio::test]
     async fn role_revisions_explicit_default_and_reset_are_audited() {
         let (path, db) = temp_db("factory-agent-roles-revisions").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         verify_target(&db).await;
         let initial = db.agent_role_view("reviewer_functional").await.unwrap();
         let route = enabled_route(&initial);
@@ -3047,7 +3083,13 @@ mod tests {
     #[tokio::test]
     async fn role_validation_fails_closed_on_provider_model_and_capability() {
         let (path, db) = temp_db("factory-agent-roles-validation").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         verify_target(&db).await;
 
         let triage = db.agent_role_view("triage").await.unwrap();
@@ -3073,7 +3115,13 @@ mod tests {
             Error::AgentRole(AgentRoleError::CapabilityUnsupported(_))
         ));
 
-        configure_provider(&db, "opencode-go", "opencode", "mystery-model").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "mystery-model",
+        )
+        .await;
         let triage = db.agent_role_view("triage").await.unwrap();
         let mut route = enabled_route(&triage);
         route.model = "mystery-model".into();
@@ -3087,7 +3135,13 @@ mod tests {
         ));
 
         // The opencode connection has a declared but unverified capability row.
-        configure_provider(&db, "opencode", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         let triage = db.agent_role_view("triage").await.unwrap();
         let mut route = enabled_route(&triage);
         route.provider = "opencode".into();
@@ -3133,7 +3187,7 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        configure_provider(&db, "opencode-go", "opencode", "text-only").await;
+        configure_provider(&db, "opencode-go", "openai-chat-completions", "text-only").await;
         let triage = db.agent_role_view("triage").await.unwrap();
         let mut route = enabled_route(&triage);
         route.model = "text-only".into();
@@ -3164,7 +3218,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-roles-disabled-provider").await;
         let mut settings = ProviderSettingsWrite {
             provider: "opencode-go".into(),
-            kind: "opencode".into(),
+            kind: "openai-chat-completions".into(),
             model: "deepseek-v4.1-flash".into(),
             base_url: "https://provider.example/v1".into(),
             auth_mode: "api_key".into(),
@@ -3210,8 +3264,14 @@ mod tests {
     #[tokio::test]
     async fn fallback_requires_global_permission_and_an_available_route() {
         let (path, db) = temp_db("factory-agent-roles-fallback").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-        configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
+        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
         verify_target(&db).await;
         verify_model(&db, "codex", "gpt-6-luna").await;
         let reviewer = db.agent_role_view("reviewer_security").await.unwrap();
@@ -3318,7 +3378,13 @@ mod tests {
             Error::AgentRole(AgentRoleError::SupervisorRouteNotExecutable)
         ));
 
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         verify_target(&db).await;
         let route_view = db.agent_role_view("supervisor").await.unwrap();
         let route = enabled_route(&route_view);
@@ -3404,7 +3470,13 @@ mod tests {
     #[tokio::test]
     async fn effective_limits_are_visible_and_strictest_wins() {
         let (path, db) = temp_db("factory-agent-roles-effective-limits").await;
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode-go",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         verify_target(&db).await;
         let mut policy = runtime_policy();
         policy.max_reviewer_concurrency = 1;

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   listCampaigns: vi.fn(),
   listActions: vi.fn(),
   listProjects: vi.fn(),
+  listProviders: vi.fn(),
   listToolEvents: vi.fn(),
 }));
 
@@ -315,6 +316,7 @@ describe("AgentOffice", () => {
         created_at: "2026-10-27T08:00:00Z",
       },
     ]);
+    mocks.listProviders.mockReset().mockResolvedValue({ providers: [] });
     mocks.listToolEvents.mockReset().mockResolvedValue(toolEvents);
   });
 

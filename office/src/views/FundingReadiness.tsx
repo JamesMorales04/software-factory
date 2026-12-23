@@ -137,9 +137,16 @@ function FundingStatus({ data }: { data: RequestFundingStatus }) {
           {t("request.funding.unscopedWarning")}
         </p>
       )}
-      {data.requestScoped && data.requestScopedAdmissible && (
+      {data.requestScoped &&
+        data.requestScopedAdmissible &&
+        data.verdict !== "METERED_BILLABLE" && (
+          <p className="ui-callout ui-callout--info" role="status">
+            {t("request.funding.admitted")}
+          </p>
+        )}
+      {data.requestScoped && data.verdict === "METERED_BILLABLE" && (
         <p className="ui-callout ui-callout--info" role="status">
-          {t("request.funding.admitted")}
+          {t("request.funding.metered")}
         </p>
       )}
       {data.requestScoped && !data.requestScopedAdmissible && (

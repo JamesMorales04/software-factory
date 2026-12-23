@@ -83,6 +83,7 @@ use factory_native::protocol::{
     RpcEvent, ThreadStartParams, ThreadTokenUsageUpdatedParams, TurnSandboxPolicy, TurnStartParams,
     UserInput,
 };
+use factory_native::provider_adapter::ProviderAdapter;
 use factory_native::provider_egress::{EgressConfig, SharedTurnPolicy, TurnPolicy};
 use factory_native::provider_patch::{
     ProviderAction, ProviderUsage, extract_action, extract_action_text, extract_plan, extract_usage,
@@ -189,6 +190,55 @@ struct ProviderProfile {
     model: String,
     base_url: String,
     credential: String,
+}
+
+/// The deterministic fixture transport is a test-only seam. It is never an
+/// implemented `ProviderAdapter`.
+const FIXTURE_PROVIDER_KIND: &str = "fixture";
+
+/// Validate that a stored provider profile belongs to the exact assignment and
+/// names an implemented adapter compatible with the selected transport.
+fn validate_provider_profile(
+    profile: &ProviderProfile,
+    assignment: &Assignment,
+    transport_adapter: ProviderAdapter,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if profile.provider != assignment.provider {
+        return Err(format!(
+            "Factory provider profile is for provider {:?} but the authorized assignment is {:?}",
+            profile.provider, assignment.provider
+        )
+        .into());
+    }
+    if profile.model != assignment.model {
+        return Err(format!(
+            "Factory provider profile is for model {:?} but the authorized assignment is {:?}",
+            profile.model, assignment.model
+        )
+        .into());
+    }
+    let adapter = ProviderAdapter::from_adapter_id(&profile.kind).ok_or_else(|| {
+        format!(
+            "Factory provider profile adapter {:?} is not an implemented adapter",
+            profile.kind
+        )
+    })?;
+    if !adapter.supports_provider_session() {
+        return Err(format!(
+            "provider adapter {:?} cannot serve a Worker provider session",
+            profile.kind
+        )
+        .into());
+    }
+    if adapter != transport_adapter {
+        return Err(format!(
+            "provider adapter {:?} is incompatible with the {:?} transport",
+            profile.kind,
+            transport_adapter.adapter_id()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1092,11 +1142,8 @@ async fn execute_provider_assignment(
     let sandbox_mode = env::var("FACTORY_PROVIDER_SANDBOX").unwrap_or_default();
     // An explicit deterministic fixture kind is test-only and must not be
     // silently upgraded to a stored live provider profile.
-    let fixture_override = configured_kind == "fixture";
-    let provider_profile = if !fixture_override
-        && sandbox_mode == "container"
-        && matches!(assignment.provider.as_str(), "opencode" | "opencode-go")
-    {
+    let fixture_override = configured_kind == FIXTURE_PROVIDER_KIND;
+    let provider_profile = if !fixture_override && sandbox_mode == "container" {
         let profile = client
             .get(core.join("worker/provider_profile")?)
             .bearer_auth(session_token)
@@ -1113,16 +1160,7 @@ async fn execute_provider_assignment(
             .send()
             .await?;
         let status = profile.status();
-        if status.is_success() {
-            Some(profile.json::<ProviderProfile>().await?)
-        } else if configured_kind == "fixture"
-            && matches!(
-                status,
-                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::CONFLICT
-            )
-        {
-            None
-        } else {
+        if !status.is_success() {
             let body = profile.text().await.unwrap_or_default();
             return Err(format!(
                 "Factory provider settings refused the route: HTTP {status} {}",
@@ -1130,9 +1168,30 @@ async fn execute_provider_assignment(
             )
             .into());
         }
+        let profile = profile.json::<ProviderProfile>().await?;
+        // The container transport is the HTTP OpenAI-compatible adapter.
+        validate_provider_profile(&profile, assignment, ProviderAdapter::OpenAiChatCompletions)?;
+        Some(profile)
     } else {
         None
     };
+    let provider_kind = provider_profile
+        .as_ref()
+        .map(|profile| profile.kind.clone())
+        .unwrap_or_else(|| {
+            if configured_kind.is_empty() && sandbox_mode == "bwrap" {
+                FIXTURE_PROVIDER_KIND.to_owned()
+            } else {
+                configured_kind.clone()
+            }
+        });
+    let provider_adapter = ProviderAdapter::from_adapter_id(&provider_kind);
+    if provider_adapter.is_none() && provider_kind != FIXTURE_PROVIDER_KIND {
+        return Err(format!(
+            "provider adapter {provider_kind:?} is not implemented; refusing the assignment"
+        )
+        .into());
+    }
     let provider_root = env::var_os("FACTORY_PROVIDER_SESSION_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
@@ -1195,12 +1254,8 @@ async fn execute_provider_assignment(
     if let Some(profile) = &provider_profile {
         factory_native::telemetry::register_secret(&profile.credential);
     }
-    let provider_kind = provider_profile
-        .as_ref()
-        .map(|profile| profile.kind.clone())
-        .unwrap_or(configured_kind);
-    let codex = provider_kind == "codex";
-    let turn_binder = if provider_kind == "opencode" || codex {
+    let codex = provider_adapter == Some(ProviderAdapter::CodexAppServer);
+    let turn_binder = if provider_adapter.is_some() {
         Some(factory_native::provider_egress::TurnBinder::new(
             client.clone(),
             core.clone(),
@@ -1456,23 +1511,31 @@ async fn start_provider_runtime(
         "bwrap" => {
             let binary = env::var("FACTORY_PROVIDER_BINARY")
                 .map_err(|_| "FACTORY_PROVIDER_BINARY required for sandboxed provider")?;
-            let kind = env::var("FACTORY_PROVIDER_KIND").unwrap_or_else(|_| "fixture".into());
-            if !matches!(kind.as_str(), "fixture" | "opencode" | "codex") {
+            let kind =
+                env::var("FACTORY_PROVIDER_KIND").unwrap_or_else(|_| FIXTURE_PROVIDER_KIND.into());
+            let fixture = kind == FIXTURE_PROVIDER_KIND;
+            let adapter = ProviderAdapter::from_adapter_id(&kind);
+            if !fixture && adapter.is_none() {
                 return Err(format!("unsupported FACTORY_PROVIDER_KIND {kind:?}").into());
             }
-            let opencode = kind == "opencode";
-            let codex = kind == "codex";
-            if codex && provider != "codex" {
-                return Err("Codex transport cannot serve a non-Codex provider assignment".into());
+            if let Some(profile) = &provider_profile {
+                let profile_adapter =
+                    ProviderAdapter::from_adapter_id(&profile.kind).ok_or_else(|| {
+                        format!(
+                            "Factory provider profile adapter {:?} is not implemented",
+                            profile.kind
+                        )
+                    })?;
+                validate_provider_profile(profile, assignment, profile_adapter)?;
+                if !fixture && Some(profile_adapter) != adapter {
+                    return Err(
+                        "Factory provider settings do not match the selected provider transport"
+                            .into(),
+                    );
+                }
             }
-            if opencode && !matches!(provider, "opencode" | "opencode-go") {
-                return Err(
-                    "OpenCode transport cannot serve a non-OpenCode provider assignment".into(),
-                );
-            }
-            if kind == "fixture" && !matches!(provider, "fixture" | "opencode" | "opencode-go") {
-                return Err("fixture transport cannot serve this provider assignment".into());
-            }
+            let opencode = adapter == Some(ProviderAdapter::OpenAiChatCompletions);
+            let codex = adapter == Some(ProviderAdapter::CodexAppServer);
             let tcp_port = env::var("FACTORY_PROVIDER_TCP_PORT")
                 .unwrap_or_else(|_| "18081".into())
                 .parse::<u16>()
@@ -1605,7 +1668,7 @@ async fn start_provider_runtime(
                 }
                 Err(_) if opencode || codex => {
                     return Err(format!(
-                        "{kind} provider requires FACTORY_PROVIDER_UPSTREAM_URL and egress"
+                        "provider adapter {kind} requires FACTORY_PROVIDER_UPSTREAM_URL and egress"
                     )
                     .into());
                 }
@@ -1623,7 +1686,7 @@ async fn start_provider_runtime(
             if opencode {
                 let egress_config = egress
                     .as_ref()
-                    .ok_or("opencode provider requires provider egress")?;
+                    .ok_or("openai-chat-completions provider requires provider egress")?;
                 let bridge = match env::var("FACTORY_PROVIDER_BRIDGE") {
                     Ok(value) => std::path::PathBuf::from(value),
                     Err(_) => std::env::current_exe()?
@@ -1770,40 +1833,55 @@ async fn start_provider_runtime(
                 .as_ref()
                 .map(|profile| profile.kind.clone())
                 .unwrap_or_else(|| {
-                    env::var("FACTORY_PROVIDER_KIND").unwrap_or_else(|_| "opencode".into())
+                    env::var("FACTORY_PROVIDER_KIND")
+                        .unwrap_or_else(|_| FIXTURE_PROVIDER_KIND.into())
                 });
-            if !matches!(kind.as_str(), "fixture" | "opencode") {
-                return Err(
-                    "container provider runtime supports the OpenCode and fixture adapters".into(),
-                );
+            let fixture = kind == FIXTURE_PROVIDER_KIND;
+            let adapter = ProviderAdapter::from_adapter_id(&kind);
+            if !fixture && adapter.is_none() {
+                return Err(format!(
+                    "container provider runtime does not support adapter {kind:?}"
+                )
+                .into());
             }
-            if kind == "opencode" && !matches!(provider, "opencode" | "opencode-go") {
-                return Err("OpenCode container cannot serve a non-OpenCode provider".into());
-            }
-            if kind == "fixture" && !matches!(provider, "fixture" | "opencode" | "opencode-go") {
-                return Err("fixture container cannot serve this provider assignment".into());
-            }
-            let (egress, env) = if kind == "opencode" {
-                let (upstream, credential) = match provider_profile {
-                    Some(profile)
-                        if profile.provider == provider
-                            && profile.model == model
-                            && profile.kind == "opencode" =>
-                    {
-                        (profile.base_url, profile.credential)
+            let (egress, env) = if fixture {
+                let mut env = vec![
+                    (
+                        "FACTORY_PROVIDER_KIND".into(),
+                        FIXTURE_PROVIDER_KIND.to_owned(),
+                    ),
+                    ("FACTORY_PROVIDER_MODEL".into(), model.to_owned()),
+                    ("FACTORY_FIXTURE_PROVIDER_DIR".into(), "/session".into()),
+                    ("HOME".into(), "/tmp".into()),
+                    ("TMPDIR".into(), "/tmp".into()),
+                    ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+                ];
+                for key in [
+                    "FACTORY_FIXTURE_FILE",
+                    "FACTORY_FIXTURE_CONTENT",
+                    "FACTORY_FIXTURE_PROVIDER_MODEL",
+                    "FACTORY_FIXTURE_PROVIDER_USE_EGRESS",
+                ] {
+                    if let Ok(value) = env::var(key) {
+                        env.push((key.to_owned(), value));
                     }
-                    Some(_) => {
-                        return Err(
-                            "Factory provider settings do not match the authorized route".into(),
-                        );
-                    }
-                    None => {
-                        return Err(
-                            "Factory provider settings are required for the OpenCode container route"
-                                .into(),
-                        );
-                    }
-                };
+                }
+                (None, env)
+            } else {
+                let adapter = adapter.expect("validated implemented adapter");
+                if adapter != ProviderAdapter::OpenAiChatCompletions {
+                    return Err(format!(
+                        "container provider transport does not implement adapter {}",
+                        adapter.adapter_id()
+                    )
+                    .into());
+                }
+                let profile = provider_profile.as_ref().ok_or(
+                    "Factory provider settings are required for the container provider route",
+                )?;
+                validate_provider_profile(profile, assignment, adapter)?;
+                let upstream = profile.base_url.clone();
+                let credential = profile.credential.clone();
                 if credential.len() < 16 {
                     return Err("provider credential is too short".into());
                 }
@@ -1844,33 +1922,16 @@ async fn start_provider_runtime(
                         "OPENCODE_CONFIG_CONTENT".into(),
                         serde_json::to_string(&opencode_config)?,
                     ),
-                    ("FACTORY_PROVIDER_KIND".into(), "opencode".into()),
+                    (
+                        "FACTORY_PROVIDER_KIND".into(),
+                        adapter.adapter_id().to_owned(),
+                    ),
                     ("FACTORY_PROVIDER_MODEL".into(), model.to_owned()),
                     ("HOME".into(), "/tmp".into()),
                     ("TMPDIR".into(), "/tmp".into()),
                     ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
                 ];
                 (Some(egress), env)
-            } else {
-                let mut env = vec![
-                    ("FACTORY_PROVIDER_KIND".into(), "fixture".into()),
-                    ("FACTORY_PROVIDER_MODEL".into(), model.to_owned()),
-                    ("FACTORY_FIXTURE_PROVIDER_DIR".into(), "/session".into()),
-                    ("HOME".into(), "/tmp".into()),
-                    ("TMPDIR".into(), "/tmp".into()),
-                    ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
-                ];
-                for key in [
-                    "FACTORY_FIXTURE_FILE",
-                    "FACTORY_FIXTURE_CONTENT",
-                    "FACTORY_FIXTURE_PROVIDER_MODEL",
-                    "FACTORY_FIXTURE_PROVIDER_USE_EGRESS",
-                ] {
-                    if let Ok(value) = env::var(key) {
-                        env.push((key.to_owned(), value));
-                    }
-                }
-                (None, env)
             };
             let lifetime = provider_session_lifetime()?;
             let sandbox = ContainerProviderSandbox::start(ContainerSandboxConfig {
@@ -6002,18 +6063,20 @@ fn request_digest(value: &serde_json::Value) -> Result<String, Box<dyn std::erro
 }
 
 /// Only the deterministic fixture transport sends the exact canonical request
-/// body authorized by Core. OpenCode and Codex build provider-specific bodies,
-/// so the egress broker must rely on the reservation, model and token bounds
-/// rather than byte equality.
+/// body authorized by Core. Implemented adapters build provider-specific
+/// bodies, so the egress broker must rely on the reservation, model and token
+/// bounds rather than byte equality. An unknown adapter stays strict.
 fn strict_request_digest(provider_kind: &str) -> bool {
-    !matches!(provider_kind, "opencode" | "codex")
+    ProviderAdapter::from_adapter_id(provider_kind).is_none()
 }
 
 /// Test-only provider transports simulate a model turn and do not execute the
 /// frozen checks. Production routes must satisfy every check before final.
 fn fixture_provider_route() -> bool {
-    env::var("FACTORY_PROVIDER_KIND").as_deref() == Ok("fixture")
-        || env::var("FACTORY_PROVIDER_BINARY").is_ok()
+    match env::var("FACTORY_PROVIDER_KIND") {
+        Ok(kind) => kind == FIXTURE_PROVIDER_KIND,
+        Err(_) => env::var("FACTORY_PROVIDER_BINARY").is_ok(),
+    }
 }
 
 async fn authorize_provider_turn(
@@ -7902,7 +7965,7 @@ mod tests {
                 password: "provider-password",
                 directory: &self.directory,
                 api_directory: "",
-                provider_kind: "opencode",
+                provider_kind: "openai-chat-completions",
                 provider_session: &self.provider_session,
                 usage_tracker: &self.usage_tracker,
                 turn_policy: None,
@@ -8983,7 +9046,7 @@ mod tests {
             password: "",
             directory: "",
             api_directory: "",
-            provider_kind: "opencode",
+            provider_kind: "openai-chat-completions",
             provider_session: &provider_session,
             usage_tracker: &usage_tracker,
             turn_policy: None,
@@ -9137,8 +9200,59 @@ mod tests {
     #[test]
     fn only_fixture_requires_exact_egress_body_digest() {
         assert!(strict_request_digest("fixture"));
-        assert!(!strict_request_digest("opencode"));
-        assert!(!strict_request_digest("codex"));
+        assert!(!strict_request_digest("openai-chat-completions"));
+        assert!(!strict_request_digest("codex-app-server"));
+        assert!(strict_request_digest("unknown"));
+    }
+
+    #[test]
+    fn provider_profile_must_match_the_assignment_and_transport_adapter() {
+        let mut assignment = assignment_for_progress();
+        assignment.provider = "acme-local".into();
+        let profile = |provider: &str, kind: &str, model: &str| super::ProviderProfile {
+            provider: provider.into(),
+            kind: kind.into(),
+            model: model.into(),
+            base_url: "http://127.0.0.1:9/v1".into(),
+            credential: "x".repeat(32),
+        };
+        let http = factory_native::provider_adapter::ProviderAdapter::OpenAiChatCompletions;
+        assert!(
+            super::validate_provider_profile(
+                &profile(
+                    &assignment.provider,
+                    "openai-chat-completions",
+                    &assignment.model
+                ),
+                &assignment,
+                http,
+            )
+            .is_ok()
+        );
+        assert!(
+            super::validate_provider_profile(
+                &profile(&assignment.provider, "codex-app-server", &assignment.model),
+                &assignment,
+                factory_native::provider_adapter::ProviderAdapter::CodexAppServer,
+            )
+            .is_ok()
+        );
+        for invalid in [
+            profile("opencode", "openai-chat-completions", &assignment.model),
+            profile(
+                &assignment.provider,
+                "openai-chat-completions",
+                "other-model",
+            ),
+            profile(&assignment.provider, "codex-app-server", &assignment.model),
+            profile(&assignment.provider, "opencode", &assignment.model),
+            profile(&assignment.provider, "fixture", &assignment.model),
+        ] {
+            assert!(
+                super::validate_provider_profile(&invalid, &assignment, http).is_err(),
+                "{invalid:?}"
+            );
+        }
     }
 
     fn assignment_for_progress() -> Assignment {
@@ -9785,7 +9899,7 @@ mod tests {
             password: "provider-password",
             directory: &directory,
             api_directory: "",
-            provider_kind: "opencode",
+            provider_kind: "openai-chat-completions",
             provider_session: &provider_session,
             usage_tracker: &usage_tracker,
             turn_policy: None,
@@ -9817,7 +9931,7 @@ mod tests {
             QuotaObservation, SubscriptionAdmissionBasis, SubscriptionBinding, SubscriptionRoute,
         };
         let binding = SubscriptionBinding {
-            route: SubscriptionRoute::OpenCodeGo,
+            route: SubscriptionRoute::new("opencode-go"),
             entitlement: ProviderEntitlement::Unknown {
                 reason: "worker test".into(),
             },

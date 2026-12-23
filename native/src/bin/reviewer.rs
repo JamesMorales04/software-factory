@@ -766,7 +766,7 @@ async fn codex_outcome(
                 provider: provider.into(),
                 model: model.into(),
                 reservation_id: String::new(),
-                request_sha256: factory_native::device_session::sha256_hex(&format!(
+                request_sha256: factory_native::hashing::sha256_hex(&format!(
                     "codex-review-failure:v1:{commit_sha}:{message}"
                 )),
                 input_tokens: 0,

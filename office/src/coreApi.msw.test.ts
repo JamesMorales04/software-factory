@@ -34,6 +34,38 @@ describe("Core API network boundary", () => {
     );
     await expect(coreApi.health()).rejects.toMatchObject({ status: 503 });
   });
+
+  it("does not expose enrollment, session, cookie or device operations", () => {
+    const api = coreApi as Record<string, unknown>;
+    for (const name of [
+      "getAuthSession",
+      "bootstrapOwner",
+      "logoutCurrentDevice",
+      "logoutAllDevices",
+      "createDeviceChallenge",
+      "approveDevice",
+      "revokeDevice",
+      "getAccessOverview",
+    ]) {
+      expect(api[name]).toBeUndefined();
+    }
+    expect(api.getAccessStatus).toBeTypeOf("function");
+  });
+
+  it("sends mutation requests without a CSRF header", async () => {
+    let csrf: string | null = "not-checked";
+    server.use(
+      http.put("*/core-api/settings/runtime", ({ request }) => {
+        csrf = request.headers.get("x-factory-csrf");
+        return HttpResponse.json({
+          semanticReviewEnabled: true,
+          updatedAt: "2026-10-27T10:00:00Z",
+        });
+      }),
+    );
+    await coreApi.updateRuntimeSettings({ semanticReviewEnabled: true });
+    expect(csrf).toBeNull();
+  });
 });
 
 /**

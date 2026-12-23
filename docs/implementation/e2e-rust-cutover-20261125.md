@@ -32,9 +32,9 @@ is included.
 
 The Rust API client only accepts plain HTTP to the documented Compose/loopback
 hosts; it never follows redirects, caps a response at 1 MiB before/during parse,
-exposes only a bounded status/code, and takes a token from
-`FACTORY_OPERATOR_TOKEN` or an owned `0600` regular file, never argv. No
-token-bearing type derives `Debug`; standalone `Bearer` values are redacted.
+exposes only a bounded status/code, and uses direct local Core HTTP without a
+Factory operator token. Standalone `Bearer` values are still redacted from
+diagnostics/logs.
 
 ## Safety repairs in this slice
 

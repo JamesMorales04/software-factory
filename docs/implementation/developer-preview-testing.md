@@ -112,10 +112,11 @@ target/debug/factory status
 curl -fsS "$FACTORY_CORE_URL/health"
 ```
 
-Open `http://127.0.0.1:8877/` in a browser and unlock the Office with
-`FACTORY_OPERATOR_TOKEN`. Register the Project, configure its allowed paths and
-quality profile, create an Action with functional and negative checks, create a
-Campaign, authorize R0/FIXTURE execution, then create a Run and Attempt.
+Open `http://127.0.0.1:8877/` in a browser: local Office access is direct with
+no enrollment, login, session cookie or `FACTORY_OPERATOR_TOKEN`. Register the
+Project, configure its allowed paths and quality profile, create an episodic
+Action with functional and negative checks, create a Campaign, authorize
+FIXTURE execution, then create a Run and Attempt.
 
 The host Worker claims the Attempt, creates a candidate, and releases it. Run
 the independent verifier and deterministic reviewer:
@@ -141,14 +142,10 @@ target/debug/factory-reviewer
 Inspect evidence and budgets:
 
 ```sh
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" \
-  "$FACTORY_CORE_URL/quality/candidates/<candidate-id>/receipts"
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" \
-  "$FACTORY_CORE_URL/quality/candidates/<candidate-id>/gate"
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" \
-  "$FACTORY_CORE_URL/model/calls?limit=100"
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" \
-  "$FACTORY_CORE_URL/observability"
+curl -fsS "$FACTORY_CORE_URL/quality/candidates/<candidate-id>/receipts"
+curl -fsS "$FACTORY_CORE_URL/quality/candidates/<candidate-id>/gate"
+curl -fsS "$FACTORY_CORE_URL/model/calls?limit=100"
+curl -fsS "$FACTORY_CORE_URL/observability"
 ```
 
 Stop, restart and verify persistence:
@@ -156,8 +153,7 @@ Stop, restart and verify persistence:
 ```sh
 target/debug/factory stop
 target/debug/factory start
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" \
-  "$FACTORY_CORE_URL/projects"
+curl -fsS "$FACTORY_CORE_URL/projects"
 target/debug/factory stop
 podman volume rm "$FACTORY_VOLUME"   # optional destructive test cleanup
 ```
@@ -195,50 +191,24 @@ model approval is corroborating only: the deterministic pre-review must also
 approve before the reviewer can submit `PASS`. Malformed output produces a
 durable `FAIL` and the gate becomes `REPAIR_REQUIRED`, never `ACCEPTED`.
 
-The Lead uses the same Core-owned gateway. `FACTORY_LEAD_FIXTURE_ASSESSOR=1`
-exercises the typed planning path without a model. A deterministic FIXTURE plan
-starts with a bodyless `POST /lead/requests/{id}/start`. A MODEL plan requires
-the same strict authorization fields as `POST /campaigns/{id}/authorize`, for
-example:
-
-```sh
-curl -sS -X POST "http://127.0.0.1:8765/lead/requests/$REQUEST/start" \
-  -H "authorization: Bearer $FACTORY_OPERATOR_TOKEN" \
-  -H "content-type: application/json" \
-  -d '{
-    "authorization_id":"preview-lead-provider",
-    "risk_class":"R0",
-    "execution_mode":"TRUSTED_LOCAL_PROVIDER",
-    "actor":"preview-operator",
-    "rationale":"explicit preview authorization",
-    "authorized_paths":["src"],
-    "max_attempts":1,
-    "provider":"opencode-go",
-    "model":"deepseek-v4.1-flash",
-    "provider_mode":"build",
-    "delegation_id":"preview-grant",
-    "max_sessions":1,
-    "max_turns":4,
-    "max_input_tokens":40000,
-    "max_output_tokens":12000,
-    "max_cost_micros":500000,
-    "deadline_secs":300,
-    "allowed_tools":["write_file","run_command"]
-  }'
-```
-
-Core rejects a missing, wider or mismatched authorization before creating any
-Campaign, Run or Attempt row. Real provider credentials must never be
-committed; use a separately authorized environment. No paid calls are part of
-this guide, and this deterministic preview does not certify live model quality
-or ISOLATED execution.
+The Lead uses the same Core-owned gateway. Unified intake has one `AUTONOMOUS`
+mode: enable an execution policy for a Project and exact execution profile
+revision (the profile declares explicit `autoStart` risk classes), for example
+`POST /projects/{id}/execution-policy`, then submit `POST /intake/requests`
+without a `mode` field. Core assesses, freezes the plan and starts within the
+granted policy. Configured API-key providers are metered without a subscription
+admission; subscription-funded connections require the request-scoped
+Owner-confirmed admission. Real provider credentials must never be committed;
+use a separately authorized environment. No paid calls are part of this guide,
+and this deterministic preview does not certify live model quality or ISOLATED
+execution.
 
 ## 6. CAP-014 raw-output collection
 
 With an authorized Core gateway:
 
 ```sh
-FACTORY_OPERATOR_TOKEN=... target/debug/factory-s4d-evaluate execute \
+target/debug/factory-s4d-evaluate execute \
   http://127.0.0.1:8765 cap014-preview /tmp/cap014-preview.json
 ```
 

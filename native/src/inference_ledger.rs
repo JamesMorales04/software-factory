@@ -80,6 +80,9 @@ pub enum CampaignInferenceRequirement {
     /// An enabled Owner-confirmed subscription admission. No monetary
     /// envelope is created or consulted.
     Subscription,
+    /// A billable API-key provider metered against technical safety ceilings
+    /// only: no subscription admission and no pre-authorized monetary envelope.
+    Metered,
 }
 
 const MAX_TOKEN_LEN: usize = 256;
@@ -118,15 +121,17 @@ pub fn adapter_coverage_document(coverage: &AdapterBillingCoverage) -> String {
 
 pub fn adapter_billing_coverage(kind: &str, auth_mode: &str) -> Option<AdapterBillingCoverage> {
     match (kind, auth_mode) {
-        ("opencode" | "codex", "api_key") => Some(AdapterBillingCoverage {
-            input: true,
-            output: true,
-            cached_input: true,
-            reasoning: true,
-            tools: true,
-            retries: true,
-            request_overhead: true,
-        }),
+        ("openai-chat-completions" | "codex-app-server", "api_key") => {
+            Some(AdapterBillingCoverage {
+                input: true,
+                output: true,
+                cached_input: true,
+                reasoning: true,
+                tools: true,
+                retries: true,
+                request_overhead: true,
+            })
+        }
         _ => None,
     }
 }

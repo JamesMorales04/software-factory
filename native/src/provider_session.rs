@@ -10,13 +10,6 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderKind {
-    Codex,
-    OpenCode,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
     Starting,
@@ -120,7 +113,7 @@ pub enum SessionError {
 
 #[derive(Debug, Clone)]
 pub struct ProviderSession {
-    pub provider: ProviderKind,
+    pub provider: String,
     pub model: String,
     pub mode: String,
     pub session_id: Option<String>,
@@ -135,8 +128,13 @@ pub struct ProviderSession {
 }
 
 impl ProviderSession {
-    pub fn new(provider: ProviderKind, model: &str, mode: &str) -> Result<Self, SessionError> {
-        if model.trim().is_empty()
+    pub fn new(provider: impl Into<String>, model: &str, mode: &str) -> Result<Self, SessionError> {
+        let provider = provider.into();
+        if provider.is_empty()
+            || provider.len() > 128
+            || provider.chars().any(char::is_whitespace)
+            || provider.chars().any(char::is_control)
+            || model.trim().is_empty()
             || mode.trim().is_empty()
             || model.chars().any(char::is_whitespace)
             || mode.chars().any(char::is_whitespace)
@@ -400,8 +398,7 @@ mod tests {
     use super::*;
 
     fn started() -> ProviderSession {
-        let mut session =
-            ProviderSession::new(ProviderKind::OpenCode, "deepseek-v4.1-flash", "build").unwrap();
+        let mut session = ProviderSession::new("acme-local", "acme-model-1", "build").unwrap();
         session
             .apply(&ProviderEvent::SessionStarted {
                 sequence: 1,
@@ -409,6 +406,20 @@ mod tests {
             })
             .unwrap();
         session
+    }
+
+    #[test]
+    fn custom_provider_identity_is_plain_data_and_invalid_identity_fails_closed() {
+        let session = ProviderSession::new("acme-local", "acme-model-1", "build").unwrap();
+        assert_eq!(session.provider, "acme-local");
+        assert!(matches!(
+            ProviderSession::new("bad provider", "m", "build"),
+            Err(SessionError::IdentityMismatch)
+        ));
+        assert!(matches!(
+            ProviderSession::new("", "m", "build"),
+            Err(SessionError::IdentityMismatch)
+        ));
     }
 
     #[test]

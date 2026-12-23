@@ -254,7 +254,7 @@ milestones:
   - container startup ordering and volume ownership
   deterministic_acceptance:
   - A clean Linux host starts the stack with one Compose command and no host Rust Node OpenCode or Codex installation
-  - first-run Office enrollment provider settings project import checks delegation campaign automatic verifier reviewer and gate are exercised without paid inference
+  - direct local Office access provider settings project import execution policy campaign automatic verifier reviewer and gate are exercised without paid inference
   - restart preserves durable state and the dedicated engine cleans managed child containers
   real_acceptance:
   - An independently authorized paid provider journey completes through the container-native stack with exact candidate-bound evidence
@@ -2207,8 +2207,7 @@ capabilities:
     source:
     - compose.yaml
     - deploy/Containerfile
-    - native/src/device_session.rs
-    - native/src/db/device_sessions.rs
+    - native/src/access_status.rs
     - native/src/bin/core.rs
     - factory
     - native/src/bin/runtime_broker.rs
@@ -2470,7 +2469,7 @@ capabilities:
   - The Inbox exposes model-call resolution and navigation only; unresolved provider sessions are awareness-only because no operator termination API exists.
   - Removed pages redirect to the closest current workspace; unknown routes return Home.
   - Follow-up creation is limited to one child per COMPLETED or CANCELLED request and keeps the parent exact profile revision and owner-confirmed policy scope. A base-only Core config advance may re-bind that exact policy to the new config; it never widens paths, capabilities, risk, route, autonomy or subscription confirmation. A merged-base advance fences older unstarted requests with PROJECT_CONFIG_CHANGED; it never silently rebases them. Real Chromium/Compose follow-up acceptance remains NOT_TESTED.
-  - Core R6 (`77ca1371`) limits the manual Inbox plan-approval item and `ApproveIntakePlan` to `mode=REVIEW_PLAN` — an AUTONOMOUS request keeps its owner decision in Director via the existing plan-review endpoint, and Office needs no adapter. A pre-PLAN blocked AUTONOMOUS operation is shown as `BLOCKED` with an honest detail, not as `PLAN_READY`/compiling. Core R6 plus Office R5 are present in candidate `77ca1371`; its self-test stopped at harness start (FAIL). Browser/axe of the Inbox change is NOT_TESTED.
+  - W1 single `AUTONOMOUS` mode removes the manual Inbox plan-approval item and `ApproveIntakePlan`; the owner plan decision remains in Director via the existing plan-review endpoint, and Office needs no adapter. A pre-PLAN blocked AUTONOMOUS operation is shown as `BLOCKED` with an honest detail, not as `PLAN_READY`/compiling. Core R6 plus Office R5 are present in candidate `77ca1371`; its self-test stopped at harness start (FAIL). Browser/axe of the Inbox change is NOT_TESTED.
   blockers:
   - Independent browser acceptance and Product Owner review remain pending.
 
@@ -2721,17 +2720,17 @@ capabilities:
     isolation: []
   limitations:
   - Only Tailscale Serve is supported; public Funnel, host networking, privileged mode and a host Podman socket are forbidden.
-  - Tailnet device identity does not confer Factory operator authorization; a separate Core device session is required.
-  - Because Core shares no network with Tailscale, Access & Devices reports the configured endpoint as CONFIGURED; it does not claim a live probe of the Serve path.
+  - Tailnet device identity is the private remote-access boundary; Factory adds no login, enrollment, session cookie or trusted Tailscale identity header.
+  - Because Core shares no network with Tailscale, /access/status reports the configured endpoint as CONFIGURED; it does not claim a live probe of the Serve path.
   - The optional overlay does not start for the default local-only installation.
   blockers:
   - Mobile-data UAT, independent security review and deployment remain pending.
 
 - id: CAP-054
-  name: Personal Access and Device Sessions
+  name: Local Direct Access and Optional Private Tailscale Access
   category: Product
-  purpose: Operators enroll browsers without exposing permanent credentials, pair independent devices through explicit owner approval, and inspect optional private remote access
-  product_objective: Secure local-first multi-device Factory access
+  purpose: Open Office directly on loopback or a private Tailscale Serve origin without Factory login, enrollment, cookies or device pairing, and inspect access status
+  product_objective: Frictionless single-owner local-first Factory access
   decision_status: approved
   implementation_status: in_progress
   verification:
@@ -2740,7 +2739,7 @@ capabilities:
     uat: not_tested
     deployment: not_tested
     isolation: not_tested
-  owner: Office
+  owner: Core/Office
   dependencies:
   - CAP-011
   - CAP-045
@@ -2748,28 +2747,26 @@ capabilities:
   target_milestone: F1-S9
   refs:
     adr:
-    - docs/architecture/decisions/ADR-0025-container-native-and-office-parity.md
-    - docs/architecture/decisions/ADR-0028-device-pairing-approval-boundary.md
+    - docs/architecture/decisions/ADR-0051-core-configurable-kernel.md
+    - docs/architecture/decisions/ADR-0027-optional-tailscale-access.md
     contract:
-    - docs/product/office-design-system.md
+    - docs/contracts/local-config.md
     - docs/operations/compose-deployment.md
     source:
     - office/src/App.tsx
     - office/src/coreApi.ts
-    - office/src/views/AccessDevices.tsx
-    - office/src/views/DevicePairClaim.tsx
-    - office/src/styles/access.css
+    - office/src/views/AccessStatus.tsx
+    - native/src/access_status.rs
     test:
-    - office/src/coreApi.auth.test.ts
-    - office/src/views/AccessDevices.test.tsx
-    - office/src/views/DevicePairClaim.test.tsx
-    - office/e2e-browser/personal-access.mjs
+    - office/src/views/AccessStatus.test.tsx
+    - office/src/App.test.tsx
+    - office/e2e-browser/office-home-fixture.mjs
   acceptance:
-    deterministic: Office uses the cookie session contract with CSRF headers, renders device pairing and revocation against Core APIs, strips the public challenge identifier from phone browser history before submitting, and keeps Core responses network-only in the PWA service worker.
-    real: A fresh Compose installation enrolls the owner, preserves desktop session across restart, pairs a phone using code confirmation, approves and rejects requests, revokes sessions and inspects access at 1440px, 834px and 390px; remote mobile-data acceptance requires private HTTPS through Tailscale and no Funnel or public service exposure.
+    deterministic: Core serves Office directly without Auth login/enrollment/session/CSRF/cookie/recovery/device-pairing routes; GET /access/status is a non-authenticating read-only local/Tailscale projection; the Tailscale overlay keeps exact origin, isolated Office socket, AllowFunnel false and no trusted identity headers.
+    real: A fresh Compose installation opens Office directly without login and optional private HTTPS through Tailscale Serve reaches only the locked-down Office listener without Funnel or public exposure.
   evidence:
     deterministic:
-    - docs/evidence/personal-access-pairing-2026-10-28.json
+    - docs/evidence/core-w1-local-access-2026-12-22.json
     live_agent: []
     uat: []
     deployment: []
@@ -2777,9 +2774,9 @@ capabilities:
   limitations:
   - Tailscale status reports the configured private Office endpoint as CONFIGURED; Core has no network path to probe it and does not claim reachability from mobile data. HTTPS certificate hostnames appear in public Certificate Transparency logs.
   - The service worker does not cache API responses and does not offer offline authorization.
-  - The Office shell remains available without a session so recovery and enrollment can render; protected API access still fails closed.
+  - Internal Worker/Verifier/Reviewer/Supervisor/runtime-broker service tokens remain and are never exposed to Office.
   blockers:
-  - Mobile-data Tailscale UAT, independent review and Product Owner approval remain pending.
+  - Real local-direct Compose browser acceptance, mobile-data Tailscale UAT, independent review and Product Owner approval remain pending.
 
 - id: CAP-055
   name: Provider-agnostic reviewer selection and bounded autonomy
@@ -3589,7 +3586,7 @@ capabilities:
       configured (otherwise a typed runner-unavailable escalation); NETWORK,
       SECRETS and the not-yet-transportable EXECUTE_ARBITRARY remain
       Owner-granted and cannot be moved to auto-grant; Owner-sensitive writes
-      require device session plus CSRF; and EXTERNAL_SIDE_EFFECT never replaces
+      use local Owner access without CSRF; and EXTERNAL_SIDE_EFFECT never replaces
       delivery authorization. The S6b Office surface edits the deployment
       policy with the exact expected revision and a required audit reason,
       shows every field's source, all nine class dispositions and the seeded
@@ -3606,8 +3603,8 @@ capabilities:
       REPLAN_REQUIRED, ESCALATED and the Core replan handoff id) and Owner
       requests into the Campaign runtime tab. Invalid bounds, a stale revision,
       an invalid protected-class projection, a changed policy on approval, a
-      null grant on approval, an Owner-device-session denial, a CSRF/origin
-      denial, offline reads and partial section failures are covered by
+      null grant on approval, a local Owner refusal, an origin denial, offline
+      reads and partial section failures are covered by
       component/MSW tests and a fixture-core Chromium journey. A new or empty
       Project repository boundary defaults to `.` in Projects and ProjectDetail;
       an empty field sends `["."]`, and the UI explains that this is only the
@@ -3638,8 +3635,8 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. Prepare requires an AUTHORIZED Campaign plus a live inference envelope or subscription admission; a supervision decision requires an authenticated Owner device session. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection, including the open-handoff count and Core's handoff-detail truncation flags. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call, Owner-session decision or independent acceptance exists. implementation_status in_progress is not a completion claim.
-  - The S6b tool-grant Office surface consumes the S2d policy/catalog/grant/request/Owner-decision APIs through office/src/generated/agentTools.ts. It edits the deployment policy only (Core Campaign-scope policy editing is not exposed), lists immutable catalog entries without an entry-registration editor, and implements the only truthful trust-revocation path Core allows, namely removing a source from the policy trusted sources rather than withdrawing catalog trust. Its browser journey at /tool-grants and /campaigns/c1?tab=agentRuntime is a stateful fixture with fixture CSRF/403/409 paths; no real Core policy, catalog, grant, Owner decision, Campaign, Worker/gateway validation, provider call or paid inference ran. The slice is rebased on S2d f6198104 and regenerates the DTO with replanHandoffId; the rebased Core tests prove that moving NETWORK, SECRETS or EXECUTE_ARBITRARY to auto-grant is rejected with AGENT_TOOL_INVALID and that Owner-sensitive policy/trust/register/decision handlers require a browser device session plus CSRF (OWNER_DEVICE_SESSION_REQUIRED otherwise). The Owner approval and grant notice is derived from the Core resolution (ownerRequest/request state and grant presence), and a negative test proves that a null grant is not rendered as issued. The editor prevents automatic disposition for the protected classes, validates the same invariant locally, and validates the effective policy before any catalog source-trust policy write.
+  - The S2b runtime is wired into a started Campaign with authenticated read, prepare, handoff replay/cancel and owner-decision APIs. Prepare requires an AUTHORIZED Campaign plus a live inference envelope or subscription admission; a supervision decision requires the local Owner actor. The S6 Office Campaign runtime tab consumes those APIs through the generated ts-rs projection, including the open-handoff count and Core's handoff-detail truncation flags. Its browser evidence is a stateful /core-api fixture; no real Core Campaign, real preparation, provider call, Owner decision or independent acceptance exists. implementation_status in_progress is not a completion claim.
+  - The S6b tool-grant Office surface consumes the S2d policy/catalog/grant/request/Owner-decision APIs through office/src/generated/agentTools.ts. It edits the deployment policy only (Core Campaign-scope policy editing is not exposed), lists immutable catalog entries without an entry-registration editor, and implements the only truthful trust-revocation path Core allows, namely removing a source from the policy trusted sources rather than withdrawing catalog trust. Its browser journey at /tool-grants and /campaigns/c1?tab=agentRuntime is a stateful fixture with fixture 403/409 paths; no real Core policy, catalog, grant, Owner decision, Campaign, Worker/gateway validation, provider call or paid inference ran. The slice is rebased on S2d f6198104 and regenerates the DTO with replanHandoffId; the rebased Core tests prove that moving NETWORK, SECRETS or EXECUTE_ARBITRARY to auto-grant is rejected with AGENT_TOOL_INVALID and that Owner-sensitive policy/trust/register/decision handlers use local Owner access (no browser device session or CSRF). The Owner approval and grant notice is derived from the Core resolution (ownerRequest/request state and grant presence), and a negative test proves that a null grant is not rendered as issued. The editor prevents automatic disposition for the protected classes, validates the same invariant locally, and validates the effective policy before any catalog source-trust policy write.
   - The retained old-path execution still uses exactly three model-backed roles (`Lead`, `Implementer`, `SemanticReviewer`) and performs Planner, Semantic Triage and Spec Manager as bounded Lead structured calls. The S2b per-role path activates Triage, Planner, Spec Manager and an enabled Supervisor with their own sessions, but autonomous intake cutover and old-path removal remain open; Repairer still reuses the Implementer route and Reviewer still reuses the Semantic Reviewer route.
   - The existing factory-supervisor executable is the sandbox Supervisor process, not the read-only Supervisor/Operation Manager role or an Integrator.
   - No deterministic, live-agent, UAT, deployment or isolation evidence exists for this capability at this candidate. Implementer self-tests are not independent verification or acceptance.
@@ -3647,5 +3644,5 @@ capabilities:
   - Product Owner ratification of ADR-0049 and the agent roles contract.
   - Autonomous intake cutover and removal of the old Lead planning/specification path; the S2b preparation driver currently runs beside it.
   - Real-Core and independent browser acceptance of the S6 Campaign runtime surface, including a real preparation and a real owner decision; fixture-core self-tests are not acceptance.
-  - Real-Core acceptance of the S6b tool-grant surface is not recorded. It needs a real policy revision, trusted and untrusted source, temporary grant, Owner-gated request, CSRF/409 recovery and Campaign-scoped exchange; fixture-core tests and the fixture browser journey are not acceptance. The final S2d auto-replan SHA and rebase are also pending.
+  - Real-Core acceptance of the S6b tool-grant surface is not recorded. It needs a real policy revision, trusted and untrusted source, temporary grant, Owner-gated request, 409 recovery and Campaign-scoped exchange; fixture-core tests and the fixture browser journey are not acceptance. The final S2d auto-replan SHA and rebase are also pending.
   - Negative evidence that the old Lead planning/specification and AGENTIC_LEAD_* truncation/repair paths, role-to-route aliases and old-path three-role execution are retired at cutover, plus replay, surviving-revision resume and no-old-path-resume evidence.

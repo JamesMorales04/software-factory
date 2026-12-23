@@ -7,7 +7,7 @@
 //! replace the independent Python scenario assertions.
 
 use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,10 @@ const STAGES: &[(&str, &str)] = &[
         "start",
         "start the canonical Compose stack and wait for readiness",
     ),
-    ("enroll", "perform first-run owner enrollment"),
+    (
+        "access",
+        "verify direct local access status and wait for the Worker",
+    ),
     ("import", "import the disposable Git repository"),
     (
         "freeze",
@@ -99,10 +102,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let options = parse_options(&args[1..])?;
             restart_core(&options)
         }
-        Some("bootstrap-code") => {
-            let options = parse_options(&args[1..])?;
-            bootstrap_code(&options)
-        }
         Some("init-run") => {
             let flags = parse_host_config(&args[1..])?;
             init_run(&flags.config)
@@ -165,7 +164,6 @@ Usage:
   factory-e2e up   --project NAME --port PORT --run-dir DIR [--build]
   factory-e2e down --project NAME --port PORT --run-dir DIR
   factory-e2e restart-core --project NAME --port PORT --run-dir DIR
-  factory-e2e bootstrap-code --project NAME --port PORT --run-dir DIR
   factory-e2e status --project NAME --port PORT --run-dir DIR
   factory-e2e init-run --project NAME --port PORT --run-dir DIR [--artifacts DIR]
   factory-e2e prepare  --project NAME --port PORT --run-dir DIR [--cassette FILE]
@@ -424,7 +422,7 @@ fn validate_run_root(run_dir: &Path, root: &Path) -> Result<(), String> {
 fn reject_root_identity(euid: u32) -> Result<(), String> {
     if euid == 0 {
         return Err(
-            "refusing lifecycle command as root: bootstrap code and run directories must be owned by the invoking non-root developer user"
+            "refusing lifecycle command as root: run directories must be owned by the invoking non-root developer user"
                 .into(),
         );
     }
@@ -642,57 +640,6 @@ fn restart_core(options: &Options) -> Result<(), String> {
     }
     wait_ready(options.port)?;
     println!("factory-e2e: core restarted project={}", options.project);
-    Ok(())
-}
-
-fn bootstrap_code(options: &Options) -> Result<(), String> {
-    require_non_root_identity()?;
-    require_owned_run_in_root(options, &e2e_run_root())?;
-    let output = compose(
-        options,
-        &[
-            "exec",
-            "-T",
-            "core",
-            "/usr/local/bin/factory-core",
-            "issue-bootstrap-code",
-        ],
-    )
-    .output()
-    .map_err(|error| format!("cannot execute fixed bootstrap-code command: {error}"))?;
-    if !output.status.success() {
-        return Err("fixed bootstrap-code command failed; stdout was not logged".into());
-    }
-    let code =
-        String::from_utf8(output.stdout).map_err(|_| "bootstrap code was not UTF-8".to_string())?;
-    let code = code.trim();
-    if code.is_empty() || code == "OWNER_ALREADY_ENROLLED" {
-        return Err("bootstrap code was empty or the owner was already enrolled".into());
-    }
-    let path = options.run_dir.join("bootstrap-code");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(|error| {
-                format!(
-                    "cannot create bootstrap code securely (0600, create_new, no-follow): {error}"
-                )
-            })?;
-        file.write_all(code.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|error| format!("cannot write bootstrap code file: {error}"))?;
-    }
-    #[cfg(not(unix))]
-    {
-        return Err("secure bootstrap code channel requires unix".into());
-    }
-    println!("factory-e2e: bootstrap code written to {}", path.display());
     Ok(())
 }
 
@@ -1204,7 +1151,7 @@ mod tests {
         assert_eq!(
             selected_stages("start", "gate").unwrap(),
             vec![
-                "start", "enroll", "import", "freeze", "delegate", "settings", "intake", "assess",
+                "start", "access", "import", "freeze", "delegate", "settings", "intake", "assess",
                 "approve", "gate"
             ]
         );

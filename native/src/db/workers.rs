@@ -333,10 +333,7 @@ impl Database {
                     "AGENT_SUBSCRIPTION_INVALID: V3 policy is not subscription funded".into(),
                 ));
             };
-            provider = match binding.route {
-                crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go".into(),
-                crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex".into(),
-            };
+            provider = binding.route.as_str().to_owned();
             model = binding.model_id.clone();
             let pack = self.agent_v3_tool_pack(&campaign_id, "implementer").await?;
             allowed_tools = serde_json::to_string(&pack.allowed_tools)
@@ -614,11 +611,7 @@ impl Database {
             else {
                 return None;
             };
-            let provider = match binding.route {
-                crate::execution_policy::SubscriptionRoute::OpenCodeGo => "opencode-go",
-                crate::execution_policy::SubscriptionRoute::CodexChatGpt => "codex",
-            };
-            Some((provider.to_string(), binding.model_id.clone()))
+            Some((binding.route.as_str().to_owned(), binding.model_id.clone()))
         });
         if subscription_policy.is_some() && subscription_route.is_none() {
             return Err(Error::Forbidden(

@@ -6,21 +6,20 @@ replace real Core/API exercise when runtime behavior changes.
 
 | Change | Must prove (positive) | Must prove (negative) |
 |---|---|---|
-| New/modified config field | schema default, example, round-trip, atomic export/import, env override, docs | unknown field/version rejected; no partial write on failure; no secret stored |
+| New/modified config field | schema default, example, round-trip, atomic export/import, env override, docs | unknown field/version rejected; no partial write on failure; no secret in logs/committed files |
 | Portable config version | current-version load/export | old/unknown version and legacy input rejected; no converter |
 | Authority/leases/hashes | valid authority persists transition/evidence | wrong lease/generation, stale hash, unauthorized role/scope/tool, unverified evidence fail closed |
 | Decision mechanism | deterministic policy path or bounded typed model proposal + Core validation | model output cannot grant scope/tool/budget/acceptance; malformed output rejected |
-| Productivity limits | long/progressing work is not capped; `null` budget = unlimited visible; no-progress stops on lack of evidence delta, configurable/disableable | max work units/tasks/attempts/replans/wall-clock/timeout caps absent; no clock-based stop; no hidden fallback cap |
-| Tool registry | dynamic registry read/delete/rename/patch/install; read-only action needs no `write_file` | mutating tool not relabelled read-only; unknown tool/source denied between permissions |
-| PlanCritic | objective ↔ PlanSummary consistency reviewed by existing `planner` role | no new role/agent created; missing planner output fails closed |
-| Access | local Office opens directly on loopback | no enrollment/login/session/cookie/recovery path |
-| Tailscale boundary | exact-origin, isolated socket, no Funnel preserved | no Factory login/enrollment; Tailscale identity not trusted; overlay config unchanged |
-| EnvironmentSpec | mutable head + immutable revisions; `install_tool` auto-runs without pausing/restarting attempt; stale checks re-run; final Gate review | immutable revision hash mismatch rejected; no silent fallback to untrusted/stale checks |
+| Limits/policy | long/progressing work allowed unless accepted policy caps it; visible optional budgets; evidence-delta no-progress configurable/disableable | hidden/productivity cap absent; no clock-based stop; no hidden fallback cap |
+| Tool registry | dynamic registry operations; read-only action needs no write tool | mutating tool not relabelled read-only; unknown tool/source denied between permissions |
+| Roles/agents | accepted existing role or explicitly decided role handles the judgment; typed output validated | no duplicate/undecided role/agent added; missing required output fails closed |
+| Access/network | accepted local/remote access behavior works end to end | no unreviewed login/enrollment/identity-header trust/exposure change; accepted boundaries preserved |
+| Environment contract | environment revisions and installs/updates follow policy automatically; stale checks re-run; final Gate uses exact environment | immutable revision/hash mismatch rejected; no silent fallback to stale/untrusted checks |
 | Legacy removal | new single path works | old alias/shim/dual-read/route/type absent (negative evidence) |
-| Persistence/migration | reserved migration on clean DB and upgrade; data preserved | no dual-read; failure rolls back; no silent data/evidence loss |
-| Stack/knowledge agnosticism | generic registry/config-driven behavior for non-Rust stacks/platforms | no Cargo-only assumption, hardcoded provider/model/stack/platform/docs path in policy |
-| Core API/runtime | authenticated request/response and projection match Core state | unauthorized request denied; no Office bypass; errors typed/redacted |
-| User-facing parity | Office projection/action exists and calls Core | parity/tracker update requested from orchestrator; no decorative action |
+| Persistence/migration | coordinated migration on clean DB and upgrade; data preserved or authorized reset | no dual-read; failure rolls back; no silent data/evidence loss |
+| Stack/knowledge agnosticism | generic registry/config behavior for arbitrary stacks/platforms | no one-ecosystem-only assumption or hardcoded provider/model/stack/platform/docs path in policy |
+| Core API/runtime | authenticated request/response and projection match Core state | unauthorized request denied per accepted policy; no Office bypass; errors typed/redacted |
+| User-facing parity | Office projection/action exists and calls Core | parity/tracker update requested from its owner; no decorative action |
 
 ## Minimum evidence per row
 

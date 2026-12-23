@@ -496,7 +496,6 @@ export function Director() {
     !environmentBlocked &&
     !startPollExhausted;
   const preparationPending =
-    detail?.request.mode === "AUTONOMOUS" &&
     !detail?.lead.campaignId &&
     !environmentBlocked &&
     !preparationStalled &&
@@ -1034,10 +1033,6 @@ export function Director() {
                       <dd>{detail.request.projectId}</dd>
                     </div>
                     <div>
-                      <dt>{t("director.detail.mode")}</dt>
-                      <dd>{detail.request.mode}</dd>
-                    </div>
-                    <div>
                       <dt>{t("director.detail.mechanism")}</dt>
                       <dd>{detail.triage.mechanism}</dd>
                     </div>
@@ -1456,12 +1451,11 @@ export function Director() {
                   )}
                   <div className="director-preparation">
                     <h3>{t("director.preparation.title")}</h3>
-                    {detail.request.mode === "AUTONOMOUS" &&
-                      preparationPhase === "PREPARING" && (
-                        <p className="muted">
-                          {t("director.preparation.autopilot")}
-                        </p>
-                      )}
+                    {preparationPhase === "PREPARING" && (
+                      <p className="muted">
+                        {t("director.preparation.autopilot")}
+                      </p>
+                    )}
                     <dl className="director-facts director-facts--wide">
                       <div>
                         <dt>{t("director.preparation.artifacts")}</dt>

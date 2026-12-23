@@ -1,37 +1,30 @@
-//! Explicit provider adapter boundary.
+//! Explicit provider adapter registry.
 //!
-//! The provider catalog names *connections*; this module states which adapter
-//! Core can actually apply to each connection. An adapter is not a credential
-//! or an authorization. It only answers whether a concrete transport exists for
-//! a role:
+//! A provider *connection* names one configured provider (for example
+//! `acme-local`) and references an adapter by its stable adapter id. This
+//! module states which adapters Core can actually apply and their capability
+//! metadata. An adapter is not a credential or an authorization; it only
+//! answers which transports exist for a role.
 //!
-//! - `opencode` connections use the OpenAI-compatible chat-completions adapter,
-//!   which Core also uses for the bounded Lead assessment and chat semantic
-//!   review.
-//! - `codex` connections use the Codex App Server adapter. The adapter exposes a
-//!   native review transport (used by the independent reviewer) and a Worker
-//!   provider session; it deliberately has no one-shot chat gateway. Pretending
-//!   the App Server were an OpenAI gateway would fabricate a capability.
+//! - `openai-chat-completions` exposes one-shot chat completions (Lead
+//!   assessment, semantic review, evaluation) and Worker provider sessions.
+//! - `codex-app-server` exposes a Worker provider session and a native review
+//!   transport. It deliberately has no one-shot chat gateway.
 //!
-//! Model-catalog policy is per connection, not per adapter. `opencode-go` and
-//! `opencode` share this adapter but publish their catalogs at different URLs,
-//! so [`crate::provider_catalog`] owns that decision.
+//! Unknown adapter ids fail closed: they are never coerced to the nearest
+//! adapter. Provider/model catalog and funding metadata live on the connection
+//! (`provider_catalog::ProviderConnection`), not on the adapter.
 //!
 //! Decision mechanism: `DETERMINISTIC`.
 
-use crate::provider_catalog;
+use serde::{Deserialize, Serialize};
 
-/// A transport Core implements for one provider connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderAdapter {
-    /// OpenAI-compatible `POST /chat/completions`.
-    OpenAiChatCompletions,
-    /// Codex App Server JSON-RPC over stdio, driven by the Worker or reviewer.
-    CodexAppServer,
-}
+pub const OPENAI_CHAT_COMPLETIONS_ADAPTER_ID: &str = "openai-chat-completions";
+pub const CODEX_APP_SERVER_ADAPTER_ID: &str = "codex-app-server";
 
 /// The review transport a configured adapter can execute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReviewTransport {
     /// Core semantic-review gateway (`MODEL` receipt mechanism).
     ChatCompletions,
@@ -39,48 +32,77 @@ pub enum ReviewTransport {
     NativeAdapter,
 }
 
+/// Capability metadata for one implemented adapter. Roles are validated
+/// against these facts; callers never match provider names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAdapterCapabilities {
+    pub supports_chat_completions: bool,
+    pub supports_provider_session: bool,
+    pub review_transport: Option<ReviewTransport>,
+}
+
+/// A transport Core implements for provider connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProviderAdapter {
+    /// OpenAI-compatible `POST /chat/completions`.
+    #[serde(rename = "openai-chat-completions")]
+    OpenAiChatCompletions,
+    /// Native provider app-server transport driven by the Worker or reviewer.
+    #[serde(rename = "codex-app-server")]
+    CodexAppServer,
+}
+
 impl ProviderAdapter {
-    /// Map the stored `provider_settings.kind` to an implemented adapter. An
-    /// unknown kind is not coerced to the nearest adapter.
-    pub fn from_kind(kind: &str) -> Option<Self> {
-        match kind {
-            "opencode" => Some(Self::OpenAiChatCompletions),
-            "codex" => Some(Self::CodexAppServer),
+    /// Resolve an adapter id from the registry. An unknown id fails closed and
+    /// is never coerced to another adapter.
+    pub fn from_adapter_id(adapter_id: &str) -> Option<Self> {
+        match adapter_id {
+            OPENAI_CHAT_COMPLETIONS_ADAPTER_ID => Some(Self::OpenAiChatCompletions),
+            CODEX_APP_SERVER_ADAPTER_ID => Some(Self::CodexAppServer),
             _ => None,
         }
     }
 
-    /// Map a catalog provider connection to its adapter.
-    pub fn from_provider(provider: &str) -> Option<Self> {
-        provider_catalog::entry(provider).and_then(|entry| Self::from_kind(entry.kind))
+    pub fn adapter_id(self) -> &'static str {
+        match self {
+            Self::OpenAiChatCompletions => OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+            Self::CodexAppServer => CODEX_APP_SERVER_ADAPTER_ID,
+        }
     }
 
-    pub fn kind(self) -> &'static str {
+    pub fn capabilities(self) -> ProviderAdapterCapabilities {
         match self {
-            Self::OpenAiChatCompletions => "opencode",
-            Self::CodexAppServer => "codex",
+            Self::OpenAiChatCompletions => ProviderAdapterCapabilities {
+                supports_chat_completions: true,
+                supports_provider_session: true,
+                review_transport: Some(ReviewTransport::ChatCompletions),
+            },
+            Self::CodexAppServer => ProviderAdapterCapabilities {
+                supports_chat_completions: false,
+                supports_provider_session: true,
+                review_transport: Some(ReviewTransport::NativeAdapter),
+            },
         }
     }
 
     /// Whether Core can execute bounded one-shot model calls (Lead assessment,
     /// semantic review, evaluation) through this adapter.
     pub fn supports_chat_completions(self) -> bool {
-        matches!(self, Self::OpenAiChatCompletions)
+        self.capabilities().supports_chat_completions
     }
 
     /// Whether the Worker can execute an implementation session through this
     /// adapter.
     pub fn supports_provider_session(self) -> bool {
-        matches!(self, Self::OpenAiChatCompletions | Self::CodexAppServer)
+        self.capabilities().supports_provider_session
     }
 
     /// Which independent-review transport this adapter exposes. A role that
     /// selects a provider without a review transport is not executable.
     pub fn review_transport(self) -> Option<ReviewTransport> {
-        match self {
-            Self::OpenAiChatCompletions => Some(ReviewTransport::ChatCompletions),
-            Self::CodexAppServer => Some(ReviewTransport::NativeAdapter),
-        }
+        self.capabilities().review_transport
     }
 }
 
@@ -89,37 +111,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_implemented_transports_are_recognised() {
+    fn adapters_are_resolved_by_string_id_and_unknown_ids_fail_closed() {
         assert_eq!(
-            ProviderAdapter::from_kind("opencode"),
+            ProviderAdapter::from_adapter_id("openai-chat-completions"),
             Some(ProviderAdapter::OpenAiChatCompletions)
         );
         assert_eq!(
-            ProviderAdapter::from_kind("codex"),
+            ProviderAdapter::from_adapter_id("codex-app-server"),
             Some(ProviderAdapter::CodexAppServer)
         );
-        assert_eq!(ProviderAdapter::from_kind("fixture"), None);
-        assert_eq!(ProviderAdapter::from_provider("unknown"), None);
+        assert_eq!(ProviderAdapter::from_adapter_id("fixture"), None);
+        assert_eq!(ProviderAdapter::from_adapter_id("opencode"), None);
         assert_eq!(
-            ProviderAdapter::from_provider("opencode-go"),
-            Some(ProviderAdapter::OpenAiChatCompletions)
+            ProviderAdapter::OpenAiChatCompletions.adapter_id(),
+            "openai-chat-completions"
+        );
+        assert_eq!(
+            ProviderAdapter::CodexAppServer.adapter_id(),
+            "codex-app-server"
         );
     }
 
     #[test]
-    fn codex_is_honest_about_one_shot_roles_and_exposes_native_review() {
-        let codex = ProviderAdapter::CodexAppServer;
-        assert!(!codex.supports_chat_completions());
-        assert!(codex.supports_provider_session());
+    fn native_adapter_is_honest_about_chat_completions_and_exposes_native_review() {
+        let native = ProviderAdapter::CodexAppServer;
+        let capabilities = native.capabilities();
+        assert!(!capabilities.supports_chat_completions);
+        assert!(capabilities.supports_provider_session);
         assert_eq!(
-            codex.review_transport(),
+            capabilities.review_transport,
             Some(ReviewTransport::NativeAdapter)
         );
-        let opencode = ProviderAdapter::OpenAiChatCompletions;
-        assert!(opencode.supports_chat_completions());
-        assert!(opencode.supports_provider_session());
+        assert!(!native.supports_chat_completions());
+        assert!(native.supports_provider_session());
+
+        let chat = ProviderAdapter::OpenAiChatCompletions;
+        assert!(chat.supports_chat_completions());
+        assert!(chat.supports_provider_session());
         assert_eq!(
-            opencode.review_transport(),
+            chat.review_transport(),
             Some(ReviewTransport::ChatCompletions)
         );
     }

@@ -21,7 +21,7 @@ import {
 } from "../coreApi";
 import { formatTimestamp } from "../format";
 import { LanguageSwitcher, useI18n } from "../i18n";
-import { AccessDevices } from "./AccessDevices";
+import { AccessStatus } from "./AccessStatus";
 import { AgentRoles } from "./AgentRoles";
 import { ExecutionProfiles } from "./ExecutionProfiles";
 import { ProviderFundingStatus } from "./ProviderFundingStatus";
@@ -110,7 +110,7 @@ function ProviderCard({
   const [auditError, setAuditError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [catalog, setCatalog] = useState<ProviderModelCatalogEntry | null>(
-    provider.modelDiscovery,
+    provider.modelDiscovery ?? null,
   );
   const [modelFilter, setModelFilter] = useState("");
   const [discoveryBusy, setDiscoveryBusy] = useState(false);
@@ -130,7 +130,7 @@ function ProviderCard({
     }
     setEnabled(provider.enabled);
     setIsDefault(provider.isDefault);
-    setCatalog(provider.modelDiscovery);
+    setCatalog(provider.modelDiscovery ?? null);
     setModelFilter("");
   }, [provider]);
 
@@ -252,9 +252,11 @@ function ProviderCard({
   const selectableModels = uniqueModels([
     model,
     ...(search === ""
-      ? [provider.model, provider.defaultModel, ...catalogModels]
+      ? [provider.model, provider.defaultModel ?? "", ...catalogModels]
       : filteredModels),
   ]);
+  const providerAdapter = provider.adapter ?? provider.kind ?? "provider";
+  const authModes = provider.authModes ?? [];
   const credentialStatus = !provider.configured
     ? "NOT_CONFIGURED"
     : catalog?.status === "CREDENTIAL_REJECTED"
@@ -267,7 +269,8 @@ function ProviderCard({
         <div>
           <h2>{provider.displayName}</h2>
           <p className="muted">
-            <code>{provider.provider}</code> / {provider.kind} · {provider.note}
+            <code>{provider.provider}</code> / {providerAdapter}
+            {provider.note ? ` · ${provider.note}` : ""}
           </p>
         </div>
         <div className="settings-badges">
@@ -293,7 +296,7 @@ function ProviderCard({
               label={t("settings.provider.defaultRoute")}
             />
           )}
-          <StatusBadge status={provider.status} />
+          <StatusBadge status={provider.status ?? "UNKNOWN"} />
         </div>
       </div>
 
@@ -534,14 +537,16 @@ function ProviderCard({
             </div>
             <div>
               <dt>{t("settings.provider.authModes")}</dt>
-              <dd>{provider.authModes.join(", ")}</dd>
+              <dd>{authModes.length > 0 ? authModes.join(", ") : "—"}</dd>
             </div>
-            <div>
-              <dt>{t("settings.provider.chatgptOauth")}</dt>
-              <dd>
-                <StatusBadge status={provider.chatgptOauth} />
-              </dd>
-            </div>
+            {provider.chatgptOauth && (
+              <div>
+                <dt>{t("settings.provider.authorization")}</dt>
+                <dd>
+                  <StatusBadge status={provider.chatgptOauth} />
+                </dd>
+              </div>
+            )}
             <div>
               <dt>{t("settings.provider.revision")}</dt>
               <dd>{provider.revision}</dd>
@@ -867,7 +872,7 @@ export function Settings() {
           aria-labelledby="tab-access"
           className="campaign-tab-panel"
         >
-          <AccessDevices />
+          <AccessStatus />
         </div>
       )}
     </div>

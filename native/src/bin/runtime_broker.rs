@@ -133,6 +133,13 @@ struct OwnerTokens {
     entries: Vec<(ResourceOwner, String)>,
 }
 
+/// Implemented provider adapters plus the deterministic fixture test seam.
+fn provider_kind_supported(kind: &str) -> bool {
+    kind.is_empty()
+        || kind == "fixture"
+        || factory_native::provider_adapter::ProviderAdapter::from_adapter_id(kind).is_some()
+}
+
 impl OwnerTokens {
     fn from_directory(directory: &Path) -> Result<Self, String> {
         let mut entries: Vec<(ResourceOwner, String)> = Vec::new();
@@ -710,10 +717,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => BTreeSet::new(),
     };
     let provider_kind = env::var("FACTORY_RUNTIME_PROVIDER_KIND").unwrap_or_default();
-    if !matches!(
-        provider_kind.as_str(),
-        "" | "opencode" | "codex" | "fixture"
-    ) {
+    if !provider_kind_supported(&provider_kind) {
         return Err("FACTORY_RUNTIME_PROVIDER_KIND is unsupported".into());
     }
     if provider_kind.is_empty() != provider_images.is_empty() {
@@ -6480,6 +6484,16 @@ mod tests {
     use factory_native::podman_adapter::{EngineFuture, PodmanDiscoveryError};
     use factory_native::runtime_broker::{EnvironmentCheckSpec, bounded_check_diagnostic};
     use tower::ServiceExt;
+
+    #[test]
+    fn runtime_provider_kind_accepts_only_implemented_adapters_and_fixture() {
+        for supported in ["", "fixture", "openai-chat-completions", "codex-app-server"] {
+            assert!(provider_kind_supported(supported), "{supported}");
+        }
+        for unsupported in ["opencode", "codex", "opencode-go", "acme-local"] {
+            assert!(!provider_kind_supported(unsupported), "{unsupported}");
+        }
+    }
 
     #[test]
     fn rootful_outer_user_namespace_is_rejected() {
