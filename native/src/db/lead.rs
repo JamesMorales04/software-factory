@@ -7270,7 +7270,7 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         for (reservation, role, provider) in [
             ("lead-call", "LEAD", "opencode"),
-            ("reviewer-call", "SEMANTIC_REVIEWER", "opencode-go"),
+            ("reviewer-call", "AGENT", "opencode-go"),
         ] {
             sqlx::query::query(
                 "INSERT INTO model_call_reservations

@@ -200,18 +200,26 @@ fn review_receipt(
     principal: &str,
     candidate_sha: &str,
 ) -> ReviewReceipt {
+    let contract = output_contracts::contract("reviewer", "review").unwrap();
     ReviewReceipt {
         schema: factory_native::agent_runtime::review_fleet::REVIEW_RECEIPT_SCHEMA.into(),
         receipt_id: format!("receipt-{}-{session}", role.as_str()),
         campaign_id: "campaign-1".into(),
         operation_id: "operation-1".into(),
+        reviewer_mode: output_contracts::ReviewMode::Independent,
         reviewer_role: role,
         reviewer_session_id: session.into(),
         reviewer_principal_id: principal.into(),
         candidate_sha: candidate_sha.into(),
         spec_revision: 1,
         work_graph_revision: 1,
+        route: ReviewRouteEvidence {
+            provider: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+            route_revision: 1,
+        },
         bundle_sha256: "b".repeat(64),
+        schema_sha256: contract.schema_sha256.clone(),
         result: ReviewResult::Pass,
         evidence: ReviewEvidence::Executed,
         evidence_refs: vec![ReviewEvidenceRef {

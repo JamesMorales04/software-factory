@@ -1726,7 +1726,7 @@ async fn validate_model_review_receipt(
             "model review approval has no matching model-call reservation".into(),
         ));
     };
-    if role != "SEMANTIC_REVIEWER"
+    if role != "AGENT"
         || state != "SETTLED"
         || usage_known != 1
         || scope_id != candidate_id

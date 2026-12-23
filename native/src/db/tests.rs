@@ -2158,7 +2158,8 @@ async fn settled_reviewer_model_call(
           purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
           max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
           response_text,state,expires_at_ms,created_at,updated_at)
-         VALUES (?1,'SEMANTIC_REVIEWER','reviewer-model',?2,?3,?3,?4,?5,'semantic_review',
+         VALUES (?1,'AGENT','reviewer-model',?2,?3,?3,?4,?5,
+                 'agent:reviewer:factory.review_receipt.v1',
                  ?6,10000,4096,14096,100000,?7,?8,?9,?10,1,'{}','SETTLED',0,?11,?11)",
     )
     .bind(&reservation_id)
