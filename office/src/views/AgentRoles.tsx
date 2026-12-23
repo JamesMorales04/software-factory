@@ -24,6 +24,9 @@ import type {
   AgentRuntimePolicyView,
   AgentSupervisorPolicy,
   AgentSupervisorPolicyView,
+  ReviewerRouteOverride,
+  ReviewerRouteOverrideInput,
+  ReviewerSpecialization,
 } from "../coreApi";
 import { CoreApiError, coreApi } from "../coreApi";
 import { formatTimestamp } from "../format";
@@ -380,6 +383,50 @@ export function AgentRoles() {
     }
   }, []);
 
+  const applyReviewerOverride = useCallback(
+    (override: ReviewerRouteOverride) => {
+      setRoles((current) =>
+        sortRoles(
+          current.map((role) =>
+            role.role === "reviewer"
+              ? {
+                  ...role,
+                  reviewerSpecializationOverrides: [
+                    ...(role.reviewerSpecializationOverrides ?? []).filter(
+                      (entry) =>
+                        entry.specialization !== override.specialization,
+                    ),
+                    override,
+                  ],
+                }
+              : role,
+          ),
+        ),
+      );
+    },
+    [],
+  );
+
+  const clearReviewerOverrideState = useCallback(
+    (specialization: ReviewerSpecialization) => {
+      setRoles((current) =>
+        sortRoles(
+          current.map((role) =>
+            role.role === "reviewer"
+              ? {
+                  ...role,
+                  reviewerSpecializationOverrides: (
+                    role.reviewerSpecializationOverrides ?? []
+                  ).filter((entry) => entry.specialization !== specialization),
+                }
+              : role,
+          ),
+        ),
+      );
+    },
+    [],
+  );
+
   const refreshRoles = useCallback(async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
@@ -480,6 +527,29 @@ export function AgentRoles() {
         stale: cause instanceof CoreApiError && cause.status === 409,
       });
     }
+  }
+
+  async function saveReviewerOverride(
+    specialization: ReviewerSpecialization,
+    input: ReviewerRouteOverrideInput,
+  ): Promise<ReviewerRouteOverride> {
+    const updated = await coreApi.updateAgentReviewerRouteOverride(
+      specialization,
+      input,
+    );
+    applyReviewerOverride(updated);
+    return updated;
+  }
+
+  async function clearReviewerOverride(
+    specialization: ReviewerSpecialization,
+    expectedRevision: number,
+  ): Promise<void> {
+    await coreApi.clearAgentReviewerRouteOverride(
+      specialization,
+      expectedRevision,
+    );
+    clearReviewerOverrideState(specialization);
   }
 
   async function resetRole(view: AgentRoleConfigView) {
@@ -941,6 +1011,8 @@ export function AgentRoles() {
                 onProbe={() => void runProbe(selected)}
                 onRetryAudit={() => void loadRoleAudit(selected.role)}
                 onDirtyChange={handleRoleDirtyChange}
+                onSaveReviewerOverride={saveReviewerOverride}
+                onClearReviewerOverride={clearReviewerOverride}
                 disabled={refreshing}
               />
             </div>

@@ -17,7 +17,10 @@ import type {
   AgentModelCapabilities,
   AgentRoleConfigView,
   AgentSupervisorPolicyView,
+  ReviewerRouteOverrideInput,
+  ReviewerSpecialization,
 } from "../coreApi";
+import { CoreApiError } from "../coreApi";
 import {
   en,
   I18nProvider,
@@ -55,6 +58,8 @@ const mocks = vi.hoisted(() => ({
   updateAgentSupervisorPolicyDefault: vi.fn(),
   resetAgentSupervisorPolicy: vi.fn(),
   agentSupervisorPolicyAudit: vi.fn(),
+  updateAgentReviewerRouteOverride: vi.fn(),
+  clearAgentReviewerRouteOverride: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => {
@@ -191,6 +196,21 @@ function renderAgentRoles(locale?: Locale) {
   );
 }
 
+async function openReviewerOverrides(
+  user: ReturnType<typeof userEvent.setup>,
+): Promise<HTMLElement> {
+  renderAgentRoles();
+  await screen.findByRole("heading", { name: "Agent roles and policies" });
+  const reviewerRow = screen.getByText("Reviewer").closest("tr");
+  expect(reviewerRow).not.toBeNull();
+  await user.click(
+    within(reviewerRow as HTMLTableRowElement).getByRole("button", {
+      name: "Edit",
+    }),
+  );
+  return screen.findByTestId("reviewer-overrides");
+}
+
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.lang = "en";
@@ -274,6 +294,28 @@ beforeEach(() => {
     source: "DEFAULT",
     isDefault: true,
   });
+  mocks.updateAgentReviewerRouteOverride.mockImplementation(
+    async (
+      specialization: ReviewerSpecialization,
+      input: ReviewerRouteOverrideInput,
+    ) => {
+      const current = cloneRoles()
+        .find((role) => role.role === "reviewer")
+        ?.reviewerSpecializationOverrides?.find(
+          (entry) => entry.specialization === specialization,
+        );
+      return {
+        specialization,
+        provider: input.provider,
+        model: input.model,
+        thinking: input.thinking,
+        revision: (current?.revision ?? 0) + 1,
+        source: "EXPLICIT",
+        updatedAt: "2026-11-26T10:00:00Z",
+      };
+    },
+  );
+  mocks.clearAgentReviewerRouteOverride.mockResolvedValue(undefined);
 });
 
 describe("AgentRoles", () => {
@@ -346,41 +388,266 @@ describe("AgentRoles", () => {
     ).toBe(80);
   });
 
-  it("shows reviewer specialization overrides and base-route inheritance", async () => {
+  it("renders editable reviewer overrides for all six specializations with base-route inheritance", async () => {
     const user = userEvent.setup();
-    renderAgentRoles();
-    await screen.findByRole("heading", { name: "Agent roles and policies" });
-    const reviewerRow = screen.getByText("Reviewer").closest("tr");
-    expect(reviewerRow).not.toBeNull();
-    await user.click(
-      within(reviewerRow as HTMLTableRowElement).getByRole("button", {
-        name: "Edit",
-      }),
-    );
-    const overrides = await screen.findByTestId("reviewer-overrides");
+    const overrides = await openReviewerOverrides(user);
     expect(
       within(overrides).getByRole("heading", {
         name: "Reviewer specializations",
       }),
     ).toBeDefined();
-    expect(within(overrides).getAllByText("codex/gpt-6-luna").length).toBe(1);
     expect(
-      within(overrides).getAllByText(/opencode-go\/deepseek-v4\.1-flash/)
-        .length,
-    ).toBeGreaterThanOrEqual(1);
-    expect(within(overrides).getByText("Explicit override")).toBeDefined();
-    expect(
-      within(overrides).getAllByText("Inherits base route").length,
-    ).toBeGreaterThanOrEqual(6);
-    expect(
-      within(overrides).getByText(/read-only until Core exposes/),
+      within(overrides).getByText(
+        "Reviewer base route: opencode-go/deepseek-v4.1-flash · thinking Medium",
+      ),
     ).toBeDefined();
+
+    for (const specialization of [
+      "functional",
+      "architecture",
+      "code_quality",
+      "security",
+      "testing",
+      "operability",
+    ]) {
+      const row = within(overrides).getByTestId(
+        `reviewer-override-${specialization}`,
+      );
+      for (const label of ["Provider", "Model", "Thinking"]) {
+        const control = within(row).getByLabelText(label);
+        expect(control.tagName).toBe("SELECT");
+        expect(control.hasAttribute("list")).toBe(false);
+      }
+      expect(row.querySelectorAll("input, textarea").length).toBe(0);
+    }
+
+    const security = within(overrides).getByTestId(
+      "reviewer-override-security",
+    );
+    expect(
+      (within(security).getByLabelText("Provider") as HTMLSelectElement).value,
+    ).toBe("codex");
+    expect(
+      (within(security).getByLabelText("Model") as HTMLSelectElement).value,
+    ).toBe("gpt-6-luna");
+    expect(
+      (within(security).getByLabelText("Thinking") as HTMLSelectElement).value,
+    ).toBe("high");
+    expect(within(security).getByText("Explicit override")).toBeDefined();
+    expect(
+      within(security).getByText("Override codex/gpt-6-luna · thinking High"),
+    ).toBeDefined();
+
+    const functional = within(overrides).getByTestId(
+      "reviewer-override-functional",
+    );
+    expect(
+      (within(functional).getByLabelText("Provider") as HTMLSelectElement)
+        .value,
+    ).toBe("opencode-go");
+    expect(
+      (within(functional).getByLabelText("Model") as HTMLSelectElement).value,
+    ).toBe("deepseek-v4.1-flash");
+    expect(
+      (within(functional).getByLabelText("Thinking") as HTMLSelectElement)
+        .value,
+    ).toBe("medium");
+    expect(within(functional).getByText("Inherits base route")).toBeDefined();
+    expect(
+      within(functional).getByText(
+        "Inherits opencode-go/deepseek-v4.1-flash · thinking Medium",
+      ),
+    ).toBeDefined();
+    expect(
+      within(functional)
+        .getByRole("button", {
+          name: "Clear override",
+        })
+        .hasAttribute("disabled"),
+    ).toBe(true);
     expect(overrides.textContent).not.toContain(
       ["semantic", "reviewer"].join("_"),
     );
     expect(overrides.textContent).not.toContain(
       ["reviewer", "security"].join("_"),
     );
+  });
+
+  it("selects provider, model and thinking with dropdowns and saves the exact override payload", async () => {
+    const user = userEvent.setup();
+    const overrides = await openReviewerOverrides(user);
+    const functional = within(overrides).getByTestId(
+      "reviewer-override-functional",
+    );
+    const provider = within(functional).getByLabelText(
+      "Provider",
+    ) as HTMLSelectElement;
+    const model = within(functional).getByLabelText(
+      "Model",
+    ) as HTMLSelectElement;
+    const thinking = within(functional).getByLabelText(
+      "Thinking",
+    ) as HTMLSelectElement;
+
+    await user.selectOptions(provider, "codex");
+    expect(model.value).toBe("gpt-6-luna");
+    expect(
+      within(model)
+        .getAllByRole("option")
+        .map((option) => (option as HTMLOptionElement).value),
+    ).toEqual(["", "gpt-6-luna"]);
+
+    await user.selectOptions(thinking, "high");
+    await user.click(
+      within(functional).getByRole("button", { name: "Save override" }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.updateAgentReviewerRouteOverride).toHaveBeenCalledWith(
+        "functional",
+        {
+          expectedRevision: null,
+          provider: "codex",
+          model: "gpt-6-luna",
+          thinking: "high",
+        },
+      ),
+    );
+    await within(functional).findByText("Override saved at revision 1.");
+    expect(within(functional).getByText("Explicit override")).toBeDefined();
+    expect(
+      (within(functional).getByLabelText("Provider") as HTMLSelectElement)
+        .value,
+    ).toBe("codex");
+    expect(
+      (within(functional).getByLabelText("Model") as HTMLSelectElement).value,
+    ).toBe("gpt-6-luna");
+    expect(
+      (within(functional).getByLabelText("Thinking") as HTMLSelectElement)
+        .value,
+    ).toBe("high");
+
+    const security = within(overrides).getByTestId(
+      "reviewer-override-security",
+    );
+    await user.selectOptions(
+      within(security).getByLabelText("Thinking") as HTMLSelectElement,
+      "low",
+    );
+    await user.click(
+      within(security).getByRole("button", { name: "Save override" }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateAgentReviewerRouteOverride).toHaveBeenLastCalledWith(
+        "security",
+        {
+          expectedRevision: 1,
+          provider: "codex",
+          model: "gpt-6-luna",
+          thinking: "low",
+        },
+      ),
+    );
+  });
+
+  it("clears an explicit reviewer override back to the inherited base route", async () => {
+    const user = userEvent.setup();
+    const overrides = await openReviewerOverrides(user);
+    const security = within(overrides).getByTestId(
+      "reviewer-override-security",
+    );
+    await user.click(
+      within(security).getByRole("button", { name: "Clear override" }),
+    );
+    await waitFor(() =>
+      expect(mocks.clearAgentReviewerRouteOverride).toHaveBeenCalledWith(
+        "security",
+        1,
+      ),
+    );
+    await within(security).findByText(
+      "Override cleared; inherits the base route.",
+    );
+    expect(within(security).getByText("Inherits base route")).toBeDefined();
+    expect(
+      (within(security).getByLabelText("Provider") as HTMLSelectElement).value,
+    ).toBe("opencode-go");
+    expect(
+      (within(security).getByLabelText("Model") as HTMLSelectElement).value,
+    ).toBe("deepseek-v4.1-flash");
+    expect(
+      (within(security).getByLabelText("Thinking") as HTMLSelectElement).value,
+    ).toBe("medium");
+    expect(
+      within(security)
+        .getByRole("button", {
+          name: "Clear override",
+        })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("shows a typed error and preserves the route when an override endpoint fails", async () => {
+    const user = userEvent.setup();
+    mocks.updateAgentReviewerRouteOverride.mockRejectedValueOnce(
+      new CoreApiError(501, "reviewer override endpoint is not implemented", {
+        code: "REVIEWER_OVERRIDE_UNAVAILABLE",
+      }),
+    );
+    const overrides = await openReviewerOverrides(user);
+    const functional = within(overrides).getByTestId(
+      "reviewer-override-functional",
+    );
+    await user.selectOptions(
+      within(functional).getByLabelText("Thinking") as HTMLSelectElement,
+      "low",
+    );
+    await user.click(
+      within(functional).getByRole("button", { name: "Save override" }),
+    );
+    await within(functional).findByText(
+      "Core returned HTTP 501 (REVIEWER_OVERRIDE_UNAVAILABLE): reviewer override endpoint is not implemented",
+    );
+    expect(within(functional).getByText("Inherits base route")).toBeDefined();
+    expect(
+      (within(functional).getByLabelText("Thinking") as HTMLSelectElement)
+        .value,
+    ).toBe("low");
+
+    mocks.clearAgentReviewerRouteOverride.mockRejectedValueOnce(
+      new CoreApiError(404, "reviewer override is missing", {
+        code: "AGENT_ROLE_UNKNOWN",
+      }),
+    );
+    const security = within(overrides).getByTestId(
+      "reviewer-override-security",
+    );
+    await user.click(
+      within(security).getByRole("button", { name: "Clear override" }),
+    );
+    await within(security).findByText(
+      "Core returned HTTP 404 (AGENT_ROLE_UNKNOWN): reviewer override is missing",
+    );
+    expect(within(security).getByText("Explicit override")).toBeDefined();
+  });
+
+  it("shows an honest unavailable state when Core does not expose reviewer overrides", async () => {
+    mocks.listAgentRoles.mockResolvedValue({
+      roles: cloneRoles().map((role) =>
+        role.role === "reviewer"
+          ? { ...role, reviewerSpecializationOverrides: null }
+          : role,
+      ),
+    });
+    const user = userEvent.setup();
+    const overrides = await openReviewerOverrides(user);
+    expect(
+      within(overrides).getByText(
+        /Core did not expose reviewer specialization overrides/,
+      ),
+    ).toBeDefined();
+    expect(within(overrides).queryAllByRole("button").length).toBe(0);
+    expect(within(overrides).queryAllByLabelText("Provider").length).toBe(0);
   });
 
   it("enforces the exact role, runtime and supervisor limit boundaries", () => {
@@ -523,9 +790,11 @@ describe("AgentRoles", () => {
       }),
     );
     const editor = await screen.findByTestId("agent-role-editor");
-    expect(within(editor).getByLabelText("Provider")).toBeDefined();
-    expect(within(editor).getByLabelText("Model")).toBeDefined();
-    expect(within(editor).getByLabelText("Thinking")).toBeDefined();
+    for (const label of ["Provider", "Model", "Thinking"]) {
+      const control = within(editor).getByLabelText(label);
+      expect(control.tagName).toBe("SELECT");
+      expect(control.hasAttribute("list")).toBe(false);
+    }
     expect(within(editor).getByLabelText("Base URL")).toBeDefined();
     expect(within(editor).getByLabelText("Max input tokens")).toBeDefined();
     expect(within(editor).getByLabelText("Max output tokens")).toBeDefined();

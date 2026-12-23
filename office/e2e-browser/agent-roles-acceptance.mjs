@@ -346,6 +346,7 @@ state.roles.reviewer.reviewerSpecializationOverrides = [
     specialization: "security",
     provider: "codex",
     model: "gpt-6-luna",
+    thinking: "high",
     revision: 1,
     source: "EXPLICIT",
     updatedAt: NOW,
@@ -518,6 +519,77 @@ async function mockCore(route) {
       runtime: state.runtime,
       supervisor: state.supervisor,
     });
+
+  const overrideMatch = path.match(
+    /^\/agent-roles\/reviewer\/overrides\/([^/]+)$/,
+  );
+  if (overrideMatch) {
+    const specialization = decodeURIComponent(overrideMatch[1]);
+    const reviewer = state.roles.reviewer;
+    const overrides = reviewer.reviewerSpecializationOverrides ?? [];
+    const current = overrides.find(
+      (entry) => entry.specialization === specialization,
+    );
+    if (request.method() === "PUT") {
+      const body = request.postDataJSON();
+      if ((current?.revision ?? null) !== body.expectedRevision) {
+        return json(
+          route,
+          {
+            error: "reviewer route override revision is stale",
+            code: "AGENT_ROLE_REVISION_STALE",
+          },
+          409,
+        );
+      }
+      if (
+        !state.capabilities.some(
+          (entry) =>
+            entry.provider === body.provider && entry.model === body.model,
+        )
+      ) {
+        return json(
+          route,
+          {
+            error: "reviewer override model capability is unknown",
+            code: "AGENT_ROLE_INVALID",
+          },
+          400,
+        );
+      }
+      const saved = {
+        specialization,
+        provider: body.provider,
+        model: body.model,
+        thinking: body.thinking,
+        revision: (current?.revision ?? 0) + 1,
+        source: "EXPLICIT",
+        updatedAt: NOW,
+      };
+      reviewer.reviewerSpecializationOverrides = [
+        ...overrides.filter((entry) => entry.specialization !== specialization),
+        saved,
+      ];
+      return json(route, saved);
+    }
+    if (request.method() === "DELETE") {
+      const body = request.postDataJSON();
+      if (!current || current.revision !== body.expectedRevision) {
+        return json(
+          route,
+          {
+            error: "reviewer route override revision is stale",
+            code: "AGENT_ROLE_REVISION_STALE",
+          },
+          409,
+        );
+      }
+      reviewer.reviewerSpecializationOverrides = overrides.filter(
+        (entry) => entry.specialization !== specialization,
+      );
+      return route.fulfill({ status: 204 });
+    }
+  }
 
   const roleAudit = path.match(/^\/agent-roles\/([^/]+)\/audit$/);
   if (roleAudit) {
@@ -1130,6 +1202,39 @@ try {
       .waitFor();
     assert.equal(await page.getByText("Probe PASSED").count(), 0);
   });
+
+  await check(
+    "reviewer-overrides",
+    "edits and clears reviewer overrides with dropdowns only",
+    async () => {
+      await editRole("Reviewer");
+      const panel = page.getByTestId("reviewer-overrides");
+      const functional = panel.getByTestId("reviewer-override-functional");
+      await functional.getByLabel("Provider").selectOption("codex");
+      await functional.getByLabel("Model").selectOption("gpt-6-luna");
+      await functional.getByLabel("Thinking").selectOption("high");
+      await functional.getByRole("button", { name: "Save override" }).click();
+      await functional.getByText("Override saved at revision 1.").waitFor();
+      assert.equal(
+        state.roles.reviewer.reviewerSpecializationOverrides.find(
+          (entry) => entry.specialization === "functional",
+        )?.thinking,
+        "high",
+      );
+      const security = panel.getByTestId("reviewer-override-security");
+      await security.getByRole("button", { name: "Clear override" }).click();
+      await security
+        .getByText("Override cleared; inherits the base route.")
+        .waitFor();
+      assert.equal(
+        state.roles.reviewer.reviewerSpecializationOverrides.some(
+          (entry) => entry.specialization === "security",
+        ),
+        false,
+      );
+      assert.equal(await panel.locator("input, textarea").count(), 0);
+    },
+  );
 
   await check(
     "runtime-policy",

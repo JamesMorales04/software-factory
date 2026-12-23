@@ -5705,17 +5705,31 @@ export const en = {
     "{id}: {stagnant} stagnant, {replans} unsuccessful replans, {advances} verified advances",
   "agentRoles.reviewer.title": "Reviewer specializations",
   "agentRoles.reviewer.description":
-    "One reviewer role runs with one base route. Each specialization skill inherits the base route unless an explicit override selects another provider and model.",
+    "One reviewer role runs with one base route. Each specialization inherits the base route unless an explicit override selects its own provider, model and thinking.",
   "agentRoles.reviewer.baseRoute": "Reviewer base route",
+  "agentRoles.reviewer.baseSummary": "{provider}/{model} · thinking {thinking}",
   "agentRoles.reviewer.notExposed":
     "Core did not expose reviewer specialization overrides. No override is assumed; every specialization inherits the base reviewer route.",
   "agentRoles.reviewer.specialization": "Specialization",
   "agentRoles.reviewer.effectiveRoute": "Effective route",
   "agentRoles.reviewer.source": "Source",
+  "agentRoles.reviewer.provider": "Provider",
+  "agentRoles.reviewer.model": "Model",
+  "agentRoles.reviewer.thinking": "Thinking",
   "agentRoles.reviewer.override": "Explicit override",
   "agentRoles.reviewer.inherited": "Inherits base route",
-  "agentRoles.reviewer.readOnlyNote":
-    "Overrides are read-only until Core exposes the reviewer route override endpoint.",
+  "agentRoles.reviewer.overrideSummary":
+    "Override {provider}/{model} · thinking {thinking}",
+  "agentRoles.reviewer.inheritedSummary":
+    "Inherits {provider}/{model} · thinking {thinking}",
+  "agentRoles.reviewer.saveOverride": "Save override",
+  "agentRoles.reviewer.saving": "Saving override…",
+  "agentRoles.reviewer.clearOverride": "Clear override",
+  "agentRoles.reviewer.clearing": "Clearing override…",
+  "agentRoles.reviewer.saved": "Override saved at revision {revision}.",
+  "agentRoles.reviewer.cleared": "Override cleared; inherits the base route.",
+  "agentRoles.reviewer.routeRequired":
+    "Select a configured provider and model before saving the override.",
   "agentRoles.reviewer.specialization.functional": "Functional",
   "agentRoles.reviewer.specialization.architecture": "Architecture",
   "agentRoles.reviewer.specialization.code_quality": "Code quality",

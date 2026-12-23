@@ -375,6 +375,7 @@ export const rolesFixture: AgentRoleConfigView[] = implementations.map(
               specialization: "security",
               provider: "codex",
               model: "gpt-6-luna",
+              thinking: "high",
               revision: 1,
               source: "EXPLICIT",
               updatedAt: NOW,

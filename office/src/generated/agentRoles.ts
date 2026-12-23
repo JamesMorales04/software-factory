@@ -4,7 +4,8 @@
 //
 // SA-7 contract fields pending Rust export: ReviewerSpecialization,
 // ReviewerRouteOverride and AgentRoleConfigView.reviewerSpecializationOverrides.
-// Remove this manual block once native/src/agent_roles.rs exports them.
+// ReviewerRouteOverride carries its persisted thinking value. Remove this
+// manual block once native/src/agent_roles.rs exports them in the codegen test.
 
 export type AgentRoleClass = "COORDINATION" | "ASSESSMENT" | "PLANNING" | "SPECIFICATION" | "DISCOVERY" | "IMPLEMENTATION" | "REPAIR" | "REVIEW" | "SUPERVISION";
 
@@ -48,7 +49,7 @@ export type AgentModelCapabilities = { provider: string, model: string, declared
 
 export type ReviewerSpecialization = "functional" | "architecture" | "code_quality" | "security" | "testing" | "operability";
 
-export type ReviewerRouteOverride = { specialization: ReviewerSpecialization, provider: string, model: string, revision: number, source: AgentConfigSource, updatedAt: string, };
+export type ReviewerRouteOverride = { specialization: ReviewerSpecialization, provider: string, model: string, thinking: AgentThinking, revision: number, source: AgentConfigSource, updatedAt: string, };
 
 export type AgentRoleConfigView = { role: string, definition: AgentRoleDefinition, configuredRoute: AgentRoleRoute, effectiveRoute: AgentRoleRoute, defaultRoute: AgentRoleRoute, source: AgentConfigSource, isDefault: boolean, revision: number, currentUpdatedAt: string, defaultRevision: number, defaultUpdatedAt: string, capabilities: AgentModelCapabilities | null, fieldSources: AgentRoleFieldSources, executable: boolean, blockers: Array<AgentRoleBlocker>, effectiveMaxConcurrency: number, concurrencyLimitSource: AgentConcurrencyLimitSource, reviewerSpecializationOverrides?: Array<ReviewerRouteOverride> | null, };
 

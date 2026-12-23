@@ -5907,17 +5907,32 @@ export const es: Catalog = {
     "{id}: {stagnant} estancada(s), {replans} replanificación(es) fallida(s), {advances} avance(s) verificado(s)",
   "agentRoles.reviewer.title": "Especializaciones del revisor",
   "agentRoles.reviewer.description":
-    "Un único rol revisor usa una ruta base. Cada skill de especialización hereda la ruta base salvo que un override explícito seleccione otro proveedor y modelo.",
+    "Un único rol revisor usa una ruta base. Cada especialización hereda la ruta base salvo que un override explícito seleccione su propio proveedor, modelo y razonamiento.",
   "agentRoles.reviewer.baseRoute": "Ruta base del revisor",
+  "agentRoles.reviewer.baseSummary":
+    "{provider}/{model} · razonamiento {thinking}",
   "agentRoles.reviewer.notExposed":
     "Core no expuso overrides de especialización del revisor. No se asume ningún override; cada especialización hereda la ruta base del revisor.",
   "agentRoles.reviewer.specialization": "Especialización",
   "agentRoles.reviewer.effectiveRoute": "Ruta efectiva",
   "agentRoles.reviewer.source": "Origen",
+  "agentRoles.reviewer.provider": "Proveedor",
+  "agentRoles.reviewer.model": "Modelo",
+  "agentRoles.reviewer.thinking": "Razonamiento",
   "agentRoles.reviewer.override": "Override explícito",
   "agentRoles.reviewer.inherited": "Hereda la ruta base",
-  "agentRoles.reviewer.readOnlyNote":
-    "Los overrides son de solo lectura hasta que Core exponga el endpoint de overrides de ruta del revisor.",
+  "agentRoles.reviewer.overrideSummary":
+    "Override {provider}/{model} · razonamiento {thinking}",
+  "agentRoles.reviewer.inheritedSummary":
+    "Hereda {provider}/{model} · razonamiento {thinking}",
+  "agentRoles.reviewer.saveOverride": "Guardar override",
+  "agentRoles.reviewer.saving": "Guardando override…",
+  "agentRoles.reviewer.clearOverride": "Quitar override",
+  "agentRoles.reviewer.clearing": "Quitando override…",
+  "agentRoles.reviewer.saved": "Override guardado en la revisión {revision}.",
+  "agentRoles.reviewer.cleared": "Override eliminado; hereda la ruta base.",
+  "agentRoles.reviewer.routeRequired":
+    "Selecciona un proveedor y un modelo configurados antes de guardar el override.",
   "agentRoles.reviewer.specialization.functional": "Funcional",
   "agentRoles.reviewer.specialization.architecture": "Arquitectura",
   "agentRoles.reviewer.specialization.code_quality": "Calidad de código",

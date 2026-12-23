@@ -13,6 +13,9 @@ import type {
   AgentRoleConfigView,
   AgentRoleRouteInput,
   AgentThinking,
+  ReviewerRouteOverride,
+  ReviewerRouteOverrideInput,
+  ReviewerSpecialization,
 } from "../../coreApi";
 import { formatTimestamp } from "../../format";
 import { useI18n } from "../../i18n";
@@ -55,6 +58,8 @@ export function AgentRoleEditor({
   onProbe,
   onRetryAudit,
   onDirtyChange,
+  onSaveReviewerOverride,
+  onClearReviewerOverride,
   disabled,
 }: {
   role: AgentRoleConfigView;
@@ -79,6 +84,14 @@ export function AgentRoleEditor({
   onProbe: () => void;
   onRetryAudit: () => void;
   onDirtyChange: (dirty: boolean) => void;
+  onSaveReviewerOverride: (
+    specialization: ReviewerSpecialization,
+    input: ReviewerRouteOverrideInput,
+  ) => Promise<ReviewerRouteOverride>;
+  onClearReviewerOverride: (
+    specialization: ReviewerSpecialization,
+    expectedRevision: number,
+  ) => Promise<void>;
   disabled: boolean;
 }) {
   const { t, formatNumber } = useI18n();
@@ -248,7 +261,15 @@ export function AgentRoleEditor({
 
       <RoleBlockerList blockers={role.blockers} />
 
-      {role.role === "reviewer" && <ReviewerOverrides role={role} />}
+      {role.role === "reviewer" && (
+        <ReviewerOverrides
+          role={role}
+          capabilities={capabilities}
+          disabled={disabled || busy}
+          onSaveOverride={onSaveReviewerOverride}
+          onClearOverride={onClearReviewerOverride}
+        />
+      )}
 
       {staleRevision && (
         <div className="ui-callout ui-callout--attention" role="alert">

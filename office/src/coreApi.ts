@@ -8,6 +8,8 @@ import type {
   AgentRuntimePolicyView,
   AgentSupervisorPolicy,
   AgentSupervisorPolicyView,
+  AgentThinking,
+  ReviewerRouteOverride,
   ReviewerSpecialization,
 } from "./generated/agentRoles";
 import type {
@@ -90,6 +92,13 @@ export type {
   ToolGrantScope,
 } from "./generated/agentTools";
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
+
+export interface ReviewerRouteOverrideInput {
+  expectedRevision: number | null;
+  provider: string;
+  model: string;
+  thinking: AgentThinking;
+}
 
 export type CheckKind =
   | "format"
@@ -4908,6 +4917,28 @@ export const coreApi = {
       method: "PUT",
       body: JSON.stringify({ expectedRevision, route }),
     }),
+  updateAgentReviewerRouteOverride: (
+    specialization: ReviewerSpecialization,
+    input: ReviewerRouteOverrideInput,
+  ) =>
+    request<ReviewerRouteOverride>(
+      `/agent-roles/reviewer/overrides/${encodeURIComponent(specialization)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      },
+    ),
+  clearAgentReviewerRouteOverride: (
+    specialization: ReviewerSpecialization,
+    expectedRevision: number,
+  ) =>
+    request<void>(
+      `/agent-roles/reviewer/overrides/${encodeURIComponent(specialization)}`,
+      {
+        method: "DELETE",
+        body: JSON.stringify({ expectedRevision }),
+      },
+    ),
   resetAgentRole: (role: string) =>
     request<AgentRoleConfigView>(
       `/agent-roles/${encodeURIComponent(role)}/reset`,
