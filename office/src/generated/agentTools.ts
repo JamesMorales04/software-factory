@@ -7,7 +7,19 @@ export type MissingToolAction = "AUTO_GRANT_THEN_REPLAN" | "REPLAN_THEN_ESCALATE
 
 export type ToolPolicyScopeRef = { "kind": "DEPLOYMENT" } | { "kind": "CAMPAIGN", campaignId: string, };
 
-export type AgentToolAcquisitionPolicy = { enabled: boolean, trustedSources: Array<string>, autoGrantClasses: Array<ToolCapabilityClass>, ownerGrantClasses: Array<ToolCapabilityClass>, maxGrantsPerAttempt: number | null, grantTtlSecs: number, maxTtlSecs: number, maxReplansBeforeEscalation: number | null, onMissingTool: MissingToolAction, };
+export type AgentToolAcquisitionPolicy = { enabled: boolean, trustedSources: Array<string>, autoGrantClasses: Array<ToolCapabilityClass>, ownerGrantClasses: Array<ToolCapabilityClass>, 
+/**
+ * `None`/`null` means unlimited. Optional visible budget.
+ */
+maxGrantsPerAttempt: number | null, 
+/**
+ * Technical grant TTL; always bounded and required.
+ */
+grantTtlSecs: number, maxTtlSecs: number, 
+/**
+ * `None`/`null` means unlimited. Optional visible budget.
+ */
+maxReplansBeforeEscalation: number | null, onMissingTool: MissingToolAction, };
 
 export type AgentToolGrantPolicyView = { policy: AgentToolAcquisitionPolicy, defaultPolicy: AgentToolAcquisitionPolicy, scope: ToolPolicyScopeRef, inherited: boolean, revision: number, defaultRevision: number, createdBy: string, reason: string, sourceManifest: { [key in string]: string }, createdAt: string, defaultCreatedAt: string, };
 
