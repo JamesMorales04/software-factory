@@ -743,7 +743,7 @@ pub(super) async fn load_provider_availability(
     cache: &crate::provider_catalog::ProviderModelCache,
 ) -> Result<Vec<ProviderRouteAvailability>, Error> {
     let rows = sqlx::query::query(
-        "SELECT provider,kind,model,enabled,is_default,credential_ciphertext FROM provider_settings",
+        "SELECT provider,kind,model,enabled,is_default,credential_secret FROM provider_settings",
     )
     .fetch_all(&mut *connection)
     .await?;
@@ -765,9 +765,7 @@ pub(super) async fn load_provider_availability(
                 model,
                 models,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
-                has_credential: !row
-                    .try_get::<String, _>("credential_ciphertext")?
-                    .is_empty(),
+                has_credential: !row.try_get::<String, _>("credential_secret")?.is_empty(),
                 native_review_available,
                 is_default: row.try_get::<i64, _>("is_default")? != 0,
             })
@@ -958,8 +956,7 @@ mod tests {
                 model: model.into(),
                 base_url: "https://provider.example/v1".into(),
                 auth_mode: "api_key".into(),
-                credential_ciphertext: "ciphertext".into(),
-                credential_nonce: "nonce".into(),
+                credential_secret: "ciphertext".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
                 is_default: provider == "opencode-go",

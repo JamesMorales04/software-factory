@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::execution_policy::{ProgressAction, ProgressPolicy};
 
+pub const DEFAULT_OFFICE_PORT: u16 = 8893;
 pub const DEFAULT_PLATFORM: &str = "x86_64-linux";
 pub const DEFAULT_MAX_PLATFORM_TOKENS: usize = 16;
 pub const DEFAULT_PLATFORM_TOKEN_MAX_CHARS: usize = 64;
@@ -193,6 +194,13 @@ fn default_platforms() -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnvironmentBuilderSettings {
+    /// Environment-builder image reference. Empty means deployment-selected.
+    #[serde(default)]
+    pub image: String,
+    /// Digest-pinned builder identity (`sha256:<64 hex>`), or empty when the
+    /// deployment supplies it from its bundle marker.
+    #[serde(default)]
+    pub digest: String,
     #[serde(default = "default_platform_string")]
     pub default_platform: String,
     #[serde(default = "default_platforms")]
@@ -204,6 +212,8 @@ pub struct EnvironmentBuilderSettings {
 impl Default for EnvironmentBuilderSettings {
     fn default() -> Self {
         Self {
+            image: String::new(),
+            digest: String::new(),
             default_platform: default_platform_string(),
             platforms: default_platforms(),
             default_nixpkgs: String::new(),
@@ -213,6 +223,22 @@ impl Default for EnvironmentBuilderSettings {
 
 impl EnvironmentBuilderSettings {
     pub fn validate(&self) -> Result<(), String> {
+        if self.image.len() > 512
+            || self
+                .image
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err("environmentBuilder.image must be a bounded image reference".into());
+        }
+        if !self.digest.is_empty() {
+            let Some(hex) = self.digest.strip_prefix("sha256:") else {
+                return Err("environmentBuilder.digest must be sha256:<64 hex>".into());
+            };
+            if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("environmentBuilder.digest must be sha256:<64 hex>".into());
+            }
+        }
         validate_platform_token(&self.default_platform)?;
         validate_platforms(&self.platforms)?;
         if !self.platforms.is_empty() && !self.platforms.contains(&self.default_platform) {
@@ -240,10 +266,21 @@ impl EnvironmentBuilderSettings {
     }
 }
 
+fn default_office_port() -> u16 {
+    DEFAULT_OFFICE_PORT
+}
+
 /// Effective runtime configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RuntimeConfig {
+    /// Local Office publication port. Environment (`FACTORY_OFFICE_PORT` /
+    /// `FACTORY_PORT`) overrides this configured value.
+    #[serde(default = "default_office_port")]
+    pub office_port: u16,
+    /// Default execution profile id, or empty when no global default is bound.
+    #[serde(default)]
+    pub default_execution_profile: String,
     #[serde(default)]
     pub storage: StoragePolicy,
     #[serde(default)]
@@ -252,8 +289,29 @@ pub struct RuntimeConfig {
     pub environment_builder: EnvironmentBuilderSettings,
 }
 
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            office_port: DEFAULT_OFFICE_PORT,
+            default_execution_profile: String::new(),
+            storage: StoragePolicy::default(),
+            progress: ProgressPolicy::default(),
+            environment_builder: EnvironmentBuilderSettings::default(),
+        }
+    }
+}
+
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), String> {
+        if self.office_port == 0 {
+            return Err("runtime.officePort must be between 1 and 65535".into());
+        }
+        if self.default_execution_profile.len() > 128
+            || self.default_execution_profile.chars().any(char::is_control)
+            || self.default_execution_profile.trim() != self.default_execution_profile
+        {
+            return Err("runtime.defaultExecutionProfile is invalid".into());
+        }
         self.storage.validate()?;
         if self.progress.identical_failure_threshold.get() > PROGRESS_THRESHOLD_HARD_MAX
             || self.progress.no_delta_threshold.get() > PROGRESS_THRESHOLD_HARD_MAX
@@ -276,10 +334,23 @@ impl RuntimeConfig {
         stored: Option<&str>,
         env: &impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
-        let mut config = match stored.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(raw) => serde_json::from_str::<RuntimeConfig>(raw)
-                .map_err(|error| format!("stored runtime config is invalid: {error}"))?,
-            None => Self::default(),
+        Self::resolve_with_config(stored, None, env)
+    }
+
+    /// Layered resolution `env > config-file > stored > defaults`. The
+    /// validated portable-config runtime section is the configured layer.
+    pub fn resolve_with_config(
+        stored: Option<&str>,
+        configured: Option<&RuntimeConfig>,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let mut config = match configured {
+            Some(configured) => configured.clone(),
+            None => match stored.map(str::trim).filter(|value| !value.is_empty()) {
+                Some(raw) => serde_json::from_str::<RuntimeConfig>(raw)
+                    .map_err(|error| format!("stored runtime config is invalid: {error}"))?,
+                None => Self::default(),
+            },
         };
         config.validate()?;
 
@@ -330,6 +401,22 @@ impl RuntimeConfig {
                 })?)
             };
         }
+        if let Some(raw) = env("FACTORY_OFFICE_PORT")
+            .or_else(|| env("FACTORY_PORT"))
+            .filter(|value| !value.trim().is_empty())
+        {
+            config.office_port = raw
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or_else(|| "FACTORY_OFFICE_PORT must be a port in 1..=65535".to_string())?;
+        }
+        if let Some(raw) =
+            env("FACTORY_DEFAULT_EXECUTION_PROFILE").filter(|value| !value.trim().is_empty())
+        {
+            config.default_execution_profile = raw.trim().to_owned();
+        }
         if let Some(raw) = env("FACTORY_PROGRESS_ENABLED").filter(|value| !value.trim().is_empty())
         {
             config.progress.enabled = parse_bool("FACTORY_PROGRESS_ENABLED", &raw)?;
@@ -358,6 +445,16 @@ impl RuntimeConfig {
                 .ok_or_else(|| {
                     "FACTORY_PROGRESS_ACTION must be DIAGNOSE, ESCALATE or PAUSE".to_string()
                 })?;
+        }
+        if let Some(raw) =
+            env("FACTORY_ENVIRONMENT_BUILDER_IMAGE").filter(|value| !value.trim().is_empty())
+        {
+            config.environment_builder.image = raw.trim().to_owned();
+        }
+        if let Some(raw) =
+            env("FACTORY_ENVIRONMENT_BUILDER_DIGEST").filter(|value| !value.trim().is_empty())
+        {
+            config.environment_builder.digest = raw.trim().to_owned();
         }
         if let Some(raw) = env("FACTORY_ENVIRONMENT_BUILDER_DEFAULT_PLATFORM")
             .or_else(|| env("FACTORY_ENVIRONMENT_BUILDER_PLATFORM"))
@@ -541,6 +638,36 @@ mod tests {
         assert!(validate_platform_token("x86_64-windows").is_ok());
         assert!(validate_platform_token("linux").is_err());
         assert!(validate_platform_token("x86_64-linux-extra").is_err());
+    }
+
+    #[test]
+    fn layered_resolution_is_env_over_configured_file_over_stored_then_defaults() {
+        let stored = r#"{"storage":{"eventPageSize":20}}"#;
+        let mut configured = RuntimeConfig::default();
+        configured.storage.event_page_size = 40;
+        configured.storage.retention_days = Some(30);
+        configured.office_port = 9000;
+        configured.environment_builder.image = "localhost/configured:1".into();
+        let resolved = RuntimeConfig::resolve_with_config(
+            Some(stored),
+            Some(&configured),
+            &env(&[
+                ("FACTORY_STORAGE_EVENT_PAGE_SIZE", "75"),
+                ("FACTORY_OFFICE_PORT", "9100"),
+                ("FACTORY_STORAGE_RETENTION_DAYS", "null"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(resolved.storage.event_page_size, 75);
+        assert_eq!(resolved.storage.retention_days, None);
+        assert_eq!(resolved.office_port, 9100);
+        assert_eq!(resolved.environment_builder.image, "localhost/configured:1");
+        // Without the env layer, configured wins over stored.
+        let configured_only =
+            RuntimeConfig::resolve_with_config(Some(stored), Some(&configured), &env(&[])).unwrap();
+        assert_eq!(configured_only.storage.event_page_size, 40);
+        assert_eq!(configured_only.office_port, 9000);
+        assert_eq!(configured_only.storage.retention_days, Some(30));
     }
 
     #[test]

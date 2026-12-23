@@ -16,7 +16,11 @@ projection/client of typed Core APIs; it is never an authorization bypass.
   use internal service tokens managed by Compose/init. They are never exposed
   to Office.
 - `GET /access/status` is an unauthenticated read-only projection of local and
-  optional private Tailscale configuration. It grants no work authority.
+  optional private Tailscale configuration (`access.mode`, hostname, exact
+  endpoint; `funnel: false`, `trustedIdentityHeaders: false`). It grants no
+  work authority and never accepts Tailscale identity headers. Tailscale
+  config lives in `factory.local.json` and requires private Serve over the
+  isolated Office socket without Funnel or a host port.
 - Optional private remote access uses the Tailscale Serve overlay documented in
   `docs/operations/compose-deployment.md`: exact HTTPS origin, isolated Office
   socket, `AllowFunnel: false`, no trusted Tailscale identity headers, and no
@@ -40,11 +44,14 @@ Providers are data in the provider registry, not closed Core branches:
   discovered models; explicit advanced base URL, manual model id, connection
   details, token bounds and per-million rates; test connection (model list
   only), configuration revision and audit; credential replacement/revocation.
-- Secrets are sent only on save, encrypted with AES-256-GCM in the current
-  implementation, and never returned. The portable-config contract removes
-  this encryption-at-rest layer in W7; until then existing local provider
-  secret protection remains in place. Saving or testing does not start
-  inference.
+- Secrets are sent only on save and never returned to Office. Local
+  single-owner configuration has no master key or encryption-at-rest layer:
+  provider, GitHub and optional MCP/Tailscale secrets are clear local secrets
+  in the private Core store and in an ignored `0600` `factory.local.json`
+  export. `./factory config export|validate|import` restores configuration
+  atomically (never work state). Internal Compose service tokens remain
+  generated and managed by `factory-compose-init`, invisible to Office.
+  Saving or testing does not start inference.
 - The base Compose stack defaults to the `openai-chat-completions` adapter for
   the OpenCode route and fails closed without matching provider settings; the
   deterministic fixture is enabled only by the explicit E2E override, never as

@@ -76,10 +76,10 @@ if command == "run":
         if "provider,kind,model" in joined:
             print("ROW_COPY_OK 0")
         else:
-            print("DEST_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, ciphertext present, no plaintext column, integrity ok")
+            print("DEST_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, local credential present, integrity ok")
         sys.exit(0)
     if "/src-data" in joined and "python3" in joined:
-        print("SOURCE_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, ciphertext+fingerprint present, master.key 64 hex, integrity ok")
+        print("SOURCE_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, local credential+fingerprint present, integrity ok")
         sys.exit(0)
     sys.exit(0)
 sys.exit(0)

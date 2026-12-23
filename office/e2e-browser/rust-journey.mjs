@@ -29,7 +29,6 @@ const temp = join(
 );
 const repository = join(temp, "repo");
 const database = join(temp, "factory.sqlite");
-const masterKeyFile = join(temp, "master-key");
 const gatewayConfig = join(temp, "tool-gateway.json");
 const gatewayDisabled = process.env.FACTORY_E2E_GATEWAY === "disabled";
 const workspace = join(temp, "workspaces");
@@ -40,7 +39,6 @@ const processes = [];
 
 mkdirSync(repository, { recursive: true });
 mkdirSync(workspace, { recursive: true });
-writeFileSync(masterKeyFile, randomBytes(32).toString("hex"), { mode: 0o600 });
 writeFileSync(
   gatewayConfig,
   JSON.stringify({
@@ -172,7 +170,6 @@ try {
       FACTORY_WORKER_BOOTSTRAP_TOKEN: bootstrap,
       FACTORY_VERIFIER_TOKEN: verifier,
       FACTORY_REVIEWER_TOKEN: reviewer,
-      FACTORY_MASTER_KEY_FILE: masterKeyFile,
       // Managed project registration is permitted only inside the configured
       // projects root. The fixture repository lives under this temp root.
       FACTORY_PROJECTS_ROOT: process.env.FACTORY_PROJECTS_ROOT?.trim() || temp,

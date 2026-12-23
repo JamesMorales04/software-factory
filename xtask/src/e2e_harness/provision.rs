@@ -1,9 +1,11 @@
 //! Narrow credential provisioning for the real generation-2 recovery scenario.
 //!
 //! Mirrors `scripts/e2e/real-recovery-provision.sh`: it copies exactly one
-//! `provider_settings` row for `opencode-go` and the Core `master.key` into a
-//! new disposable project. It never prints secrets, never copies product
-//! identity, never starts inference and never runs the scenario itself.
+//! `provider_settings` row for `opencode-go` into a new disposable project.
+//! Local single-owner configuration has no master key or encryption-at-rest
+//! layer. It never prints secrets, never copies product identity or provider
+//! credentials outside that configuration row, never starts inference and
+//! never runs the scenario itself.
 
 #![allow(dead_code)] // Parity surface ported incrementally; unused helpers are exercised by focused tests and the next milestone.
 use std::collections::BTreeMap;
@@ -290,7 +292,7 @@ impl Drop for ProvisionRollback<'_, '_> {
             .host
             .compose(&["down".into(), "-v".into()], "provision-rollback");
         if self.host.options.run_root.join("master.key").exists() {
-            eprintln!("provision rollback left a credential artifact: master.key");
+            eprintln!("provision rollback left a retired credential artifact: master.key");
         }
     }
 }
@@ -309,11 +311,9 @@ fn require_success(result: CommandOutput, label: &str) -> Result<CommandOutput> 
 
 fn source_check(host: &ProvisionHost<'_>) -> Result<()> {
     let script = r#"set -eu
-key=$(cat /src-config/master.key)
-printf '%s' "$key" | grep -Eq '^[0-9a-f]{64}$' || { echo MASTER_KEY_INVALID; exit 1; }
 echo SOURCE_CHECK_BEGIN
 sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM provider_settings WHERE provider='opencode-go';"
-sqlite3 -batch -noheader -separator '|' 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT kind,model,base_url,enabled,is_default,length(credential_ciphertext),length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader -separator '|' 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT kind,model,base_url,enabled,is_default,length(credential_secret),length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
 sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
 "#;
     let result = host.podman(
@@ -381,41 +381,6 @@ sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PR
     if row[2] != "ok" {
         return Err("SOURCE_INTEGRITY_FAILED".into());
     }
-    Ok(())
-}
-
-fn copy_master_key(host: &ProvisionHost<'_>, destination: &str) -> Result<()> {
-    require_success(
-        host.podman(
-            vec![
-                "run".into(),
-                "--rm".into(),
-                "--pull=never".into(),
-                "--network".into(),
-                "none".into(),
-                "--read-only".into(),
-                "--user".into(),
-                "0:0".into(),
-                "--cap-drop".into(),
-                "ALL".into(),
-                "--cap-add".into(),
-                "DAC_OVERRIDE".into(),
-                "--security-opt".into(),
-                "no-new-privileges".into(),
-                "--entrypoint".into(),
-                "/bin/sh".into(),
-                "-v".into(),
-                format!("{}:/src-config:ro", host.options.source_config_volume),
-                "-v".into(),
-                format!("{destination}:/dst-config"),
-                host.options.tool_image.clone(),
-                "-c".into(),
-                "install -m 0600 /src-config/master.key /dst-config/master.key".into(),
-            ],
-            "provision master key",
-        )?,
-        "master key copy",
-    )?;
     Ok(())
 }
 
@@ -503,7 +468,7 @@ fn wait_core_health(host: &ProvisionHost<'_>, core: &str) -> Result<()> {
 }
 
 fn row_copy(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
-    let columns = "provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,max_output_tokens,max_cost_micros,input_micros_per_million,output_micros_per_million,revision,updated_at";
+    let columns = "provider,kind,model,base_url,auth_mode,credential_secret,credential_fingerprint,metadata_json,enabled,is_default,max_turns,max_input_tokens,max_output_tokens,max_cost_micros,input_micros_per_million,output_micros_per_million,revision,updated_at";
     let sql = format!(
         "ATTACH 'file:/src-data/factory.sqlite?mode=ro&immutable=1' AS src;\n\
          INSERT INTO provider_settings ({columns}) SELECT {columns} FROM src.provider_settings WHERE provider='opencode-go';\n\
@@ -552,7 +517,7 @@ fn row_copy(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
 
 fn destination_preflight(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
     let script = r#"set -eu
-sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*)||'|'||kind||'|'||model||'|'||base_url||'|'||enabled||'|'||is_default||'|'||length(credential_ciphertext)||'|'||length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*)||'|'||kind||'|'||model||'|'||base_url||'|'||enabled||'|'||is_default||'|'||length(credential_secret)||'|'||length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
 sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM pragma_table_info('provider_settings') WHERE name IN ('credential_plaintext','api_key','plaintext','secret');"
 sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
 "#;
@@ -747,7 +712,7 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
     if options.apply && !options.acknowledge_credential_copy {
         return Err(
             "refusing --apply without --acknowledge-credential-copy: the command copies the \
-             encrypted provider row and master.key into a disposable project"
+             portable-configuration provider row into a disposable project"
                 .into(),
         );
     }
@@ -810,7 +775,7 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
                 "sourceConfigVolume": options.source_config_volume,
                 "toolImage": options.tool_image,
                 "sourcePreflight": "PASS",
-                "copy": format!("provider_settings({PROVIDER}) one row + master.key (0600, opaque)"),
+                "copy": format!("provider_settings({PROVIDER}) one local configuration row (no master key)"),
                 "note": "read-only source mounts; no host copy; no product identity copied",
             }))
             .unwrap_or_default()
@@ -854,7 +819,6 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
         )?;
         rollback.add(volume);
     }
-    copy_master_key(&host, &config_volume)?;
     require_success(
         host.compose(
             &[

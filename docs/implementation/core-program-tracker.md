@@ -8,9 +8,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 ## Current status
 
 - Program owner/orchestrator: main session
-- Current wave: `W6 — Flexible workflow limits, optional budgets, evidence-delta progress, storage and platforms`
-- Current branch: `phase4/core-w6-flexible-workflow-limits` (stacked on W4)
-- Last update: W0/W1/W2 merged; W3/W4 delivered; W5 in progress; W6 implementation locally complete (verification pending final CI).
+- Current wave: `W7 — Portable factory.local.json export/import/validate, complete factory.example.json and Tailscale configuration`
+- Current branch: `phase4/core-w7-portable-config` (stacked on W6 head `3c1ae3c2`)
+- Last update: W0/W1/W2 merged; W3/W4/W5/W6 delivered; W7 implementation locally complete (verification pending final CI).
 - Legacy compatibility: explicitly not required
 - Priority: functional product first; non-blocking security hardening deferred
 
@@ -25,7 +25,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | MERGED (PR #121) | `main` | projects[].dependencies | 6/6 CI checks green on `cb41825e`; adapter-driven dependency/knowledge tests and migrations 0117/0118 PASS |
 | W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | REVIEW | `phase4/core-w5-mutable-environment` | environment.dynamicTools | Migration `0119`; DB/config/revision/projection/worker/Gate/builder/broker tests listed in W5 delivery log; real Nix/Podman install and browser acceptance NOT_TESTED |
 | W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | REVIEW | `phase4/core-w6-flexible-workflow-limits` | runtime.storage/progress/environmentBuilder, projects.documentationBaseline/platforms/planning, optional budgets | Implementation complete locally; see W6 implementation notes; delivery verification pending final CI |
-| W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | PLANNED | — | full config schema | — |
+| W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | REVIEW | `phase4/core-w7-portable-config` | full config schema | Migration `0121`; Core `/config/export|validate|import`, `./factory config ...`, schema/validation/precedence/roundtrip/atomic/redaction/Tailscale tests; live host Tailscale device verification NOT_TESTED; see W7 notes/delivery log |
 | W8 | Lead chat + Planner plan-consistency review, exceptions UI, full browser journey, config restore E2E, eval/traces | PLANNED | — | — | — |
 | W9 | Windows real launcher/WSL2/Podman Machine/path policy/doctor/evidence | PLANNED | — | windows/runtime | — |
 
@@ -39,7 +39,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W4 | `0118_dependency_knowledge_config.sql` | Project dependency adapter/knowledge policy configuration |
 | W5 | `0119_environment_revisions.sql` | Mutable environment head + revisions/activation |
 | W6 | `0120_core_runtime_storage_progress_platforms.sql` | Runtime config/storage/progress settings, project docs baseline/platforms/planning policy, nullable tool-grant budgets |
-| W7 | `0121_config_state_cleanup.sql` | Auth/enrollment/session cleanup and config import bookkeeping if needed |
+| W7 | `0121_config_state_cleanup.sql` | Local single-owner secret columns (no master key/ciphertext), access config/MCP server config persistence, config import bookkeeping, retired auth cleanup |
 
 Numbers are reserved by the orchestrator. No subagent may create a migration
 without confirmation; destructive/clean schema changes are acceptable because
@@ -73,7 +73,77 @@ legacy compatibility is not required.
   remote device verification recorded separately.
 - **Security/hardening**: SEC-01, extended threat modeling, encryption-at-rest
   master key deliberately deferred; functional core first.
-- **Config backup scope**: config only; no Campaigns/workspaces/receipts/audit.
+- **Config backup scope (W7 implemented):** config only via portable
+  `factory.local.json`; no Campaigns/workspaces/receipts/audit/work state.
+  Import is atomic and refuses active work or work-state references.
+
+## W7 implementation notes
+
+- `docs/contracts/local-config.md` finalizes `schemaVersion: 1`:
+  `runtime` (officePort/defaultExecutionProfile/environmentBuilder image+digest+platforms+nixpkgs/storage/progress),
+  `access` (local/tailscale + optional authKey/remoteAccessToken),
+  `providers[]` (custom/bounded ids, adapter, display metadata, baseUrl,
+  clear `apiKey`, authMode, model/models/bounds, pricing, funding, catalog),
+  `executionProfiles[]` + default, optional `agentRoles[]`, `projects[]`
+  (source/repository pinning, allowed/excluded paths, capabilities, quality,
+  license, documentation baseline, platforms, planning, dependencies,
+  environment.dynamicTools, charter), `tools` (acquisitionPolicy, catalog
+  sources/entries, MCP server definitions/tokens) and `integrations`
+  (github/tailscale). `factory.example.json` has every field with safe
+  placeholders; unknown fields, older/newer versions and partial sections fail
+  closed.
+- One validated loader/resolver centralizes defaults/precedence for runtime and
+  access: `env > factory.local.json > /settings/runtime persisted > defaults`.
+  `EnvironmentBuilderSettings` now carries validated `image`/`digest` plus
+  platforms/Nixpkgs; `factory.local.json` is discovered at repository root /
+  `~/.config/factory` or explicit `FACTORY_CONFIG_FILE`; invalid files fail
+  startup/resolution closed. New documented env overrides include
+  `FACTORY_OFFICE_PORT`/`FACTORY_PORT`, `FACTORY_DEFAULT_EXECUTION_PROFILE`,
+  `FACTORY_ENVIRONMENT_BUILDER_IMAGE/DIGEST`, `FACTORY_ACCESS_MODE`,
+  `FACTORY_TAILSCALE_*`.
+- Clear local single-owner secrets replace master-key AES-GCM: provider and
+  GitHub credentials are stored in `credential_secret` columns (migration
+  `0121_config_state_cleanup.sql` removes ciphertext/nonce columns, clears
+  legacy material and disables affected connections with no legacy decrypt).
+  `ProviderSecretKey`/`provider_secrets.rs` module, `FACTORY_MASTER_KEY_FILE`,
+  Compose `master.key`, compose-init generation and e2e/provision master-key
+  copies are removed; retired `master.key` files are scrubbed. Provider
+  connection metadata (display name/models/funding/catalog) and GitHub
+  default branch persist for lossless export; MCP server definitions and
+  access config persist in new tables/column; config import bookkeeping table
+  `config_imports` records digest/counts only. Internal service tokens remain
+  generated/managed by compose-init and are not Owner-visible/exported.
+- `PortableConfig::parse_and_validate` validates schema/version/unknown fields,
+  bounded tokens/secrets, provider adapter/URL, profile routes/references,
+  project source/path/policy/charter, catalog/MCP definitions, GitHub token
+  shape and Tailscale rules. Core adds local-owner `GET /config/export`,
+  `POST /config/validate`, `POST /config/import` on both control/Office API
+  routers; root `./factory config export|validate|import <file>` targets the
+  loopback Core endpoint and atomically writes export files mode `0600`.
+  Import resolves/relinks project repositories and verifies pinned base commit
+  before a single write transaction; refuses active Campaign/Run/lease or
+  historical work-state references; replaces all config sections atomically
+  (execution profile/charter/delivery-policy/agent-role/tool-policy immutable
+  triggers are restored in-transaction); records `config.exported`/`imported`
+  events and `config_imports` with counts/hash only, never secrets; audit
+  details/events/validate/import responses are redacted and tests assert it.
+- Tailscale: `access.mode=tailscale` requires enabled, valid hostname, exact
+  private HTTPS Serve origin for that hostname and `integrations.tailscale`
+  equality; `compose.tailscale.yaml` sets `FACTORY_ACCESS_MODE=tailscale`/
+  `FACTORY_TAILSCALE_ENABLED=true`/hostname alongside exact origin;
+  `serve.json` remains private HTTPS 443 over isolated Office Unix socket with
+  `AllowFunnel:false`, no host port and no trusted identity headers. Tests
+  cover validation/projection/overlay policy; live host device verification is
+  NOT_TESTED and documented with exact commands.
+- Office Settings/project copy updated to clear local single-owner secret
+  language (with tests); no new Office config import UI was added (Core API +
+  CLI only, per W7 minimum).
+- Tests: portable-config schema/version/unknown/partial/tailscale/access/env
+  precedence/atomic 0600 file; DB export→fresh import roundtrip of all
+  sections/secrets/catalog/MCP/agent roles with work state absent; invalid
+  commit/parse/active-work rollback; migration 0121 schema/triggers; Core API
+  route roundtrip/redaction/audit; reset-test-data seed/classification and
+  migration suite. Live real provider/Tailscale/Windows remain NOT_TESTED.
 
 ## W1 implementation notes
 
@@ -256,9 +326,10 @@ legacy compatibility is not required.
   `max_grants_per_attempt` against the Owner's no-productivity-limits decision.~~
   **W6 resolved:** both are optional nullable budgets (`null` = unlimited,
   visible in Office); TTL remains technical.
-- Reconcile `docs/product/office-configuration.md` and other docs describing
-  enrollment/sessions/cookies/master-key encryption with W1/W7 behavior; update
-  as part of the wave that removes those flows (ADR-0051 supersedes partially).
+- ~~Reconcile `docs/product/office-configuration.md` and other docs describing
+  enrollment/sessions/cookies/master-key encryption with W1/W7 behavior.~~
+  **W7 resolved:** local direct access + clear local single-owner secrets, no
+  master key/encryption layer; docs/contracts/compose updated.
 - `docs/architecture/decisions/ADR-0027-optional-tailscale-access.md` remains
   `Proposed`; keep Tailscale overlay behavior and update status only when verified.
 
@@ -283,3 +354,4 @@ legacy compatibility is not required.
 | 2026-12-23 | W5 | subagent | Mutable environment head/revisions migration 0119, dynamicTools config, automatic bounded `install_tool` Core/Worker/builder/broker path, revision-aware checks and stale Gate revalidation, explicit rollback, projections/Office panel/copy, contracts/tracker/inventory/docs updated | `phase4/core-w5-mutable-environment` | focused DB/config/worker/builder/broker/Office tests; real Nix/Podman install, live Compose and browser revision states NOT_TESTED |
 | 2026-12-22 | W4 | subagent | Shared manifest adapter registry + committed-tree multi-manifest knowledge inventory; generic Nix-first/generic DependencyPlan and strategy selection; adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration 0118; contracts/example/tracker updated; tests added | `phase4/core-w4-dependencies-knowledge` | Core bin 173 pass; worker bin 59; supervisor bin 24; targeted lib modules (manifest_adapters 7, knowledge 5, dependencies 6, broker 10, service 9, stack 12, project_import 16, project_configs 8, agentic 18, planning 16, db/sqlite authorization + execution deps) pass; broker HTTP/podman/live tests pass; clippy -D warnings, fmt, check --workspace --tests, architecture/hygiene, reset-test-data, Office typecheck + 19 focused tests pass; real live registry acquisition, real Podman image build and browser Compose NOT_TESTED |
 | 2026-12-23 | W6 | subagent | Flexible planning/docs/workflow, no productivity caps, nullable visible budgets, evidence-delta progress, storage pagination/payload/retention, target Nix platforms, migration 0120, Office/docs/tests | `phase4/core-w6-flexible-workflow-limits` | see W6 implementation notes and final verification report |
+| 2026-12-23 | W7 | subagent | Portable `factory.local.json` schema/loader/export/validate/import, clear local single-owner secrets + migration 0121, `factory.example.json`, Core routes + `./factory config`, MCP/access persistence, Tailscale config validation/overlay policy, docs/tracker/Office copy/tests | `phase4/core-w7-portable-config` | PASS: fmt; workspace check (`--features test-support --tests`); clippy workspace all-targets/all-features `-D warnings`; `cargo xtask migrate` (0121 applied); reset-test-data shell test; architecture governance; Office typecheck/lint/lint:typed/594 tests; office parity checker; factory-cli 54+9 tests; xtask 71+2 tests; Python E2E 306 tests; recovery provision 5 tests; targeted native lib portable_config 8, access_status 4, runtime_config 4, runtime_settings 2, model_routing 5, github_sync 11, db issue_intake 12, delivery 42, runtime builder 5; `factory-core` full 174/174; shell `factory config` mock export mode 0600; repo hygiene strict PASS. Real host Tailscale device/remote HTTPS, live provider, real Compose browser and Windows remain NOT_TESTED. |

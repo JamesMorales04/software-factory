@@ -272,7 +272,7 @@ Rules:
 
 ## 8. Core-only write credential
 
-- The GitHub write credential is encrypted at rest and held only by the Core
+- The GitHub write credential is held as a clear local single-owner secret only by the Core
   process. It is never returned to Office, a cookie/local storage, a Worker,
   provider, model, skill, tool, log, prompt or evidence artifact.
 - The credential uses the minimum repository permissions required for PR merge,

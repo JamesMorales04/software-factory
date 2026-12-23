@@ -1506,7 +1506,7 @@ export const en = {
   "issues.github.disconnected": "Not connected",
   "issues.github.token": "GitHub token",
   "issues.github.tokenHelp":
-    "The token is encrypted by Core and never stored by Office.",
+    "The token is stored locally by Core and never stored by Office.",
   "issues.github.connect": "Connect GitHub",
   "issues.github.connecting": "Connecting…",
   "issues.github.connectedAs": "Connected as {login}.",
@@ -1544,7 +1544,7 @@ export const en = {
   "issues.notice.connected":
     "GitHub credential verified for {login}. Repository access and inference are not implied.",
   "issues.notice.disconnected":
-    "GitHub connection revoked. The encrypted credential was cleared and synchronization is disabled.",
+    "GitHub connection revoked. The locally stored credential was cleared and synchronization is disabled.",
   "issues.notice.rateLimited": "GitHub rate limit reached. Retry after {date}.",
   "issues.notice.noRepositories":
     "GitHub returned no repositories visible to this credential.",
@@ -1556,7 +1556,7 @@ export const en = {
   "issues.connection.title": "GitHub connection",
   "issues.connection.loading": "Loading GitHub connection…",
   "issues.connection.detailFallback":
-    "Core stores the GitHub token encrypted and never returns it to Office.",
+    "Core stores the GitHub token as a clear local single-owner secret and never returns it to Office.",
   "issues.connection.login": "Authenticated login",
   "issues.connection.scopes": "Token scopes",
   "issues.connection.noneReported": "none reported",
@@ -1569,14 +1569,14 @@ export const en = {
   "issues.connection.replace": "Replace token",
   "issues.connection.token": "GitHub token",
   "issues.connection.replaceHelp":
-    "Stored encrypted by Core. Never written to browser storage and never returned by Core.",
+    "Stored locally by Core as a clear single-owner secret. Never written to browser storage and never returned by Core.",
   "issues.connection.connectHelp":
-    "Use a fine-grained or classic token with repository Issues read access. Core verifies it against GitHub, stores it encrypted and never returns it.",
+    "Use a fine-grained or classic token with repository Issues read access. Core verifies it against GitHub, stores it locally and never returns it.",
   "issues.connection.verifying": "Verifying…",
   "issues.connection.verify": "Verify and save",
   "issues.connection.disconnectLegend": "Confirm GitHub disconnect",
   "issues.connection.disconnectDescription":
-    "Disconnecting clears the encrypted credential, disables the connection and stops every synchronization.",
+    "Disconnecting clears the locally stored credential, disables the connection and stops every synchronization.",
   "issues.connection.disconnecting": "Disconnecting…",
   "issues.connection.confirmDisconnect": "Confirm disconnect",
   "issues.connection.disconnect": "Disconnect GitHub",
@@ -2145,7 +2145,7 @@ export const en = {
   "projects.openIssues": "GitHub integration",
   "projects.import.title": "Add a Project",
   "projects.import.description":
-    "Import an authorized GitHub repository through the encrypted Core connection, import a repository inside the approved managed root, or register a public Git URL. Core performs the import; Office never receives a token.",
+    "Import an authorized GitHub repository through the Core GitHub connection, import a repository inside the approved managed root, or register a public Git URL. Core performs the import; Office never receives a token.",
   "projects.import.loading": "Loading import options…",
   "projects.import.tab.github": "GitHub",
   "projects.import.tab.local": "Local repository",
@@ -2155,7 +2155,7 @@ export const en = {
   "projects.import.github.connected": "Connected",
   "projects.import.github.disconnectedTitle": "GitHub is not connected",
   "projects.import.github.disconnectedBody":
-    "Configure an encrypted token in the GitHub integration before importing a public or private repository. Office never receives the token.",
+    "Configure a GitHub token in the GitHub integration before importing a public or private repository. Office never receives the token.",
   "projects.import.github.openSettings": "Open GitHub integration",
   "projects.import.github.login": "Signed in as {login}",
   "projects.import.github.scopes": "Reported scopes: {scopes}",
@@ -2201,7 +2201,7 @@ export const en = {
   "projects.import.local.busy": "Importing…",
   "projects.import.url.label": "Public HTTPS Git repository URL",
   "projects.import.url.help":
-    "Use this for a public Git host without credentials. A private GitHub repository must be imported through the GitHub tab so Core can reuse the encrypted connection.",
+    "Use this for a public Git host without credentials. A private GitHub repository must be imported through the GitHub tab so Core can reuse its GitHub connection.",
   "projects.visibility.public": "public",
   "projects.visibility.private": "private",
   "projects.search.label": "Search Projects",
@@ -3086,7 +3086,7 @@ export const en = {
 
   "pr.title": "GitHub pull request",
   "pr.description":
-    "Core uses the encrypted GitHub connection. Tokens never reach this page; branch protection and required checks remain GitHub-authoritative.",
+    "Core uses its GitHub connection. Tokens never reach this page; branch protection and required checks remain GitHub-authoritative.",
   "pr.binding.base": "base {branch}",
   "pr.binding.refresh": "Refresh",
   "pr.binding.refreshAria": "Refresh Project GitHub binding",

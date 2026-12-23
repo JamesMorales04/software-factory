@@ -43,13 +43,13 @@ VALUES
   ('project','project-1','profile-1','owner','2026-01-01T00:00:00Z');
 
 INSERT INTO provider_settings
-  (provider,kind,model,base_url,auth_mode,credential_ciphertext,
-   credential_nonce,credential_fingerprint,enabled,is_default,max_turns,
+  (provider,kind,model,base_url,auth_mode,credential_secret,
+   credential_fingerprint,metadata_json,enabled,is_default,max_turns,
    max_input_tokens,max_output_tokens,max_cost_micros,
    input_micros_per_million,output_micros_per_million,revision,updated_at)
 VALUES
-  ('opencode','opencode','test/model','https://provider.invalid','api_key',
-   'ciphertext','nonce','fingerprint',1,1,10,1000,1000,100000,1,1,1,
+  ('opencode','openai-chat-completions','test/model','https://provider.invalid','api_key',
+   'local-secret','fingerprint','',1,1,10,1000,1000,100000,1,1,1,
    '2026-01-01T00:00:00Z');
 
 INSERT INTO provider_settings_audit
@@ -59,13 +59,13 @@ VALUES
    '2026-01-01T00:00:00Z');
 
 INSERT INTO github_connections
-  (id,login,scopes_json,scopes_reported,credential_ciphertext,
-   credential_nonce,credential_fingerprint,enabled,revision,verified_at,
-   revoked_at,created_at,updated_at,rate_limited_until)
+  (id,login,scopes_json,scopes_reported,credential_secret,
+   credential_fingerprint,default_branch,enabled,revision,verified_at,
+   revoked_at,rate_limited_until,created_at,updated_at)
 VALUES
-  ('default','owner','["repo"]',1,'ciphertext','nonce','fingerprint',1,1,
-   '2026-01-01T00:00:00Z',NULL,'2026-01-01T00:00:00Z',
-   '2026-01-01T00:00:00Z',NULL);
+  ('default','owner','["repo"]',1,'local-secret','fingerprint','main',1,1,
+   '2026-01-01T00:00:00Z',NULL,NULL,'2026-01-01T00:00:00Z',
+   '2026-01-01T00:00:00Z');
 
 INSERT INTO project_github_bindings
   (project_id,owner,repo,repo_full_name,default_branch,bound_at,updated_at,

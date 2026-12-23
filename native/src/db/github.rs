@@ -11,7 +11,6 @@ use sqlx_sqlite::{SqliteConnection, SqliteRow};
 use uuid::Uuid;
 
 use crate::github::{GitHubIssue, GitHubLabel};
-use crate::provider_secrets::EncryptedCredential;
 
 const AUDIT_RETENTION: i64 = 200;
 const MAX_SYNC_DETAIL_BYTES: usize = 1024;
@@ -24,9 +23,9 @@ pub struct GitHubConnectionRecord {
     pub login: String,
     pub scopes: Vec<String>,
     pub scopes_reported: bool,
-    pub credential_ciphertext: String,
-    pub credential_nonce: String,
+    pub credential_secret: String,
     pub credential_fingerprint: String,
+    pub default_branch: String,
     pub enabled: bool,
     pub revision: u32,
     pub verified_at: String,
@@ -197,7 +196,7 @@ pub struct GitHubSyncFailureWrite<'a> {
 impl super::Database {
     pub async fn save_github_connection(
         &self,
-        credential: &EncryptedCredential,
+        credential_secret: &str,
         login: &str,
         scopes: &[String],
         scopes_reported: bool,
@@ -207,12 +206,13 @@ impl super::Database {
         if login.trim().is_empty()
             || login.len() > 255
             || login.chars().any(char::is_control)
-            || credential.ciphertext.is_empty()
-            || credential.nonce.is_empty()
-            || credential.fingerprint.is_empty()
+            || credential_secret.is_empty()
+            || credential_secret.len() > 16 * 1024
+            || credential_secret.contains('\0')
         {
             return Err(Error::Invalid("GitHub connection"));
         }
+        let credential_fingerprint = crate::secrets::credential_fingerprint(credential_secret);
         let scopes_json = serde_json::to_string(scopes)
             .map_err(|_| Error::Invalid("GitHub connection scopes"))?;
         let _write = self.write_lock.lock().await;
@@ -232,15 +232,14 @@ impl super::Database {
         let now = Utc::now().to_rfc3339();
         sqlx::query::query(
             "INSERT INTO github_connections
-             (id,login,scopes_json,scopes_reported,credential_ciphertext,credential_nonce,
-              credential_fingerprint,enabled,revision,verified_at,revoked_at,
+             (id,login,scopes_json,scopes_reported,credential_secret,
+              credential_fingerprint,default_branch,enabled,revision,verified_at,revoked_at,
               rate_limited_until,created_at,updated_at)
-             VALUES ('default',?1,?2,?3,?4,?5,?6,1,?7,?8,NULL,NULL,?9,?10)
+             VALUES ('default',?1,?2,?3,?4,?5,'main',1,?6,?7,NULL,NULL,?8,?9)
              ON CONFLICT(id) DO UPDATE SET
                login=excluded.login, scopes_json=excluded.scopes_json,
                scopes_reported=excluded.scopes_reported,
-               credential_ciphertext=excluded.credential_ciphertext,
-               credential_nonce=excluded.credential_nonce,
+               credential_secret=excluded.credential_secret,
                credential_fingerprint=excluded.credential_fingerprint,
                enabled=1, revision=excluded.revision, verified_at=excluded.verified_at,
                revoked_at=NULL, rate_limited_until=NULL,
@@ -249,9 +248,8 @@ impl super::Database {
         .bind(login)
         .bind(&scopes_json)
         .bind(scopes_reported)
-        .bind(&credential.ciphertext)
-        .bind(&credential.nonce)
-        .bind(&credential.fingerprint)
+        .bind(credential_secret)
+        .bind(&credential_fingerprint)
         .bind(revision)
         .bind(&now)
         .bind(&created_at)
@@ -303,7 +301,7 @@ impl super::Database {
         let now = Utc::now().to_rfc3339();
         sqlx::query::query(
             "UPDATE github_connections
-             SET credential_ciphertext='', credential_nonce='', credential_fingerprint='',
+             SET credential_secret='', credential_fingerprint='',
                  enabled=0, revision=?1, revoked_at=?2, rate_limited_until=NULL,
                  updated_at=?2
              WHERE id='default'",
@@ -352,7 +350,7 @@ impl super::Database {
         expected_revision: u32,
     ) -> Result<(), Error> {
         let record = self.github_connection().await?;
-        if !record.enabled || record.credential_ciphertext.is_empty() {
+        if !record.enabled || record.credential_secret.is_empty() {
             return Err(Error::Forbidden(
                 "GitHub connection is revoked; synchronization is disabled".into(),
             ));
@@ -1045,7 +1043,7 @@ async fn ensure_connection_generation(
     expected_revision: u32,
 ) -> Result<(), Error> {
     let row: Option<(i64, i64, String)> = sqlx::query_as::query_as(
-        "SELECT revision,enabled,credential_ciphertext
+        "SELECT revision,enabled,credential_secret
          FROM github_connections WHERE id='default'",
     )
     .fetch_optional(&mut *transaction)
@@ -1126,8 +1124,9 @@ async fn load_github_connection(
     connection: &mut SqliteConnection,
 ) -> Result<GitHubConnectionRecord, Error> {
     let row = sqlx::query::query(
-        "SELECT login,scopes_json,scopes_reported,credential_ciphertext,credential_nonce,
-                credential_fingerprint,enabled,revision,verified_at,revoked_at,created_at,updated_at
+        "SELECT login,scopes_json,scopes_reported,credential_secret,
+                credential_fingerprint,default_branch,enabled,revision,verified_at,
+                revoked_at,created_at,updated_at
          FROM github_connections WHERE id='default'",
     )
     .fetch_optional(&mut *connection)
@@ -1140,9 +1139,9 @@ async fn load_github_connection(
         login: row.try_get("login")?,
         scopes,
         scopes_reported: row.try_get("scopes_reported")?,
-        credential_ciphertext: row.try_get("credential_ciphertext")?,
-        credential_nonce: row.try_get("credential_nonce")?,
+        credential_secret: row.try_get("credential_secret")?,
         credential_fingerprint: row.try_get("credential_fingerprint")?,
+        default_branch: row.try_get("default_branch")?,
         enabled: row.try_get("enabled")?,
         revision: row.try_get::<i64, _>("revision")? as u32,
         verified_at: row.try_get("verified_at")?,

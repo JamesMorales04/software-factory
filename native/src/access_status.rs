@@ -10,6 +10,8 @@ use std::env;
 
 use serde_json::json;
 
+use crate::portable_config::{AccessMode, AccessSection};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailscaleStatus {
     pub enabled: bool,
@@ -49,18 +51,46 @@ pub fn configured_tailscale_status() -> TailscaleStatus {
     tailscale_status(env::var("FACTORY_TAILSCALE_ORIGIN").ok().as_deref())
 }
 
-/// Non-auth access projection for health/readiness surfaces.
-pub fn access_status() -> serde_json::Value {
-    let tailscale = configured_tailscale_status();
+/// Non-auth access projection for one resolved portable access config.
+pub fn access_status_for_config(config: &AccessSection) -> serde_json::Value {
+    let configured_origin = (config.access_mode_is_tailscale() || config.tailscale.enabled)
+        .then_some(config.tailscale.trusted_origin.as_str());
+    let tailscale = tailscale_status(configured_origin);
     json!({
+        "mode": config.mode.as_str(),
         "local": {"status": "AVAILABLE"},
         "tailscale": {
             "enabled": tailscale.enabled,
             "status": tailscale.status,
+            "hostname": if config.tailscale.hostname.is_empty() {
+                serde_json::Value::Null
+            } else {
+                json!(config.tailscale.hostname)
+            },
             "httpsEndpoint": tailscale.https_endpoint,
-            "error": tailscale.error
+            "error": tailscale.error,
+            "funnel": false,
+            "trustedIdentityHeaders": false
         }
     })
+}
+
+impl AccessSection {
+    fn access_mode_is_tailscale(&self) -> bool {
+        self.mode == AccessMode::Tailscale
+    }
+}
+
+/// Non-auth access projection for health/readiness surfaces.
+pub fn access_status() -> serde_json::Value {
+    let mut config = AccessSection::default();
+    if let Ok(origin) = env::var("FACTORY_TAILSCALE_ORIGIN")
+        && !origin.trim().is_empty()
+    {
+        config.tailscale.enabled = true;
+        config.tailscale.trusted_origin = origin;
+    }
+    access_status_for_config(&config)
 }
 
 fn valid_private_origin(value: &str) -> bool {
@@ -77,7 +107,8 @@ fn valid_private_origin(value: &str) -> bool {
 
 #[cfg(test)]
 mod access_tests {
-    use super::tailscale_status;
+    use super::{AccessMode, AccessSection, access_status_for_config, tailscale_status};
+    use crate::portable_config::TailscaleConfig;
 
     const PRIVATE_ORIGIN: &str = "https://factory.example.ts.net";
 
@@ -107,5 +138,60 @@ mod access_tests {
         assert_eq!(disabled.status, "DISABLED");
         assert!(disabled.https_endpoint.is_none());
         assert!(disabled.error.is_none());
+    }
+
+    #[test]
+    fn resolved_access_projects_mode_and_never_trusts_identity_headers() {
+        let local = access_status_for_config(&AccessSection::default());
+        assert_eq!(local["mode"], "local");
+        assert_eq!(local["tailscale"]["status"], "DISABLED");
+        assert_eq!(local["tailscale"]["funnel"], false);
+        assert_eq!(local["tailscale"]["trustedIdentityHeaders"], false);
+
+        let config = AccessSection {
+            mode: AccessMode::Tailscale,
+            tailscale: TailscaleConfig {
+                enabled: true,
+                hostname: "factory-office".into(),
+                trusted_origin: "https://factory-office.example.ts.net".into(),
+                auth_key: String::new(),
+            },
+            remote_access_token: String::new(),
+        };
+        config.validate().unwrap();
+        let projected = access_status_for_config(&config);
+        assert_eq!(projected["mode"], "tailscale");
+        assert_eq!(projected["tailscale"]["status"], "CONFIGURED");
+        assert_eq!(
+            projected["tailscale"]["httpsEndpoint"],
+            "https://factory-office.example.ts.net"
+        );
+        assert_eq!(projected["tailscale"]["hostname"], "factory-office");
+        assert!(!projected.to_string().contains("tailscale-user"));
+    }
+
+    #[test]
+    fn tailscale_overlay_policy_serves_private_https_without_funnel_or_host_port() {
+        let serve: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../deploy/tailscale/serve.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(serve["TCP"]["443"]["HTTPS"], true);
+        assert_eq!(serve["AllowFunnel"]["${TS_CERT_DOMAIN}:443"], false);
+        let handler = &serve["Web"]["${TS_CERT_DOMAIN}:443"]["Handlers"]["/"]["Proxy"];
+        assert_eq!(handler, "unix:/office-socket/office.sock");
+        let compose = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../compose.tailscale.yaml"
+        ))
+        .unwrap();
+        assert!(compose.contains("FACTORY_ACCESS_MODE: tailscale"));
+        assert!(compose.contains("FACTORY_TAILSCALE_ENABLED: \"true\""));
+        assert!(compose.contains("FACTORY_OFFICE_ACCESS_SOCKET: /office-socket/office.sock"));
+        assert!(!compose.contains("ports:"));
     }
 }

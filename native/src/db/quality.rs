@@ -1935,7 +1935,7 @@ async fn reviewer_selection_for_candidate_in_tx(
             // default connection only as an explicit, non-substituting route.
             let legacy: Option<(String, String, String, String)> = sqlx::query_as::query_as(
                 "SELECT provider,kind,model,base_url FROM provider_settings
-                 WHERE is_default=1 AND enabled=1 AND credential_ciphertext<>'' LIMIT 1",
+                 WHERE is_default=1 AND enabled=1 AND credential_secret<>'' LIMIT 1",
             )
             .fetch_optional(&mut *connection)
             .await?;
@@ -1956,7 +1956,7 @@ async fn reviewer_selection_for_candidate_in_tx(
         }
     };
     let settings: Option<(String, bool, String, String)> = sqlx::query_as::query_as(
-        "SELECT kind,enabled,credential_ciphertext,base_url FROM provider_settings WHERE provider=?1",
+        "SELECT kind,enabled,credential_secret,base_url FROM provider_settings WHERE provider=?1",
     )
     .bind(&provider)
     .fetch_optional(&mut *connection)

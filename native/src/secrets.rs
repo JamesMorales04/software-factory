@@ -7,7 +7,21 @@
 
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 const MAX_SECRET_BYTES: u64 = 64 * 1024;
+
+/// Stable one-way public fingerprint for a locally stored credential. It is
+/// not a secret and is used only to detect configuration changes and show
+/// presence in audit/projections.
+pub fn credential_fingerprint(secret: &str) -> String {
+    let digest = Sha256::digest(secret.as_bytes());
+    digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 pub fn required(name: &str) -> Result<String, String> {
     match optional(name)? {

@@ -49,8 +49,6 @@ const token = () => randomBytes(32).toString("hex");
 const workerBootstrap = token();
 const verifier = token();
 const attemptKey = token();
-const masterKeyFile = join(temp, "master.key");
-writeFileSync(masterKeyFile, token(), { mode: 0o600 });
 const reviewerRoles = [
   "FUNCTIONAL",
   "ARCHITECTURE",
@@ -276,7 +274,6 @@ try {
       FACTORY_WORKER_BOOTSTRAP_TOKEN: workerBootstrap,
       FACTORY_VERIFIER_TOKEN: verifier,
       FACTORY_ATTEMPT_GRANT_KEY: attemptKey,
-      FACTORY_MASTER_KEY_FILE: masterKeyFile,
       FACTORY_REVIEWER_IDENTITIES_JSON: reviewerIdentitiesJson,
       FACTORY_PROJECTS_ROOT: temp,
     },

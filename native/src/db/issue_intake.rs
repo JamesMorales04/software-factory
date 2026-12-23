@@ -2418,7 +2418,7 @@ async fn load_connection_generation(
     connection: &mut SqliteConnection,
 ) -> Result<(bool, u32), Error> {
     let row: Option<(i64, i64, String)> = sqlx::query_as::query_as(
-        "SELECT enabled,revision,credential_ciphertext FROM github_connections WHERE id='default'",
+        "SELECT enabled,revision,credential_secret FROM github_connections WHERE id='default'",
     )
     .fetch_optional(&mut *connection)
     .await?;
@@ -2437,7 +2437,7 @@ async fn load_optional_connection_generation(
     connection: &mut SqliteConnection,
 ) -> Result<Option<(bool, u32)>, Error> {
     let row: Option<(i64, i64, String)> = sqlx::query_as::query_as(
-        "SELECT enabled,revision,credential_ciphertext FROM github_connections WHERE id='default'",
+        "SELECT enabled,revision,credential_secret FROM github_connections WHERE id='default'",
     )
     .fetch_optional(&mut *connection)
     .await?;

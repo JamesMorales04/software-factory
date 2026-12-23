@@ -4,9 +4,11 @@
 //! runtime-broker caller receives its own owner token: Supervisor, verifier and
 //! Worker/provider. The runtime broker receives all three owner tokens so it can
 //! derive the caller identity from the authenticated credential. Other role
-//! credentials and the Core master key are not shared. Existing material is
-//! never overwritten and no secret is printed. Files are owned by the
-//! unprivileged service UID and restricted to mode 0640.
+//! credentials are not shared. Local single-owner provider/GitHub secrets are
+//! stored by Core in its local configuration/DB and are not part of these
+//! internal service-token files. Existing material is never overwritten and
+//! no secret is printed. Files are owned by the unprivileged service UID and
+//! restricted to mode 0640.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -69,7 +71,6 @@ const CORE_SECRETS: &[&str] = &[
     "reviewer-testing.token",
     "reviewer-operability.token",
     "attempt-grant.key",
-    "master.key",
     "runtime-broker-environment.token",
 ];
 const WORKER_SECRETS: &[&str] = &[
@@ -101,9 +102,10 @@ const RUNTIME_SECRETS: &[&str] = &[
 // boundary, not a Factory credential. It receives no Core secret.
 const OPENSPEC_SECRETS: &[&str] = &[];
 
-/// Credentials retired with the removed local user-auth layer. Existing
-/// configuration volumes are scrubbed idempotently on startup.
-const RETIRED_SECRETS: &[&str] = &["operator.token", "runtime-broker.token"];
+/// Credentials retired with the removed local user-auth layer and the removed
+/// master-key encryption layer. Existing configuration volumes are scrubbed
+/// idempotently on startup.
+const RETIRED_SECRETS: &[&str] = &["operator.token", "runtime-broker.token", "master.key"];
 
 struct Placement {
     directory: PathBuf,
@@ -315,15 +317,11 @@ fn normalize_existing(name: &str, value: String) -> Result<String, Box<dyn std::
     if value.is_empty() || value.len() > 4096 || value.contains('\0') {
         return Err(format!("existing {name} is invalid").into());
     }
-    if name == "master.key" && value.len() == 128 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(value[..64].to_owned());
-    }
     Ok(value)
 }
 
 fn random_secret(name: &str) -> Result<String, Box<dyn std::error::Error>> {
     let bytes = match name {
-        "master.key" => 32,
         _ if name.ends_with(".key") => 64,
         _ => 48,
     };
@@ -412,7 +410,7 @@ mod tests {
                     "retired credential {retired} must not be placed"
                 );
             }
-            for legacy in ["operator.token", "enrollment-code"] {
+            for legacy in ["operator.token", "enrollment-code", "master.key"] {
                 assert!(!placement.contains(&legacy), "{legacy} must not be placed");
             }
         }
@@ -424,7 +422,6 @@ mod tests {
             "worker-bootstrap.token",
             "verifier.token",
             "attempt-grant.key",
-            "master.key",
             "runtime-broker-environment.token",
             "supervisor.token",
             "supervisor-capability.key",

@@ -1,5 +1,6 @@
 use super::Error;
 use crate::execution_policy::ProgressPolicy;
+use crate::portable_config::AccessSection;
 use crate::runtime_config::{
     EnvironmentBuilderSettings, RuntimeConfig, StoragePolicy, bound_text_payload,
 };
@@ -11,6 +12,8 @@ use sqlx::Row;
 #[serde(rename_all = "camelCase")]
 pub struct FactorySettings {
     pub semantic_review_enabled: bool,
+    pub office_port: u16,
+    pub default_execution_profile: String,
     pub storage: StoragePolicy,
     pub progress: ProgressPolicy,
     pub environment_builder: EnvironmentBuilderSettings,
@@ -66,7 +69,7 @@ impl super::Database {
         RuntimeConfig::resolve(stored.as_deref(), &|_| None).map_err(Error::Validation)
     }
 
-    /// Effective runtime configuration: `env > persisted config > defaults`.
+    /// Effective runtime configuration: `env > config-file > persisted > defaults`.
     pub async fn runtime_config(&self) -> Result<RuntimeConfig, Error> {
         let row: Option<(String,)> =
             sqlx::query::query("SELECT runtime_config_json FROM factory_settings WHERE id=1")
@@ -74,8 +77,31 @@ impl super::Database {
                 .await?
                 .map(|row| (row.try_get::<String, _>(0).unwrap_or_else(|_| "{}".into()),));
         let stored = row.map(|(raw,)| raw);
-        RuntimeConfig::resolve(stored.as_deref(), &|name| std::env::var(name).ok())
-            .map_err(Error::Validation)
+        let configured =
+            crate::portable_config::configured_runtime_from_env().map_err(Error::Validation)?;
+        RuntimeConfig::resolve_with_config(stored.as_deref(), configured.as_ref(), &|name| {
+            std::env::var(name).ok()
+        })
+        .map_err(Error::Validation)
+    }
+
+    /// Effective local/Tailscale access configuration:
+    /// `env > config-file > stored > local-default`.
+    pub async fn access_config(&self) -> Result<AccessSection, Error> {
+        let row: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT access_config_json FROM factory_settings WHERE id=1")
+                .fetch_optional(&self.pool)
+                .await?;
+        let stored = row.map(|(raw,)| raw);
+        let configured =
+            crate::portable_config::load_configured_local_file(&|name| std::env::var(name).ok())
+                .map_err(|error| Error::Validation(error.to_string()))?;
+        crate::portable_config::resolve_access_config(
+            stored.as_deref(),
+            configured.as_ref().map(|config| &config.access),
+            &|name| std::env::var(name).ok(),
+        )
+        .map_err(Error::Validation)
     }
 
     pub async fn factory_settings(&self) -> Result<FactorySettings, Error> {
@@ -89,6 +115,8 @@ impl super::Database {
             // Semantic review is always enabled. The legacy column is retained
             // only for migration compatibility.
             semantic_review_enabled: true,
+            office_port: runtime.office_port,
+            default_execution_profile: runtime.default_execution_profile,
             storage: runtime.storage,
             progress: runtime.progress,
             environment_builder: runtime.environment_builder,
@@ -224,6 +252,8 @@ mod tests {
             ..ProgressPolicy::default()
         };
         let environment_builder = EnvironmentBuilderSettings {
+            image: String::new(),
+            digest: String::new(),
             default_platform: "aarch64-linux".into(),
             platforms: vec!["aarch64-linux".into(), "x86_64-linux".into()],
             default_nixpkgs: String::new(),

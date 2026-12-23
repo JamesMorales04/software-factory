@@ -42,9 +42,9 @@ pub const PROTECTED_PATH_PREFIXES: &[&str] = &[
     "native/src/db/delegations.rs",
     "native/src/db/issue_intake.rs",
     "native/src/db/intake.rs",
-    "native/src/db/provider_secrets.rs",
+    "native/src/db/portable_config.rs",
     "native/src/lead.rs",
-    "native/src/provider_secrets.rs",
+    "native/src/portable_config.rs",
     "native/src/sandbox.rs",
     "native/src/workspace_archive.rs",
 ];

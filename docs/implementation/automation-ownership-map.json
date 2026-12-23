@@ -124,7 +124,7 @@
       "productDependency": false,
       "credentials": {
         "bind": "direct local Core HTTP; no Factory operator token; output 0600",
-        "provision": "--apply CLI-BLOCKED; no product default source; disposable synthetic check PASS; rollback removes token and checks master.key",
+        "provision": "--apply CLI-BLOCKED; no product default source; disposable synthetic check PASS; rollback removes token and checks retired master.key is absent",
         "redaction": "authorization/cookie/password/secret/token assignments and standalone Bearer redacted; bounded status/code only"
       },
       "commandLimits": {

@@ -13,11 +13,13 @@ native/tests
 .env
 
 *.db
-master.key
 *.token
+factory.local.json
+*.local.json
+*.local.*.json
 evidence/
 # Core embeds only these two exact files at compile time. Other files under
-# deploy/evidence stay excluded so a secret-shaped .env/.token/master.key can
+# deploy/evidence stay excluded so a secret-shaped .env/.token/local config can
 # never enter the build context.
 !deploy/evidence/
 deploy/evidence/**

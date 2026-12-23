@@ -32,4 +32,7 @@ mutants.out/
 /factory.local.json
 /factory.local.*.json
 /factory.config.local.json
+/.factory.local.json
+/.factory.local.*.json
 *.local.json
+*.local.*.json

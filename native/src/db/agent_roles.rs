@@ -952,8 +952,7 @@ impl Database {
                 model: model.into(),
                 base_url: "https://provider.example/v1".into(),
                 auth_mode: "api_key".into(),
-                credential_ciphertext: "ciphertext".into(),
-                credential_nonce: "nonce".into(),
+                credential_secret: "ciphertext".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
                 is_default: false,
@@ -1459,7 +1458,7 @@ async fn load_agent_providers(
     cache: &crate::provider_catalog::ProviderModelCache,
 ) -> Result<Vec<AgentProviderAvailability>, Error> {
     let rows = sqlx::query::query(
-        "SELECT provider,kind,model,base_url,enabled,credential_ciphertext
+        "SELECT provider,kind,model,base_url,enabled,credential_secret
          FROM provider_settings ORDER BY provider",
     )
     .fetch_all(&mut *connection)
@@ -1474,9 +1473,7 @@ async fn load_agent_providers(
                 kind: row.try_get("kind")?,
                 base_url: row.try_get("base_url")?,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
-                has_credential: !row
-                    .try_get::<String, _>("credential_ciphertext")?
-                    .is_empty(),
+                has_credential: !row.try_get::<String, _>("credential_secret")?.is_empty(),
             })
         })
         .collect()
@@ -2067,8 +2064,7 @@ mod tests {
                 model: model.into(),
                 base_url: "https://provider.example/v1".into(),
                 auth_mode: "api_key".into(),
-                credential_ciphertext: "ciphertext".into(),
-                credential_nonce: "nonce".into(),
+                credential_secret: "ciphertext".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
                 is_default: provider == "opencode-go",
@@ -3222,8 +3218,7 @@ mod tests {
             model: "deepseek-v4.1-flash".into(),
             base_url: "https://provider.example/v1".into(),
             auth_mode: "api_key".into(),
-            credential_ciphertext: "ciphertext".into(),
-            credential_nonce: "nonce".into(),
+            credential_secret: "ciphertext".into(),
             credential_fingerprint: "fingerprint".into(),
             enabled: false,
             is_default: true,

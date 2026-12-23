@@ -5935,13 +5935,13 @@ mod tests {
     async fn ensure_model_provider(db: &Database) {
         sqlx::query::query(
             "INSERT OR IGNORE INTO provider_settings
-             (provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,
-              credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
+             (provider,kind,model,base_url,auth_mode,credential_secret,
+              credential_fingerprint,metadata_json,enabled,is_default,max_turns,max_input_tokens,
               max_output_tokens,max_cost_micros,input_micros_per_million,
               output_micros_per_million,revision,updated_at)
              VALUES ('opencode','openai-chat-completions','deepseek-v4.1-flash',
-                     'https://provider.example/v1','api_key','ciphertext','nonce',
-                     'fingerprint',1,0,4,100000,12000,500000,1000,2000,1,?1)",
+                     'https://provider.example/v1','api_key','ciphertext',
+                     'fingerprint','',1,0,4,100000,12000,500000,1000,2000,1,?1)",
         )
         .bind(Utc::now().to_rfc3339())
         .execute(&db.pool)

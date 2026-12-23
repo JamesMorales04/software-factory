@@ -1412,8 +1412,7 @@ async fn enable_semantic_review(
                 model: model.into(),
                 base_url: base_url.into(),
                 auth_mode: "api_key".into(),
-                credential_ciphertext: "ciphertext".into(),
-                credential_nonce: "nonce".into(),
+                credential_secret: "ciphertext".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
                 is_default: true,
@@ -3188,8 +3187,7 @@ async fn enabled_semantic_review_blocks_a_late_deterministic_reviewer_pass() {
                 model: "deepseek-v4.1-flash".into(),
                 base_url: "https://opencode.ai/inference/go/openai/v1".into(),
                 auth_mode: "api_key".into(),
-                credential_ciphertext: "ciphertext".into(),
-                credential_nonce: "nonce".into(),
+                credential_secret: "ciphertext".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
                 is_default: true,
@@ -5122,12 +5120,12 @@ async fn owner_confirmed_campaign_admission_enables_subscription_mode() {
     };
     sqlx::query::query(
         "INSERT INTO provider_settings
-         (provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,
-          credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
+         (provider,kind,model,base_url,auth_mode,credential_secret,
+          credential_fingerprint,metadata_json,enabled,is_default,max_turns,max_input_tokens,
           max_output_tokens,max_cost_micros,input_micros_per_million,
           output_micros_per_million,revision,updated_at)
          VALUES ('opencode-go','openai-chat-completions','deepseek-v4.1-flash','https://example.invalid/v1',
-                 'api_key','ciphertext','nonce','fingerprint',1,0,4,100000,12000,500000,
+                 'api_key','ciphertext','fingerprint','',1,0,4,100000,12000,500000,
                  1000,2000,1,?1)",
     )
     .bind(&now)

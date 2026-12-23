@@ -570,7 +570,7 @@ pub(crate) async fn load_project_config(
     Ok(config)
 }
 
-async fn write_project_config(
+pub(super) async fn write_project_config(
     transaction: &mut SqliteConnection,
     config: &ProjectConfig,
 ) -> Result<(), Error> {
