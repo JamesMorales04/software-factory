@@ -1,0 +1,68 @@
+{
+  "ok": true,
+  "request": "d65c8274-4fe5-44bd-82df-7ff3b58fa130",
+  "campaign": "66005db7-0452-4127-8929-dd92d171771c",
+  "profileRevision": "89b85ab5-a5e7-405c-ba8e-aa2c480a0f14",
+  "planHash": "a501a79b03c13ce6f13248f7d676a118ba6c38266df3259598284c58e6d8b303",
+  "mode": "DETERMINISTIC_FIXTURE",
+  "journey": "intake-full",
+  "profileContentHash": "087526c7dc16d4cf67bfa3b614c8f105247998546921074c53dbd2bcfd753cf2",
+  "actionId": "a23416ef-dc4f-47b3-aad1-a5edb8161924",
+  "delegationId": "6bb11c35-76eb-455f-a683-138e750708ef",
+  "leadRequestId": "a41747c1-5adf-4563-ad1d-8a6af09d8103",
+  "taskId": "e1a1fff4-a0c7-45fc-bfbc-b5ac5ded43ed",
+  "runId": "709656ae-8dc5-4a20-9b78-15c60e519960",
+  "attemptId": "46d070e2-fac1-443a-bd61-cded97775b83",
+  "workerId": "intake-full-worker",
+  "candidateId": "0e10d176-02f3-4216-bb5b-50c8035e4c5c",
+  "candidateCommit": "c1ab0fb36301bd29ed9840587d58db71d522ba00",
+  "candidateTree": "2c726b22bc6a64cb2e35b35f26a44efc8881cbf2",
+  "changedPaths": [
+    "src/provider.txt"
+  ],
+  "verifierReceiptId": "3db55992-f2e2-4b83-a26c-152bda30e855",
+  "reviewerReceiptIds": [
+    "d98f42e9-717a-43fb-bf1a-310f404f1659",
+    "494dfc22-4b04-452b-bf5e-474f4d4dc9d6",
+    "6c58c601-bd63-42c7-909c-744536877f97",
+    "4269baab-8882-4902-996f-055725619149"
+  ],
+  "reviewerRoles": [
+    "FUNCTIONAL",
+    "ARCHITECTURE",
+    "CODE_QUALITY",
+    "TESTING"
+  ],
+  "reviewerMechanism": "MODEL",
+  "reviewerReservationIds": [
+    "196594af-9226-4386-870b-8c71e0e7d517",
+    "938513da-66f1-4f35-96f5-f35ec8b49a3b",
+    "73a14b42-5e3f-4f45-8bc4-0bf66d11e0db",
+    "13a6c0c2-4981-4711-b72a-5d37d6b605d7"
+  ],
+  "gate": "ACCEPTED",
+  "gateReasons": [
+    "independent executed evidence accepts exact candidate"
+  ],
+  "campaignStatus": "AUTHORIZED",
+  "persistence": "CORE_RESTART_AND_BROWSER_RELOAD",
+  "w8LeadJourney": {
+    "projectViaUi": true,
+    "projectId": "8ace5367-d1f7-4509-bbc4-6219a79194f2",
+    "planSummaryDigest": "98753d280d15d1d8d8846925e6ab7a2f9cb8ef7988a91f2913a677d169513942",
+    "consistencyReviewId": "8097923a-9034-4101-99ea-a3bad48ff3c0",
+    "consistencyReviewDigest": "4a0bd60ff5f623bbc9d815287673482a3b881427a9855d87cd90b3a9ada75c40",
+    "consistencyVerdict": "CONSISTENT",
+    "exceptionId": "4661b411-6973-4409-a800-58c3f5cf6059",
+    "exceptionEffect": "delivery",
+    "exceptionDigest": "a35612e28e48646c166ad2f5202b361169fefdcec7a318d8b2f9c7ecc7f8bdbb",
+    "exceptionDecision": "APPROVED",
+    "responsiveWidths": "1440/834/390",
+    "followUp": {
+      "parentRequestId": "d65c8274-4fe5-44bd-82df-7ff3b58fa130",
+      "childRequestId": "59ff332c-4451-418d-8eef-67874c385e93",
+      "sourceMessageLinked": true,
+      "via": "browser_follow_up"
+    }
+  }
+}

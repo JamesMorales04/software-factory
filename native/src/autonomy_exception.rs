@@ -123,6 +123,38 @@ impl AutonomyExceptionKind {
     }
 }
 
+/// Effects that can never be delegated or exempted by a model, budget, timeout
+/// or even an approved exception. These remain forbidden regardless of any
+/// stored `APPROVED` row; an exception can only authorize bounded reserved,
+/// external, within-policy-risk or over-budget effects, never these.
+pub const NEVER_DELEGABLE_EFFECTS: &[&str] = &[
+    "credentials",
+    "secret_access",
+    "isolation",
+    "production",
+    "deployment",
+    "destructive_migrations",
+    "data_deletion",
+    "security_exceptions",
+    "policy_changes",
+    "scope_widening",
+];
+
+pub fn is_never_delegable_effect(effect: &str) -> bool {
+    let normalized = effect.trim().to_ascii_lowercase();
+    NEVER_DELEGABLE_EFFECTS
+        .iter()
+        .any(|forbidden| *forbidden == normalized)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AutonomyGateOutcome {
+    Allowed,
+    ExceptionRequired(AutonomyExceptionKind),
+    Forbidden,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AutonomyExceptionStatus {
@@ -324,6 +356,31 @@ impl PolicyDraft {
         Ok(EnvelopeDecision::Allowed)
     }
 
+    /// Policy gate used by real Core flows. Never-delegable effects are
+    /// forbidden before any charter exception evaluation, so an approved
+    /// exception can never release them. A missing charter allows ordinary
+    /// within-policy effects; callers with an explicit reserved-matter signal
+    /// pass that classification through the exception lookup instead.
+    pub fn evaluate_gate(
+        &self,
+        charter: Option<&AutonomyCharter>,
+        allowed_risk_classes: &[RiskClass],
+    ) -> Result<AutonomyGateOutcome, AutonomyExceptionError> {
+        self.validate()?;
+        if is_never_delegable_effect(&self.effect) {
+            return Ok(AutonomyGateOutcome::Forbidden);
+        }
+        match charter {
+            None => Ok(AutonomyGateOutcome::Allowed),
+            Some(charter) => match self.evaluate(charter, allowed_risk_classes)? {
+                EnvelopeDecision::Allowed => Ok(AutonomyGateOutcome::Allowed),
+                EnvelopeDecision::ExceptionRequired(kind) => {
+                    Ok(AutonomyGateOutcome::ExceptionRequired(kind))
+                }
+            },
+        }
+    }
+
     pub fn classify_exception(
         &self,
         charter: &AutonomyCharter,
@@ -507,6 +564,29 @@ impl AutonomyException {
         self.status = AutonomyExceptionStatus::Expired;
         self.validate()?;
         Ok(true)
+    }
+
+    /// True only when this is an approved, unexpired exception for the exact
+    /// project, exact request binding (including `None` when project-scoped),
+    /// exact canonical draft content/digest and a delegable effect. An
+    /// approval for one request, candidate, effect or parameter set can never
+    /// authorize another flow.
+    pub fn is_active_approval_for(
+        &self,
+        project_id: &str,
+        request_id: Option<&str>,
+        draft: &PolicyDraft,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AutonomyExceptionError> {
+        if is_never_delegable_effect(&draft.effect) {
+            return Ok(false);
+        }
+        Ok(self.status == AutonomyExceptionStatus::Approved
+            && self.project_id == project_id
+            && self.request_id.as_deref() == request_id
+            && self.draft == *draft
+            && self.draft_digest == draft.digest()
+            && !self.is_expired(now)?)
     }
 
     /// Transition `PENDING` to `APPROVED`/`DENIED`, bound to the exact canonical
@@ -762,5 +842,120 @@ mod tests {
             Err(AutonomyExceptionError::Expired)
         );
         assert_eq!(exception.status, AutonomyExceptionStatus::Expired);
+    }
+    #[test]
+    fn forbidden_effects_and_active_approval_are_non_transferable() {
+        assert!(is_never_delegable_effect("credentials"));
+        assert!(is_never_delegable_effect("isolation"));
+        assert!(is_never_delegable_effect("deployment"));
+        assert!(is_never_delegable_effect("destructive_migrations"));
+        assert!(!is_never_delegable_effect("merge_protected_branch"));
+        assert!(!is_never_delegable_effect("repair"));
+
+        let policy = charter();
+        let risks = [RiskClass::R0, RiskClass::R1];
+        let forbidden = draft("credentials");
+        assert_eq!(
+            forbidden.evaluate_gate(Some(&policy), &risks).unwrap(),
+            AutonomyGateOutcome::Forbidden
+        );
+        assert_eq!(
+            forbidden.evaluate_gate(None, &risks).unwrap(),
+            AutonomyGateOutcome::Forbidden
+        );
+        assert_eq!(
+            draft("local_edit")
+                .evaluate_gate(Some(&policy), &risks)
+                .unwrap(),
+            AutonomyGateOutcome::Allowed
+        );
+        assert_eq!(
+            draft("merge").evaluate_gate(Some(&policy), &risks).unwrap(),
+            AutonomyGateOutcome::ExceptionRequired(AutonomyExceptionKind::ReservedAction)
+        );
+
+        let now = Utc::now();
+        let merge = draft("merge");
+        let mut exception = AutonomyException::new(
+            "exception-approval",
+            "project-1",
+            Some("request-1".into()),
+            AutonomyExceptionKind::ReservedAction,
+            merge.clone(),
+            "merge requires exact approval",
+            "local-owner",
+            "idem-approval",
+            now,
+            Some(now + chrono::Duration::hours(1)),
+        )
+        .unwrap();
+        exception
+            .decide(
+                &merge.digest(),
+                AutonomyExceptionDecision::Approve,
+                "local-owner",
+                "exact merge approved",
+                now,
+            )
+            .unwrap();
+        assert!(
+            exception
+                .is_active_approval_for("project-1", Some("request-1"), &merge, now)
+                .unwrap()
+        );
+        // Different request, project, effect or parameter content cannot reuse it.
+        assert!(
+            !exception
+                .is_active_approval_for("project-1", Some("request-2"), &merge, now)
+                .unwrap()
+        );
+        assert!(
+            !exception
+                .is_active_approval_for("project-2", Some("request-1"), &merge, now)
+                .unwrap()
+        );
+        let mut changed = merge.clone();
+        changed.parameters.insert("branch".into(), "other".into());
+        assert!(
+            !exception
+                .is_active_approval_for("project-1", Some("request-1"), &changed, now)
+                .unwrap()
+        );
+        // Expired approvals can never authorize work.
+        let later = now + chrono::Duration::hours(2);
+        assert!(
+            !exception
+                .is_active_approval_for("project-1", Some("request-1"), &merge, later)
+                .unwrap()
+        );
+        // Even an approved row can never release a never-delegable effect.
+        let forbidden = draft("credentials");
+        let mut forbidden_exception = AutonomyException::new(
+            "exception-forbidden",
+            "project-1",
+            Some("request-1".into()),
+            AutonomyExceptionKind::ReservedAction,
+            forbidden.clone(),
+            "credentials are never delegable",
+            "local-owner",
+            "idem-forbidden",
+            now,
+            None,
+        )
+        .unwrap();
+        forbidden_exception
+            .decide(
+                &forbidden.digest(),
+                AutonomyExceptionDecision::Approve,
+                "local-owner",
+                "should not authorize",
+                now,
+            )
+            .unwrap();
+        assert!(
+            !forbidden_exception
+                .is_active_approval_for("project-1", Some("request-1"), &forbidden, now)
+                .unwrap()
+        );
     }
 }

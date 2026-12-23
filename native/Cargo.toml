@@ -81,6 +81,10 @@ name = "factory-core"
 path = "src/bin/core.rs"
 
 [[bin]]
+name = "factory-fixture-evals"
+path = "src/bin/fixture_evals.rs"
+
+[[bin]]
 name = "factory-policy-probe"
 path = "src/bin/policy_probe.rs"
 required-features = ["test-support"]

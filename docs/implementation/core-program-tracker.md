@@ -8,9 +8,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 ## Current status
 
 - Program owner/orchestrator: main session
-- Current wave: `W7 — Portable factory.local.json export/import/validate, complete factory.example.json and Tailscale configuration`
-- Current branch: `phase4/core-w7-portable-config` (stacked on W6 head `3c1ae3c2`)
-- Last update: W0/W1/W2 merged; W3/W4/W5/W6 delivered; W7 implementation locally complete (verification pending final CI).
+- Current wave: `W8 — Lead chat + Planner plan-consistency review, autonomy exceptions UI/enforcement, full real browser journey, config-restore E2E, minimal fixture evals/traces`
+- Current branch: `phase4/core-w8-lead-evals` (stacked on W7 head `d03cd330`)
+- Last update: W0/W1/W2 merged; W3–W7 delivered/REVIEW; W8 implementation locally complete (verification recorded in delivery log; W9 untouched).
 - Legacy compatibility: explicitly not required
 - Priority: functional product first; non-blocking security hardening deferred
 
@@ -26,7 +26,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | REVIEW | `phase4/core-w5-mutable-environment` | environment.dynamicTools | Migration `0119`; DB/config/revision/projection/worker/Gate/builder/broker tests listed in W5 delivery log; real Nix/Podman install and browser acceptance NOT_TESTED |
 | W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | REVIEW | `phase4/core-w6-flexible-workflow-limits` | runtime.storage/progress/environmentBuilder, projects.documentationBaseline/platforms/planning, optional budgets | Implementation complete locally; see W6 implementation notes; delivery verification pending final CI |
 | W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | REVIEW | `phase4/core-w7-portable-config` | full config schema | Migration `0121`; Core `/config/export|validate|import`, `./factory config ...`, schema/validation/precedence/roundtrip/atomic/redaction/Tailscale tests; live host Tailscale device verification NOT_TESTED; see W7 notes/delivery log |
-| W8 | Lead chat + Planner plan-consistency review, exceptions UI, full browser journey, config restore E2E, eval/traces | PLANNED | — | — | — |
+| W8 | Lead chat + Planner plan-consistency review, exceptions UI/enforcement, full browser journey, config restore E2E, eval/traces | REVIEW | `phase4/core-w8-lead-evals` | none (config schema unchanged) | Migration `0122`; contracts + Core routes/DB/domain tests, Office components, real fixture browser journey PASS (`w8LeadJourney` incl. UI Project/config, PlanSummary + Planner consistency, delivery exception approval, accepted Gate, follow-up), fresh-volume config-restore E2E PASS, fixture eval matrix/traces PASS; live provider/real-agent/host Tailscale/Windows remain NOT_TESTED |
 | W9 | Windows real launcher/WSL2/Podman Machine/path policy/doctor/evidence | PLANNED | — | windows/runtime | — |
 
 ## Migration reservations
@@ -40,6 +40,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W5 | `0119_environment_revisions.sql` | Mutable environment head + revisions/activation |
 | W6 | `0120_core_runtime_storage_progress_platforms.sql` | Runtime config/storage/progress settings, project docs baseline/platforms/planning policy, nullable tool-grant budgets |
 | W7 | `0121_config_state_cleanup.sql` | Local single-owner secret columns (no master key/ciphertext), access config/MCP server config persistence, config import bookkeeping, retired auth cleanup |
+| W8 | `0122_core_w8_reviews_and_evals.sql` | Append-only Planner plan-consistency reviews and deterministic multi-stack fixture evaluation run reports |
 
 Numbers are reserved by the orchestrator. No subagent may create a migration
 without confirmation; destructive/clean schema changes are acceptable because
@@ -49,14 +50,14 @@ legacy compatibility is not required.
 
 | Component | Current state | Needed in roles phase | Notes |
 |---|---|---|---|
-| Plan consistency review | Planner role exists but not wired as structured objective↔PlanSummary review | Wire existing `planner`; no `PlanCritic` agent | Explicit Owner decision: reuse Planner |
+| Plan consistency review | **W8 implemented:** existing `planner` role/route wired for structured objective↔PlanSummary/PLAN review; blocking/failed reviews force explicit Owner plan decision; `NOT_TESTED` explicit for unavailable route | No `PlanCritic` agent | Explicit Owner decision: reuse Planner; live-provider review NOT_TESTED |
 | Independent Oracle | `AcceptanceOracle` domain/digest enforcement exists; `IndependentModel` derivation not implemented | Decide Oracle role/route, derivation before dispatch, hidden checks | Not in Core program |
 | Role/agent registry consolidation | `ExecutionRole` (3), `agent_roles` seeds, `ModelCallRole` purposes overlap | One data-driven registry/UI/config schema | Minimal registry/routes in W1 only |
 | Role skills/tool packs | Seed/catalog exists; not user-configurable per project | Config + UI + exports | Wait for config schema W7 |
 | Per-role routing/fallback/cost | Provider catalogue discovery exists; hardcoded assumptions removed in W1 | Role-level fallback policy, pricing, capability probes | Coupled to provider registry |
 | Reviewer fleet/specializations | ReviewerRole fixed set + reviewer plans | Configurable reviewers/fleet and independent identity | After Core |
 | Session/handoff/supervisor roles | Deterministic context/handoff + Supervisor groundwork | Fresh session rotation, role-level context/handoff policy | Not in Core program |
-| Agent evaluation | No holistic role/agent eval | Compare scaffolding vs baseline; role metrics | W8 evals are first step |
+| Agent evaluation | **W8 first step:** deterministic multi-stack fixture evals compare scaffolding vs baseline with accepted delivery/repairs/interventions/time/tokens/cost, persisted reports and correlated sanitized events/OTLP spans+metrics; no productivity caps | Real live-provider/real-agent and per-role evaluation harnesses remain future work | Fixture-only evidence; live provider/real agent NOT_TESTED |
 
 ## Other deferred / watched items
 
@@ -66,16 +67,115 @@ legacy compatibility is not required.
 - **Workspace/state snapshots**: config file does not restore in-flight work;
   if desired, add separate DB/workspace checkpoint feature (RunState/Session/
   Snapshot split).
-- **Evals/traces**: W8 minimal multi-stack fixture evals + metrics/traces;
-  measure accepted delivery, repair cycles, interventions, time/cost tokens.
+- **Evals/traces**: W8 minimal deterministic Cargo/Node/Python/Go/generic
+  fixture matrix implemented (`fixture_eval`, Core route, immutable runs,
+  correlated sanitized events and OTLP spans/metrics); live provider/real-agent
+  evaluation and role-level comparisons remain NOT_TESTED/deferred.
 - **Tailscale host evidence**: overlay exists (ADR-0027); after W1/W7 verify
   local-no-login and Tailscale private Serve with exact origin, no Funnel; host
   remote device verification recorded separately.
 - **Security/hardening**: SEC-01, extended threat modeling, encryption-at-rest
   master key deliberately deferred; functional core first.
-- **Config backup scope (W7 implemented):** config only via portable
+- **Config backup scope (W7/W8 verified):** config only via portable
   `factory.local.json`; no Campaigns/workspaces/receipts/audit/work state.
-  Import is atomic and refuses active work or work-state references.
+  Import is atomic and refuses active work or work-state references. W8 real
+  E2E exports via `./factory config export` (0600), switches to a fresh
+  database, validates/imports, re-probes the restored planner route, proves old
+  intake/work events are absent and verifies restored Projects/charter/provider/
+  runtime/profile in the Office browser. Agent capability probe evidence is
+  re-run on the fresh volume (not a portable secret).
+
+## W8 implementation notes
+
+- **Lead conversation:** existing durable `intake_messages`, follow-up lineage,
+  PlanSummary and questions reused. `lead_chat.rs` builds a bounded/redacted
+  projection (latest 20 messages/8k chars, answered questions, PlanSummary
+  digest/fields; control chars removed, secret-registry + bearer/keyed-pattern
+  redaction, explicit omitted counts, canonical context hash) and feeds it as
+  untrusted data into Lead assessment, Planner and consistency-review prompts.
+  Messages ordered by durable `rowid`. Saving a PlanSummary persists newly
+  introduced questions into `lead_questions` without overwriting an existing
+  durable answer. Intake summary now projects `parentRequestId`/`sourceMessageId`
+  so parent/child links render. Request workspace conversation + follow-up +
+  PlanSummary/questions remain real Core-backed controls; no fake Lead replies.
+- **Planner consistency review:** new domain `planning::consistency`, strict
+  closed JSON Schema/domain validator (`model_output::decode_plan_consistency`),
+  bounded prompt `planning::prompts::plan_consistency_prompt`, and migration
+  `0122` immutable `plan_consistency_reviews`. `POST/GET
+  /agentic/requests/{id}/plan-consistency-review` uses the existing `planner`
+  agent-role effective route (capability/route validated; model-call ledger
+  purpose `agentic_plan_consistency_review` restricted to the active Planner
+  route). Unavailable route records explicit `NOT_TESTED`; malformed/failed
+  output records `OUTPUT_INVALID`/`MODEL_FAILED` and fails closed. Plan
+  persistence/recovery runs the review before auto-approval; blocking/failed or
+  non-consistent findings force `PENDING` and readiness
+  `PLAN_CONSISTENCY_REVIEW_REQUIRED`, while explicit `OWNER_APPROVED` authority
+  is preserved. Reviews bind exact plan revision/hash, objective hash,
+  PlanSummary digest, role/revision/route and sealed content digest; projections
+  expose latest/history/findings and Office `PlanConsistencyPanel` renders
+  status/verdict/digest/route/findings/stale/not-tested/failed/owner-required
+  states plus real run action. No `PlanCritic`/new role.
+- **Autonomy exceptions:** existing W1 domain/table wired to typed operator
+  routes (`GET /autonomy-exceptions[?project_id&status]`,
+  `GET/POST /projects/{id}/autonomy-exceptions`, `GET /autonomy-exceptions/{id}`,
+  `POST /autonomy-exceptions/{id}/decide`) preserving PENDING-only one-way
+  digest-bound decisions, idempotent replay, expiry transitions, forbidden-effect
+  rejection and non-transferable exact draft/request binding. Never-delegable
+  effects (`credentials`, `secret_access`, `isolation`, `production`,
+  `deployment`, `destructive_migrations`, `data_deletion`, `security_exceptions`,
+  `policy_changes`, `scope_widening`) fail closed before lookup and cannot be
+  exempted even by an approved row. Audit events record ids/digests/status/actor
+  only. Enforcement added to autonomous start reserved matters (typed
+  `AUTONOMY_EXCEPTION_REQUIRED` creates one pending exact exception and autopilot
+  waits for Owner; approval re-enqueues the same request), delivery merge
+  (`deliver_candidate MERGE` and direct PR merge when active charter reserves/
+  disallows external merge), and charter `maxRepairCycles` exhaustion
+  (`OVER_BUDGET` exact exception). Tool-install budget remains a hard refusal.
+  Decision Inbox renders/decides pending exceptions with exact digest/required
+  reason/stale-expired-already-decided reload states/forbidden disable; Request
+  workspace shows request-bound exception history and links to Inbox. EN/ES
+  catalogs, accessible focus/error/loading/empty states and stale safety.
+- **Full real browser journey:** extended `office/e2e-browser/intake-journey.mjs`
+  (`FACTORY_W8_JOURNEY=1`, implies full fixture Worker/verifier/reviewers)
+  drives real Core+Vite+Chromium with no API shortcut for user-facing steps:
+  UI Project registration/configuration, provider/planner-role verification via
+  capability probe, Home request, Request workspace PlanSummary prepare, real
+  Planner consistency review run bound to summary digest, Blocked->Decision Inbox
+  approval of pending delivery exception, autonomous fixture Campaign through
+  independent verifier/reviewers to ACCEPTED Gate, UI follow-up from completed
+  conversation creating one child with parent/source message link, 1440/834/390
+  responsive overflow checks, Core restart persistence. Output/evidence label
+  fake deterministic model, not live inference.
+- **Config restore E2E:** new `office/e2e-browser/config-restore-journey.mjs`
+  creates real source config/work state (Project/config, provider secret,
+  runtime progress, execution profile/grant, autonomy charter, planner role via
+  probe, intake work request), exports via `./factory config export` to mode
+  0600 (stdout/stderr never log secret), stops source Core, creates fresh DB
+  volume, validates via `./factory config validate` (non-mutating, mode kept),
+  imports via `./factory config import`, verifies runtime/provider(secret
+  redacted)/profile/charter/planner-role restoration, re-probes capability,
+  proves old intake/campaign/events absent, and verifies restored Project/
+  charter/provider in Office browser (Projects, ProjectDetail, Settings).
+- **Fixture evals/traces:** `fixture_eval.rs` + embedded
+  `native/fixtures/multi-stack-fixture-evals.json` (Cargo/Node/Python/Go/generic
+  fixture-only corpus) compares scaffolding vs baseline totals/deltas for
+  accepted delivery, repairs, interventions, wall time, tokens and cost with
+  `productivityCapsApplied=false`, `fixtureOnly=true`,
+  `liveProvider=NOT_TESTED`. `factory-fixture-evals` binary; Core
+  `POST/GET /evaluations/fixture-matrix` persists immutable
+  `evaluation_fixture_runs`, records sanitized matrix/arm events and calls
+  existing OTLP plumbing: `StageSignalSink::record_evaluation` emits correlated
+  parent/child spans (`factory.eval.fixture_matrix`/`fixture_arm`) and
+  low-cardinality stack/arm metrics without secrets/source/objective bodies;
+  tested with a real mock OTLP collector.
+- **Docs/tests:** new contracts `plan-consistency-review.md`,
+  `autonomy-exceptions.md`, `lead-conversation.md`, `fixture-evals.md`; updated
+  `agent-roles.md`, `local-config.md`, `intake-follow-up.md`, contracts index,
+  parity matrix, evidence `docs/evidence/w8-core-2026-12-23/`. Migration `0122`
+  applied by `cargo xtask migrate`, reset-test-data classifies new tables, DB
+  tests cover immutability/events. Residual NOT_TESTED: live provider/real
+  agent evaluation and live-model consistency review, real host Tailscale,
+  Windows/launcher/path policy (W9), real Compose browser run.
 
 ## W7 implementation notes
 
@@ -355,3 +455,4 @@ legacy compatibility is not required.
 | 2026-12-22 | W4 | subagent | Shared manifest adapter registry + committed-tree multi-manifest knowledge inventory; generic Nix-first/generic DependencyPlan and strategy selection; adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration 0118; contracts/example/tracker updated; tests added | `phase4/core-w4-dependencies-knowledge` | Core bin 173 pass; worker bin 59; supervisor bin 24; targeted lib modules (manifest_adapters 7, knowledge 5, dependencies 6, broker 10, service 9, stack 12, project_import 16, project_configs 8, agentic 18, planning 16, db/sqlite authorization + execution deps) pass; broker HTTP/podman/live tests pass; clippy -D warnings, fmt, check --workspace --tests, architecture/hygiene, reset-test-data, Office typecheck + 19 focused tests pass; real live registry acquisition, real Podman image build and browser Compose NOT_TESTED |
 | 2026-12-23 | W6 | subagent | Flexible planning/docs/workflow, no productivity caps, nullable visible budgets, evidence-delta progress, storage pagination/payload/retention, target Nix platforms, migration 0120, Office/docs/tests | `phase4/core-w6-flexible-workflow-limits` | see W6 implementation notes and final verification report |
 | 2026-12-23 | W7 | subagent | Portable `factory.local.json` schema/loader/export/validate/import, clear local single-owner secrets + migration 0121, `factory.example.json`, Core routes + `./factory config`, MCP/access persistence, Tailscale config validation/overlay policy, docs/tracker/Office copy/tests | `phase4/core-w7-portable-config` | PASS: fmt; workspace check (`--features test-support --tests`); clippy workspace all-targets/all-features `-D warnings`; `cargo xtask migrate` (0121 applied); reset-test-data shell test; architecture governance; Office typecheck/lint/lint:typed/594 tests; office parity checker; factory-cli 54+9 tests; xtask 71+2 tests; Python E2E 306 tests; recovery provision 5 tests; targeted native lib portable_config 8, access_status 4, runtime_config 4, runtime_settings 2, model_routing 5, github_sync 11, db issue_intake 12, delivery 42, runtime builder 5; `factory-core` full 174/174; shell `factory config` mock export mode 0600; repo hygiene strict PASS. Real host Tailscale device/remote HTTPS, live provider, real Compose browser and Windows remain NOT_TESTED. |
+| 2026-12-23 | W8 | subagent | Lead chat context/redaction + PlanSummary questions; Planner role/route consistency review, migration 0122 immutable reviews, blocking/owner gating and Office panel; autonomy exceptions routes/UI/enforcement (reserved start, delivery merge, repair budget, forbidden effects); W8 real browser journey; fresh-volume config restore E2E; deterministic multi-stack fixture evals + correlated OTLP spans/metrics; docs/contracts/parity/evidence | `phase4/core-w8-lead-evals` | see final verification report: fmt/check/clippy, targeted native + Core bin tests, xtask migrate, reset-test-data, Office typecheck/lint/lint:typed/full 606 tests/build/parity, W8 Chromium journey PASS, config-restore Chromium E2E PASS, fixture-evals report; live provider/real-agent/Compose/Tailscale/Windows NOT_TESTED |

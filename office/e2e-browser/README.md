@@ -27,6 +27,25 @@ cargo xtask e2e intake
 cargo xtask e2e intake-full
 ```
 
+W8 extends the same script under `FACTORY_W8_JOURNEY=1` (implies the full
+fixture Worker/verifier/reviewer line): UI Project registration/configuration,
+PlanSummary preparation, Planner plan-consistency review bound to the summary
+digest, Owner approval of a pending request-bound delivery exception in
+Decision Inbox, autonomous completion to an accepted Gate, UI follow-up child
+creation, and 1440/834/390 overflow checks. It uses deterministic fake model
+data, never live inference:
+
+```sh
+FACTORY_W8_JOURNEY=1 CHROMIUM_EXE=/path/to/chrome \
+FACTORY_BROWSER_NO_SANDBOX=1 node office/e2e-browser/intake-journey.mjs
+```
+
+`config-restore-journey.mjs` runs the W7 portable-config restore end to end
+with the real root CLI (`./factory config export|validate|import`), a fresh
+database volume, restored provider/profile/agent-role/charter/runtime config,
+proof that old work state is absent, and an Office browser check. Evidence is
+under `docs/evidence/w8-core-2026-12-23/`.
+
 The journey builds Core with the debug-only `test-support` feature. Three
 fixtures are explicitly test-only and are not reachable in a production build:
 

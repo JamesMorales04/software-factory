@@ -1169,6 +1169,16 @@ fn office_api_router(app: Arc<App>) -> Router {
             "/projects/{id}/autonomy-charter",
             get(get_project_autonomy_charter).post(save_project_autonomy_charter),
         )
+        .route(
+            "/projects/{id}/autonomy-exceptions",
+            get(list_project_autonomy_exceptions).post(create_autonomy_exception),
+        )
+        .route("/autonomy-exceptions", get(list_autonomy_exceptions))
+        .route("/autonomy-exceptions/{id}", get(get_autonomy_exception))
+        .route(
+            "/autonomy-exceptions/{id}/decide",
+            post(decide_autonomy_exception),
+        )
         .route("/projects/{id}/sync", get(project_sync).post(sync_project))
         .route("/projects/{id}/configure", post(configure_project))
         .route("/projects/{id}/files", get(project_files))
@@ -1291,6 +1301,10 @@ fn office_api_router(app: Arc<App>) -> Router {
         .route("/office/overview", get(office_overview))
         .route("/office/decisions", get(office_decisions))
         .route("/office/participants", get(office_participants))
+        .route(
+            "/evaluations/fixture-matrix",
+            get(get_fixture_matrix_evaluation).post(run_fixture_matrix_evaluation),
+        )
         .route("/agentic/portfolio", get(agentic_portfolio))
         .route("/agentic/scheduler", get(agentic_scheduler_status))
         .route(
@@ -1342,6 +1356,10 @@ fn office_api_router(app: Arc<App>) -> Router {
         .route(
             "/agentic/requests/{id}/plan-review",
             post(review_agentic_plan),
+        )
+        .route(
+            "/agentic/requests/{id}/plan-consistency-review",
+            get(get_agentic_plan_consistency_review).post(run_agentic_plan_consistency_review),
         )
         .route("/agentic/requests/{id}/findings", get(get_agentic_findings))
         .route(
@@ -1676,6 +1694,16 @@ fn api_router(app: Arc<App>) -> Router {
             "/projects/{id}/autonomy-charter",
             get(get_project_autonomy_charter).post(save_project_autonomy_charter),
         )
+        .route(
+            "/projects/{id}/autonomy-exceptions",
+            get(list_project_autonomy_exceptions).post(create_autonomy_exception),
+        )
+        .route("/autonomy-exceptions", get(list_autonomy_exceptions))
+        .route("/autonomy-exceptions/{id}", get(get_autonomy_exception))
+        .route(
+            "/autonomy-exceptions/{id}/decide",
+            post(decide_autonomy_exception),
+        )
         .route("/projects/{id}/sync", get(project_sync).post(sync_project))
         .route("/projects/{id}/configure", post(configure_project))
         .route("/projects/{id}/files", get(project_files))
@@ -1799,6 +1827,10 @@ fn api_router(app: Arc<App>) -> Router {
         .route("/office/overview", get(office_overview))
         .route("/office/decisions", get(office_decisions))
         .route("/office/participants", get(office_participants))
+        .route(
+            "/evaluations/fixture-matrix",
+            get(get_fixture_matrix_evaluation).post(run_fixture_matrix_evaluation),
+        )
         .route("/agentic/portfolio", get(agentic_portfolio))
         .route("/agentic/scheduler", get(agentic_scheduler_status))
         .route(
@@ -1850,6 +1882,10 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/agentic/requests/{id}/plan-review",
             post(review_agentic_plan),
+        )
+        .route(
+            "/agentic/requests/{id}/plan-consistency-review",
+            get(get_agentic_plan_consistency_review).post(run_agentic_plan_consistency_review),
         )
         .route("/agentic/requests/{id}/findings", get(get_agentic_findings))
         .route(
@@ -2843,6 +2879,128 @@ async fn update_runtime_settings(
         Ok(settings) => Json(settings).into_response(),
         Err(error) => api_error(error),
     }
+}
+
+async fn get_fixture_matrix_evaluation(State(app): State<Arc<App>>) -> Response {
+    match app.db.latest_fixture_eval_run().await {
+        Ok(Some(run)) => Json(json!({
+            "latest": {
+                "id": run.id,
+                "corpusSha256": run.corpus_sha256,
+                "reportSha256": run.report_sha256,
+                "fixtureCount": run.fixture_count,
+                "actor": run.actor,
+                "createdAt": run.created_at,
+                "report": run.report,
+            }
+        }))
+        .into_response(),
+        Ok(None) => Json(json!({"latest": null})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn run_fixture_matrix_evaluation(State(app): State<Arc<App>>) -> Response {
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let report = match factory_native::fixture_eval::run_fixture_matrix(&run_id, &created_at) {
+        Ok(report) => report,
+        Err(error) => return api_error(Error::Validation(error.to_string())),
+    };
+    let actor = local_owner_actor();
+    let record = match app.db.save_fixture_eval_run(&report, &actor).await {
+        Ok(record) => record,
+        Err(error) => return api_error(error),
+    };
+    let summary_detail = json!({
+        "runId": report.run_id,
+        "corpusId": report.corpus_id,
+        "corpusSha256": report.corpus_sha256,
+        "reportSha256": record.report_sha256,
+        "digest": report.digest,
+        "fixtureCount": report.totals.fixtures,
+        "fixtureOnly": report.fixture_only,
+        "liveProvider": report.live_provider,
+        "productivityCapsApplied": report.productivity_caps_applied,
+        "baselineAcceptedDelivery": report.totals.baseline_accepted_delivery,
+        "scaffoldAcceptedDelivery": report.totals.scaffold_accepted_delivery,
+        "baselineRepairCycles": report.totals.baseline_repair_cycles,
+        "scaffoldRepairCycles": report.totals.scaffold_repair_cycles,
+        "baselineInterventions": report.totals.baseline_interventions,
+        "scaffoldInterventions": report.totals.scaffold_interventions,
+        "baselineWallTimeMs": report.totals.baseline_wall_time_ms,
+        "scaffoldWallTimeMs": report.totals.scaffold_wall_time_ms,
+        "baselineTotalTokens": report.totals.baseline_total_tokens,
+        "scaffoldTotalTokens": report.totals.scaffold_total_tokens,
+        "baselineCostMicros": report.totals.baseline_cost_micros,
+        "scaffoldCostMicros": report.totals.scaffold_cost_micros,
+    })
+    .to_string();
+    if let Err(error) = app
+        .db
+        .record_event_once(
+            &format!("evaluation:{}", report.run_id),
+            "evaluation.fixture_matrix_recorded",
+            &summary_detail,
+        )
+        .await
+    {
+        return api_error(error);
+    }
+    for fixture in &report.fixtures {
+        for (arm, metrics) in [
+            ("BASELINE", &fixture.baseline),
+            ("SCAFFOLD", &fixture.scaffold),
+        ] {
+            let detail = json!({
+                "runId": report.run_id,
+                "fixtureId": fixture.fixture_id,
+                "stack": fixture.stack,
+                "arm": arm,
+                "correlationId": format!("eval:{}:{}:{arm}", report.run_id, fixture.fixture_id),
+                "acceptedDelivery": metrics.accepted_delivery,
+                "repairCycles": metrics.repair_cycles,
+                "interventions": metrics.interventions,
+                "wallTimeMs": metrics.wall_time_ms,
+                "inputTokens": metrics.input_tokens,
+                "outputTokens": metrics.output_tokens,
+                "costMicros": metrics.cost_micros,
+                "fixtureOnly": true,
+                "liveProvider": report.live_provider,
+            })
+            .to_string();
+            if let Err(error) = app
+                .db
+                .record_event_once(
+                    &format!("evaluation:{}:{}:{arm}", report.run_id, fixture.fixture_id),
+                    "evaluation.fixture_arm_measured",
+                    &detail,
+                )
+                .await
+            {
+                return api_error(error);
+            }
+        }
+    }
+    app.observability.record_evaluation_report(&report);
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "run": {
+                "id": record.id,
+                "corpusSha256": record.corpus_sha256,
+                "reportSha256": record.report_sha256,
+                "fixtureCount": record.fixture_count,
+                "actor": record.actor,
+                "createdAt": record.created_at,
+            },
+            "report": report,
+            "emittedSignals": true,
+            "fixtureOnly": true,
+            "liveProvider": "NOT_TESTED",
+        })),
+    )
+        .into_response()
 }
 
 async fn export_config(State(app): State<Arc<App>>) -> Response {
@@ -4190,6 +4348,567 @@ async fn save_project_autonomy_charter(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct AutonomyExceptionView {
+    id: String,
+    project_id: String,
+    request_id: Option<String>,
+    kind: String,
+    status: String,
+    effect: String,
+    parameters: BTreeMap<String, String>,
+    external: bool,
+    risk_class: String,
+    estimated_cost_micros: Option<u64>,
+    budget_used_micros: Option<u64>,
+    draft_digest: String,
+    rationale: String,
+    created_by: String,
+    created_at: String,
+    decided_by: Option<String>,
+    decided_at: Option<String>,
+    decision_reason: Option<String>,
+    expires_at: Option<String>,
+    expired: bool,
+    forbidden_effect: bool,
+}
+
+impl AutonomyExceptionView {
+    fn from_record(
+        record: factory_native::autonomy_exception::AutonomyException,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        let expired = record.is_expired(now).unwrap_or(false);
+        let forbidden_effect =
+            factory_native::autonomy_exception::is_never_delegable_effect(&record.draft.effect);
+        Self {
+            id: record.id,
+            project_id: record.project_id,
+            request_id: record.request_id,
+            kind: record.kind.as_str().to_owned(),
+            status: record.status.as_str().to_owned(),
+            effect: record.draft.effect.clone(),
+            parameters: record.draft.parameters.clone(),
+            external: record.draft.external,
+            risk_class: serde_json::to_value(record.draft.risk_class)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{:?}", record.draft.risk_class)),
+            estimated_cost_micros: record.draft.estimated_cost_micros,
+            budget_used_micros: record.draft.budget_used_micros,
+            draft_digest: record.draft_digest,
+            rationale: record.rationale,
+            created_by: record.created_by,
+            created_at: record.created_at,
+            decided_by: record.decided_by,
+            decided_at: record.decided_at,
+            decision_reason: record.decision_reason,
+            expires_at: record.expires_at,
+            expired,
+            forbidden_effect,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct AutonomyExceptionQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+fn autonomy_exception_status_filter(
+    raw: Option<&str>,
+) -> Result<Option<factory_native::autonomy_exception::AutonomyExceptionStatus>, Box<Response>> {
+    match raw {
+        None => Ok(None),
+        Some(value) => factory_native::autonomy_exception::AutonomyExceptionStatus::parse(value)
+            .map(Some)
+            .map_err(|_| {
+                Box::new(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": "status must be PENDING, APPROVED, DENIED, EXPIRED or CANCELLED",
+                            "code": "AUTONOMY_EXCEPTION_STATUS_INVALID",
+                        })),
+                    )
+                        .into_response(),
+                )
+            }),
+    }
+}
+
+async fn list_autonomy_exceptions(
+    State(app): State<Arc<App>>,
+    Query(query): Query<AutonomyExceptionQuery>,
+) -> Response {
+    let status = match autonomy_exception_status_filter(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(response) => return *response,
+    };
+    let now = chrono::Utc::now();
+    if let Err(error) = app.db.expire_due_autonomy_exceptions(now).await {
+        return api_error(error);
+    }
+    match app
+        .db
+        .all_autonomy_exceptions(query.project_id.as_deref(), status)
+        .await
+    {
+        Ok(records) => Json(json!({
+            "exceptions": records
+                .into_iter()
+                .map(|record| AutonomyExceptionView::from_record(record, now))
+                .collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn list_project_autonomy_exceptions(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<AutonomyExceptionQuery>,
+) -> Response {
+    if let Err(error) = app.db.project(&id).await {
+        return api_error(error);
+    }
+    let status = match autonomy_exception_status_filter(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(response) => return *response,
+    };
+    let now = chrono::Utc::now();
+    if let Err(error) = app.db.expire_due_autonomy_exceptions(now).await {
+        return api_error(error);
+    }
+    match app.db.autonomy_exceptions(&id, status).await {
+        Ok(records) => Json(json!({
+            "exceptions": records
+                .into_iter()
+                .map(|record| AutonomyExceptionView::from_record(record, now))
+                .collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn get_autonomy_exception(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let now = chrono::Utc::now();
+    if let Err(error) = app.db.expire_due_autonomy_exceptions(now).await {
+        return api_error(error);
+    }
+    match app.db.autonomy_exception(&id).await {
+        Ok(record) => Json(AutonomyExceptionView::from_record(record, now)).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AutonomyExceptionCreateInput {
+    #[serde(default)]
+    request_id: Option<String>,
+    kind: String,
+    effect: String,
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
+    #[serde(default)]
+    external: bool,
+    risk_class: String,
+    #[serde(default)]
+    estimated_cost_micros: Option<u64>,
+    #[serde(default)]
+    budget_used_micros: Option<u64>,
+    rationale: String,
+    idempotency_key: String,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+fn parse_autonomy_risk(value: &str) -> Result<factory_native::lead::RiskClass, Box<Response>> {
+    use factory_native::lead::RiskClass;
+    match value {
+        "R0" => Ok(RiskClass::R0),
+        "R1" => Ok(RiskClass::R1),
+        "R2" => Ok(RiskClass::R2),
+        "R3" => Ok(RiskClass::R3),
+        _ => Err(Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "riskClass must be R0, R1, R2 or R3",
+                    "code": "AUTONOMY_EXCEPTION_RISK_INVALID",
+                })),
+            )
+                .into_response(),
+        )),
+    }
+}
+
+async fn create_autonomy_exception(
+    State(app): State<Arc<App>>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(input): Json<AutonomyExceptionCreateInput>,
+) -> Response {
+    if let Err(error) = app.db.project(&project_id).await {
+        return api_error(error);
+    }
+    use factory_native::autonomy_exception::{
+        AutonomyExceptionKind, PolicyDraft, is_never_delegable_effect,
+    };
+    if is_never_delegable_effect(&input.effect) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!(
+                    "effect '{}' is never delegable and cannot be granted as an autonomy exception",
+                    input.effect
+                ),
+                "code": "AUTONOMY_EFFECT_FORBIDDEN",
+            })),
+        )
+            .into_response();
+    }
+    let kind = match AutonomyExceptionKind::parse(&input.kind) {
+        Ok(kind) => kind,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "kind must be RESERVED_ACTION, EXTERNAL_EFFECT, OVER_BUDGET, AMBIGUITY or POLICY_OUTSIDE_ENVELOPE",
+                    "code": "AUTONOMY_EXCEPTION_KIND_INVALID",
+                })),
+            )
+                .into_response();
+        }
+    };
+    let risk_class = match parse_autonomy_risk(&input.risk_class) {
+        Ok(risk) => risk,
+        Err(response) => return *response,
+    };
+    let request_id = match input
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(raw) => match resolve_lead_request_target(&app, raw).await {
+            Ok(target) if target.project_id == project_id => Some(target.lead_request_id),
+            Ok(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "requestId belongs to another Project",
+                        "code": "AUTONOMY_EXCEPTION_REQUEST_MISMATCH",
+                    })),
+                )
+                    .into_response();
+            }
+            Err(error) => return api_error(error),
+        },
+        None => None,
+    };
+    let expires_at = match input.expires_at.as_deref() {
+        None => None,
+        Some(value) => match chrono::DateTime::parse_from_rfc3339(value) {
+            Ok(parsed) => Some(parsed.with_timezone(&chrono::Utc)),
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "expiresAt must be an RFC 3339 timestamp",
+                        "code": "AUTONOMY_EXCEPTION_EXPIRY_INVALID",
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let draft = PolicyDraft {
+        project_id: project_id.clone(),
+        effect: input.effect,
+        parameters: input.parameters,
+        external: input.external,
+        risk_class,
+        estimated_cost_micros: input.estimated_cost_micros,
+        budget_used_micros: input.budget_used_micros,
+    };
+    if draft.validate().is_err() {
+        return api_error(Error::Invalid("autonomy policy draft is invalid"));
+    }
+    let actor = local_owner_actor();
+    match app
+        .db
+        .create_autonomy_exception(factory_native::db::NewAutonomyException {
+            project_id: &project_id,
+            request_id: request_id.as_deref(),
+            kind,
+            draft: &draft,
+            rationale: &input.rationale,
+            created_by: &actor,
+            idempotency_key: &input.idempotency_key,
+            expires_at,
+        })
+        .await
+    {
+        Ok((record, created)) => {
+            let now = chrono::Utc::now();
+            (
+                if created {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                },
+                Json(json!({
+                    "exception": AutonomyExceptionView::from_record(record, now),
+                    "created": created,
+                })),
+            )
+                .into_response()
+        }
+        Err(error) => api_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AutonomyExceptionDecideInput {
+    expected_digest: String,
+    decision: String,
+    reason: String,
+}
+
+async fn decide_autonomy_exception(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AutonomyExceptionDecideInput>,
+) -> Response {
+    use factory_native::autonomy_exception::AutonomyExceptionDecision;
+    let decision = match input.decision.as_str() {
+        "APPROVE" => AutonomyExceptionDecision::Approve,
+        "DENY" => AutonomyExceptionDecision::Deny,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "decision must be APPROVE or DENY",
+                    "code": "AUTONOMY_EXCEPTION_DECISION_INVALID",
+                })),
+            )
+                .into_response();
+        }
+    };
+    let actor = local_owner_actor();
+    let record = match app
+        .db
+        .decide_autonomy_exception(factory_native::db::DecideAutonomyException {
+            exception_id: &id,
+            expected_digest: &input.expected_digest,
+            decision,
+            actor: &actor,
+            reason: &input.reason,
+        })
+        .await
+    {
+        Ok(record) => record,
+        Err(error) => return api_error(error),
+    };
+    // An approved request-scoped exception re-enqueues the same autonomous
+    // request so the existing deterministic gate can re-evaluate it. It grants
+    // no other authority and the gate still enforces every frozen policy.
+    if record.status == factory_native::autonomy_exception::AutonomyExceptionStatus::Approved
+        && let Some(lead_request_id) = record.request_id.as_deref()
+        && let Ok(intake) = app.db.intake_request_for_lead(lead_request_id).await
+        && intake.mode == factory_native::intake::IntakeMode::Autonomous
+        && intake.campaign_id.is_none()
+    {
+        enqueue_autopilot(&app, &intake.id).await;
+    }
+    let now = chrono::Utc::now();
+    Json(json!({
+        "exception": AutonomyExceptionView::from_record(record, now),
+    }))
+    .into_response()
+}
+
+/// Deterministic policy gate shared by reserved, irreversible and budgeted
+/// flows. Forbidden effects fail closed before any exception lookup. Required
+/// exceptions must be exact, request-bound, unexpired and approved; otherwise
+/// a durable PENDING exception is recorded (never auto-approved) and the flow
+/// returns a typed conflict naming the exact digest and pending exception.
+#[allow(clippy::too_many_arguments)]
+async fn require_autonomy_exception(
+    app: &App,
+    project_id: &str,
+    request_id: Option<&str>,
+    draft: &factory_native::autonomy_exception::PolicyDraft,
+    allowed_risk_classes: &[factory_native::lead::RiskClass],
+    forced_kind: Option<factory_native::autonomy_exception::AutonomyExceptionKind>,
+    rationale: &str,
+) -> Result<(), Error> {
+    use factory_native::autonomy_exception::{
+        AutonomyExceptionKind, AutonomyExceptionStatus, AutonomyGateOutcome,
+        is_never_delegable_effect,
+    };
+    draft
+        .validate()
+        .map_err(|_| Error::Invalid("autonomy policy draft is invalid"))?;
+    if is_never_delegable_effect(&draft.effect) {
+        return Err(Error::Forbidden(format!(
+            "effect '{}' is never delegable and cannot be exempted",
+            draft.effect
+        )));
+    }
+    let required_kind = if let Some(kind) = forced_kind {
+        Some(kind)
+    } else {
+        let charter = app
+            .db
+            .get_latest_active_autonomy_charter(project_id)
+            .await?;
+        match draft
+            .evaluate_gate(charter.as_ref(), allowed_risk_classes)
+            .map_err(|_| Error::Invalid("autonomy policy evaluation failed"))?
+        {
+            AutonomyGateOutcome::Allowed => None,
+            AutonomyGateOutcome::ExceptionRequired(kind) => Some(kind),
+            AutonomyGateOutcome::Forbidden => {
+                return Err(Error::Forbidden(format!(
+                    "effect '{}' is never delegable and cannot be exempted",
+                    draft.effect
+                )));
+            }
+        }
+    };
+    let Some(kind) = required_kind else {
+        return Ok(());
+    };
+    let now = chrono::Utc::now();
+    app.db.expire_due_autonomy_exceptions(now).await?;
+    let approved = app
+        .db
+        .all_autonomy_exceptions(Some(project_id), Some(AutonomyExceptionStatus::Approved))
+        .await?;
+    if approved.iter().any(|exception| {
+        exception
+            .is_active_approval_for(project_id, request_id, draft, now)
+            .unwrap_or(false)
+    }) {
+        return Ok(());
+    }
+    let existing = app
+        .db
+        .all_autonomy_exceptions(Some(project_id), None)
+        .await?
+        .into_iter()
+        .find(|exception| {
+            exception.request_id.as_deref() == request_id
+                && exception.draft == *draft
+                && exception.draft_digest == draft.digest()
+        });
+    let pending = match existing {
+        Some(exception) => exception,
+        None => {
+            let idempotency_key = format!(
+                "autonomy-gate:{}:{}:{}:{}",
+                project_id,
+                request_id.unwrap_or("project"),
+                kind.as_str(),
+                draft.digest()
+            );
+            let created_by = "core:autonomy-gate";
+            app.db
+                .create_autonomy_exception(factory_native::db::NewAutonomyException {
+                    project_id,
+                    request_id,
+                    kind,
+                    draft,
+                    rationale,
+                    created_by,
+                    idempotency_key: &idempotency_key,
+                    expires_at: None,
+                })
+                .await?
+                .0
+        }
+    };
+    let kind = match required_kind {
+        Some(kind) => kind,
+        None => AutonomyExceptionKind::ReservedAction,
+    };
+    Err(Error::IntakeConflict {
+        code: "AUTONOMY_EXCEPTION_REQUIRED",
+        message: format!(
+            "effect '{}' requires an explicit owner autonomy exception ({}, exception {} is {}, digest {}); review it in the Decision Inbox",
+            draft.effect,
+            kind.as_str(),
+            pending.id,
+            pending.status.as_str(),
+            draft.digest()
+        ),
+    })
+}
+
+/// Enforce a project autonomy-charter exception on delivery merge. The exact
+/// candidate/campaign/request parameters are sealed into the draft so an
+/// approval cannot be transferred to another candidate or merge.
+async fn enforce_delivery_merge_exception(
+    app: &App,
+    campaign_id: &str,
+    candidate_id: &str,
+    parameters: BTreeMap<String, String>,
+) -> Result<(), Error> {
+    use factory_native::autonomy_exception::PolicyDraft;
+    use factory_native::lead::RiskClass;
+    let campaign = app.db.campaign(campaign_id).await?;
+    let action = app.db.action(&campaign.action_id).await?;
+    let charter = app
+        .db
+        .get_latest_active_autonomy_charter(&action.project_id)
+        .await?;
+    if charter.is_none() {
+        return Ok(());
+    }
+    let intake = app.db.intake_request_for_campaign(campaign_id).await.ok();
+    let request_id = intake
+        .as_ref()
+        .map(|record| record.lead_request_id.as_str());
+    let draft = PolicyDraft {
+        project_id: action.project_id.clone(),
+        effect: "merge_protected_branch".into(),
+        parameters,
+        external: true,
+        risk_class: RiskClass::R0,
+        estimated_cost_micros: None,
+        budget_used_micros: None,
+    };
+    require_autonomy_exception(
+        app,
+        &action.project_id,
+        request_id,
+        &draft,
+        &[
+            RiskClass::R0,
+            RiskClass::R1,
+            RiskClass::R2,
+            RiskClass::R3,
+        ],
+        None,
+        &format!(
+            "Delivery merge of candidate {candidate_id} in Campaign {campaign_id} is reserved by the project autonomy charter"
+        ),
+    )
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LeadQuestionView {
     question_id: String,
     kind: LeadQuestionKind,
@@ -4424,6 +5143,13 @@ async fn save_agentic_plan_summary(
         Some(value) => value,
         None => default_plan_summary_budget(&app, &target.project_id).await,
     };
+    let existing_questions = match app.db.list_lead_questions(&target.lead_request_id).await {
+        Ok(questions) => questions,
+        Err(error) => return api_error(error),
+    };
+    let questions = input
+        .questions
+        .unwrap_or_else(|| existing_questions.clone());
     let summary = PlanSummary {
         schema_version: PLAN_SUMMARY_SCHEMA_VERSION,
         request_id: Some(target.lead_request_id.clone()),
@@ -4434,17 +5160,37 @@ async fn save_agentic_plan_summary(
         risk_summary,
         external_effects,
         budget_summary,
-        questions: input.questions.unwrap_or_default(),
+        questions: questions.clone(),
         digest: String::new(),
     }
     .seal();
     if let Err(error) = summary.validate() {
         return api_error(Error::Validation(error.to_string()));
     }
-    match save_plan_summary_next_revision(&app, &target.lead_request_id, &summary).await {
-        Ok(saved) => (StatusCode::OK, Json(PlanSummaryView::from(saved))).into_response(),
-        Err(error) => api_error(error),
+    let saved = match save_plan_summary_next_revision(&app, &target.lead_request_id, &summary).await
+    {
+        Ok(saved) => saved,
+        Err(error) => return api_error(error),
+    };
+    // PlanSummary questions are first-class answerable Lead questions. Persist
+    // newly introduced summary questions once; an existing durable question
+    // (including its current answer) remains authoritative and is not
+    // overwritten by an older summary snapshot.
+    let known = existing_questions
+        .iter()
+        .map(|question| question.question_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for question in &saved.questions {
+        if !known.contains(question.question_id.as_str())
+            && let Err(error) = app
+                .db
+                .save_lead_question(&target.lead_request_id, question)
+                .await
+        {
+            return api_error(error);
+        }
     }
+    (StatusCode::OK, Json(PlanSummaryView::from(saved))).into_response()
 }
 
 async fn get_agentic_questions(
@@ -6240,6 +6986,20 @@ async fn deliver_candidate(
                 .into_response();
         }
     };
+    if operation == factory_native::delivery::DeliveryOperation::Merge {
+        let mut parameters = BTreeMap::new();
+        parameters.insert("campaignId".into(), campaign_id.clone());
+        parameters.insert("candidateId".into(), candidate_id.clone());
+        parameters.insert("operation".into(), "MERGE".into());
+        if let Some(base_branch) = body.base_branch.as_deref() {
+            parameters.insert("baseBranch".into(), base_branch.to_owned());
+        }
+        if let Err(error) =
+            enforce_delivery_merge_exception(&app, &campaign_id, &candidate_id, parameters).await
+        {
+            return api_error(error);
+        }
+    }
     let credential = match load_github_credential(&app).await {
         Ok(credential) => credential,
         Err(response) => return response,
@@ -7087,6 +7847,22 @@ async fn merge_candidate_pull_request(
     };
     if let Some((status, body)) = merge_gate_denial(gate.as_ref()) {
         return (status, Json(body)).into_response();
+    }
+    let mut merge_parameters = BTreeMap::new();
+    merge_parameters.insert("campaignId".into(), campaign_id.clone());
+    merge_parameters.insert("candidateId".into(), context.candidate.id.clone());
+    merge_parameters.insert("commitSha".into(), context.candidate.commit_sha.clone());
+    merge_parameters.insert("pullRequestNumber".into(), input.number.to_string());
+    merge_parameters.insert("mergeMethod".into(), input.merge_method.clone());
+    if let Err(error) = enforce_delivery_merge_exception(
+        &app,
+        &campaign_id,
+        &context.candidate.id,
+        merge_parameters,
+    )
+    .await
+    {
+        return api_error(error);
     }
     let credential = match load_github_credential(&app).await {
         Ok(credential) => credential,
@@ -9572,6 +10348,53 @@ async fn prepare_repair_campaign_request(
     {
         return Err(response);
     }
+    if let Some(charter) = app
+        .db
+        .get_latest_active_autonomy_charter(&intake.project_id)
+        .await
+        .map_err(api_error)?
+        && let Some(limit) = charter.budgets.max_repair_cycles
+    {
+        let repairs = app
+            .db
+            .repair_request_count_for_campaign(id)
+            .await
+            .map_err(api_error)?;
+        if repairs >= limit {
+            let draft = factory_native::autonomy_exception::PolicyDraft {
+                project_id: intake.project_id.clone(),
+                effect: "repair".into(),
+                parameters: BTreeMap::from([
+                    ("campaignId".to_owned(), id.to_owned()),
+                    ("candidateId".to_owned(), candidate.id.clone()),
+                    ("commitSha".to_owned(), candidate.commit_sha.clone()),
+                ]),
+                external: false,
+                risk_class: risk,
+                estimated_cost_micros: None,
+                budget_used_micros: None,
+            };
+            require_autonomy_exception(
+                app,
+                &intake.project_id,
+                Some(&intake.lead_request_id),
+                &draft,
+                &[
+                    factory_native::lead::RiskClass::R0,
+                    factory_native::lead::RiskClass::R1,
+                    factory_native::lead::RiskClass::R2,
+                    factory_native::lead::RiskClass::R3,
+                ],
+                Some(factory_native::autonomy_exception::AutonomyExceptionKind::OverBudget),
+                &format!(
+                    "Repair cycle budget {limit} is exhausted for Campaign {id}; an explicit Owner over-budget exception is required for candidate {}",
+                    candidate.id
+                ),
+            )
+            .await
+            .map_err(api_error)?;
+        }
+    }
     let Some(content) = profile.content.v2() else {
         return Err(api_error(Error::Forbidden(
             "repair requires a V2 execution profile".into(),
@@ -11991,6 +12814,11 @@ async fn assess_lead_request(
         .await
         .languages
         .is_empty();
+    let conversation = match load_lead_conversation_context_for_lead(&app, &request.id).await {
+        Ok(context) => context,
+        Err(error) => return api_error(error),
+    };
+    let conversation = (!conversation.is_empty()).then_some(&conversation);
     let (mut assessment, proposal) = if let Some(gateway) = &current_gateway {
         match factory_native::lead_model::assess(
             gateway,
@@ -12004,6 +12832,7 @@ async fn assess_lead_request(
                 grant: &grant,
                 now: chrono::Utc::now(),
                 greenfield,
+                conversation,
             },
         )
         .await
@@ -12811,6 +13640,37 @@ fn intake_state_detail(
     }
 }
 
+async fn load_lead_conversation_context(
+    app: &App,
+    lead_request_id: &str,
+    intake_request_id: Option<&str>,
+) -> Result<factory_native::lead_chat::LeadConversationContext, Error> {
+    let messages = match intake_request_id {
+        Some(id) => app.db.intake_messages(id).await?,
+        None => Vec::new(),
+    };
+    let questions = app.db.list_lead_questions(lead_request_id).await?;
+    let summary = app.db.get_latest_plan_summary(lead_request_id).await?;
+    Ok(factory_native::lead_chat::build_conversation_context(
+        &messages,
+        &questions,
+        summary.as_ref(),
+    ))
+}
+
+async fn load_lead_conversation_context_for_lead(
+    app: &App,
+    lead_request_id: &str,
+) -> Result<factory_native::lead_chat::LeadConversationContext, Error> {
+    let intake_id = app
+        .db
+        .intake_request_for_lead(lead_request_id)
+        .await
+        .ok()
+        .map(|record| record.id);
+    load_lead_conversation_context(app, lead_request_id, intake_id.as_deref()).await
+}
+
 async fn intake_request_summary_value(
     app: &App,
     record: &factory_native::db::IntakeRequestRecord,
@@ -12866,6 +13726,7 @@ async fn intake_request_summary_value(
         "leadRequestId": record.lead_request_id,
         "campaignId": campaign_id,
         "parentRequestId": record.parent_request_id,
+        "sourceMessageId": record.source_message_id,
         "authorization": authorization,
         "spending": spending,
         "createdAt": record.created_at,
@@ -12933,6 +13794,8 @@ async fn intake_request_value(
             Err(Error::NotFound) => None,
             Err(error) => return Err(error),
         };
+        let consistency_review = app.db.latest_plan_consistency_review(&record.id).await?;
+        let consistency_reviews = app.db.plan_consistency_reviews(&record.id).await?;
         let workflow = app.db.workflow_run_for_request(&record.id).await?;
         let triage_context = agentic_triage_context(app, record).await?;
         let planning_revision = latest_planning_revision(app, &record.id).await?;
@@ -12945,6 +13808,8 @@ async fn intake_request_value(
             "lane": readiness.lane,
             "artifacts": planning_artifacts,
             "review": plan_review,
+            "consistencyReview": consistency_review.as_ref().map(consistency_review_value),
+            "consistencyReviews": consistency_reviews.iter().map(consistency_review_value).collect::<Vec<_>>(),
             "workflow": workflow,
             "missingArtifacts": readiness.missing_artifacts,
             "participantPlan": readiness.participant_plan,
@@ -12953,6 +13818,12 @@ async fn intake_request_value(
             "reviewRevision": readiness.review_plan_revision,
             "reviewApproved": readiness.review_approved,
             "materialsReady": readiness.materials_ready,
+            "consistencyStatus": readiness.consistency_status,
+            "consistencyVerdict": readiness.consistency_verdict,
+            "consistencyDigest": readiness.consistency_digest,
+            "consistencyBlockingCount": readiness.consistency_blocking_count,
+            "consistencyReviewCurrent": readiness.consistency_review_current,
+            "consistencyRequiresOwner": readiness.consistency_requires_owner,
             "ready": readiness.ready(),
         });
         value["environment"] = environment_projection_for_request(app, record).await?;
@@ -12974,6 +13845,17 @@ async fn intake_request_value(
                     "createdAt": message.created_at,
                     "followUpRequestId": message.follow_up_request_id,
                 }))
+                .collect::<Vec<_>>()
+        );
+        let exception_now = chrono::Utc::now();
+        let autonomy_exceptions = app
+            .db
+            .autonomy_exceptions_for_request(&record.lead_request_id)
+            .await?;
+        value["autonomyExceptions"] = json!(
+            autonomy_exceptions
+                .into_iter()
+                .map(|record| AutonomyExceptionView::from_record(record, exception_now))
                 .collect::<Vec<_>>()
         );
         if let Some(follow_up) = app.db.intake_follow_up_for_parent(&record.id).await? {
@@ -13717,6 +14599,8 @@ async fn agentic_projection_for_request(
         Err(Error::NotFound) => None,
         Err(error) => return Err(error),
     };
+    let consistency_review = app.db.latest_plan_consistency_review(&record.id).await?;
+    let consistency_reviews = app.db.plan_consistency_reviews(&record.id).await?;
     let workflow = app.db.workflow_run_for_request(&record.id).await?;
     let findings = app.db.finding_dispositions(&record.id).await?;
     // Executable specifications come from the validated Planner WorkGraph.
@@ -13752,6 +14636,8 @@ async fn agentic_projection_for_request(
         "planning": {
             "artifacts": planning_artifacts,
             "review": plan_review,
+            "consistencyReview": consistency_review.as_ref().map(consistency_review_value),
+            "consistencyReviews": consistency_reviews.iter().map(consistency_review_value).collect::<Vec<_>>(),
             "workflow": workflow,
         },
         "environment": environment_projection_for_request(app, record).await?,
@@ -16794,24 +17680,39 @@ async fn persist_planning_plan(
         .await
         .map_err(api_error)?;
 
+    let consistency_review = run_plan_consistency_review(app, record, &plan_record)
+        .await
+        .map_err(api_error)?;
+    let consistency_forced = consistency_review.requires_owner_review();
     let owner_required = plan_review_owner_required(
         lane,
         &context.planning_signals,
         context.assurance(),
         &stack.decision,
-    );
-    let (status, principal, rationale) = if owner_required {
-        (
-            "PENDING",
-            "core:planning",
-            "The plan requires an authenticated owner decision under the frozen policy.",
+    ) || consistency_forced;
+    let consistency_note = if consistency_forced {
+        format!(
+            " The Planner consistency review is {} ({} blocking finding(s), digest {}).",
+            consistency_review.status.as_str(),
+            consistency_review.blocking_count,
+            consistency_review.digest
         )
     } else {
-        (
-            "AUTO_APPROVED",
-            "core:auto-plan-review",
-            "The plan satisfies the deterministic auto-approval policy for its lane and assurance.",
+        String::new()
+    };
+    let rationale = if owner_required {
+        format!(
+            "The plan requires an authenticated owner decision under the frozen policy.{consistency_note}"
         )
+    } else {
+        format!(
+            "The plan satisfies the deterministic auto-approval policy for its lane and assurance.{consistency_note}"
+        )
+    };
+    let (status, principal) = if owner_required {
+        ("PENDING", "core:planning")
+    } else {
+        ("AUTO_APPROVED", "core:auto-plan-review")
     };
     let review = app
         .db
@@ -16821,7 +17722,7 @@ async fn persist_planning_plan(
             plan_sha256: &plan_record.content_sha256,
             status,
             principal_id: principal,
-            rationale,
+            rationale: &rationale,
             points: stack.decision.autonomy_points,
         })
         .await
@@ -16877,6 +17778,7 @@ async fn persist_planning_plan(
         "skillPlan": skill_plan,
         "definitionOfDone": dod,
         "review": review,
+        "consistencyReview": consistency_review_value(&consistency_review),
         "workflowRunId": workflow_run_id,
         "workflowState": workflow.state,
         "missingArtifacts": missing_artifacts,
@@ -17197,7 +18099,12 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
 JSON Schema:
 {schema}"
     );
-    let user_prompt = serde_json::json!({
+    let conversation =
+        load_lead_conversation_context(&app, &record.lead_request_id, Some(&record.id))
+            .await
+            .map_err(|error| error.to_string())
+            .unwrap_or_default();
+    let mut planner_input = serde_json::json!({
         "objective": record.objective,
         "route": context.triage.route,
         "assurance": context.assurance(),
@@ -17221,8 +18128,12 @@ JSON Schema:
         })),
         "planningPolicy": config.planning,
         "independentUnitsMayNotSharePaths": true,
-    })
-    .to_string();
+    });
+    if !conversation.is_empty() {
+        planner_input["conversation"] =
+            serde_json::to_value(&conversation).unwrap_or(serde_json::Value::Null);
+    }
+    let user_prompt = planner_input.to_string();
     let max_plan_attempts = config
         .planning
         .max_plan_repair_attempts
@@ -17669,6 +18580,291 @@ struct ParticipantPlanReadiness {
     problems: Vec<String>,
 }
 
+fn consistency_review_value(
+    review: &factory_native::planning::consistency::PlanConsistencyReview,
+) -> Value {
+    serde_json::to_value(review).unwrap_or(Value::Null)
+}
+
+fn bounded_consistency_summary(raw: &str) -> String {
+    let cleaned = factory_native::telemetry::redact(raw)
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Plan consistency review produced no detail.".into()
+    } else {
+        trimmed
+            .chars()
+            .take(factory_native::planning::consistency::MAX_CONSISTENCY_SUMMARY_CHARS)
+            .collect()
+    }
+}
+
+/// Run the existing `planner` role/route for one structured objective ↔
+/// PlanSummary/plan consistency review. Route/capability gaps are recorded as
+/// explicit `NOT_TESTED`; malformed or failed model output is recorded as
+/// `OUTPUT_INVALID`/`MODEL_FAILED` and blocks deterministic auto-approval.
+/// The review never grants authority, scope, tools, budgets or acceptance.
+async fn run_plan_consistency_review(
+    app: &App,
+    record: &factory_native::db::IntakeRequestRecord,
+    plan: &factory_native::db::PlanningArtifactRecord,
+) -> Result<factory_native::planning::consistency::PlanConsistencyReview, Error> {
+    use factory_native::planning::consistency::{
+        ConsistencyReviewStatus, PLAN_CONSISTENCY_SCHEMA_VERSION, PlanConsistencyReview,
+        consistency_input_digest,
+    };
+    let view = app.db.agent_role_view("planner").await?;
+    let summary = app
+        .db
+        .get_latest_plan_summary(&record.lead_request_id)
+        .await?;
+    let conversation =
+        load_lead_conversation_context(app, &record.lead_request_id, Some(&record.id))
+            .await
+            .unwrap_or_default();
+    let objective_sha256 = sha256_hex(&record.objective);
+    let summary_digest = summary.as_ref().map(|summary| summary.digest.clone());
+    let input_digest = consistency_input_digest(
+        &record.id,
+        plan.revision,
+        &plan.content_sha256,
+        summary_digest.as_deref(),
+        &objective_sha256,
+        &conversation.context_sha256,
+    );
+    let route_provider = if view.effective_route.provider.trim().is_empty() {
+        "unconfigured".to_owned()
+    } else {
+        view.effective_route.provider.clone()
+    };
+    let route_model = if view.effective_route.model.trim().is_empty() {
+        "unconfigured".to_owned()
+    } else {
+        view.effective_route.model.clone()
+    };
+    let base = |status: ConsistencyReviewStatus,
+                verdict: Option<factory_native::planning::consistency::PlanConsistencyVerdict>,
+                findings: Vec<factory_native::planning::consistency::PlanConsistencyFinding>,
+                blocking_count: u32,
+                summary: String,
+                provider: String,
+                model: String,
+                request_sha256: String,
+                call_id: String| {
+        PlanConsistencyReview {
+            schema_version: PLAN_CONSISTENCY_SCHEMA_VERSION,
+            id: uuid::Uuid::new_v4().to_string(),
+            request_id: record.id.clone(),
+            plan_revision: plan.revision,
+            plan_sha256: plan.content_sha256.clone(),
+            objective_sha256: objective_sha256.clone(),
+            summary_digest: summary_digest.clone(),
+            status,
+            verdict,
+            findings,
+            blocking_count,
+            summary,
+            role: "planner".into(),
+            route_revision: view.revision,
+            provider,
+            model,
+            model_request_sha256: request_sha256,
+            model_call_id: call_id,
+            input_digest: input_digest.clone(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            digest: String::new(),
+        }
+        .seal()
+    };
+
+    // The Planner role must be executable with a complete capability
+    // verification before any review call. An unconfigured/disabled/unverified
+    // route is persisted as explicit NOT_TESTED rather than silently approved.
+    let executable =
+        factory_native::agent_runtime::ExecutableAgentRoute::from_view(&view, "planner");
+    let route = match executable {
+        Ok(route) => route,
+        Err(error) => {
+            let review = base(
+                ConsistencyReviewStatus::NotTested,
+                None,
+                Vec::new(),
+                0,
+                bounded_consistency_summary(&format!(
+                    "Planner consistency review is NOT_TESTED: the planner role route is not executable ({}: {error})",
+                    error.code()
+                )),
+                route_provider,
+                route_model,
+                String::new(),
+                String::new(),
+            );
+            review.validate().map_err(Error::Validation)?;
+            return app.db.save_plan_consistency_review(&review).await;
+        }
+    };
+    let profile = app
+        .db
+        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
+        .await?;
+    let Some(profile_content) = profile.content.v2() else {
+        let review = base(
+            ConsistencyReviewStatus::NotTested,
+            None,
+            Vec::new(),
+            0,
+            bounded_consistency_summary(
+                "Planner consistency review is NOT_TESTED: the frozen execution profile is not executable V2 and has no operation limits",
+            ),
+            route_provider,
+            route_model,
+            String::new(),
+            String::new(),
+        );
+        review.validate().map_err(Error::Validation)?;
+        return app.db.save_plan_consistency_review(&review).await;
+    };
+    let grant = app.db.standing_delegation_v2(&record.delegation_id).await?;
+    let execution_route = factory_native::execution_profile::ExecutionRoleRoute {
+        provider: route.route.provider.clone(),
+        model: route.route.model.clone(),
+        reasoning: None,
+    };
+    let gateway = match app
+        .gateway_for_role(
+            factory_native::execution_profile::ExecutionRole::Lead,
+            &execution_route,
+            &profile_content.operations,
+        )
+        .await
+    {
+        Ok(gateway) => gateway,
+        Err(error) => {
+            let review = base(
+                ConsistencyReviewStatus::NotTested,
+                None,
+                Vec::new(),
+                0,
+                bounded_consistency_summary(&format!(
+                    "Planner consistency review is NOT_TESTED: the Planner route gateway is unavailable ({}: {error})",
+                    error.code()
+                )),
+                route_provider,
+                route_model,
+                String::new(),
+                String::new(),
+            );
+            review.validate().map_err(Error::Validation)?;
+            return app.db.save_plan_consistency_review(&review).await;
+        }
+    };
+    let schema = factory_native::model_output::plan_consistency_schema();
+    let system_prompt = "You are the bounded Software Factory Planner consistency reviewer. Return ONLY one JSON object that validates against the JSON Schema in the user prompt. No prose, markdown, comments or unknown fields. You are read-only; your findings are advisory and grant no authority, scope, tools, budgets, approvals or acceptance.";
+    let user_prompt = factory_native::planning::prompts::plan_consistency_prompt(
+        &factory_native::planning::prompts::PlanConsistencyPromptInput {
+            request_id: &record.id,
+            objective: &record.objective,
+            plan_revision: plan.revision,
+            plan_sha256: &plan.content_sha256,
+            plan_json: &plan.content_json,
+            plan_summary: summary.as_ref(),
+            conversation: (!conversation.is_empty()).then_some(&conversation),
+            schema: &schema,
+        },
+    );
+    let request = factory_native::model_gateway::ModelCallRequest {
+        role: factory_native::db::ModelCallRole::Lead,
+        principal_id: &grant.principal_id,
+        project_id: &record.project_id,
+        objective_id: &record.lead_request_id,
+        scope_id: &record.delegation_id,
+        purpose: "agentic_plan_consistency_review",
+        system_prompt,
+        user_prompt: &user_prompt,
+        max_output_tokens: u64::from(route.route.max_output_tokens),
+    };
+    let request_sha256 = gateway.request_sha256(&request);
+    let call_role_report = match gateway.call(&app.db, request).await {
+        Ok(result) => {
+            let decode =
+                factory_native::model_output::decode_plan_consistency(result.content.as_bytes());
+            let (review, detail) = match decode {
+                Ok(model) => {
+                    let blocking = model.blocking_count();
+                    let review = base(
+                        ConsistencyReviewStatus::Completed,
+                        Some(model.verdict),
+                        model.findings.clone(),
+                        blocking,
+                        bounded_consistency_summary(&model.summary),
+                        result.provider.clone(),
+                        result.model.clone(),
+                        result.request_sha256.clone(),
+                        result.reservation_id.clone(),
+                    );
+                    (review, "completed")
+                }
+                Err(error) => {
+                    let review = base(
+                        ConsistencyReviewStatus::OutputInvalid,
+                        None,
+                        Vec::new(),
+                        0,
+                        bounded_consistency_summary(&format!(
+                            "Planner consistency review output was malformed or inconsistent: {error}"
+                        )),
+                        result.provider.clone(),
+                        result.model.clone(),
+                        result.request_sha256.clone(),
+                        result.reservation_id.clone(),
+                    );
+                    (review, "output_invalid")
+                }
+            };
+            review.validate().map_err(Error::Validation)?;
+            let saved = app.db.save_plan_consistency_review(&review).await?;
+            tracing::info!(
+                purpose = "agentic_plan_consistency_review",
+                request_id = %record.id,
+                review_id = %saved.id,
+                status = saved.status.as_str(),
+                verdict = saved.verdict.map(|verdict| verdict.as_str()).unwrap_or("NONE"),
+                blocking = saved.blocking_count,
+                outcome = detail,
+                "Planner consistency review recorded"
+            );
+            saved
+        }
+        Err(error) => {
+            let review = base(
+                ConsistencyReviewStatus::ModelFailed,
+                None,
+                Vec::new(),
+                0,
+                bounded_consistency_summary(&format!(
+                    "Planner consistency review model call failed: {error}"
+                )),
+                route_provider,
+                route_model,
+                request_sha256,
+                String::new(),
+            );
+            review.validate().map_err(Error::Validation)?;
+            app.db.save_plan_consistency_review(&review).await?
+        }
+    };
+    Ok(call_role_report)
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PlanningReadiness {
@@ -17683,6 +18879,12 @@ struct PlanningReadiness {
     review_plan_revision: Option<u32>,
     review_approved: bool,
     materials_ready: bool,
+    consistency_status: Option<String>,
+    consistency_verdict: Option<String>,
+    consistency_digest: Option<String>,
+    consistency_blocking_count: u32,
+    consistency_review_current: bool,
+    consistency_requires_owner: bool,
 }
 
 impl PlanningReadiness {
@@ -17701,6 +18903,14 @@ impl PlanningReadiness {
             Some(PlanningReadinessConflict {
                 code: "PARTICIPANT_PLAN_REQUIRED",
                 message: "a recorded participant plan matching the frozen reviewer plan is required before approval",
+            })
+        } else if self.consistency_review_current
+            && self.consistency_requires_owner
+            && self.review_status.as_deref() != Some("OWNER_APPROVED")
+        {
+            Some(PlanningReadinessConflict {
+                code: "PLAN_CONSISTENCY_REVIEW_REQUIRED",
+                message: "the Planner plan consistency review has blocking findings or did not complete; an explicit owner plan decision is required",
             })
         } else if !self.review_approved {
             Some(PlanningReadinessConflict {
@@ -18045,14 +19255,15 @@ async fn planning_readiness(
     use factory_native::planning::PlanningLane;
     use factory_native::planning::route::PlanningArtifactKind;
     let assurance = context.assurance();
-    let planning_policy = match app.db.intake_request(request_id).await {
-        Ok(record) => app
+    let intake_record = app.db.intake_request(request_id).await.ok();
+    let planning_policy = match &intake_record {
+        Some(record) => app
             .db
             .project_config(&record.project_id)
             .await
             .map(|config| config.planning)
             .unwrap_or_default(),
-        Err(_) => factory_native::planning::route::PlanningWorkflowPolicy::default(),
+        None => factory_native::planning::route::PlanningWorkflowPolicy::default(),
     };
     if context.triage.route == ChangeRoute::NoAgent {
         let reviewer_plan = factory_native::planning::route::required_reviewers_for(
@@ -18075,6 +19286,12 @@ async fn planning_readiness(
             review_plan_revision: None,
             review_approved: true,
             materials_ready: true,
+            consistency_status: None,
+            consistency_verdict: None,
+            consistency_digest: None,
+            consistency_blocking_count: 0,
+            consistency_review_current: false,
+            consistency_requires_owner: false,
         });
     }
     let mut missing = Vec::new();
@@ -18192,10 +19409,42 @@ async fn planning_readiness(
                 .as_deref()
                 .is_some_and(|sha| review.plan_sha256 == sha)
     });
+    let consistency_review = app.db.latest_plan_consistency_review(request_id).await?;
+    let consistency_summary_digest = match &intake_record {
+        Some(record) => app
+            .db
+            .get_latest_plan_summary(&record.lead_request_id)
+            .await?
+            .map(|summary| summary.digest),
+        None => None,
+    };
+    let objective_sha256 = intake_record
+        .as_ref()
+        .map(|record| sha256_hex(&record.objective));
+    let consistency_review_current = consistency_review.as_ref().is_some_and(|review| {
+        objective_sha256.as_deref().is_some_and(|objective| {
+            current_plan_sha256.as_deref().is_some_and(|plan_sha| {
+                review.binds(
+                    revision,
+                    plan_sha,
+                    consistency_summary_digest.as_deref(),
+                    objective,
+                )
+            })
+        })
+    });
+    let consistency_blocks_auto = consistency_review_current
+        && consistency_review
+            .as_ref()
+            .is_some_and(|review| review.blocks_auto_approval());
     let review_approved = review_current
-        && review.as_ref().is_some_and(|review| {
-            matches!(review.status.as_str(), "AUTO_APPROVED" | "OWNER_APPROVED")
-        });
+        && review
+            .as_ref()
+            .is_some_and(|review| match review.status.as_str() {
+                "OWNER_APPROVED" => true,
+                "AUTO_APPROVED" => !consistency_blocks_auto,
+                _ => false,
+            });
     let materials_ready = missing.is_empty() && participant_plan.ready;
     Ok(PlanningReadiness {
         lane: lane_code,
@@ -18206,6 +19455,21 @@ async fn planning_readiness(
         review_plan_revision: review.as_ref().map(|review| review.plan_revision),
         review_approved,
         materials_ready,
+        consistency_status: consistency_review
+            .as_ref()
+            .map(|review| review.status.as_str().to_owned()),
+        consistency_verdict: consistency_review
+            .as_ref()
+            .and_then(|review| review.verdict.map(|verdict| verdict.as_str().to_owned())),
+        consistency_digest: consistency_review
+            .as_ref()
+            .map(|review| review.digest.clone()),
+        consistency_blocking_count: consistency_review
+            .as_ref()
+            .map(|review| review.blocking_count)
+            .unwrap_or(0),
+        consistency_review_current,
+        consistency_requires_owner: consistency_blocks_auto,
     })
 }
 
@@ -18518,6 +19782,130 @@ async fn archive_agentic_openspec(
     }
 }
 
+async fn get_agentic_plan_consistency_review(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let record = match app.db.intake_request(&id).await {
+        Ok(record) => record,
+        Err(error) => return api_error(error),
+    };
+    let latest = match app.db.latest_plan_consistency_review(&record.id).await {
+        Ok(review) => review,
+        Err(error) => return api_error(error),
+    };
+    let reviews = match app.db.plan_consistency_reviews(&record.id).await {
+        Ok(reviews) => reviews,
+        Err(error) => return api_error(error),
+    };
+    Json(json!({
+        "review": latest.as_ref().map(consistency_review_value),
+        "reviews": reviews.iter().map(consistency_review_value).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+async fn run_agentic_plan_consistency_review(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let record = match app.db.intake_request(&id).await {
+        Ok(record) => record,
+        Err(error) => return api_error(error),
+    };
+    let lock = agentic_request_lock(&record.id);
+    let _guard = lock.lock().await;
+    if let Some(response) = withdrawn_conflict(&app, &record.lead_request_id).await {
+        return response;
+    }
+    let plan = match app.db.latest_planning_artifact(&record.id, "PLAN").await {
+        Ok(plan) => plan,
+        Err(Error::NotFound) => {
+            return agentic_conflict(
+                "PLAN_REQUIRED",
+                "a persisted PLAN artifact is required before a Planner consistency review",
+            );
+        }
+        Err(error) => return api_error(error),
+    };
+    let review = match run_plan_consistency_review(&app, &record, &plan).await {
+        Ok(review) => review,
+        Err(error) => return api_error(error),
+    };
+    // A fresh blocking/failed review for the exact current plan invalidates a
+    // deterministic auto-approval and records a new PENDING owner decision.
+    // An existing OWNER_APPROVED decision is owner authority and is preserved.
+    let mut plan_review = app.db.latest_plan_review(&record.id).await.ok();
+    if review.status != factory_native::planning::consistency::ConsistencyReviewStatus::NotTested
+        && review.binds(
+            plan.revision,
+            &plan.content_sha256,
+            review.summary_digest.as_deref(),
+            &review.objective_sha256,
+        )
+        && review.requires_owner_review()
+        && plan_review
+            .as_ref()
+            .is_some_and(|current| current.status == "AUTO_APPROVED")
+    {
+        let rationale = format!(
+            "The Planner consistency review is {} ({} blocking finding(s), digest {}); an explicit owner plan decision is required.",
+            review.status.as_str(),
+            review.blocking_count,
+            review.digest
+        );
+        match app
+            .db
+            .save_plan_review(factory_native::db::NewPlanReview {
+                request_id: &record.id,
+                plan_revision: plan.revision,
+                plan_sha256: &plan.content_sha256,
+                status: "PENDING",
+                principal_id: "core:planning",
+                rationale: &rationale,
+                points: 0,
+            })
+            .await
+        {
+            Ok(saved) => plan_review = Some(saved),
+            Err(error) => return api_error(error),
+        }
+    }
+    let body = json!({
+        "review": consistency_review_value(&review),
+        "reviewRecorded": true,
+        "planReview": plan_review,
+    });
+    use factory_native::planning::consistency::ConsistencyReviewStatus;
+    match review.status {
+        ConsistencyReviewStatus::Completed | ConsistencyReviewStatus::NotTested => {
+            Json(body).into_response()
+        }
+        ConsistencyReviewStatus::OutputInvalid => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "the Planner consistency review output was malformed or inconsistent; the plan cannot be auto-approved",
+                "code": "PLAN_CONSISTENCY_OUTPUT_INVALID",
+                "review": body["review"].clone(),
+                "reviewRecorded": true,
+                "planReview": body["planReview"].clone(),
+            })),
+        )
+            .into_response(),
+        ConsistencyReviewStatus::ModelFailed => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "the Planner consistency review model call failed; the plan cannot be auto-approved",
+                "code": "PLAN_CONSISTENCY_MODEL_FAILED",
+                "review": body["review"].clone(),
+                "reviewRecorded": true,
+                "planReview": body["planReview"].clone(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
 async fn get_agentic_planning(
     State(app): State<Arc<App>>,
     AxumPath(id): AxumPath<String>,
@@ -18537,6 +19925,14 @@ async fn get_agentic_planning(
     let review = match app.db.latest_plan_review(&record.id).await {
         Ok(review) => Some(review),
         Err(Error::NotFound) => None,
+        Err(error) => return api_error(error),
+    };
+    let consistency_review = match app.db.latest_plan_consistency_review(&record.id).await {
+        Ok(review) => review,
+        Err(error) => return api_error(error),
+    };
+    let consistency_reviews = match app.db.plan_consistency_reviews(&record.id).await {
+        Ok(reviews) => reviews,
         Err(error) => return api_error(error),
     };
     let workflow = match app.db.workflow_run_for_request(&record.id).await {
@@ -18559,6 +19955,8 @@ async fn get_agentic_planning(
         "signals": context.planning_signals,
         "artifacts": artifacts,
         "review": review,
+        "consistencyReview": consistency_review.as_ref().map(consistency_review_value),
+        "consistencyReviews": consistency_reviews.iter().map(consistency_review_value).collect::<Vec<_>>(),
         "workflow": workflow,
         "missingArtifacts": readiness.missing_artifacts,
         "participantPlan": readiness.participant_plan,
@@ -18567,6 +19965,12 @@ async fn get_agentic_planning(
         "reviewRevision": readiness.review_plan_revision,
         "reviewApproved": readiness.review_approved,
         "materialsReady": readiness.materials_ready,
+        "consistencyStatus": readiness.consistency_status,
+        "consistencyVerdict": readiness.consistency_verdict,
+        "consistencyDigest": readiness.consistency_digest,
+        "consistencyBlockingCount": readiness.consistency_blocking_count,
+        "consistencyReviewCurrent": readiness.consistency_review_current,
+        "consistencyRequiresOwner": readiness.consistency_requires_owner,
         "ready": readiness.ready(),
         "startReady": start_ready,
     }))
@@ -22699,41 +24103,63 @@ async fn autonomous_start_intake(app: &Arc<App>, id: &str) -> Result<(), Error> 
         return Ok(());
     }
     ensure_planning_ready_or_error(app, &context.intake).await?;
+    let proposal_risk = app
+        .db
+        .lead_proposal(&context.lead.id)
+        .await
+        .ok()
+        .and_then(|record| {
+            serde_json::from_str::<factory_native::lead::LeadPlanProposal>(&record.proposal_json)
+                .ok()
+        })
+        .map(|proposal| proposal.risk_class)
+        .unwrap_or(factory_native::lead::RiskClass::R0);
     let global_reserved = factory_native::db::RESERVED_MATTERS
         .iter()
         .map(|matter| (*matter).to_string())
         .collect::<Vec<_>>();
     if let Some(matter) = reserved_matter_triggered(&context.lead.objective, &global_reserved) {
-        return Err(Error::Forbidden(format!(
-            "autonomous execution of reserved matter {matter} requires an explicit owner decision"
-        )));
+        let draft = factory_native::autonomy_exception::PolicyDraft {
+            project_id: context.intake.project_id.clone(),
+            effect: matter.clone(),
+            parameters: BTreeMap::from([(
+                "objectiveSha256".to_owned(),
+                sha256_hex(&context.lead.objective),
+            )]),
+            external: false,
+            risk_class: proposal_risk,
+            estimated_cost_micros: None,
+            budget_used_micros: None,
+        };
+        require_autonomy_exception(
+            app,
+            &context.intake.project_id,
+            Some(&context.lead.id),
+            &draft,
+            &[
+                factory_native::lead::RiskClass::R0,
+                factory_native::lead::RiskClass::R1,
+                factory_native::lead::RiskClass::R2,
+                factory_native::lead::RiskClass::R3,
+            ],
+            Some(factory_native::autonomy_exception::AutonomyExceptionKind::ReservedAction),
+            &format!(
+                "Autonomous start of reserved matter {matter} requires an explicit Owner exception bound to this request"
+            ),
+        )
+        .await?;
     }
     if let Some(charter) = app
         .db
         .active_agentic_charter(&context.intake.project_id)
         .await?
     {
-        let risk = app
-            .db
-            .lead_proposal(&context.lead.id)
-            .await
-            .ok()
-            .and_then(|record| {
-                serde_json::from_str::<factory_native::lead::LeadPlanProposal>(
-                    &record.proposal_json,
-                )
-                .ok()
-            })
-            .map(|proposal| proposal.risk_class)
-            .unwrap_or(factory_native::lead::RiskClass::R0);
-        let reserved =
-            reserved_matter_triggered(&context.lead.objective, &charter.reserved_matters);
         if !charter.domains.iter().any(|domain| domain == "repository") {
             return Err(Error::Forbidden(
                 "the owner charter does not cover the repository execution domain".into(),
             ));
         }
-        if !charter.execution_autonomy || risk > charter.risk_appetite || reserved.is_some() {
+        if !charter.execution_autonomy || proposal_risk > charter.risk_appetite {
             return Err(Error::Forbidden(
                 "autonomous execution requires an explicit owner decision under the active charter"
                     .into(),
@@ -22828,6 +24254,7 @@ fn autopilot_step_error(step: &str, status: StatusCode, value: &Value) -> Error 
         "PLAN_ARTIFACTS_REQUIRED" => "PLAN_ARTIFACTS_REQUIRED",
         "PLAN_REVIEW_REQUIRED" => "PLAN_REVIEW_REQUIRED",
         "PLAN_REVIEW_REJECTED" => "PLAN_REVIEW_REJECTED",
+        "AUTONOMY_EXCEPTION_REQUIRED" => "AUTONOMY_EXCEPTION_REQUIRED",
         "PARTICIPANT_PLAN_REQUIRED" => "PARTICIPANT_PLAN_REQUIRED",
         "WORK_GRAPH_REQUIRED" => "WORK_GRAPH_REQUIRED",
         "REVIEWER_INDEPENDENCE_REQUIRED" => "REVIEWER_INDEPENDENCE_REQUIRED",
@@ -22953,7 +24380,9 @@ fn autopilot_stop(error: &Error) -> AutopilotStop {
             // replans it; it waits for a new authenticated owner decision,
             // withdrawal or a new request. Keeping the Lead READY lets a later
             // reversal approval become effective without inventing authority.
-            "PLAN_REVIEW_REQUIRED" | "PLAN_REVIEW_REJECTED" => AutopilotStop::WaitOwner,
+            "PLAN_REVIEW_REQUIRED" | "PLAN_REVIEW_REJECTED" | "AUTONOMY_EXCEPTION_REQUIRED" => {
+                AutopilotStop::WaitOwner
+            }
             // The licence delegation is protected Owner authority. An invalid
             // model review is not retried automatically; it waits for an
             // operator/audit decision instead of terminalizing the Lead.
@@ -23147,21 +24576,6 @@ async fn ensure_plan_review_for_current_plan(
         code: "PLAN_ARTIFACTS_REQUIRED",
         message: "the stored STACK artifact is not decodable".into(),
     })?;
-    let owner_required =
-        plan_review_owner_required(policy.lane, &policy.signals, policy.assurance, &stack);
-    let (status, principal, rationale) = if owner_required {
-        (
-            "PENDING",
-            "core:planning",
-            "The plan requires an authenticated owner decision under the frozen policy.",
-        )
-    } else {
-        (
-            "AUTO_APPROVED",
-            "core:auto-plan-review",
-            "The plan satisfies the deterministic auto-approval policy for its lane and assurance.",
-        )
-    };
     let plan = app
         .db
         .planning_artifact(&record.id, "PLAN", plan_revision)
@@ -23172,6 +24586,53 @@ async fn ensure_plan_review_for_current_plan(
             message: "the plan artifact changed while recovering its review".into(),
         });
     }
+    let summary_digest = app
+        .db
+        .get_latest_plan_summary(&record.lead_request_id)
+        .await?
+        .map(|summary| summary.digest);
+    let objective_sha256 = sha256_hex(&record.objective);
+    let consistency_review = match app.db.latest_plan_consistency_review(&record.id).await? {
+        Some(review)
+            if review.binds(
+                plan_revision,
+                plan_sha256,
+                summary_digest.as_deref(),
+                &objective_sha256,
+            ) =>
+        {
+            review
+        }
+        _ => run_plan_consistency_review(app, record, &plan_artifact).await?,
+    };
+    let consistency_forced = consistency_review.requires_owner_review();
+    let owner_required =
+        plan_review_owner_required(policy.lane, &policy.signals, policy.assurance, &stack)
+            || consistency_forced;
+    let consistency_note = if consistency_forced {
+        format!(
+            " The Planner consistency review is {} ({} blocking finding(s), digest {}).",
+            consistency_review.status.as_str(),
+            consistency_review.blocking_count,
+            consistency_review.digest
+        )
+    } else {
+        String::new()
+    };
+    let rationale = if owner_required {
+        format!(
+            "The plan requires an authenticated owner decision under the frozen policy.{consistency_note}"
+        )
+    } else {
+        format!(
+            "The plan satisfies the deterministic auto-approval policy for its lane and assurance.{consistency_note}"
+        )
+    };
+    let (status, principal) = if owner_required {
+        ("PENDING", "core:planning")
+    } else {
+        ("AUTO_APPROVED", "core:auto-plan-review")
+    };
     if let Some(response) = withdrawn_conflict(app, &record.lead_request_id).await {
         return Err(autopilot_response_error(response, "plan-review").await);
     }
@@ -23182,7 +24643,7 @@ async fn ensure_plan_review_for_current_plan(
             plan_sha256,
             status,
             principal_id: principal,
-            rationale,
+            rationale: &rationale,
             points: stack.autonomy_points,
         })
         .await?;
@@ -24618,6 +26079,12 @@ async fn assess_intake_request(
         .await
         .languages
         .is_empty();
+    let conversation = match load_lead_conversation_context(&app, &lead.id, Some(&record.id)).await
+    {
+        Ok(context) => context,
+        Err(error) => return api_error(error),
+    };
+    let conversation = (!conversation.is_empty()).then_some(&conversation);
     let (assessment, proposal) = match factory_native::lead_model::assess(
         &gateway,
         &app.db,
@@ -24630,6 +26097,7 @@ async fn assess_intake_request(
             grant: &grant,
             now: chrono::Utc::now(),
             greenfield,
+            conversation,
         },
     )
     .await
@@ -48148,6 +49616,714 @@ mod tests {
         }
         app.db.close().await;
         let _ = std::fs::remove_dir_all(root);
+    }
+    async fn wave8_call(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<&str>,
+    ) -> (StatusCode, Value) {
+        use tower::ServiceExt;
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", "Bearer local-owner");
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(body.map_or_else(axum::body::Body::empty, |body| {
+                axum::body::Body::from(body.to_owned())
+            }))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn wave8_autonomy_exception_routes_are_exact_audited_and_expire() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-wave8-exceptions-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_wave12_fixtures("owner").await.unwrap();
+        let router = build_router(app.clone());
+        let project = "project-wp10-browser";
+        let request = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let create_uri = format!("/projects/{project}/autonomy-exceptions");
+        let body = r#"{
+            "requestId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            "kind":"RESERVED_ACTION",
+            "effect":"merge_protected_branch",
+            "parameters":{"candidateId":"candidate-1","commitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "external":true,
+            "riskClass":"R0",
+            "rationale":"Merge the exact reviewed candidate into the protected branch",
+            "idempotencyKey":"wave8-exception-1",
+            "expiresAt":"2099-01-01T00:00:00Z"
+        }"#;
+        let (status, created) = wave8_call(&router, "POST", &create_uri, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let exception = &created["exception"];
+        let exception_id = exception["id"].as_str().unwrap().to_owned();
+        let digest = exception["draftDigest"].as_str().unwrap().to_owned();
+        assert_eq!(digest.len(), 64);
+        assert_eq!(exception["status"], "PENDING");
+        assert_eq!(exception["kind"], "RESERVED_ACTION");
+        assert_eq!(exception["effect"], "merge_protected_branch");
+        assert_eq!(exception["external"], true);
+        assert_eq!(exception["riskClass"], "R0");
+        assert_eq!(exception["requestId"], format!("lead-{request}"));
+        let (status, replay) = wave8_call(&router, "POST", &create_uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["created"], false);
+        assert_eq!(replay["exception"]["id"], exception_id);
+
+        let forbidden = r#"{
+            "kind":"RESERVED_ACTION",
+            "effect":"credentials",
+            "riskClass":"R0",
+            "rationale":"Attempt to exempt credentials",
+            "idempotencyKey":"wave8-exception-forbidden"
+        }"#;
+        let (status, forbidden_body) =
+            wave8_call(&router, "POST", &create_uri, Some(forbidden)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(forbidden_body["code"], "AUTONOMY_EFFECT_FORBIDDEN");
+
+        let decide_uri = format!("/autonomy-exceptions/{exception_id}/decide");
+        let wrong = format!(
+            r#"{{"expectedDigest":"{}","decision":"APPROVE","reason":"wrong digest"}}"#,
+            "0".repeat(64)
+        );
+        let (status, wrong_body) = wave8_call(&router, "POST", &decide_uri, Some(&wrong)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(wrong_body["code"], "AUTONOMY_EXCEPTION_DIGEST_MISMATCH");
+        let approve = format!(
+            r#"{{"expectedDigest":"{digest}","decision":"APPROVE","reason":"reviewed exact candidate"}}"#
+        );
+        let (status, approved) = wave8_call(&router, "POST", &decide_uri, Some(&approve)).await;
+        assert_eq!(status, StatusCode::OK, "{approved}");
+        assert_eq!(approved["exception"]["status"], "APPROVED");
+        assert_eq!(approved["exception"]["decidedBy"], "local-owner");
+        let (status, replay_decision) =
+            wave8_call(&router, "POST", &decide_uri, Some(&approve)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay_decision["exception"]["status"], "APPROVED");
+        let deny =
+            format!(r#"{{"expectedDigest":"{digest}","decision":"DENY","reason":"cannot flip"}}"#);
+        let (status, flip) = wave8_call(&router, "POST", &decide_uri, Some(&deny)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(flip["code"], "AUTONOMY_EXCEPTION_ALREADY_DECIDED");
+
+        let expired_body = r#"{
+            "kind":"EXTERNAL_EFFECT",
+            "effect":"open_pr",
+            "external":true,
+            "riskClass":"R1",
+            "rationale":"Expired draft",
+            "idempotencyKey":"wave8-exception-expired",
+            "expiresAt":"2020-01-01T00:00:00Z"
+        }"#;
+        let (status, expired_created) =
+            wave8_call(&router, "POST", &create_uri, Some(expired_body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{expired_created}");
+        let expired_id = expired_created["exception"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let expired_digest = expired_created["exception"]["draftDigest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (status, expired_list) = wave8_call(
+            &router,
+            "GET",
+            &format!("/projects/{project}/autonomy-exceptions?status=EXPIRED"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{expired_list}");
+        assert_eq!(
+            expired_list["exceptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["id"] == expired_id)
+                .count(),
+            1
+        );
+        let expired_approve = format!(
+            r#"{{"expectedDigest":"{expired_digest}","decision":"APPROVE","reason":"too late"}}"#
+        );
+        let (status, expired_decide) = wave8_call(
+            &router,
+            "POST",
+            &format!("/autonomy-exceptions/{expired_id}/decide"),
+            Some(&expired_approve),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(expired_decide["code"], "AUTONOMY_EXCEPTION_EXPIRED");
+
+        let (status, pending) = wave8_call(&router, "GET", "/autonomy-exceptions", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            pending["exceptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| { entry["status"] != "PENDING" })
+        );
+        let events = app.db.events().await.unwrap();
+        assert!(events.iter().any(|event| {
+            event.kind == "autonomy.exception_requested"
+                && event.detail.contains(&exception_id)
+                && event.detail.contains(&digest)
+        }));
+        assert!(events.iter().any(|event| {
+            event.kind == "autonomy.exception_decided"
+                && event.detail.contains(&exception_id)
+                && event.detail.contains("APPROVED")
+                && !event.detail.contains("reviewed exact candidate")
+        }));
+        app.db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn wave8_policy_gate_is_request_bound_and_forbidden_effects_never_exempt() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-wave8-gate-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_wave12_fixtures("owner").await.unwrap();
+        let project = "project-wp10-browser";
+        let request = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let lead = format!("lead-{request}");
+        // No charter: a forbidden effect is refused before any exception lookup.
+        let forbidden = factory_native::autonomy_exception::PolicyDraft {
+            project_id: project.into(),
+            effect: "credentials".into(),
+            parameters: Default::default(),
+            external: false,
+            risk_class: factory_native::lead::RiskClass::R0,
+            estimated_cost_micros: None,
+            budget_used_micros: None,
+        };
+        let error = require_autonomy_exception(
+            &app,
+            project,
+            Some(&lead),
+            &forbidden,
+            &[factory_native::lead::RiskClass::R0],
+            None,
+            "forbidden draft",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, Error::Forbidden(_)));
+
+        // A reserved external merge requires an exact request-bound exception
+        // when the active charter reserves it.
+        let charter = factory_native::autonomy_charter::AutonomyCharter {
+            schema_version: 1,
+            project_id: project.into(),
+            revision: 1,
+            scope_summary: "Bounded autonomy".into(),
+            excluded_paths: Vec::new(),
+            budgets: factory_native::autonomy_charter::AutonomyBudgets::unlimited(),
+            allowed_external_effects: vec!["open_pr".into()],
+            reserved_actions: vec!["merge_protected_branch".into()],
+            active: true,
+            created_at: "2026-12-23T00:00:00Z".into(),
+            content_hash: String::new(),
+        }
+        .seal();
+        app.db
+            .save_autonomy_charter("owner", &charter)
+            .await
+            .unwrap();
+        let merge_draft = factory_native::autonomy_exception::PolicyDraft {
+            project_id: project.into(),
+            effect: "merge_protected_branch".into(),
+            parameters: BTreeMap::from([("candidateId".into(), "candidate-1".into())]),
+            external: true,
+            risk_class: factory_native::lead::RiskClass::R0,
+            estimated_cost_micros: None,
+            budget_used_micros: None,
+        };
+        let blocked = require_autonomy_exception(
+            &app,
+            project,
+            Some(&lead),
+            &merge_draft,
+            &[factory_native::lead::RiskClass::R0],
+            None,
+            "merge protected branch",
+        )
+        .await
+        .unwrap_err();
+        let Error::IntakeConflict { code, message } = blocked else {
+            panic!("expected typed autonomy exception conflict");
+        };
+        assert_eq!(code, "AUTONOMY_EXCEPTION_REQUIRED");
+        assert!(message.contains(&merge_draft.digest()));
+        let pending = app.db.autonomy_exceptions_for_request(&lead).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].status,
+            factory_native::autonomy_exception::AutonomyExceptionStatus::Pending
+        );
+        // Repeating the gate is idempotent and never auto-approves or duplicates.
+        let _ = require_autonomy_exception(
+            &app,
+            project,
+            Some(&lead),
+            &merge_draft,
+            &[factory_native::lead::RiskClass::R0],
+            None,
+            "merge protected branch",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            app.db
+                .autonomy_exceptions_for_request(&lead)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        // Approve only after an explicit owner decision bound to the digest.
+        app.db
+            .decide_autonomy_exception(factory_native::db::DecideAutonomyException {
+                exception_id: &pending[0].id,
+                expected_digest: &merge_draft.digest(),
+                decision: factory_native::autonomy_exception::AutonomyExceptionDecision::Approve,
+                actor: "local-owner",
+                reason: "exact candidate merge",
+            })
+            .await
+            .unwrap();
+        require_autonomy_exception(
+            &app,
+            project,
+            Some(&lead),
+            &merge_draft,
+            &[factory_native::lead::RiskClass::R0],
+            None,
+            "merge protected branch",
+        )
+        .await
+        .unwrap();
+        // Same project but another request or changed parameter cannot reuse it.
+        let changed = factory_native::autonomy_exception::PolicyDraft {
+            parameters: BTreeMap::from([("candidateId".into(), "candidate-2".into())]),
+            ..merge_draft.clone()
+        };
+        let changed_error = require_autonomy_exception(
+            &app,
+            project,
+            Some(&lead),
+            &changed,
+            &[factory_native::lead::RiskClass::R0],
+            None,
+            "merge protected branch",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            changed_error,
+            Error::IntakeConflict {
+                code: "AUTONOMY_EXCEPTION_REQUIRED",
+                ..
+            }
+        ));
+        // An exhausted optional charter repair budget uses the same exact gate
+        // with the OVER_BUDGET classification.
+        let budget_draft = factory_native::autonomy_exception::PolicyDraft {
+            project_id: project.into(),
+            effect: "repair".into(),
+            parameters: BTreeMap::from([("candidateId".into(), "candidate-2".into())]),
+            external: false,
+            risk_class: factory_native::lead::RiskClass::R1,
+            estimated_cost_micros: None,
+            budget_used_micros: None,
+        };
+        let budget_blocked = require_autonomy_exception(
+            &app,
+            project,
+            Some(&lead),
+            &budget_draft,
+            &[
+                factory_native::lead::RiskClass::R0,
+                factory_native::lead::RiskClass::R1,
+            ],
+            Some(factory_native::autonomy_exception::AutonomyExceptionKind::OverBudget),
+            "repair cycle budget exhausted",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            budget_blocked,
+            Error::IntakeConflict {
+                code: "AUTONOMY_EXCEPTION_REQUIRED",
+                ..
+            }
+        ));
+        assert!(
+            app.db
+                .autonomy_exceptions_for_request(&lead)
+                .await
+                .unwrap()
+                .iter()
+                .any(|exception| {
+                    exception.kind
+                        == factory_native::autonomy_exception::AutonomyExceptionKind::OverBudget
+                        && exception.draft == budget_draft
+                        && exception.status
+                            == factory_native::autonomy_exception::AutonomyExceptionStatus::Pending
+                })
+        );
+        app.db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn wave8_plan_consistency_review_is_exposed_and_blocks_auto_approval() {
+        use factory_native::planning::consistency::{
+            ConsistencyFindingCategory, ConsistencyFindingSeverity,
+            PLAN_CONSISTENCY_SCHEMA_VERSION, PlanConsistencyFinding, PlanConsistencyReview,
+            consistency_input_digest,
+        };
+        use factory_native::planning::consistency::{
+            ConsistencyReviewStatus as Status, PlanConsistencyVerdict as Verdict,
+        };
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-wave8-consistency-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_wave12_fixtures("owner").await.unwrap();
+        let request = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let plan_json = json!({
+            "schemaVersion": 1,
+            "requestId": request,
+            "lane": "DELEGATED",
+            "planRevision": 1,
+            "graphSha256": "a".repeat(64),
+            "requiredArtifacts": ["PLAN","STACK","ARCHITECTURE","DOCUMENTATION","SKILL","DOD"],
+            "reviewerPlan": {"roles":["FUNCTIONAL","CODE_QUALITY"],"required":["FUNCTIONAL","CODE_QUALITY"],"independentPrincipals":true},
+            "openspecRequired": false,
+            "planReviewRequired": true,
+            "signals": {
+                "objective": "Bounded fixture objective",
+                "greenfield": false,
+                "large": false,
+                "missingDocs": false,
+                "missingStack": false,
+                "architectureUncertainty": false,
+                "publicContract": false,
+                "dataOrSchema": false,
+                "securityBoundary": false,
+                "crossModule": false,
+                "changedFiles": 1,
+                "expectedUnits": 1,
+                "explicitRepair": false
+            },
+            "assurance": "Standard",
+            "createdAt": "2026-12-23T00:00:00Z"
+        });
+        let plan = app
+            .db
+            .save_planning_artifact(request, "PLAN", 1, &plan_json.to_string())
+            .await
+            .unwrap();
+        // Without a configured Planner route the explicit review records
+        // NOT_TESTED and never fabricates an approval.
+        let router = build_router(app.clone());
+        let uri = format!("/agentic/requests/{request}/plan-consistency-review");
+        let (status, not_tested) = wave8_call(&router, "POST", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{not_tested}");
+        assert_eq!(not_tested["review"]["status"], "NOT_TESTED");
+        assert_eq!(not_tested["review"]["role"], "planner");
+        assert!(not_tested["review"]["verdict"].is_null());
+        let (status, read) = wave8_call(&router, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(read["review"]["status"], "NOT_TESTED");
+        assert_eq!(read["reviews"].as_array().map(Vec::len), Some(1));
+
+        // Insert a deterministic completed review with a blocking finding for
+        // the exact plan/objective snapshot. Auto-approval readiness must not
+        // treat it as approved, while an explicit OWNER_APPROVED decision
+        // remains the higher authority.
+        let intake = app.db.intake_request(request).await.unwrap();
+        let lead = app.db.lead_request(&intake.lead_request_id).await.unwrap();
+        let objective_sha = sha256_hex(&lead.objective);
+        let summary_digest: Option<String> = app
+            .db
+            .get_latest_plan_summary(&lead.id)
+            .await
+            .unwrap()
+            .map(|summary| summary.digest);
+        let review = PlanConsistencyReview {
+            schema_version: PLAN_CONSISTENCY_SCHEMA_VERSION,
+            id: "wave8-blocking-review".into(),
+            request_id: request.into(),
+            plan_revision: 1,
+            plan_sha256: plan.content_sha256.clone(),
+            objective_sha256: objective_sha.clone(),
+            summary_digest: summary_digest.clone(),
+            status: Status::Completed,
+            verdict: Some(Verdict::ChangesRequired),
+            findings: vec![PlanConsistencyFinding {
+                id: "F-1".into(),
+                severity: ConsistencyFindingSeverity::Blocking,
+                category: ConsistencyFindingCategory::Verification,
+                message: "the plan omits the required negative check evidence".into(),
+                evidence_refs: vec!["PLAN:1".into()],
+            }],
+            blocking_count: 1,
+            summary: "one blocking consistency finding".into(),
+            role: "planner".into(),
+            route_revision: 2,
+            provider: "fixture".into(),
+            model: "planner-model".into(),
+            model_request_sha256: "b".repeat(64),
+            model_call_id: "call-1".into(),
+            input_digest: consistency_input_digest(
+                request,
+                1,
+                &plan.content_sha256,
+                summary_digest.as_deref(),
+                &objective_sha,
+                &"c".repeat(64),
+            ),
+            created_at: "2026-12-23T00:00:01Z".into(),
+            digest: String::new(),
+        }
+        .seal();
+        app.db.save_plan_consistency_review(&review).await.unwrap();
+        app.db
+            .save_plan_review(factory_native::db::NewPlanReview {
+                request_id: request,
+                plan_revision: 1,
+                plan_sha256: &plan.content_sha256,
+                status: "AUTO_APPROVED",
+                principal_id: "core:auto-plan-review",
+                rationale: "old deterministic auto approval",
+                points: 0,
+            })
+            .await
+            .unwrap();
+        let (status, readiness) = wave8_call(
+            &router,
+            "GET",
+            &format!("/agentic/requests/{request}/planning"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{readiness}");
+        assert_eq!(
+            readiness["consistencyReview"]["id"],
+            "wave8-blocking-review"
+        );
+        assert_eq!(
+            readiness["consistencyReview"]["verdict"],
+            "CHANGES_REQUIRED"
+        );
+        assert_eq!(readiness["consistencyBlockingCount"], 1);
+        assert_eq!(readiness["consistencyReviewCurrent"], true);
+        assert_eq!(readiness["consistencyRequiresOwner"], true);
+        assert_eq!(readiness["reviewApproved"], false);
+        assert_eq!(readiness["ready"], false);
+        assert_eq!(
+            readiness["consistencyReview"]["findings"][0]["severity"],
+            "BLOCKING"
+        );
+        // Owner authority remains intact: explicit owner approval is not
+        // silently overridden by the deterministic auto-approval block.
+        app.db
+            .save_plan_review(factory_native::db::NewPlanReview {
+                request_id: request,
+                plan_revision: 1,
+                plan_sha256: &plan.content_sha256,
+                status: "OWNER_APPROVED",
+                principal_id: "local-owner",
+                rationale: "owner reviewed the blocking finding and approved",
+                points: 0,
+            })
+            .await
+            .unwrap();
+        let (status, owner_readiness) = wave8_call(
+            &router,
+            "GET",
+            &format!("/agentic/requests/{request}/planning"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{owner_readiness}");
+        assert_eq!(owner_readiness["reviewApproved"], true);
+        assert_eq!(owner_readiness["consistencyRequiresOwner"], true);
+        app.db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn wave8_plan_summary_questions_and_followup_messages_are_durable() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-wave8-chat-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        app.db.seed_wave12_fixtures("owner").await.unwrap();
+        let router = build_router(app.clone());
+        let request = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let summary_uri = format!("/agentic/requests/{request}/plan-summary");
+        let body = r#"{
+            "what":"Deliver the bounded change",
+            "changes":["src/lib.rs"],
+            "verification_summary":"unit and negative tests",
+            "risk_summary":"local only",
+            "external_effects":["open_pr"],
+            "questions":[{
+                "question_id":"summary-q-1",
+                "kind":"FREE_TEXT",
+                "prompt":"Which compatibility constraint matters most?",
+                "options":[],
+                "required":true,
+                "answer":null,
+                "status":"ASKED"
+            }]
+        }"#;
+        let (status, saved) = wave8_call(&router, "POST", &summary_uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["questions"][0]["questionId"], "summary-q-1");
+        let (status, questions) = wave8_call(
+            &router,
+            "GET",
+            &format!("/agentic/requests/{request}/questions"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{questions}");
+        assert_eq!(
+            questions
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|question| question["questionId"] == "summary-q-1")
+                .count(),
+            1
+        );
+        let (status, answered) = wave8_call(
+            &router,
+            "POST",
+            &format!("/agentic/requests/{request}/questions/summary-q-1/answer"),
+            Some(r#"{"answer":"Keep the public API stable."}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        assert_eq!(answered["status"], "ANSWERED");
+
+        // A durable operator message is returned in order in the request
+        // projection (the conversation context itself is bounded/redacted in
+        // lead_chat unit tests and never persisted as a second body).
+        let (status, messaged) = wave8_call(
+            &router,
+            "POST",
+            &format!("/intake/requests/{request}/message"),
+            Some(
+                r#"{"body":"Please preserve the existing response schema.","idempotency_key":"wave8-message-1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{messaged}");
+        let messages = messaged["messages"].as_array().unwrap();
+        assert!(messages.iter().any(|message| {
+            message["role"] == "operator"
+                && message["body"] == "Please preserve the existing response schema."
+        }));
+        assert_eq!(
+            messaged["autonomyExceptions"].as_array().map(Vec::len),
+            Some(0)
+        );
+        app.db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn wave8_fixture_eval_matrix_route_persists_and_keeps_fixture_labels() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-wave8-evals-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        let router = build_router(app.clone());
+        let (status, created) =
+            wave8_call(&router, "POST", "/evaluations/fixture-matrix", None).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["fixtureOnly"], true);
+        assert_eq!(created["liveProvider"], "NOT_TESTED");
+        assert_eq!(created["report"]["fixtureOnly"], true);
+        assert_eq!(created["report"]["liveProvider"], "NOT_TESTED");
+        assert_eq!(created["report"]["productivityCapsApplied"], false);
+        assert_eq!(created["report"]["totals"]["fixtures"], 5);
+        assert_eq!(
+            created["report"]["fixtures"].as_array().map(Vec::len),
+            Some(5)
+        );
+        assert_eq!(created["report"]["digest"].as_str().map(str::len), Some(64));
+        let stacks = created["report"]["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fixture| fixture["stack"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        for stack in ["cargo", "node", "python", "go", "generic"] {
+            assert!(stacks.contains(stack), "missing stack {stack}");
+        }
+        let (status, latest) =
+            wave8_call(&router, "GET", "/evaluations/fixture-matrix", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(latest["latest"]["id"], created["run"]["id"]);
+        assert_eq!(latest["latest"]["fixtureCount"], 5);
+        let events = app.db.events().await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == "evaluation.fixture_matrix_recorded")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == "evaluation.fixture_arm_measured")
+                .count(),
+            10
+        );
+        for event in events {
+            assert!(!event.detail.contains("objective"));
+            assert!(!event.detail.contains("source"));
+        }
+        app.db.close().await;
+        let _ = std::fs::remove_file(path);
     }
 }
 

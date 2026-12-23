@@ -512,6 +512,9 @@ pub const EVENT_KINDS: &[&str] = &[
     "workflow.step.started",
     "workflow.step.succeeded",
     "config.exported",
+    "evaluation.fixture_matrix_recorded",
+    "evaluation.fixture_arm_measured",
+    "plan.consistency_reviewed",
     "config.validated",
     "config.imported",
 ];
@@ -1293,7 +1296,9 @@ mod agentic_operations;
 mod agentic_participants;
 mod agentic_plans;
 mod autonomy_exceptions;
+mod consistency;
 mod delegations;
+mod fixture_evals;
 pub use autonomy_exceptions::{DecideAutonomyException, NewAutonomyException};
 mod execution_profiles;
 pub use execution_profiles::{

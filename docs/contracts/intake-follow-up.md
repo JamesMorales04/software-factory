@@ -129,6 +129,14 @@ The Request workspace must show:
 - no control that approves, starts or mutates a child outside Core;
 - EN/ES copy and non-color state cues.
 
+## 7.1 Conversation context
+
+Durable messages, answered Lead questions and the latest `PlanSummary` are
+projected as bounded/redacted untrusted conversation context into Lead
+assessment and planning/consistency prompts. A follow-up's objective is its
+source message body; it never inherits parent plans/evidence. See
+[lead conversation](lead-conversation.md).
+
 ## 8. Failure codes
 
 | Code | Meaning |

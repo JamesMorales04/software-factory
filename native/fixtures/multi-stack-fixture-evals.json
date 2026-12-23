@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "corpusId": "W8-MULTI-STACK-FIXTURE-1",
+  "fixtureOnly": true,
+  "source": "Deterministic local fixture data authored for W8; not live provider or real-agent inference.",
+  "fixtures": [
+    {
+      "id": "cargo-library",
+      "stack": "cargo",
+      "objective": "Add a bounded parsing helper with unit and negative tests in an existing Cargo crate.",
+      "baseline": {
+        "acceptedDelivery": false,
+        "repairCycles": 2,
+        "interventions": 1,
+        "wallTimeMs": 182000,
+        "inputTokens": 5200,
+        "outputTokens": 900,
+        "costMicros": 1300
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 1,
+        "interventions": 0,
+        "wallTimeMs": 141000,
+        "inputTokens": 7400,
+        "outputTokens": 1200,
+        "costMicros": 1830
+      }
+    },
+    {
+      "id": "node-http-api",
+      "stack": "node",
+      "objective": "Add a health endpoint and regression test to a bounded Node HTTP service.",
+      "baseline": {
+        "acceptedDelivery": true,
+        "repairCycles": 1,
+        "interventions": 1,
+        "wallTimeMs": 155000,
+        "inputTokens": 4300,
+        "outputTokens": 800,
+        "costMicros": 1120
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 118000,
+        "inputTokens": 6100,
+        "outputTokens": 1050,
+        "costMicros": 1540
+      }
+    },
+    {
+      "id": "python-cli",
+      "stack": "python",
+      "objective": "Add an input validation path with pytest coverage to a Python CLI.",
+      "baseline": {
+        "acceptedDelivery": false,
+        "repairCycles": 2,
+        "interventions": 2,
+        "wallTimeMs": 210000,
+        "inputTokens": 4800,
+        "outputTokens": 850,
+        "costMicros": 1180
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 132000,
+        "inputTokens": 6900,
+        "outputTokens": 1100,
+        "costMicros": 1660
+      }
+    },
+    {
+      "id": "go-service",
+      "stack": "go",
+      "objective": "Add request timeout handling and a table-driven test to a bounded Go service.",
+      "baseline": {
+        "acceptedDelivery": true,
+        "repairCycles": 1,
+        "interventions": 0,
+        "wallTimeMs": 164000,
+        "inputTokens": 3900,
+        "outputTokens": 760,
+        "costMicros": 1040
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 129000,
+        "inputTokens": 5600,
+        "outputTokens": 980,
+        "costMicros": 1420
+      }
+    },
+    {
+      "id": "generic-manifest",
+      "stack": "generic",
+      "objective": "Update a documentation-declared script step and verify the committed command in a generic manifest project.",
+      "baseline": {
+        "acceptedDelivery": false,
+        "repairCycles": 1,
+        "interventions": 1,
+        "wallTimeMs": 148000,
+        "inputTokens": 3600,
+        "outputTokens": 700,
+        "costMicros": 940
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 111000,
+        "inputTokens": 5200,
+        "outputTokens": 930,
+        "costMicros": 1330
+      }
+    }
+  ]
+}
