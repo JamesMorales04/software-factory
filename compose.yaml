@@ -396,6 +396,10 @@ services:
     stop_grace_period: 20s
 
   worker:
+    # The Worker consumes the frozen Core prompt bundle (role prompt, exact
+    # output schema, protocol hash and pinned skill revisions) from each claim.
+    # It never composes role prompts, selects a provider/model route or treats
+    # skills as tool, path or scope grants.
     build:
       context: .
       dockerfile: deploy/Containerfile

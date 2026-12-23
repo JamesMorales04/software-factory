@@ -10,8 +10,10 @@ PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose podman compose up -d --build
 The unified Containerfile builds Core, compose-init, Supervisor, Worker,
 verifier, reviewer, runtime broker, provider bridges and the fixture provider in
 one shared Rust builder stage, then produces minimal runtime targets selected
-per Compose service. The provider target pins OpenCode `1.18.32` and Codex
-`0.156.1`; the runtime target packages a private nested Podman engine.
+per Compose service. The Worker consumes the frozen Core prompt bundle and exact
+output schema from each claim; it ships no role prompts or skill store. The
+provider target pins OpenCode `1.18.32` and Codex `0.156.1`; the runtime target
+packages a private nested Podman engine.
 
 ## Environment builder and generic browser runner
 

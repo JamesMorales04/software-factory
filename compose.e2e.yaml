@@ -1,6 +1,6 @@
 # Deterministic Compose acceptance override. This is a test harness, not part
 # of the installed product: a local dumb-HTTP Git fixture, a deterministic
-# OpenAI-compatible model fixture for Lead assessment and semantic review, and
+# OpenAI-compatible model fixture for the configured agent routes, and
 # explicit test-only insecure-Git/plain-HTTP opt-ins for disposable services.
 services:
   core:
