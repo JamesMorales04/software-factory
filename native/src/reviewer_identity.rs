@@ -263,9 +263,6 @@ mod tests {
         )
     }
 
-    fn config(token: &std::path::Path, principal: &str, role: &str) -> String {
-        format!("[{}]", config_entry(token, principal, role))
-    }
 
     #[test]
     fn parses_unique_identities_and_authenticates_each_token() {

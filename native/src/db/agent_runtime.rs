@@ -513,7 +513,7 @@ impl Database {
     pub async fn seed_agent_supervision_proposal_fixture(&self) -> Result<String, Error> {
         let session: Option<(String, String, String)> = sqlx::query_as::query_as(
             "SELECT session_id,campaign_id,operation_id FROM agent_sessions
-             WHERE role='supervisor' AND state='ACTIVE' ORDER BY created_at DESC LIMIT 1",
+             WHERE role='operation_manager' AND state='ACTIVE' ORDER BY created_at DESC LIMIT 1",
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -2479,6 +2479,8 @@ impl Database {
         .bind(&now)
         .execute(&self.pool)
         .await?;
+        self.seed_agent_role_route_fixture("lead", "fake-lead", "lead-model")
+            .await?;
         self.seed_agent_role_route_fixture("planner", "fake-planner", "planner-model")
             .await?;
         self.seed_agent_role_route_fixture("triage", "fake-triage", "triage-model")
@@ -6885,6 +6887,9 @@ mod tests {
         )
         .await
         .unwrap();
+        db.seed_agent_role_route_fixture("lead", "fake-lead", "lead-model")
+            .await
+            .unwrap();
         db.seed_agent_role_route_fixture("planner", "fake-planner", "planner-model")
             .await
             .unwrap();
@@ -8576,17 +8581,40 @@ mod tests {
                 .await
                 .unwrap();
         }
-        db.record_role_verdict(
-            &handoff.handoff_id,
-            "triage",
+        db.freeze_agent_session_metadata(
             &triage.session_id,
-            "factory.triage_decision.v1",
-            &triage_json,
-            "VALID",
-            "",
+            &crate::agent_runtime::RoleExecutionMetadata {
+                role_definition_revision: 1,
+                route_revision: 1,
+                prompt_bundle_revision: "test-rev".into(),
+                prompt_bundle_sha256: "a".repeat(64),
+                skill_revisions: vec!["skill@rev".into()],
+                skill_hashes: vec!["b".repeat(64)],
+                schema_id: "factory.triage_decision.v1".into(),
+                schema_sha256: "c".repeat(64),
+                reviewer_mode: None,
+                reviewer_specialization: None,
+            },
         )
         .await
         .unwrap();
+        let verdict = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "triage",
+                &triage.session_id,
+                "factory.triage_decision.v1",
+                &triage_json,
+                "VALID",
+                "",
+            )
+            .await
+            .unwrap();
+        assert_eq!(verdict.schema_id, "factory.triage_decision.v1");
+        assert_eq!(verdict.prompt_bundle_revision, "test-rev");
+        assert_eq!(verdict.prompt_bundle_sha256, "a".repeat(64));
+        assert_eq!(verdict.skill_revisions, vec!["skill@rev".to_string()]);
+        assert_eq!(verdict.schema_sha256, "c".repeat(64));
         db.transition_agent_handoff(&handoff.handoff_id, HandoffState::Completed, "core", "")
             .await
             .unwrap();
@@ -8869,4 +8897,51 @@ mod tests {
         assert!(matches!(error, Err(Error::Forbidden(_))));
         let _ = std::fs::remove_file(path);
     }
+
+    #[tokio::test]
+    async fn topology_preflight_requires_mandatory_lead_and_operation_manager_routes() {
+        for (role, expected_code) in [
+            ("lead", "LEAD_ROUTE_REQUIRED"),
+            ("operation_manager", "ROLE_ROUTE_MISSING"),
+        ] {
+            let (path, db) = temp_db(&format!("factory-agent-preflight-{role}")).await;
+            db.seed_agent_campaign_fixture().await.unwrap();
+            let view = db.agent_role_view(role).await.unwrap();
+            let route = &view.configured_route;
+            let input = crate::agent_roles::AgentRoleRouteInput {
+                enabled: false,
+                provider: String::new(),
+                model: String::new(),
+                base_url: String::new(),
+                thinking: route.thinking,
+                max_input_tokens: route.max_input_tokens,
+                max_output_tokens: route.max_output_tokens,
+                timeout_seconds: route.timeout_seconds,
+                max_retries: route.max_retries,
+                max_concurrency: route.max_concurrency,
+                fallback_policy: crate::agent_roles::AgentFallbackPolicy::FailClosed,
+                fallback: None,
+            };
+            db.update_agent_role_route(role, view.revision, &input, "owner")
+                .await
+                .unwrap();
+            let error = db
+                .freeze_agent_campaign_topology(FreezeAgentCampaign {
+                    campaign_id: "campaign-1",
+                    operation_id: "campaign-1",
+                    required_roles: &["lead", "operation_manager"],
+                    strict: true,
+                    actor: "owner",
+                    max_output_bytes: 65_536,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Forbidden(ref detail) if detail.contains(expected_code)),
+                "{role}: {error}"
+            );
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
 }

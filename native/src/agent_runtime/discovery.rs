@@ -1587,13 +1587,6 @@ fn source_port_error(source_ref: &str, error: DiscoveryPortError) -> DiscoveryEr
     }
 }
 
-fn bounded_excerpt(value: &str, max_chars: usize) -> String {
-    let mut excerpt = value.chars().take(max_chars).collect::<String>();
-    if value.chars().count() > max_chars {
-        excerpt.push_str("\n[truncated by Core]");
-    }
-    excerpt
-}
 
 /// Deterministic secret/credential detector for model output and external
 /// source text. It recognises explicit token shapes and URL userinfo, not every

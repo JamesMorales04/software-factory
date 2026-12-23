@@ -2362,6 +2362,111 @@ pub fn review_handoff(
     })
 }
 
+/// Gate-side aggregation of independent and combined reviewer receipts.
+///
+/// `COMBINED` records `independent=false` and is rejected whenever Core's
+/// deterministic floor requires `INDEPENDENT`. Independent mode requires one
+/// receipt per required specialization with a distinct session and principal.
+pub fn validate_review_gate_receipts(
+    floor: &crate::execution_profile::ReviewPolicy,
+    required: &ReviewerPlan,
+    receipts: &[ReviewReceipt],
+    combined: Option<&CombinedReviewReceipt>,
+    implementer_principal: &str,
+) -> Result<(ReviewMode, bool), ReviewFleetError> {
+    required.validate().map_err(ReviewFleetError::FleetInvalid)?;
+    let requires_independent = floor.minimum_mode == ReviewMode::Independent;
+    if let Some(combined) = combined {
+        if requires_independent {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "Core's deterministic review floor requires INDEPENDENT receipts; COMBINED is insufficient"
+                    .into(),
+            ));
+        }
+        if !receipts.is_empty() {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "a review cannot mix one combined receipt with independent receipts".into(),
+            });
+        }
+        if combined.reviewer_mode != output_contracts::ReviewMode::Combined {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_INSUFFICIENT",
+                detail: "the combined receipt does not declare COMBINED mode".into(),
+            });
+        }
+        let expected = required.required.iter().copied().collect::<BTreeSet<_>>();
+        let actual = combined
+            .specializations
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if combined.specializations.len() != actual.len() || actual != expected {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_PLAN_INCOMPLETE",
+                detail: "the combined receipt does not cover the exact required specializations"
+                    .into(),
+            });
+        }
+        if combined.reviewer_principal_id == implementer_principal {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "the implementer cannot be the combined reviewer".into(),
+            ));
+        }
+        return Ok((ReviewMode::Combined, false));
+    }
+    if receipts.is_empty() {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_NOT_PERSISTED",
+            detail: "no reviewer receipt was provided to the Gate".into(),
+        });
+    }
+    let mut roles = BTreeSet::new();
+    let mut sessions = BTreeSet::new();
+    let mut principals = BTreeSet::new();
+    for receipt in receipts {
+        receipt.validate()?;
+        if !required.required.contains(&receipt.reviewer_role) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "a receipt specialization is not required by the frozen plan".into(),
+            });
+        }
+        if !roles.insert(receipt.reviewer_role) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "duplicate reviewer specialization receipts".into(),
+            });
+        }
+        if !sessions.insert(receipt.reviewer_session_id.clone())
+            || !principals.insert(receipt.reviewer_principal_id.clone())
+        {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "independent reviewer receipts must use distinct sessions and principals".into(),
+            ));
+        }
+        if receipt.reviewer_principal_id == implementer_principal {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "the implementer cannot be a reviewer".into(),
+            ));
+        }
+    }
+    let expected = required.required.iter().copied().collect::<BTreeSet<_>>();
+    if roles != expected {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_PLAN_INCOMPLETE",
+            detail: "independent review receipts do not cover every required specialization".into(),
+        });
+    }
+    let independent = receipts.len() >= required.required_count();
+    if requires_independent && !independent {
+        return Err(ReviewFleetError::IndependenceRequired(
+            "Core's deterministic review floor requires independent receipts".into(),
+        ));
+    }
+    Ok((ReviewMode::Independent, independent))
+}
+
 /// Aggregate only durable VALID `role_verdicts` receipts for the exact six
 /// handoffs. Missing, duplicate, unrequired, blocking or untested roles keep
 /// `ready_for_gate` false. This result is an input to the deterministic Gate,
@@ -2424,6 +2529,79 @@ impl AgentRuntime {
             receipts.push((*role, receipt));
         }
         Ok(aggregate_validated_receipts(fleet, &receipts))
+    }
+
+    pub async fn aggregate_persisted_combined_receipt(
+        &self,
+        fleet: &ReviewFleet,
+        handoff_id: &str,
+    ) -> Result<ReviewFleetAggregate, ReviewFleetError> {
+        fleet.validate()?;
+        if fleet.mode != ReviewMode::Combined {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_MISMATCH",
+                detail: "combined aggregation requires a COMBINED fleet".into(),
+            });
+        }
+        let member = fleet
+            .members
+            .first()
+            .ok_or_else(|| ReviewFleetError::FleetInvalid("combined fleet has no member".into()))?;
+        let handoff = self.database.agent_handoff(handoff_id).await?;
+        validate_handoff_for_fleet(&handoff, fleet, member)?;
+        let (verdict, output_json) = self
+            .database
+            .role_verdict_with_output(handoff_id)
+            .await
+            .map_err(|_| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_NOT_PERSISTED",
+                detail: "combined review receipt was not persisted as a VALID verdict".into(),
+            })?;
+        if verdict.validation != "VALID"
+            || verdict.role != "reviewer"
+            || verdict.session_id != member.session_id
+            || verdict.schema != REVIEW_COMBINED_RECEIPT_SCHEMA
+        {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_NOT_PERSISTED",
+                detail: "combined reviewer verdict is not a matching VALID receipt".into(),
+            });
+        }
+        let receipt: CombinedReviewReceipt = output_contracts::decode_typed(
+            "reviewer",
+            "combined-review",
+            output_json.as_bytes(),
+        )
+        .map_err(|error| ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_INVALID",
+            detail: error.to_string(),
+        })?;
+        validate_combined_receipt_against_fleet(&receipt, fleet, member, &handoff)?;
+        let required = fleet.plan.required.clone();
+        Ok(ReviewFleetAggregate {
+            required_roles: required.clone(),
+            present_roles: required.clone(),
+            missing_roles: Vec::new(),
+            blocking_roles: if matches!(receipt.result, ReviewResult::ChangesRequested)
+                || receipt
+                    .findings
+                    .iter()
+                    .any(|finding| finding.status == FindingStatus::Open)
+            {
+                required.clone()
+            } else {
+                Vec::new()
+            },
+            not_tested_roles: if matches!(receipt.result, ReviewResult::NotTested)
+                || (matches!(receipt.result, ReviewResult::Pass)
+                    && receipt.evidence != ReviewEvidence::Executed)
+            {
+                required
+            } else {
+                Vec::new()
+            },
+            ready_for_gate: false,
+        })
     }
 }
 
@@ -3999,7 +4177,7 @@ mod tests {
         value["accepted"] = serde_json::json!(true);
         let error =
             decode_review_receipt(serde_json::to_string(&value).unwrap().as_bytes()).unwrap_err();
-        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
 
         let mut value: Value = serde_json::from_str(&valid).unwrap();
         value["findings"] = serde_json::json!([{
@@ -4026,4 +4204,199 @@ mod tests {
             decode_review_receipt(serde_json::to_string(&secret).unwrap().as_bytes()).unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
     }
+
+    fn simple_receipt(
+        role: ReviewerRole,
+        session: &str,
+        principal: &str,
+    ) -> ReviewReceipt {
+        ReviewReceipt {
+            schema: REVIEW_RECEIPT_SCHEMA.into(),
+            receipt_id: format!("receipt-{}", role.as_str()),
+            campaign_id: "campaign-1".into(),
+            operation_id: "operation-1".into(),
+            reviewer_role: role,
+            reviewer_session_id: session.into(),
+            reviewer_principal_id: principal.into(),
+            candidate_sha: "a".repeat(40),
+            spec_revision: 1,
+            work_graph_revision: 1,
+            bundle_sha256: "b".repeat(64),
+            result: ReviewResult::Pass,
+            evidence: ReviewEvidence::Executed,
+            evidence_refs: vec![ReviewEvidenceRef {
+                reference: "evidence-1".into(),
+                sha256: "c".repeat(64),
+            }],
+            findings: Vec::new(),
+        }
+    }
+
+    fn simple_combined(
+        specializations: Vec<ReviewerRole>,
+    ) -> CombinedReviewReceipt {
+        let contract = crate::output_contracts::contract("reviewer", "combined-review").unwrap();
+        CombinedReviewReceipt {
+            schema: REVIEW_COMBINED_RECEIPT_SCHEMA.into(),
+            receipt_id: "combined-1".into(),
+            campaign_id: "campaign-1".into(),
+            operation_id: "operation-1".into(),
+            reviewer_mode: crate::output_contracts::ReviewMode::Combined,
+            specializations,
+            reviewer_session_id: "session-combined".into(),
+            reviewer_principal_id: "principal-combined".into(),
+            candidate_sha: "a".repeat(40),
+            spec_revision: 1,
+            work_graph_revision: 1,
+            route: crate::output_contracts::ReviewRouteEvidence {
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                route_revision: 1,
+            },
+            bundle_sha256: "b".repeat(64),
+            schema_sha256: contract.schema_sha256.clone(),
+            result: ReviewResult::Pass,
+            evidence: ReviewEvidence::Executed,
+            evidence_refs: vec![ReviewEvidenceRef {
+                reference: "evidence-1".into(),
+                sha256: "c".repeat(64),
+            }],
+            findings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn combined_receipt_is_allowed_only_when_the_floor_does_not_require_independence() {
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let combined = simple_combined(plan.required.clone());
+        let combined_floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: Vec::new(),
+        };
+        let (mode, independent) = validate_review_gate_receipts(
+            &combined_floor,
+            &plan,
+            &[],
+            Some(&combined),
+            "implementer",
+        )
+        .unwrap();
+        assert_eq!(mode, ReviewMode::Combined);
+        assert!(!independent);
+
+        let independent_floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Independent,
+            required_specializations: Vec::new(),
+        };
+        let error = validate_review_gate_receipts(
+            &independent_floor,
+            &plan,
+            &[],
+            Some(&combined),
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+    }
+
+    #[test]
+    fn independent_receipts_require_distinct_sessions_and_principals() {
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Independent,
+            required_specializations: Vec::new(),
+        };
+        let functional = simple_receipt(ReviewerRole::Functional, "session-1", "principal-1");
+        let quality = simple_receipt(ReviewerRole::CodeQuality, "session-2", "principal-2");
+        let (mode, independent) = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[functional.clone(), quality.clone()],
+            None,
+            "implementer",
+        )
+        .unwrap();
+        assert_eq!(mode, ReviewMode::Independent);
+        assert!(independent);
+
+        let duplicate_principal = simple_receipt(ReviewerRole::CodeQuality, "session-2", "principal-1");
+        let error = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[functional.clone(), duplicate_principal],
+            None,
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+
+        let implementer = simple_receipt(ReviewerRole::Functional, "session-1", "implementer");
+        let error = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[implementer, quality],
+            None,
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+    }
+
+    #[test]
+    fn planner_review_plan_floor_rejects_missing_specialization_or_low_mode() {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::ReviewMode;
+        use crate::lead::RiskClass;
+        use crate::planning::route::ReviewFloorInput;
+        use crate::planning::{ReviewPlan, ReviewPlanSpecialization};
+
+        let floor_input = ReviewFloorInput::new(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Standard,
+            RiskClass::R1,
+        );
+        let incomplete = ReviewPlan {
+            required_specializations: vec![ReviewPlanSpecialization {
+                specialization: ReviewerSpecialization::Functional,
+                rationale: "only one".into(),
+                evidence_refs: vec!["spec:1".into()],
+            }],
+            requested_mode: ReviewMode::Independent,
+        };
+        let error = FrozenReviewFleetPlan::from_planner_review_plan(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Standard,
+            RiskClass::R1,
+            incomplete,
+            &floor_input,
+            REVIEW_FLEET_POLICY_REVISION,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+
+        let complete = ReviewPlan {
+            required_specializations: ReviewerSpecialization::ALL
+                .into_iter()
+                .map(|specialization| ReviewPlanSpecialization {
+                    specialization,
+                    rationale: format!("review {}", specialization.as_str()),
+                    evidence_refs: vec!["spec:1".into()],
+                })
+                .collect(),
+            requested_mode: ReviewMode::Combined,
+        };
+        let error = FrozenReviewFleetPlan::from_planner_review_plan(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Standard,
+            RiskClass::R1,
+            complete,
+            &floor_input,
+            REVIEW_FLEET_POLICY_REVISION,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_MODE_INSUFFICIENT");
+    }
+
 }

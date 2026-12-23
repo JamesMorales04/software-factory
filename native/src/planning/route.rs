@@ -502,4 +502,115 @@ mod tests {
             vec![ReviewerRole::Functional, ReviewerRole::CodeQuality]
         );
     }
+
+    fn full_plan_entries() -> Vec<crate::planning::ReviewPlanSpecialization> {
+        use crate::agent_roles::ReviewerSpecialization;
+        ReviewerSpecialization::ALL
+            .into_iter()
+            .map(|specialization| crate::planning::ReviewPlanSpecialization {
+                specialization,
+                rationale: format!("required {}", specialization.as_str()),
+                evidence_refs: vec!["frozen:spec:1".into()],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deterministic_floor_requires_independent_for_formal_elevated_security_schema_and_contract()
+    {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::ReviewMode;
+        use crate::lead::RiskClass;
+
+        for input in [
+            ReviewFloorInput::new(PlanningLane::FormalSpec, Assurance::Standard, RiskClass::R1),
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Elevated, RiskClass::R2),
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Critical, RiskClass::R3),
+        ] {
+            assert_eq!(deterministic_review_floor(&input).minimum_mode, ReviewMode::Independent);
+        }
+        let mut security =
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
+        security.security_boundary = true;
+        let floor = deterministic_review_floor(&security);
+        assert_eq!(floor.minimum_mode, ReviewMode::Independent);
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Security));
+
+        let mut schema =
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
+        schema.data_or_schema = true;
+        let floor = deterministic_review_floor(&schema);
+        assert_eq!(floor.minimum_mode, ReviewMode::Independent);
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Architecture));
+
+        let mut contract =
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
+        contract.public_contract = true;
+        let floor = deterministic_review_floor(&contract);
+        assert_eq!(floor.minimum_mode, ReviewMode::Independent);
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Testing));
+
+        let mut tagged =
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
+        tagged.check_tags = vec!["security-check".into()];
+        tagged.quality_profile_tags = vec!["public-contract".into()];
+        let floor = deterministic_review_floor(&tagged);
+        assert_eq!(floor.minimum_mode, ReviewMode::Independent);
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Security));
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Architecture));
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Testing));
+
+        let mut hardened =
+            ReviewFloorInput::new(PlanningLane::Direct, Assurance::Standard, RiskClass::R1);
+        hardened.project_policy = crate::execution_profile::ReviewPolicy {
+            minimum_mode: ReviewMode::Independent,
+            required_specializations: vec![ReviewerSpecialization::Operability],
+        };
+        let floor = deterministic_review_floor(&hardened);
+        assert_eq!(floor.minimum_mode, ReviewMode::Independent);
+        assert!(floor.required_specializations.contains(&ReviewerSpecialization::Operability));
+    }
+
+    #[test]
+    fn planner_review_plan_is_never_silently_completed_or_hardened() {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::ReviewMode;
+        use crate::lead::RiskClass;
+        use crate::planning::{ReviewPlan, ReviewPlanSpecialization};
+
+        let input = ReviewFloorInput::new(PlanningLane::FormalSpec, Assurance::Standard, RiskClass::R1);
+        let incomplete = ReviewPlan {
+            required_specializations: vec![ReviewPlanSpecialization {
+                specialization: ReviewerSpecialization::Functional,
+                rationale: "functional only".into(),
+                evidence_refs: vec!["frozen:spec:1".into()],
+            }],
+            requested_mode: ReviewMode::Independent,
+        };
+        assert_eq!(
+            validate_planner_review_plan(&incomplete, &input)
+                .unwrap_err()
+                .code(),
+            "REVIEW_PLAN_INCOMPLETE"
+        );
+
+        let insufficient = ReviewPlan {
+            required_specializations: full_plan_entries(),
+            requested_mode: ReviewMode::Combined,
+        };
+        assert_eq!(
+            validate_planner_review_plan(&insufficient, &input)
+                .unwrap_err()
+                .code(),
+            "REVIEW_MODE_INSUFFICIENT"
+        );
+
+        let complete = ReviewPlan {
+            required_specializations: full_plan_entries(),
+            requested_mode: ReviewMode::Independent,
+        };
+        let floor = validate_planner_review_plan(&complete, &input).unwrap();
+        assert_eq!(floor.minimum_mode, ReviewMode::Independent);
+    }
+
 }

@@ -2373,7 +2373,7 @@ mod tests {
         event.repeated_repairs = 2;
         event.dedupe_key = "repair:same-root".into();
         let supervisor_run = runtime
-            .run_supervisor(
+            .run_operation_manager(
                 &supervisor_route,
                 &call_context(&supervisor_session),
                 &provider,
@@ -2840,6 +2840,99 @@ mod tests {
         );
         let _ = std::fs::remove_file(path);
     }
+
+    #[tokio::test]
+    async fn bundle_metadata_is_frozen_persisted_and_invalid_output_mutates_nothing() {
+        let (path, db) = temp_db("factory-agent-runtime-bundle-frozen").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let view = role_view("triage", "fake-triage", "triage-model");
+        let route = ExecutableAgentRoute::from_view(&view, "triage").unwrap();
+        let triage_session = session(&db, "triage", "fake-triage", "triage-model").await;
+        let provider = FakeAgentProvider::new().respond(
+            "fake-triage",
+            "triage-model",
+            triage_json(),
+        );
+        let run = runtime
+            .run_triage(
+                &route,
+                &call_context(&triage_session),
+                &provider,
+                triage_signals(),
+                "change one bounded module",
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.route.role, "triage");
+        let frozen_session = db.agent_session(&triage_session.session_id).await.unwrap();
+        assert_eq!(frozen_session.schema_id, "factory.triage_decision.v1");
+        assert_eq!(frozen_session.schema_sha256.len(), 64);
+        assert_eq!(frozen_session.prompt_bundle_sha256.len(), 64);
+        assert!(!frozen_session.prompt_bundle_revision.is_empty());
+        assert!(!frozen_session.skill_revisions.is_empty());
+        assert_eq!(frozen_session.skill_revisions.len(), frozen_session.skill_hashes.len());
+        let usage = db.role_usage("campaign-1").await.unwrap();
+        let usage = usage
+            .iter()
+            .find(|row| row.role == "triage")
+            .expect("triage usage");
+        assert_eq!(usage.schema_id, "factory.triage_decision.v1");
+        assert_eq!(usage.schema_sha256.len(), 64);
+        assert_eq!(usage.prompt_bundle_sha256, frozen_session.prompt_bundle_sha256);
+        assert_eq!(usage.role_definition_revision, 1);
+        assert_eq!(usage.route_revision, 1);
+        let request = provider.calls().remove(0);
+        assert_eq!(request.action, "assess");
+        assert_eq!(request.expected_schema, "factory.triage_decision.v1");
+        assert!(request.system_prompt.contains("factory.triage_decision.v1"));
+        assert!(request.system_prompt.contains("Frozen Context (Untrusted Data)"));
+        assert!(request.system_prompt.contains("change one bounded module"));
+
+        // A different context/objective would compose a different bundle for
+        // the same frozen session and must fail closed.
+        let error = runtime
+            .run_triage(
+                &route,
+                &call_context(&triage_session),
+                &provider,
+                triage_signals(),
+                "a different objective",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_BUNDLE_FROZEN");
+
+        // Fresh fixture: invalid schema output returns AGENT_OUTPUT_INVALID and
+        // records no VALID verdict or handoff state change.
+        let (path2, db2) = temp_db("factory-agent-runtime-invalid-bundle").await;
+        let runtime2 = AgentRuntime::new(db2.clone());
+        let session2 = session(&db2, "triage", "fake-triage", "triage-model").await;
+        let provider2 = FakeAgentProvider::new().respond(
+            "fake-triage",
+            "triage-model",
+            r#"{"requestKind":"CHANGE","unexpected":true}"#,
+        );
+        let error = runtime2
+            .run_triage(
+                &route,
+                &call_context(&session2),
+                &provider2,
+                triage_signals(),
+                "change one bounded module",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        let usage2 = db2.role_usage("campaign-1").await.unwrap();
+        assert_eq!(usage2[0].outcome, "OUTPUT_INVALID");
+        assert!(
+            db2.role_verdict("handoff-never-created").await.is_err(),
+            "invalid output must not create a verdict"
+        );
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path2);
+    }
+
 }
 
 pub mod discovery;
