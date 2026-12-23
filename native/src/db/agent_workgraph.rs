@@ -2361,10 +2361,13 @@ mod tests {
     async fn prepare_materialize_claim_and_candidate_use_the_new_frozen_graph() {
         use crate::agent_runtime::campaign::{CampaignPreparationConfig, prepare_campaign_roles};
         use crate::agent_runtime::provider::FakeAgentProvider;
+        use crate::agent_roles::ReviewerSpecialization;
         use crate::agentic::{
-            AgenticTriageModel, Assurance, ChangeRoute, RequestKind, SpecDraftModel,
-            SpecRequirementDraft, StackProfile, TriageSignals, WorkGraphModel,
+            AgenticTriageModel, Assurance, ChangeRoute, PlannerWorkGraphModel, RequestKind,
+            SpecDraftModel, SpecRequirementDraft, StackProfile, TriageSignals,
         };
+        use crate::execution_profile::ReviewMode;
+        use crate::planning::{ReviewPlan, ReviewPlanSpecialization};
         let path = std::env::temp_dir().join(format!(
             "factory-agent-workgraph-e2e-{}.sqlite",
             uuid::Uuid::new_v4()
@@ -2400,7 +2403,25 @@ mod tests {
             unknowns: Vec::new(),
         })
         .unwrap();
-        let graph = serde_json::to_string(&WorkGraphModel {
+        let review_plan = ReviewPlan {
+            required_specializations: [
+                ReviewerSpecialization::Functional,
+                ReviewerSpecialization::Architecture,
+                ReviewerSpecialization::CodeQuality,
+                ReviewerSpecialization::Security,
+                ReviewerSpecialization::Testing,
+                ReviewerSpecialization::Operability,
+            ]
+            .into_iter()
+            .map(|specialization| ReviewPlanSpecialization {
+                specialization,
+                rationale: format!("{} review is required for the frozen change.", specialization.as_str()),
+                evidence_refs: vec![format!("spec:{}", specialization.as_str())],
+            })
+            .collect(),
+            requested_mode: ReviewMode::Independent,
+        };
+        let graph = serde_json::to_string(&PlannerWorkGraphModel {
             units: vec![PlannedWorkUnit {
                 id: "unit-1".into(),
                 title: "bounded change".into(),
@@ -2411,6 +2432,7 @@ mod tests {
             }],
             assumptions: Vec::new(),
             risks: Vec::new(),
+            review_plan,
         })
         .unwrap();
         let spec = serde_json::to_string(&SpecDraftModel {

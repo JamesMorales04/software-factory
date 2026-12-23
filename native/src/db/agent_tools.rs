@@ -3454,6 +3454,30 @@ async fn insert_policy_audit(
 mod tests {
     use super::*;
 
+    fn replan_graph() -> &'static str {
+        r#"{
+            "units":[{
+                "id":"replan-unit",
+                "title":"Replan",
+                "objective":"Resolve missing tool",
+                "dependsOn":[],
+                "paths":["native/src/v3_e2e.rs"],
+                "acceptance":["replanned"]
+            }],
+            "assumptions":[],
+            "risks":[],
+            "reviewPlan":{
+                "requiredSpecializations":[
+                    {"specialization":"functional","rationale":"verify the replanned unit behavior","evidenceRefs":["handoff:replan"]},
+                    {"specialization":"architecture","rationale":"verify the changed boundary","evidenceRefs":["handoff:replan"]},
+                    {"specialization":"code_quality","rationale":"verify maintainability","evidenceRefs":["handoff:replan"]},
+                    {"specialization":"testing","rationale":"verify acceptance coverage","evidenceRefs":["handoff:replan"]}
+                ],
+                "requestedMode":"COMBINED"
+            }
+        }"#
+    }
+
     async fn temp_db(prefix: &str) -> (std::path::PathBuf, Database) {
         let path = std::env::temp_dir().join(format!("{prefix}-{}.sqlite", uuid::Uuid::new_v4()));
         let db = Database::open(&path).await.unwrap();
@@ -4011,7 +4035,7 @@ mod tests {
             .unwrap()
             .expect("the fixture freezes a Planner session");
         assert_eq!(planner.state, "ACTIVE");
-        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let graph = replan_graph();
         let provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
             &planner.provider,
             &planner.model,
@@ -4074,7 +4098,7 @@ mod tests {
             .await
             .unwrap()
             .expect("the fixture freezes a Planner session");
-        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let graph = replan_graph();
         let provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
             &planner.provider,
             &planner.model,
@@ -4264,7 +4288,7 @@ mod tests {
             .await
             .unwrap()
             .expect("the fixture freezes a Planner session");
-        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let graph = replan_graph();
         let first_provider = crate::agent_runtime::provider::FakeAgentProvider::new().respond(
             &planner.provider,
             &planner.model,
@@ -4498,7 +4522,7 @@ mod tests {
             .await
             .unwrap()
             .expect("the fixture freezes a Planner session");
-        let graph = "{\"units\":[{\"id\":\"replan-unit\",\"title\":\"Replan\",\"objective\":\"Resolve missing tool\",\"dependsOn\":[],\"paths\":[\"native/src/v3_e2e.rs\"],\"acceptance\":[\"replanned\"]}],\"assumptions\":[],\"risks\":[]}";
+        let graph = replan_graph();
         db.record_role_verdict(
             &handoff_id,
             "planner",
