@@ -107,9 +107,7 @@ vi.mock("../coreApi", () => {
         ],
         note: "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign.",
       }),
-      listExecutionProfiles: vi
-        .fn()
-        .mockResolvedValue({ profiles: [], supportedRoutes: [] }),
+      listExecutionProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
       getProjectExecutionProfile: vi.fn().mockResolvedValue(null),
       getProjectExecutionProfileDefault: vi.fn(),
     },
@@ -436,7 +434,6 @@ describe("newly translated operational surfaces", () => {
     });
     vi.mocked(coreApi.listExecutionProfiles).mockResolvedValue({
       profiles: [],
-      supportedRoutes: [],
     });
   });
 

@@ -47,6 +47,30 @@ function pathList(
   return values.length === 0 ? t("agentRuntime.value.none") : values.join(", ");
 }
 
+function skillsLabel(
+  skills: AgentSessionDto["skillRevisions"],
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (skills === undefined || skills === null) {
+    return t("agentRuntime.value.notRecorded");
+  }
+  if (skills.length === 0) return t("agentRuntime.value.none");
+  return skills
+    .map((skill) => `${skill.skillId}@${skill.revisionId.slice(0, 8)}`)
+    .join(", ");
+}
+
+function reviewerLabel(
+  mode: AgentSessionDto["reviewerMode"],
+  specialization: AgentSessionDto["reviewerSpecialization"],
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (!mode && !specialization) return t("agentRuntime.value.notRecorded");
+  return `${mode ?? t("agentRuntime.value.notRecorded")}${
+    specialization ? ` · ${specialization}` : ""
+  }`;
+}
+
 export function AgentRuntimeFacts({
   facts,
   sessions,
@@ -247,6 +271,47 @@ export function AgentRuntimeFacts({
                             revision: session.roleDefinitionRevision,
                           })}
                         </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.promptBundle", {
+                            revision:
+                              session.promptBundleRevision ??
+                              t("agentRuntime.value.notRecorded"),
+                            hash: session.bundleSha256
+                              ? shortId(session.bundleSha256, 12)
+                              : t("agentRuntime.value.notRecorded"),
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.outputSchema", {
+                            schema:
+                              session.outputSchemaId ??
+                              t("agentRuntime.value.notRecorded"),
+                            hash: session.schemaSha256
+                              ? shortId(session.schemaSha256, 12)
+                              : t("agentRuntime.value.notRecorded"),
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.skills", {
+                            skills: skillsLabel(session.skillRevisions, t),
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.reviewer", {
+                            reviewer: reviewerLabel(
+                              session.reviewerMode,
+                              session.reviewerSpecialization,
+                              t,
+                            ),
+                          })}
+                        </span>
+                        {session.action && (
+                          <span className="agent-runtime-note">
+                            {t("agentRuntime.sessions.action", {
+                              action: session.action,
+                            })}
+                          </span>
+                        )}
                       </td>
                       <td data-label={t("agentRuntime.sessions.toolPack")}>
                         <code>{session.toolPack}</code>

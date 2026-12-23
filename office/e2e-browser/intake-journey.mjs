@@ -496,7 +496,7 @@ if (!live) {
         );
         return;
       }
-      if (system.includes("independent semantic code reviewer")) {
+      if (system.includes("independent code reviewer")) {
         const candidateCommitSha = user.match(
           /candidateCommitSha: ([0-9a-f]+)/,
         )?.[1];
@@ -508,7 +508,7 @@ if (!live) {
         )?.[1];
         assert.ok(
           candidateCommitSha && candidateTreeSha && actionSpecSha256,
-          "semantic review prompt identities",
+          "review prompt identities",
         );
         response.writeHead(200, { "content-type": "application/json" });
         response.end(
@@ -870,8 +870,6 @@ try {
   // Implementer routes. Both must therefore use the same admitted
   // opencode-go subscription pair; the journey does not manufacture a second
   // billable route or bypass the admission contract.
-  const leadModel = model;
-  const leadProvider = provider;
   await coreApi(`/settings/providers/${encodeURIComponent(provider)}`, {
     method: "PUT",
     body: JSON.stringify({
@@ -898,23 +896,12 @@ try {
       }),
     });
   }
-  const role = {
-    provider,
-    model,
-    reasoning: "medium",
-  };
-  const leadRole = { ...role, provider: leadProvider, model: leadModel };
   const profile = await coreApi("/execution-profiles", {
     method: "POST",
     body: JSON.stringify({
       name: "Intake E2E Balanced",
       description: "Deterministic intake journey profile",
       category: "BALANCED",
-      roles: {
-        lead: leadRole,
-        implementer: role,
-        semanticReviewer: role,
-      },
       operations: {
         modelRequestTimeoutSecs: 60,
         toolCallTimeoutSecs: 60,
@@ -929,6 +916,10 @@ try {
         observationTimeoutSecs: 60,
       },
       auto_start: { enabled: false, risk_classes: [] },
+      reviewPolicy: {
+        minimumMode: "COMBINED",
+        requiredSpecializations: [],
+      },
     }),
   });
   await coreApi(`/execution-profiles/${profile.id}/default`, {
@@ -1386,7 +1377,7 @@ try {
             FACTORY_REVIEW_MECHANISM: "MODEL",
           },
         },
-        `independent semantic reviewer ${role}`,
+        `independent reviewer ${role}`,
       );
       const receipt = (
         await coreApi(
@@ -1398,7 +1389,7 @@ try {
           entry.principal_id === identity.principalId,
       );
       assert.ok(receipt, `reviewer receipt for ${role}`);
-      assert.equal(receipt.reviewer_role, role);
+      assert.equal(receipt.reviewer_specialization, role);
     }
 
     const gate = await waitForValue(
@@ -1433,7 +1424,9 @@ try {
       "one reviewer receipt per required frozen role",
     );
     assert.deepEqual(
-      new Set(reviewerReceipts.map((receipt) => receipt.reviewer_role)),
+      new Set(
+        reviewerReceipts.map((receipt) => receipt.reviewer_specialization),
+      ),
       new Set(requiredReviewerRoles),
       "reviewer receipts cover the exact frozen roles",
     );

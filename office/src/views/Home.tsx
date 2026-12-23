@@ -126,18 +126,11 @@ function profileRunsAutopilot(
           enabled: boolean;
           riskClasses: Array<string>;
         } | null;
-        roles?: {
-          lead?: { provider: string } | null;
-          implementer?: { provider: string } | null;
-        } | null;
+        executable?: boolean;
       }
     | undefined,
 ): boolean {
-  return (
-    profileDeclaresAutopilot(profile) &&
-    profile?.roles?.lead?.provider === "opencode-go" &&
-    profile?.roles?.implementer?.provider === "opencode-go"
-  );
+  return profileDeclaresAutopilot(profile) && profile?.executable !== false;
 }
 
 export function Home() {
@@ -671,12 +664,12 @@ export function Home() {
                         <option
                           key={profile.id}
                           value={profile.id}
-                          disabled={!profile.executable}
+                          disabled={profile.executable === false}
                         >
                           {profile.name}
-                          {profile.executable
-                            ? ""
-                            : t("home.profile.unavailableSuffix")}
+                          {profile.executable === false
+                            ? t("home.profile.unavailableSuffix")
+                            : ""}
                         </option>
                       ))}
                     </Select>
@@ -740,26 +733,35 @@ export function Home() {
                       <ChevronDown size={14} aria-hidden="true" />
                     </summary>
                     <dl className="home-profile-routes">
-                      {(
-                        [
-                          ["lead", "execProfiles.role.lead"],
-                          ["implementer", "execProfiles.role.implementer"],
-                          [
-                            "semanticReviewer",
-                            "execProfiles.role.semanticReviewer",
-                          ],
-                        ] as const
-                      ).map(([role, labelKey]) => (
-                        <div key={role}>
-                          <dt>{t(labelKey)}</dt>
-                          <dd>
-                            <span className="muted">
-                              {selectedProfile.roles[role].provider}/
-                            </span>
-                            <code>{selectedProfile.roles[role].model}</code>
-                          </dd>
-                        </div>
-                      ))}
+                      <div>
+                        <dt>{t("home.profile.reviewPolicy")}</dt>
+                        <dd>
+                          {selectedProfile.reviewPolicy
+                            ? `${selectedProfile.reviewPolicy.minimumMode} · ${
+                                selectedProfile.reviewPolicy
+                                  .requiredSpecializations.length > 0
+                                  ? selectedProfile.reviewPolicy.requiredSpecializations.join(
+                                      ", ",
+                                    )
+                                  : t("home.profile.noSpecializations")
+                              }`
+                            : t("home.profile.notReported")}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t("home.profile.autoStart")}</dt>
+                        <dd>
+                          {t("home.profile.autoStartValue", {
+                            enabled: selectedProfile.autoStart.enabled
+                              ? t("common.yes")
+                              : t("common.no"),
+                            risks:
+                              selectedProfile.autoStart.riskClasses.join(
+                                ", ",
+                              ) || t("home.profile.none"),
+                          })}
+                        </dd>
+                      </div>
                     </dl>
                     <p className="home-profile-route-note">
                       {t("home.profile.routesHint")}
@@ -767,20 +769,21 @@ export function Home() {
                   </details>
                 )}
 
-                {selectedProfile && selectedProfile.warnings.length > 0 && (
-                  <div className="ui-callout ui-callout--attention">
-                    <p>
-                      {t("home.profile.warnings", {
-                        name: selectedProfile.name,
-                      })}
-                    </p>
-                    <ul className="home-warning-list">
-                      {selectedProfile.warnings.map((warning) => (
-                        <li key={warning}>{warning}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                {selectedProfile &&
+                  (selectedProfile.warnings?.length ?? 0) > 0 && (
+                    <div className="ui-callout ui-callout--attention">
+                      <p>
+                        {t("home.profile.warnings", {
+                          name: selectedProfile.name,
+                        })}
+                      </p>
+                      <ul className="home-warning-list">
+                        {selectedProfile.warnings?.map((warning) => (
+                          <li key={warning}>{warning}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 {profileUnavailable && (
                   <p className="ui-callout ui-callout--danger" role="alert">
                     {t("home.profile.notExecutable")}
@@ -848,14 +851,6 @@ export function Home() {
                               {policySetup.scope.project.capabilities.join(
                                 ", ",
                               ) || t("home.policy.none")}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("home.policy.implementerRoute")}</dt>
-                            <dd>
-                              {policySetup.scope.profile.implementer
-                                ? `${policySetup.scope.profile.implementer.provider}/${policySetup.scope.profile.implementer.model}`
-                                : t("home.policy.none")}
                             </dd>
                           </div>
                           {policySetup.scope.profile.grantTerms && (

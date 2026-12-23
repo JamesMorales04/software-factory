@@ -25,14 +25,14 @@ vi.mock("../coreApi", () => ({
 
 const unresolvedCall: ModelCallRecord = {
   reservation_id: "reservation-1",
-  role: "semantic_reviewer",
+  role: "reviewer",
   principal_id: "reviewer",
   project_id: "project-1",
   objective_id: "candidate-1",
   scope_id: "candidate-1",
   provider: "opencode-go",
   model: "deepseek-v4.1-flash",
-  purpose: "semantic_review",
+  purpose: "agent:reviewer:factory.review_receipt.v1",
   request_sha256: "a".repeat(64),
   input_tokens: 0,
   output_tokens: 0,
@@ -193,6 +193,34 @@ describe("Runtime", () => {
         .getByRole("tab", { name: "Diagnostics" })
         .getAttribute("aria-selected"),
     ).toBe("true");
+  });
+
+  it("offers only canonical model roles in the call filter", async () => {
+    renderRuntime("/runtime?tab=model-calls");
+    await screen.findByRole("heading", {
+      name: "Unresolved reservations (1)",
+    });
+    const select = screen.getByLabelText("Role") as HTMLSelectElement;
+    const values = Array.from(select.options).map((option) => option.value);
+    expect(values).toEqual(
+      expect.arrayContaining([
+        "lead",
+        "triage",
+        "planner",
+        "spec_manager",
+        "explorer",
+        "librarian",
+        "implementer",
+        "repairer",
+        "reviewer",
+        "operation_manager",
+        "evaluation",
+      ]),
+    );
+    expect(values).not.toContain(["semantic", "reviewer"].join("_"));
+    expect(
+      values.some((value) => value.startsWith(["reviewer", ""].join("_"))),
+    ).toBe(false);
   });
 
   it("shows unresolved reservations and releases only after an explicit reason", async () => {

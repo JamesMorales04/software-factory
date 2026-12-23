@@ -51,30 +51,16 @@ const progress = {
 const balanced = {
   id: "profile-balanced",
   name: "Balanced",
-  description: "Default supported routes",
+  description: "Policy-only execution profile",
   category: "BALANCED",
-  schemaVersion: 2,
   revision: 3,
   revisionId: "revision-3",
   contentHash: "a".repeat(64),
   globalDefault: true,
   projectDefaults: [project.id],
-  roles: {
-    lead: {
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
-      reasoning: "medium",
-    },
-    implementer: {
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
-      reasoning: "medium",
-    },
-    semanticReviewer: {
-      provider: "opencode-go",
-      model: "deepseek-v4-pro",
-      reasoning: "high",
-    },
+  reviewPolicy: {
+    minimumMode: "COMBINED",
+    requiredSpecializations: [],
   },
   operations,
   progress,
@@ -89,7 +75,7 @@ const quality = {
   ...balanced,
   id: "profile-quality",
   name: "Quality",
-  description: "Stronger reviewer route",
+  description: "Hardened review policy",
   category: "QUALITY",
   revision: 2,
   revisionId: "revision-2",
@@ -326,10 +312,6 @@ async function mockCore(route) {
   if (path === "/execution-profiles")
     return json(route, {
       profiles: [balanced, quality],
-      supportedRoutes: [
-        { provider: "opencode-go", model: "deepseek-v4.1-flash" },
-        { provider: "codex", model: "gpt-6-luna" },
-      ],
     });
   if (path === "/intake/requests") return json(route, [request]);
   if (path === "/intake/requests/fixture-request")

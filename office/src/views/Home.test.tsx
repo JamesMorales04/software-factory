@@ -63,12 +63,6 @@ const project: Project = {
   created_at: "2026-10-27T10:00:00Z",
 };
 
-const roleRoute = {
-  provider: "opencode-go",
-  model: "deepseek-v4.1-flash",
-  reasoning: "medium" as const,
-};
-
 const operations = {
   modelRequestTimeoutSecs: 300,
   toolCallTimeoutSecs: 600,
@@ -89,20 +83,18 @@ const profile: ExecutionProfile = {
   name: "Balanced",
   description: "Default supported routes",
   category: "BALANCED",
-  schemaVersion: 2,
   revision: 3,
   revisionId: "revision-1",
   contentHash: "profile-hash",
   globalDefault: true,
   projectDefaults: [],
-  roles: {
-    lead: roleRoute,
-    implementer: roleRoute,
-    semanticReviewer: roleRoute,
-  },
   operations,
   progress,
   autoStart: { enabled: false, riskClasses: [] },
+  reviewPolicy: {
+    minimumMode: "COMBINED",
+    requiredSpecializations: [],
+  },
   executable: true,
   warnings: [],
   createdAt: "2026-10-27T10:00:00Z",
@@ -278,7 +270,7 @@ describe("Home", () => {
     mocks.listProjects.mockReset().mockResolvedValue([project]);
     mocks.listExecutionProfiles
       .mockReset()
-      .mockResolvedValue({ profiles: [profile], supportedRoutes: [] });
+      .mockResolvedValue({ profiles: [profile] });
     mocks.listIntakeRequests.mockReset().mockResolvedValue([summary]);
     mocks.getIntakeRequest.mockReset().mockResolvedValue(projection);
     mocks.getOverview.mockReset().mockResolvedValue(overview);
@@ -520,8 +512,10 @@ describe("Home", () => {
       "profile-1",
     );
     expect(screen.queryByRole("radio", { name: /Autonomous/ })).toBeNull();
-    expect(screen.getAllByText("opencode-go/")).toHaveLength(3);
-    expect(screen.getAllByText("deepseek-v4.1-flash")).toHaveLength(3);
+    expect(
+      screen.getByText("COMBINED · no mandatory specialization"),
+    ).toBeDefined();
+    expect(screen.queryByText(/opencode-go\//)).toBeNull();
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
       "Add a CSV export endpoint.",
@@ -568,7 +562,6 @@ describe("Home", () => {
           autoStart: { enabled: true, riskClasses: ["R0"] },
         },
       ],
-      supportedRoutes: [],
     });
     renderHome();
     await screen.findByLabelText("Execution profile");
@@ -589,20 +582,14 @@ describe("Home", () => {
     );
   });
 
-  it("falls back to manual review for an unsupported autonomous route", async () => {
+  it("keeps autopilot policy in the profile and model routes in Agents", async () => {
     mocks.listExecutionProfiles.mockResolvedValue({
       profiles: [
         {
           ...profile,
-          roles: {
-            lead: { ...roleRoute, provider: "opencode" },
-            implementer: { ...roleRoute, provider: "opencode" },
-            semanticReviewer: { ...roleRoute, provider: "opencode" },
-          },
           autoStart: { enabled: true, riskClasses: ["R0"] },
         },
       ],
-      supportedRoutes: [],
     });
     renderHome();
     await screen.findByLabelText("Execution profile");
@@ -611,7 +598,10 @@ describe("Home", () => {
       "profile-1",
     );
     expect(
-      screen.getByText(/autonomous execution currently requires OpenCode Go/),
+      screen.queryByText(/autonomous execution currently requires OpenCode Go/),
+    ).toBeNull();
+    expect(
+      screen.getByText(/This profile runs R0 requests automatically/),
     ).toBeDefined();
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
@@ -619,7 +609,7 @@ describe("Home", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Send to Lead" }));
     expect(mocks.createIntakeRequest).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "REVIEW_PLAN" }),
+      expect.objectContaining({ mode: "AUTONOMOUS" }),
     );
   });
 
@@ -863,13 +853,11 @@ describe("Home", () => {
               revision: 3,
               name: "Balanced",
               contentHash: "profile-hash",
-              schemaVersion: 2,
               executable: true,
               warnings: [],
               operations,
               progress,
               autoStart: { enabled: false, riskClasses: [] },
-              implementer: roleRoute,
               grantTerms: {
                 objectiveClasses: ["feature", "maintenance", "refactor"],
                 riskClasses: ["R0"],
@@ -946,7 +934,6 @@ describe("Home", () => {
           autoStart: { enabled: true, riskClasses: ["R0"] },
         },
       ],
-      supportedRoutes: [],
     });
     mocks.createIntakeRequest.mockRejectedValueOnce(
       new CoreApiError(409, "autonomous policy required", {
@@ -972,13 +959,11 @@ describe("Home", () => {
             revision: 3,
             name: "Balanced",
             contentHash: "profile-hash",
-            schemaVersion: 2,
             executable: true,
             warnings: [],
             operations,
             progress,
             autoStart: { enabled: true, riskClasses: ["R0"] },
-            implementer: roleRoute,
             grantTerms: {
               objectiveClasses: ["feature", "maintenance", "refactor"],
               riskClasses: ["R0"],
@@ -1053,7 +1038,6 @@ describe("Home", () => {
           autoStart: { enabled: true, riskClasses: ["R0"] },
         },
       ],
-      supportedRoutes: [],
     });
     mocks.createIntakeRequest
       .mockRejectedValueOnce(
@@ -1080,13 +1064,11 @@ describe("Home", () => {
               revision: 3,
               name: "Balanced",
               contentHash: "profile-hash",
-              schemaVersion: 2,
               executable: true,
               warnings: [],
               operations,
               progress,
               autoStart: { enabled: true, riskClasses: ["R0"] },
-              implementer: roleRoute,
               grantTerms: {
                 objectiveClasses: ["feature", "maintenance", "refactor"],
                 riskClasses: ["R0"],

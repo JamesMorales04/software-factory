@@ -447,20 +447,10 @@ async function configureProjectAndProfile(projectId) {
   await core("PUT", "/settings/runtime", { semanticReviewEnabled: true });
   record.assertions.provider_configuration = "PASS";
 
-  const role = {
-    provider: "opencode-go",
-    model: "deepseek-v4.1-flash",
-    reasoning: "medium",
-  };
   const profile = await core("POST", "/execution-profiles", {
     name: "One-prompt autonomous R0",
     description: "Deterministic one-prompt autonomy lane profile",
     category: "BALANCED",
-    roles: {
-      lead: role,
-      implementer: role,
-      semanticReviewer: role,
-    },
     operations: {
       modelRequestTimeoutSecs: 300,
       toolCallTimeoutSecs: 600,
@@ -475,6 +465,10 @@ async function configureProjectAndProfile(projectId) {
       observationTimeoutSecs: 300,
     },
     auto_start: { enabled: true, risk_classes: ["R0"] },
+    reviewPolicy: {
+      minimumMode: "COMBINED",
+      requiredSpecializations: [],
+    },
   });
   const autoStart = profile.autoStart ?? profile.auto_start;
   if (autoStart?.enabled !== true)

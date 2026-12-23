@@ -8,12 +8,14 @@ import type {
   AgentRuntimePolicyView,
   AgentSupervisorPolicy,
   AgentSupervisorPolicyView,
+  ReviewerSpecialization,
 } from "./generated/agentRoles";
 import type {
   AgentHandoffDetailDto,
   AgentHandoffSummaryDto,
   AgentRuntimeStatusDto,
   AgentSupervisionDto,
+  ReviewerMode,
 } from "./generated/agentRuntime";
 import type {
   AgentToolAcquisitionPolicy,
@@ -48,6 +50,8 @@ export type {
   AgentSupervisorPolicyView,
   AgentThinking,
   AgentValueSource,
+  ReviewerRouteOverride,
+  ReviewerSpecialization,
   SupervisorInterventionMode,
 } from "./generated/agentRoles";
 export type {
@@ -65,6 +69,8 @@ export type {
   AgentSchedulerPolicyDto,
   AgentSessionDto,
   AgentSupervisionDto,
+  FrozenSkillRevision,
+  ReviewerMode,
 } from "./generated/agentRuntime";
 export type {
   AgentToolAcquisitionPolicy,
@@ -1422,7 +1428,18 @@ export interface QualityReceipt {
   received_at: string;
 }
 
-export type ModelCallRole = "lead" | "semantic_reviewer" | "evaluation";
+export type ModelCallRole =
+  | "lead"
+  | "triage"
+  | "planner"
+  | "spec_manager"
+  | "explorer"
+  | "librarian"
+  | "implementer"
+  | "repairer"
+  | "reviewer"
+  | "operation_manager"
+  | "evaluation";
 
 export interface ModelCallRecord {
   reservation_id: string;
@@ -2651,17 +2668,15 @@ export interface IntakeExecutionPolicyScope {
     id: string;
     revisionId: string;
     revision: number;
-    schemaVersion: 1 | 2;
     name: string | null;
     contentHash: string;
-    executable: boolean;
-    warnings: string[];
+    executable?: boolean;
+    warnings?: string[];
     operations: ExecutionOperationLimits | null;
     progress: ExecutionProgressPolicy | null;
     autoStart: { enabled: boolean; riskClasses: ExecutionRiskClass[] } | null;
-    implementer: ExecutionRoleRoute | null;
+    reviewPolicy?: ExecutionReviewPolicy | null;
     grantTerms: IntakeExecutionPolicyTerms | null;
-    legacyV1?: ExecutionProfileLegacyV1 | null;
   } | null;
 }
 
@@ -3479,43 +3494,93 @@ export interface AgenticKnowledgePackRecord {
   createdAt: string;
 }
 
-export interface AgenticSkillRecord {
-  id: string;
-  projectId: string;
-  requestId: string | null;
-  name: string;
-  scope: "RUN" | "PROJECT" | "GLOBAL";
-  status: "CANDIDATE" | "ACTIVE" | "PROMOTION_READY" | "REVOKED" | "EXPIRED";
-  manifestJson: string;
-  manifestSha256: string;
-  provenance: string;
-  license: string;
-  licenseReviewedAt: string | null;
-  compatibilityJson: string;
-  successCount: number;
-  failureCount: number;
-  lastUsedAt: string | null;
-  promotedAt: string | null;
-  lastReviewedAt: string | null;
-  nextReviewAt: string | null;
-  revokedAt: string | null;
-  ownerApprovedBy: string | null;
-  expiresAt: string;
-  createdAt: string;
-  updatedAt: string;
+export type SkillScope = "RUN" | "PROJECT" | "GLOBAL";
+
+export type SkillRevisionStatus =
+  | "CANDIDATE"
+  | "ACTIVE"
+  | "REVOKED"
+  | "EXPIRED";
+
+export interface SkillSourceRef {
+  url: string;
+  title?: string | null;
+  kind?: string | null;
+  sha256?: string | null;
 }
 
-export interface AgenticSkillAdoption {
-  requestId: string;
+export type SkillLicenseStatus =
+  | "UNREVIEWED"
+  | "REVIEWED"
+  | "DENIED"
+  | "NOASSERTION";
+
+export interface SkillLicenseEvidence {
+  license: string;
+  status: SkillLicenseStatus;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+}
+
+export interface KnowledgeGap {
+  library: string;
+  query: string;
+  reason: string;
+  code?: string;
+  reasons?: string[];
+  manifestVersion?: string | null;
+  evidenceRefs?: string[];
+}
+
+export interface SkillGap {
+  capability: string;
+  reason: string;
+  code: "SKILL_GAP" | "SKILL_STALE" | "KNOWLEDGE_GAP" | string;
+  library?: string | null;
+  workUnitId?: string | null;
+  evidenceRefs?: string[];
+}
+
+export interface KnowledgeAndSkillGaps {
+  knowledge: KnowledgeGap[];
+  skills: SkillGap[];
+}
+
+/** Immutable append-only skill revision projected by the Core Skill Registry. */
+export interface SkillRevision {
+  revisionId: string;
   skillId: string;
-  role: string;
-  adoptedAt: string;
+  name: string;
+  status: SkillRevisionStatus;
+  scope: SkillScope;
+  contentSha256: string;
+  sourceRefs: SkillSourceRef[];
+  provenance: string;
+  license: SkillLicenseEvidence;
+  compatibility: string[];
+  reviewAfter: string | null;
+  createdAt: string;
+  supersedesRevisionId: string | null;
+  content?: string | null;
+  projectId?: string | null;
+  requestId?: string | null;
+  successCount?: number | null;
+  failureCount?: number | null;
+  lastUsedAt?: string | null;
+  promotedAt?: string | null;
+  lastReviewedAt?: string | null;
+  reviewDue?: boolean | null;
+  revokedAt?: string | null;
+  revocationReason?: string | null;
+  ownerApprovedBy?: string | null;
+  expiresAt?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface AgenticKnowledgeResponse {
   pack: AgenticKnowledgePackRecord | null;
-  skills: AgenticSkillRecord[];
-  adoptions: AgenticSkillAdoption[];
+  revisions?: SkillRevision[];
+  gaps?: KnowledgeAndSkillGaps | null;
   inventory: {
     manifests: string[];
     libraries: { name: string; version: string | null; manifest: string }[];
@@ -3524,8 +3589,13 @@ export interface AgenticKnowledgeResponse {
 }
 
 export interface AgenticSkillRegistryEntry {
-  skill: AgenticSkillRecord;
+  revision: SkillRevision;
   reviewDue: boolean;
+}
+
+export interface AgenticSkillRegistryResponse {
+  revisions?: AgenticSkillRegistryEntry[];
+  gaps?: KnowledgeAndSkillGaps | null;
 }
 
 export type SkillPackState =
@@ -3824,23 +3894,13 @@ export type ExecutionProfileCategory =
   | "QUALITY"
   | "CUSTOM";
 
-export type ExecutionProfileRole = "lead" | "implementer" | "semanticReviewer";
-
-export type ExecutionReasoningEffort = "low" | "medium" | "high";
+/** Policy-only reviewer hardening. The deterministic floor can only be raised. */
+export interface ExecutionReviewPolicy {
+  minimumMode: ReviewerMode;
+  requiredSpecializations: ReviewerSpecialization[];
+}
 
 export type ExecutionRiskClass = "R0" | "R1" | "R2" | "R3";
-
-export interface ExecutionRoleRoute {
-  provider: string;
-  model: string;
-  reasoning?: ExecutionReasoningEffort;
-}
-
-export interface ExecutionProfileRoles {
-  lead: ExecutionRoleRoute;
-  implementer: ExecutionRoleRoute;
-  semanticReviewer: ExecutionRoleRoute;
-}
 
 /** Technical per-operation bounds. Not a Campaign productivity budget. */
 export interface ExecutionOperationLimits {
@@ -3874,82 +3934,46 @@ export interface ExecutionAutoStartPolicy {
   riskClasses: ExecutionRiskClass[];
 }
 
-export interface LegacyExecutionRoleRoute {
-  provider: string;
-  model: string;
-  reasoning?: ExecutionReasoningEffort;
-  maxInputTokens: number;
-  maxOutputTokens: number;
-  maxCostMicros: number;
-}
-
-export interface LegacyExecutionProfileBudgets {
-  maxAttempts: number;
-  maxSessions: number;
-  maxTurns: number;
-  maxInputTokens: number;
-  maxOutputTokens: number;
-  maxCostMicros: number;
-  deadlineSecs: number;
-}
-
-/** Historical V1 caps. Readable provenance only; never current authority. */
-export interface ExecutionProfileLegacyV1 {
-  budgets?: LegacyExecutionProfileBudgets;
-  roles?: {
-    lead: LegacyExecutionRoleRoute;
-    implementer: LegacyExecutionRoleRoute;
-    semanticReviewer: LegacyExecutionRoleRoute;
-  };
-  autoStart?: ExecutionAutoStartPolicy;
-  historical?: boolean;
-}
-
+/**
+ * Policy-only execution profile. Model routes come exclusively from
+ * `agents.routes`; a profile has no roles and no reviewer route.
+ */
 export interface ExecutionProfile {
   id: string;
   name: string;
   description: string;
   category: ExecutionProfileCategory;
-  schemaVersion: 1 | 2;
+  schemaVersion?: number;
   revision: number;
   revisionId: string;
   contentHash: string;
   globalDefault: boolean;
   projectDefaults: string[];
-  roles: ExecutionProfileRoles;
-  /** V2 technical operation limits; null for a historical V1 revision. */
-  operations: ExecutionOperationLimits | null;
-  /** V2 progress supervision; null for a historical V1 revision. */
-  progress: ExecutionProgressPolicy | null;
+  operations: ExecutionOperationLimits;
+  progress: ExecutionProgressPolicy;
   autoStart: ExecutionAutoStartPolicy;
-  executable: boolean;
-  warnings: string[];
-  legacyV1?: ExecutionProfileLegacyV1 | null;
+  reviewPolicy?: ExecutionReviewPolicy | null;
+  executable?: boolean;
+  warnings?: string[];
   createdAt: string;
   updatedAt: string;
 }
 
-export interface SupportedExecutionRoute {
-  provider: string;
-  model: string;
-}
-
 export interface ExecutionProfileList {
   profiles: ExecutionProfile[];
-  supportedRoutes: SupportedExecutionRoute[];
 }
 
 export interface ExecutionProfileWrite {
   name: string;
   description: string;
   category: ExecutionProfileCategory;
-  roles: ExecutionProfileRoles;
   operations: ExecutionOperationLimits;
   progress: ExecutionProgressPolicy;
   auto_start: {
     enabled: boolean;
     risk_classes: ExecutionRiskClass[];
   };
+  reviewPolicy: ExecutionReviewPolicy;
 }
 
 export interface UpdateExecutionProfileRequest extends ExecutionProfileWrite {
@@ -5473,27 +5497,16 @@ export const coreApi = {
     ),
   researchAgenticKnowledge: (id: string, library: string, query: string) =>
     request<{
-      gap: {
-        library: string;
-        query: string;
-        reasons: string[];
-        manifestVersion: string | null;
-        evidenceRefs: string[];
-      };
+      gap: KnowledgeGap;
       pack: AgenticKnowledgePackRecord;
-      skill: AgenticSkillRecord;
+      revision: SkillRevision;
       inventory: AgenticKnowledgeResponse["inventory"];
     }>(`/agentic/requests/${encodeURIComponent(id)}/knowledge`, {
       method: "POST",
       body: JSON.stringify({ library, query }),
     }),
-  adoptAgenticSkill: (id: string, skillId: string) =>
-    request<AgenticSkillAdoption>(
-      `/agentic/requests/${encodeURIComponent(id)}/skills/${encodeURIComponent(skillId)}/adopt`,
-      { method: "POST" },
-    ),
   listAgenticSkills: (projectId?: string) =>
-    request<{ skills: AgenticSkillRegistryEntry[] }>(
+    request<AgenticSkillRegistryResponse>(
       `/agentic/skills${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
     ),
   getSkillRefreshStatus: () =>
@@ -5503,42 +5516,42 @@ export const coreApi = {
       method: "POST",
     }),
   recordAgenticSkillUse: (
-    skillId: string,
+    revisionId: string,
     input: {
       request_id: string;
       outcome: "SUCCESS" | "FAILURE";
       evidence: string;
     },
   ) =>
-    request<AgenticSkillRecord>(
-      `/agentic/skills/${encodeURIComponent(skillId)}/uses`,
+    request<SkillRevision>(
+      `/agentic/skills/${encodeURIComponent(revisionId)}/uses`,
       { method: "POST", body: JSON.stringify(input) },
     ),
-  reviewAgenticSkillLicense: (skillId: string, license: string) =>
-    request<AgenticSkillRecord>(
-      `/agentic/skills/${encodeURIComponent(skillId)}/license`,
+  reviewAgenticSkillLicense: (revisionId: string, license: string) =>
+    request<SkillRevision>(
+      `/agentic/skills/${encodeURIComponent(revisionId)}/license`,
       { method: "POST", body: JSON.stringify({ license }) },
     ),
   promoteAgenticSkill: (
-    skillId: string,
+    revisionId: string,
     input: {
       scope: "PROJECT" | "GLOBAL";
       owner_approved: boolean;
       confirm: boolean;
     },
   ) =>
-    request<AgenticSkillRecord>(
-      `/agentic/skills/${encodeURIComponent(skillId)}/promote`,
+    request<SkillRevision>(
+      `/agentic/skills/${encodeURIComponent(revisionId)}/promote`,
       { method: "POST", body: JSON.stringify(input) },
     ),
-  reviewAgenticSkill: (skillId: string) =>
-    request<AgenticSkillRecord>(
-      `/agentic/skills/${encodeURIComponent(skillId)}/review`,
+  reviewAgenticSkill: (revisionId: string) =>
+    request<SkillRevision>(
+      `/agentic/skills/${encodeURIComponent(revisionId)}/review`,
       { method: "POST" },
     ),
-  revokeAgenticSkill: (skillId: string, reason: string) =>
-    request<AgenticSkillRecord>(
-      `/agentic/skills/${encodeURIComponent(skillId)}/revoke`,
+  revokeAgenticSkill: (revisionId: string, reason: string) =>
+    request<SkillRevision>(
+      `/agentic/skills/${encodeURIComponent(revisionId)}/revoke`,
       { method: "POST", body: JSON.stringify({ reason }) },
     ),
   listAgenticPortfolio: () =>

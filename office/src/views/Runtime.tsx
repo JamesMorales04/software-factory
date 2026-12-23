@@ -606,8 +606,32 @@ export function Runtime() {
               >
                 <option value="all">{t("runtime.filters.allRoles")}</option>
                 <option value="lead">{t("runtime.filters.roleLead")}</option>
-                <option value="semantic_reviewer">
-                  {t("runtime.filters.roleSemanticReviewer")}
+                <option value="triage">
+                  {t("runtime.filters.roleTriage")}
+                </option>
+                <option value="planner">
+                  {t("runtime.filters.rolePlanner")}
+                </option>
+                <option value="spec_manager">
+                  {t("runtime.filters.roleSpecManager")}
+                </option>
+                <option value="explorer">
+                  {t("runtime.filters.roleExplorer")}
+                </option>
+                <option value="librarian">
+                  {t("runtime.filters.roleLibrarian")}
+                </option>
+                <option value="implementer">
+                  {t("runtime.filters.roleImplementer")}
+                </option>
+                <option value="repairer">
+                  {t("runtime.filters.roleRepairer")}
+                </option>
+                <option value="reviewer">
+                  {t("runtime.filters.roleReviewer")}
+                </option>
+                <option value="operation_manager">
+                  {t("runtime.filters.roleOperationManager")}
                 </option>
                 <option value="evaluation">
                   {t("runtime.filters.roleEvaluation")}
@@ -927,7 +951,7 @@ export function Runtime() {
             </div>
             {settings ? (
               <dl className="detail">
-                <dt>{t("runtime.policy.semanticReview")}</dt>
+                <dt>{t("runtime.policy.reviewer")}</dt>
                 <dd>
                   <StatusBadge
                     status={

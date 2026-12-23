@@ -172,9 +172,9 @@ export const es: Catalog = {
     "Este perfil declara inicio automático R0, pero la ejecución autónoma requiere actualmente rutas de suscripción OpenCode Go para el Lead y el implementador. El envío usará revisión manual del plan.",
   "home.autopilot.hint":
     "Este perfil ejecuta solicitudes R0 automáticamente: el Lead evalúa, congela e inicia sin aprobación por solicitud.",
-  "home.profile.routes": "Detalle de rutas",
+  "home.profile.routes": "Detalle de la política de ejecución",
   "home.profile.routesHint":
-    "Estas rutas forman parte de la revisión del perfil que Core congela para esta solicitud.",
+    "Las rutas de modelo vienen de Agentes → agents.routes. Los perfiles solo contienen política.",
   "home.profile.coreDefaultUnavailable":
     "Perfil predeterminado (lista no disponible)",
   "home.profile.loading": "Cargando perfiles…",
@@ -2684,7 +2684,6 @@ export const es: Catalog = {
   "runtime.filters.role": "Rol",
   "runtime.filters.allRoles": "Todos los roles",
   "runtime.filters.roleLead": "Lead",
-  "runtime.filters.roleSemanticReviewer": "Revisor semántico",
   "runtime.filters.roleEvaluation": "Evaluación",
   "runtime.calls.emptyTitle": "No hay llamadas a modelos coincidentes",
   "runtime.calls.emptyDescription":
@@ -2746,8 +2745,8 @@ export const es: Catalog = {
     "Cada llamada se filtra por el catálogo de roles de Core y se persiste con un digest de argumentos. Los endpoints, credenciales y argumentos crudos nunca se muestran.",
   "runtime.policy.title": "Política del entorno de ejecución",
   "runtime.policy.openSettings": "Abrir configuración",
-  "runtime.policy.semanticReview": "Revisión semántica",
-  "runtime.policy.modelReceipts": "Recibos MODEL autorizados",
+  "runtime.policy.modelReceipts":
+    "Las llamadas al modelo revisor están habilitadas.",
   "runtime.policy.deterministicReceipts": "Solo recibos DETERMINISTIC",
   "runtime.policy.updated": "Actualizado",
   "runtime.policy.empty":
@@ -2909,7 +2908,7 @@ export const es: Catalog = {
   "campaignPulse.agent.assessorDetail": "Analizando contexto",
   "campaignPulse.agent.implementer": "Implementador",
   "campaignPulse.agent.implementerDetail": "Implementando cambios",
-  "campaignPulse.agent.reviewer": "Revisor semántico",
+  "campaignPulse.agent.reviewer": "Revisor",
   "campaignPulse.agent.reviewerDetail": "Revisión independiente",
   "campaignPulse.agent.verifier": "Verificador",
   "campaignPulse.agent.verifierDetail": "Ejecutando pruebas",
@@ -3633,7 +3632,7 @@ export const es: Catalog = {
   "settings.description.access":
     "Revisa el acceso local y remoto privado, empareja dispositivos de confianza y revoca sesiones.",
   "settings.description.profiles":
-    "Crea perfiles de ejecución versionados y propiedad de Core para los roles Lead, Implementador y Revisor semántico. Un perfil es configuración, no una autorización.",
+    "Crea perfiles de ejecución versionados y propiedad de Core, solo-política, para operaciones, progreso, autoStart y política de revisión. Un perfil es configuración, no autorización; las rutas de modelo viven en Agentes.",
   "settings.description.providers":
     "Configura rutas de proveedor propiedad de Core y la política de revisión. Las credenciales se cifran en reposo y nunca se devuelven tras el envío. Una ruta configurada no es prueba de inferencia de código en vivo.",
   "settings.loading": "Cargando configuración…",
@@ -3781,11 +3780,11 @@ export const es: Catalog = {
   "settings.runtime.hint":
     "Esta política es independiente de una ruta de proveedor o de la autorización de una Campaña",
   "settings.runtime.description":
-    "Las llamadas a modelo del Revisor semántico están deshabilitadas por defecto. Habilitarlas autoriza llamadas a modelo acotadas y propiedad de Core para cada revisión de candidato; pueden generar cargos del proveedor. El verificador siempre ejecuta las comprobaciones congeladas de forma independiente.",
+    "Esta política describe el comportamiento de las llamadas al modelo revisor. Las llamadas al revisor pueden incurrir en cargos del proveedor; el verificador siempre ejecuta los checks congelados de forma independiente.",
   "settings.runtime.enable":
-    "Habilitar llamadas a modelo del Revisor semántico (ruta de proveedor de pago)",
+    "Habilitar llamadas al modelo revisor (ruta de proveedor de pago)",
   "settings.runtime.alwaysOn":
-    "Las llamadas al Reviewer semántico con modelo están siempre activas para cada candidato; no existe un interruptor para apagarlas. Si la ruta del reviewer no está disponible, los candidatos fallan cerrados y nunca se aceptan sin evidencia semántica.",
+    "Las llamadas al modelo revisor están siempre habilitadas para cada candidato; no hay interruptor de apagado. Si la ruta del revisor no está disponible, los candidatos fallan cerrado y nunca se aceptan sin evidencia de revisión.",
   "settings.runtime.current": "Actual: {mechanism} · actualizado {date}",
   "settings.runtime.notLoaded": "Política del entorno no cargada.",
   "settings.runtime.save": "Guardar política del entorno",
@@ -3812,16 +3811,14 @@ export const es: Catalog = {
 
   "execProfiles.title": "Perfiles de ejecución ({count})",
   "execProfiles.description":
-    "Configuración versionada del operador para los roles respaldados por modelos. Elige un perfil, revisa sus rutas y mantén los límites técnicos de operación en Avanzado. Un perfil no es una autorización ni una concesión de capacidades.",
+    "Configuración de operador versionada solo-política. Las rutas de modelo viven en Agentes → agents.routes; un perfil solo define operations, progress, autoStart y reviewPolicy.",
   "execProfiles.newProfile": "Nuevo perfil",
   "execProfiles.refresh": "Actualizar",
   "execProfiles.meta":
-    "Obtenido {date} · {routes} rutas base probadas · {providers} conexiones de proveedor",
+    "Obtenido {date} · {providers} contexto(s) de proyecto con política",
   "execProfiles.loading": "Cargando perfiles de ejecución…",
   "execProfiles.unavailableTitle": "Perfiles de ejecución no disponibles",
   "execProfiles.error.load": "No se pudieron cargar los perfiles de ejecución.",
-  "execProfiles.error.discovery":
-    "No se pudo descubrir los modelos del proveedor.",
   "execProfiles.error.resolution":
     "La resolución del perfil del Proyecto no está disponible.",
   "execProfiles.error.reload": "No se pudo recargar la revisión actual.",
@@ -3834,7 +3831,7 @@ export const es: Catalog = {
     "{error} Los perfiles mostrados pueden estar desactualizados.",
   "execProfiles.emptyTitle": "Sin perfiles de ejecución",
   "execProfiles.emptyDescription":
-    "Crea un perfil a partir de las rutas admitidas por Core. Un borrador con un proveedor no configurado se guarda como no ejecutable y no puede convertirse en predeterminado.",
+    "Crea un perfil solo-política con límites técnicos, supervisión de progreso, autoStart y reviewPolicy. Las rutas de modelo se configuran en Agentes.",
   "execProfiles.emptyAction": "Crear perfil de ejecución",
   "execProfiles.table.profile": "Perfil",
   "execProfiles.table.category": "Categoría",
@@ -3864,15 +3861,6 @@ export const es: Catalog = {
   "execProfiles.category.BALANCED": "Equilibrado",
   "execProfiles.category.QUALITY": "Máxima calidad",
   "execProfiles.category.CUSTOM": "Personalizado",
-  "execProfiles.role.lead": "Lead",
-  "execProfiles.role.leadResponsibility":
-    "Evaluación semántica y propuesta de plan",
-  "execProfiles.role.implementer": "Implementador",
-  "execProfiles.role.implementerResponsibility":
-    "Ruta de sesión de implementación de la Campaña",
-  "execProfiles.role.semanticReviewer": "Revisor semántico",
-  "execProfiles.role.semanticReviewerResponsibility":
-    "Llamada a modelo de revisión semántica, cuando está habilitada",
   "execProfiles.validation.nameRequired": "El nombre es obligatorio.",
   "execProfiles.validation.nameTooLong":
     "El nombre debe tener como máximo 80 caracteres.",
@@ -3880,29 +3868,10 @@ export const es: Catalog = {
     "La descripción debe tener como máximo 500 caracteres.",
   "execProfiles.validation.riskRequired":
     "Selecciona al menos una clase de riesgo cuando el inicio autónomo está habilitado.",
-  "execProfiles.validation.providerRequired":
-    "Selecciona un proveedor configurado para el rol {role}.",
-  "execProfiles.validation.modelRequired": "El ID de modelo es obligatorio.",
-  "execProfiles.validation.modelTooLong":
-    "El ID de modelo debe tener como máximo 128 caracteres.",
-  "execProfiles.validation.modelWhitespace":
-    "El ID de modelo no debe contener espacios en blanco.",
   "execProfiles.validation.operationRange":
     "{field} debe estar entre {min} y {max}.",
   "execProfiles.validation.progressRange":
     "{field} debe estar entre {min} y {max}.",
-  "execProfiles.warning.unknownProvider":
-    "El proveedor de {role} no es una conexión configurada de Core; este perfil sigue siendo un borrador no ejecutable.",
-  "execProfiles.warning.unconfiguredProvider":
-    "El proveedor de {role} {provider} no tiene credencial guardada; este perfil sigue siendo un borrador no ejecutable.",
-  "execProfiles.warning.disabledProvider":
-    "El proveedor de {role} {provider} está deshabilitado; este perfil sigue siendo un borrador no ejecutable.",
-  "execProfiles.warning.appServerProvider":
-    "La ruta de {role} necesita una pasarela de chat-completions; el App Server {kind} no tiene transporte de chat. Elige un proveedor compatible con OpenAI para este rol.",
-  "execProfiles.transport.chatReview":
-    "Transporte de revisión: pasarela de chat-completions",
-  "execProfiles.transport.nativeReview":
-    "Transporte de revisión: adaptador nativo",
   "execProfiles.progress.autonomyEnabled":
     "Activar diagnóstico autónomo y reparación acotada",
   "execProfiles.progress.autonomyHint":
@@ -3913,15 +3882,13 @@ export const es: Catalog = {
   "execProfiles.progress.r1Cycles": "Ciclos de reparación R1 (máx. 1)",
   "execProfiles.validation.autonomyBudget":
     "La reparación autónoma requiere un presupuesto R0 positivo, como máximo 5 puntos/1 ciclo para R1 y presupuestos R2/R3 en cero.",
-  "execProfiles.warning.unadvertisedModel":
-    "El modelo {model} de {role} no lo anuncia {provider}; ejecuta el descubrimiento de modelos o selecciona un modelo anunciado.",
   "execProfiles.defaults.aria": "Predeterminados del perfil de ejecución",
   "execProfiles.defaults.title": "Predeterminados y perfil efectivo",
   "execProfiles.defaults.revision": "Revisión",
   "execProfiles.defaults.revisionId": "ID de revisión",
   "execProfiles.defaults.contentHash": "Hash de contenido",
   "execProfiles.defaults.warning":
-    "Este perfil es un borrador no ejecutable. Core lo rechazará como predeterminado o ruta de ejecución hasta que se resuelvan todas las advertencias.",
+    "Core informa advertencias para este perfil. Core lo rechazará como default o ruta de ejecución hasta resolver todas las advertencias.",
   "execProfiles.defaults.clearGlobal": "Borrar predeterminado global",
   "execProfiles.defaults.setGlobal": "Establecer predeterminado global",
   "execProfiles.defaults.project": "Proyecto predeterminado",
@@ -3941,51 +3908,14 @@ export const es: Catalog = {
   "execProfiles.editor.editTitle": "Editar {name}",
   "execProfiles.editor.newTitle": "Nuevo perfil de ejecución",
   "execProfiles.editor.description":
-    "Cada guardado crea una revisión inmutable. La revisión esperada evita sobrescribir una edición más reciente del operador.",
+    "Cada guardado crea una revisión inmutable de política. La revisión esperada evita sobreescribir una edición más nueva del operador.",
   "execProfiles.editor.editingRevision": "Editando la revisión {revision}",
   "execProfiles.editor.stale":
     "Core rechazó este guardado porque el perfil cambió desde que se cargó. No se escribió ninguna revisión.",
   "execProfiles.editor.reload": "Recargar revisión actual",
-  "execProfiles.editor.draftWarning":
-    "Este borrador no es ejecutable. Core rechaza vincular o usar un perfil hasta que se sustente cada ruta de rol.",
-  "execProfiles.editor.legacyV1":
-    "Esta es una revisión V1 histórica. Al guardarla se escribe una nueva revisión V2 con los valores técnicos predeterminados de Avanzado; los antiguos topes de turnos, intentos, sesiones, tokens, coste y fecha límite no se trasladan.",
   "execProfiles.editor.name": "Nombre",
   "execProfiles.editor.category": "Categoría",
   "execProfiles.editor.profileDescription": "Descripción",
-  "execProfiles.matrix.aria": "Matriz de roles",
-  "execProfiles.matrix.title": "Matriz de roles",
-  "execProfiles.matrix.hint":
-    "Cada rol resuelve su propia conexión de proveedor, modelo y razonamiento. Estas rutas son la configuración normal; el Verificador determinista no es un rol del perfil.",
-  "execProfiles.matrix.refresh": "Actualizar catálogo de modelos",
-  "execProfiles.matrix.role": "Rol",
-  "execProfiles.matrix.provider": "Proveedor",
-  "execProfiles.matrix.model": "Modelo",
-  "execProfiles.matrix.reasoning": "Razonamiento",
-  "execProfiles.matrix.providerLabel": "Proveedor de {role}",
-  "execProfiles.matrix.notConfigured": "{provider} (no configurado)",
-  "execProfiles.matrix.discovering": "Descubriendo modelos…",
-  "execProfiles.matrix.catalogUnavailable":
-    "Catálogo de modelos no disponible: {error}",
-  "execProfiles.matrix.discovered": "Modelos descubiertos: {count}",
-  "execProfiles.matrix.discoveryUnavailable":
-    "Descubrimiento no disponible: {detail}",
-  "execProfiles.matrix.catalogNotLoaded": "Catálogo de modelos no cargado",
-  "execProfiles.matrix.providerUnconfigured":
-    "El proveedor no está configurado",
-  "execProfiles.matrix.searchModels": "Buscar modelos de {role}",
-  "execProfiles.matrix.filterPlaceholder": "Filtrar modelos descubiertos",
-  "execProfiles.matrix.modelLabel": "Modelo de {role}",
-  "execProfiles.matrix.noAdvertisedModel": "Sin modelo anunciado",
-  "execProfiles.matrix.unverified": "{model} (sin verificar)",
-  "execProfiles.matrix.manualLabel":
-    "ID de modelo manual de {role} (sin verificar)",
-  "execProfiles.matrix.manualHelp":
-    "Core mantiene el perfil como no ejecutable hasta que el proveedor anuncie este modelo exacto.",
-  "execProfiles.matrix.manualToggle":
-    "Avanzado: ID de modelo manual de {role} (sin verificar)",
-  "execProfiles.matrix.reasoningLabel": "Razonamiento de {role}",
-  "execProfiles.matrix.providerDefault": "Predeterminado del proveedor",
   "execProfiles.advanced.title": "Progreso y autonomía",
   "execProfiles.advanced.hint":
     "Los umbrales de progreso activan el diagnóstico autónomo; el cortacircuitos por falta de progreso es la única parada automática. Tokens, tiempo, reintentos y coste son telemetría.",
@@ -4388,13 +4318,6 @@ export const es: Catalog = {
   "knowledge.skill.scope": "Alcance de la habilidad",
   "knowledge.skill.status": "Estado",
   "knowledge.skill.uses": "Usos exitosos / fallidos",
-  "knowledge.skill.expires": "Expiración temporal",
-  "knowledge.adopt.action": "Adoptar para esta operación",
-  "knowledge.adopt.active":
-    "Esta habilidad de solo lectura está adoptada para la próxima asignación del implementador.",
-  "knowledge.adopt.done":
-    "La habilidad temporal fue adoptada para esta operación.",
-  "knowledge.adopt.error": "No se pudo adoptar la habilidad temporal.",
   "knowledge.use.evidence": "Evidencia de uso",
   "knowledge.use.successAction": "Registrar uso exitoso",
   "knowledge.use.failureAction": "Registrar uso fallido",
@@ -4958,13 +4881,13 @@ export const es: Catalog = {
   "agentRoles.validation.fallbackCapabilityUnknown":
     "No existe capacidad declarada para el fallback {provider}/{model}.",
   "agentRoles.validation.supervisorTriggerRequired":
-    "Un supervisor habilitado requiere al menos un disparador.",
+    "La supervisión de operación requiere al menos un disparador.",
   "agentRoles.validation.supervisorInterventionsRequired":
-    "Un supervisor habilitado requiere un límite positivo de intervenciones.",
+    "La supervisión de operación requiere un límite positivo de intervenciones.",
   "agentRoles.validation.supervisorCooldownRequired":
     "Una pausa acotada requiere un cooldown positivo.",
   "agentRoles.validation.supervisorRouteBlocked":
-    "La ruta del rol supervisor no es ejecutable. Configúrala y pruébala antes de habilitar la supervisión.",
+    "La ruta del Operation Manager no es ejecutable. Configúrala y pruébala antes de guardar la política de supervisión.",
   "agentRoles.audit.title": "{title} ({count})",
   "agentRoles.audit.roleTitle": "Auditoría del rol — {role}",
   "agentRoles.audit.runtimeTitle": "Auditoría de la política de runtime",
@@ -5067,16 +4990,13 @@ export const es: Catalog = {
     "Política de runtime restablecida a la revisión default.",
   "agentRoles.supervisor.title": "Política del supervisor",
   "agentRoles.supervisor.description":
-    "El supervisor de operación de solo lectura observa y propone. Core decide; esta política solo selecciona disparadores, límites y modo de intervención.",
+    "El Operation Manager de solo lectura observa y propone. Core decide; esta política selecciona disparadores, límites y modo de intervención y está siempre activa.",
   "agentRoles.supervisor.defaultNote":
     "Revisión default {revision}, actualizada {date}.",
-  "agentRoles.supervisor.routeAria": "Ruta del rol supervisor",
-  "agentRoles.supervisor.route": "Ruta del supervisor",
+  "agentRoles.supervisor.routeAria": "Ruta del rol Operation Manager",
+  "agentRoles.supervisor.route": "Ruta del Operation Manager",
   "agentRoles.supervisor.routeDetail":
     "{provider}/{model} · thinking {thinking}",
-  "agentRoles.supervisor.enabled": "Habilitar el supervisor de operación",
-  "agentRoles.supervisor.enabledHelp":
-    "Deshabilitado significa que no hay llamadas al supervisor. Habilitarlo requiere una ruta de supervisor ejecutable y al menos un disparador.",
   "agentRoles.supervisor.triggers": "Disparadores",
   "agentRoles.supervisor.triggersHelp":
     "Disparadores por evento. Los umbrales están acotados 1–{max}.",
@@ -5109,7 +5029,7 @@ export const es: Catalog = {
   "agentRoles.supervisor.intervention": "Límites de intervención",
   "agentRoles.supervisor.maxInterventions": "Máx. intervenciones por campaña",
   "agentRoles.supervisor.maxInterventionsHelp":
-    "0 deshabilita las intervenciones pero no los hallazgos; un supervisor habilitado requiere un límite positivo (máx. {max}).",
+    "La supervisión está siempre activa y requiere un límite positivo (máx {max}).",
   "agentRoles.supervisor.interventionMode": "Modo de intervención",
   "agentRoles.supervisor.interventionModeHelp":
     "PROPOSAL_ONLY deja toda decisión al Owner. La pausa acotada permite que Core aplique solo una pausa acotada; toda otra decisión sigue requiriendo al Owner.",
@@ -5120,13 +5040,11 @@ export const es: Catalog = {
     "0–{max} segundos entre llamadas al supervisor. Una pausa acotada requiere un cooldown positivo.",
   "agentRoles.supervisor.escalate": "Escalar al Owner",
   "agentRoles.supervisor.authorityNote":
-    "El supervisor es de solo lectura. No puede cambiar autoridad, presupuestos, rutas, leases, aceptación de candidatos ni entrega. ESCALATE y ABORT siempre requieren al Owner.",
-  "agentRoles.supervisor.confirmEnable":
-    "Habilitar el supervisor autoriza llamadas de diagnóstico acotadas bajo esta política. Confirma la habilitación.",
-  "agentRoles.supervisor.confirmEnableAction": "Habilitar supervisor y guardar",
+    "El Operation Manager es de solo lectura. No puede cambiar autoridad, presupuestos, rutas, leases, aceptación de candidatos ni entrega. ESCALATE y ABORT siempre requieren al Owner.",
   "agentRoles.supervisor.confirmReset":
-    "¿Restablecer la política del supervisor a la revisión default {revision}? La revisión explícita permanece en auditoría pero deja de ser efectiva.",
-  "agentRoles.supervisor.defaultValues": "Valores de la política default",
+    "¿Restablecer la política de supervisión de operación a la revisión por defecto {revision}? La revisión explícita permanece en auditoría pero deja de ser efectiva.",
+  "agentRoles.supervisor.defaultValues":
+    "Valores por defecto de la política de supervisión",
   "agentRoles.supervisor.defaultTriggers":
     "Etapa {stageTransition} · intentos fallidos {failedAttempts} · reparaciones {repair} · sin progreso {noProgress}% · revisor bloqueado {reviewerBlocked}",
   "agentRoles.supervisor.defaultTriggersExtended":
@@ -5134,9 +5052,9 @@ export const es: Catalog = {
   "agentRoles.supervisor.defaultTriggersExtra":
     "Cambio de riesgo {riskChange} · ambigüedad de spec {specAmbiguity} · mensaje del Owner {ownerMessage} · aviso de presupuesto {budgetWarning}% · fallo del proveedor {providerFailure} · diagnosticar tras {diagnoseAfter} checkpoints estancados",
   "agentRoles.supervisor.saved":
-    "Revisión de política del supervisor {revision} guardada.",
+    "Política de supervisión de operación revisión {revision} guardada.",
   "agentRoles.supervisor.resetDone":
-    "Política del supervisor restablecida a la revisión default.",
+    "Política de supervisión de operación restablecida a la revisión por defecto.",
   "agentRoles.blockers.title": "Bloqueos de Core",
   "agentRoles.refreshing": "Actualizando la configuración de agentes…",
   "agentRoles.editor.unsaved":
@@ -5144,7 +5062,7 @@ export const es: Catalog = {
   "agentRoles.editor.confirmRefresh":
     "Actualizar reemplaza los cambios sin guardar del editor del rol seleccionado. ¿Continuar?",
   "agentRoles.editor.confirmRefreshAction": "Actualizar y descartar cambios",
-  "agentRoles.supervisor.editRoute": "Editar la ruta del supervisor",
+  "agentRoles.supervisor.editRoute": "Editar ruta del Operation Manager",
   "agentRoles.probe.savedRouteNote":
     "Se prueba la ruta guardada {provider}/{model}; los cambios sin guardar no se prueban.",
   "agentRoles.probe.configureRoute":
@@ -5225,7 +5143,7 @@ export const es: Catalog = {
   "agentRuntime.prepare.staleTarget":
     "La Campaña cambió mientras esta confirmación estaba abierta. No se preparó nada; revisa la nueva Campaña e inténtalo de nuevo.",
   "agentRuntime.prepare.confirmBody":
-    "Core enruta Lead → Triage, después Lead → Planner y después Lead → Spec Manager (una ruta con especificación formal añade el Spec Manager; si el Supervisor está habilitado, también se activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
+    "Core enruta Lead → Triage, después Lead → Planner y después Lead → Spec Manager (una ruta con especificación formal añade el Spec Manager; la supervisión de operación está siempre activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
   "agentRuntime.prepare.confirmCost":
     "No se muestra un tope fijo de tokens o coste: Core aplica los límites derivados del proveedor y la autorización existente, y registra el uso por rol como telemetría.",
   "agentRuntime.prepare.confirmGates":
@@ -5380,7 +5298,6 @@ export const es: Catalog = {
   "agentRuntime.handoffs.terminal": "Terminal",
   "agentRuntime.handoffs.open": "Abierto",
   "agentRuntime.handoffs.revisions": "spec {spec} · grafo {graph}",
-  "agentRuntime.handoffs.reviewerRole": "revisor {role}",
   "agentRuntime.handoffs.leaseGeneration": "generación {generation}",
   "agentRuntime.handoffs.created": "creado {date}",
   "agentRuntime.handoffs.updated": "actualizado {date}",
@@ -5427,7 +5344,7 @@ export const es: Catalog = {
 
   "agentRuntime.supervision.title": "Supervisión de la operación",
   "agentRuntime.supervision.hint":
-    "El Supervisor es de solo lectura: diagnostica y propone; Core decide y aplica.",
+    "El Operation Manager es de solo lectura: diagnostica y propone; Core decide y aplica.",
   "agentRuntime.supervision.emptyTitle": "Sin registros de supervisión",
   "agentRuntime.supervision.emptyDescription":
     "No hay ningún hallazgo, propuesta o decisión registrados para esta Campaña.",
@@ -5988,4 +5905,135 @@ export const es: Catalog = {
     "Unidades de trabajo con progreso supervisado",
   "campaignProgress.tracked.item":
     "{id}: {stagnant} estancada(s), {replans} replanificación(es) fallida(s), {advances} avance(s) verificado(s)",
+  "agentRoles.reviewer.title": "Especializaciones del revisor",
+  "agentRoles.reviewer.description":
+    "Un único rol revisor usa una ruta base. Cada skill de especialización hereda la ruta base salvo que un override explícito seleccione otro proveedor y modelo.",
+  "agentRoles.reviewer.baseRoute": "Ruta base del revisor",
+  "agentRoles.reviewer.notExposed":
+    "Core no expuso overrides de especialización del revisor. No se asume ningún override; cada especialización hereda la ruta base del revisor.",
+  "agentRoles.reviewer.specialization": "Especialización",
+  "agentRoles.reviewer.effectiveRoute": "Ruta efectiva",
+  "agentRoles.reviewer.source": "Origen",
+  "agentRoles.reviewer.override": "Override explícito",
+  "agentRoles.reviewer.inherited": "Hereda la ruta base",
+  "agentRoles.reviewer.readOnlyNote":
+    "Los overrides son de solo lectura hasta que Core exponga el endpoint de overrides de ruta del revisor.",
+  "agentRoles.reviewer.specialization.functional": "Funcional",
+  "agentRoles.reviewer.specialization.architecture": "Arquitectura",
+  "agentRoles.reviewer.specialization.code_quality": "Calidad de código",
+  "agentRoles.reviewer.specialization.security": "Seguridad",
+  "agentRoles.reviewer.specialization.testing": "Pruebas",
+  "agentRoles.reviewer.specialization.operability": "Operabilidad",
+  "agentRoles.supervisor.alwaysActive":
+    "La supervisión de operación está siempre activa. Esta política selecciona disparadores, límites y modo de intervención; no puede desactivar la supervisión.",
+  "execProfiles.routeSourceNote":
+    "Las rutas de modelo viven en Agentes → agents.routes. Los perfiles de ejecución contienen solo política: operations, progress, autoStart y reviewPolicy.",
+  "execProfiles.table.reviewPolicy": "Política de revisión",
+  "execProfiles.state.notReported": "estado no informado",
+  "execProfiles.reviewPolicy.title": "Política de revisión",
+  "execProfiles.reviewPolicy.hint":
+    "La política del Owner solo puede endurecer el piso determinista de revisión de Core; no puede bajar el modo requerido ni eliminar especializaciones obligatorias.",
+  "execProfiles.reviewPolicy.missing":
+    "Core no informó reviewPolicy para esta revisión. El editor inicializa el valor por defecto del contrato; guardar escribe un reviewPolicy explícito.",
+  "execProfiles.reviewPolicy.minimumMode": "Modo mínimo del revisor",
+  "execProfiles.reviewPolicy.modeHelp":
+    "Los cambios ELEVATED, CRITICAL, FORMAL_SPEC, de seguridad, schema y contrato público siempre requieren INDEPENDENT.",
+  "execProfiles.reviewPolicy.specializations":
+    "Especializaciones requeridas del revisor",
+  "execProfiles.reviewPolicy.none": "sin especialización obligatoria",
+  "execProfiles.reviewPolicy.unavailable": "política de revisión no informada",
+  "execProfiles.reviewPolicy.summary":
+    "{mode} · {count} especialización(es): {specializations}",
+  "execProfiles.reviewPolicy.mode.COMBINED": "Combinada",
+  "execProfiles.reviewPolicy.mode.INDEPENDENT": "Independiente",
+  "execProfiles.reviewPolicy.specialization.functional": "Funcional",
+  "execProfiles.reviewPolicy.specialization.architecture": "Arquitectura",
+  "execProfiles.reviewPolicy.specialization.code_quality": "Calidad de código",
+  "execProfiles.reviewPolicy.specialization.security": "Seguridad",
+  "execProfiles.reviewPolicy.specialization.testing": "Pruebas",
+  "execProfiles.reviewPolicy.specialization.operability": "Operabilidad",
+  "execProfiles.editor.routesMoved":
+    "Las rutas de modelo se configuran por rol en Agentes → agents.routes, no en un perfil de ejecución.",
+  "execProfiles.operations.title": "Límites técnicos de operación",
+  "home.profile.reviewPolicy": "Política de revisión",
+  "home.profile.autoStart": "Inicio autónomo",
+  "home.profile.autoStartValue": "{enabled} · clases de riesgo {risks}",
+  "home.profile.noSpecializations": "sin especialización obligatoria",
+  "home.profile.notReported": "no informado por Core",
+  "home.profile.none": "ninguna",
+  "runtime.filters.roleTriage": "Triaje",
+  "runtime.filters.rolePlanner": "Planificador",
+  "runtime.filters.roleSpecManager": "Gestor de especificación",
+  "runtime.filters.roleExplorer": "Explorador",
+  "runtime.filters.roleLibrarian": "Bibliotecario",
+  "runtime.filters.roleImplementer": "Implementador",
+  "runtime.filters.roleRepairer": "Reparador",
+  "runtime.filters.roleReviewer": "Revisor",
+  "runtime.filters.roleOperationManager": "Gestor de operación",
+  "runtime.policy.reviewer": "Llamadas al modelo revisor",
+  "agentRuntime.sessions.promptBundle": "Bundle de prompt {revision} · {hash}",
+  "agentRuntime.sessions.outputSchema": "Schema de salida {schema} · {hash}",
+  "agentRuntime.sessions.skills": "Skills: {skills}",
+  "agentRuntime.sessions.reviewer": "Revisor: {reviewer}",
+  "agentRuntime.sessions.action": "Acción: {action}",
+  "agentRuntime.handoffs.reviewerMode": "Modo del revisor",
+  "agentRuntime.handoffs.reviewerModeValue": "{mode} · {specialization}",
+  "agentRuntime.handoffs.independence": "Independencia",
+  "agentRuntime.handoffs.independent": "Revisión independiente",
+  "agentRuntime.handoffs.notIndependent":
+    "Revisión combinada (independent=false)",
+  "agentRuntime.usage.definitionRevision": "revisión de definición {revision}",
+  "skills.advisoryBoundary":
+    "Los skills son contexto no confiable y advisory. Nunca otorgan tools, rutas, scope, presupuesto ni comandos; la autoridad de Core y los checks congelados del ActionSpec siguen siendo la autoridad.",
+  "skills.gaps.title": "Brechas de conocimiento y skills",
+  "skills.gaps.description":
+    "KnowledgeGap significa que falta conocimiento externo no disponible. SkillGap significa que no existe una SkillRevision ACTIVE, compatible, fresca, licenciada, no revocada y en scope.",
+  "skills.gaps.unavailable":
+    "Core no devolvió una proyección de brechas para esta vista.",
+  "skills.gaps.knowledge": "KnowledgeGap",
+  "skills.gaps.skills": "SkillGap",
+  "skills.gaps.none": "No se informa ninguna brecha.",
+  "skills.gaps.query": "Consulta",
+  "skills.gaps.library": "Librería",
+  "skills.gaps.evidence": "Evidencia",
+  "skills.scope": "Scope",
+  "skills.status": "Estado",
+  "skills.contentHash": "Hash de contenido",
+  "skills.freshness": "Frescura",
+  "skills.reviewAfter": "Revisar después de {date}",
+  "skills.createdAt": "Creado",
+  "skills.supersedes": "Reemplaza a",
+  "skills.initialRevision": "revisión inicial",
+  "skills.compatibility": "Compatibilidad",
+  "skills.none": "ninguna",
+  "skills.sources": "Fuentes y procedencia",
+  "skills.sources.none": "No hay referencias de fuente registradas.",
+  "skills.refreshRevision.action": "Refrescar revisión",
+  "skills.refreshRevision.unavailable":
+    "La creación de una revisión sucesora aún no está expuesta por la API de Core. Las revisiones existentes y los pins de sesiones activas permanecen inmutables.",
+  "skills.promote.blocked.status":
+    "Solo las revisiones ACTIVE pueden promoverse.",
+  "skills.promote.blocked.uses":
+    "La promoción requiere dos usos exitosos verificados.",
+  "skills.promote.blocked.license":
+    "La promoción requiere una licencia revisada.",
+  "skills.promote.blocked.review":
+    "La promoción está bloqueada por una revisión semanal vencida.",
+  "skills.promote.blocked.expired":
+    "Una revisión caducada no puede promoverse.",
+  "knowledge.gaps.title": "Brechas de conocimiento y skills",
+  "knowledge.gaps.unavailable":
+    "Core no devolvió detalles de brechas para esta solicitud.",
+  "knowledge.gaps.last": "Último KnowledgeGap: {library} ({code}).",
+  "knowledge.skill.revision": "Revisión del skill",
+  "knowledge.skill.reviewAfter": "Revisar después de",
+  "knowledge.skill.provenance": "Procedencia",
+  "knowledge.skill.license": "Licencia",
+  "knowledge.skill.contentHash": "Hash de contenido",
+  "knowledge.skill.missing":
+    "No hay ninguna revisión de skill asociada a este knowledge pack.",
+  "skills.immutableNote":
+    "Las revisiones de skill son inmutables y append-only. Un refresco crea una nueva revisión con supersedesRevisionId; las revisiones antiguas y los pins de sesiones activas no se tocan.",
+  "agentRuntime.handoffs.reviewerModeMissing":
+    "Modo del revisor no registrado por Core.",
 };

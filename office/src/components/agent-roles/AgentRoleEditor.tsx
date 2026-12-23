@@ -34,6 +34,7 @@ import {
   CapabilityProbePanel,
   type ProbeErrorView,
 } from "./CapabilityProbePanel";
+import { ReviewerOverrides } from "./ReviewerOverrides";
 
 function unique(values: string[]): string[] {
   return [...new Set(values.filter((value) => value !== ""))];
@@ -246,6 +247,8 @@ export function AgentRoleEditor({
       </dl>
 
       <RoleBlockerList blockers={role.blockers} />
+
+      {role.role === "reviewer" && <ReviewerOverrides role={role} />}
 
       {staleRevision && (
         <div className="ui-callout ui-callout--attention" role="alert">

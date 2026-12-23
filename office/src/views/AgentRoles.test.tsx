@@ -92,8 +92,8 @@ function cloneCapabilities(): AgentModelCapabilities[] {
 }
 
 function configuredSupervisorPolicy(): AgentSupervisorPolicyView {
-  const base = rolesFixture.find((role) => role.role === "supervisor");
-  if (!base) throw new Error("supervisor fixture missing");
+  const base = rolesFixture.find((role) => role.role === "operation_manager");
+  if (!base) throw new Error("operation_manager fixture missing");
   const configuredRoute = {
     ...base.configuredRoute,
     enabled: true,
@@ -283,7 +283,7 @@ describe("AgentRoles", () => {
 
     expect(screen.getByText("Implementer")).toBeDefined();
     expect(screen.getAllByText("Lead Coordinator").length).toBeGreaterThan(0);
-    expect(screen.getByText("Supervisor")).toBeDefined();
+    expect(screen.getByText("Operation Manager")).toBeDefined();
     expect(screen.getAllByText("Explicit").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Seeded default").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Implementer policy").length).toBeGreaterThan(0);
@@ -298,7 +298,7 @@ describe("AgentRoles", () => {
     ).toBeDefined();
   });
 
-  it("keeps the fixture faithful to migration role flags and supervisor defaults", () => {
+  it("keeps exactly the ten canonical roles and no legacy reviewer or supervisor roles", () => {
     const noStructuredOutput = new Set([
       "explorer",
       "librarian",
@@ -311,16 +311,76 @@ describe("AgentRoles", () => {
         !noStructuredOutput.has(role.role),
       );
     }
-    const supervisor = rolesFixture.find((role) => role.role === "supervisor");
-    expect(supervisor?.definition.displayName).toBe("Supervisor");
-    expect(supervisor?.configuredRoute.enabled).toBe(false);
-    expect(supervisor?.configuredRoute.provider).toBe("");
-    expect(supervisor?.configuredRoute.model).toBe("");
-    expect(supervisor?.capabilities).toBeNull();
-    expect(supervisor?.source).toBe("SEEDED_DEFAULT");
+    expect(rolesFixture.map((role) => role.role)).toEqual([
+      "lead",
+      "triage",
+      "planner",
+      "spec_manager",
+      "explorer",
+      "librarian",
+      "implementer",
+      "repairer",
+      "reviewer",
+      "operation_manager",
+    ]);
+    const serialized = JSON.stringify(rolesFixture);
+    expect(serialized).not.toContain(["semantic", "Reviewer"].join(""));
+    expect(serialized).not.toContain(["semantic", "reviewer"].join("_"));
+    expect(serialized).not.toMatch(
+      /reviewer_(functional|architecture|code_quality|security|testing|operability)/,
+    );
+    expect(
+      rolesFixture.some((role) => role.role === ["super", "visor"].join("")),
+    ).toBe(false);
+    const operationManager = rolesFixture.find(
+      (role) => role.role === "operation_manager",
+    );
+    expect(operationManager?.definition.displayName).toBe("Operation Manager");
+    expect(operationManager?.configuredRoute.enabled).toBe(false);
+    expect(operationManager?.configuredRoute.provider).toBe("");
+    expect(operationManager?.configuredRoute.model).toBe("");
+    expect(operationManager?.capabilities).toBeNull();
+    expect(operationManager?.source).toBe("SEEDED_DEFAULT");
     expect(
       supervisorPolicyFixture.effectivePolicy.triggers.noProgressPercent,
     ).toBe(80);
+  });
+
+  it("shows reviewer specialization overrides and base-route inheritance", async () => {
+    const user = userEvent.setup();
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    const reviewerRow = screen.getByText("Reviewer").closest("tr");
+    expect(reviewerRow).not.toBeNull();
+    await user.click(
+      within(reviewerRow as HTMLTableRowElement).getByRole("button", {
+        name: "Edit",
+      }),
+    );
+    const overrides = await screen.findByTestId("reviewer-overrides");
+    expect(
+      within(overrides).getByRole("heading", {
+        name: "Reviewer specializations",
+      }),
+    ).toBeDefined();
+    expect(within(overrides).getAllByText("codex/gpt-6-luna").length).toBe(1);
+    expect(
+      within(overrides).getAllByText(/opencode-go\/deepseek-v4\.1-flash/)
+        .length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(within(overrides).getByText("Explicit override")).toBeDefined();
+    expect(
+      within(overrides).getAllByText("Inherits base route").length,
+    ).toBeGreaterThanOrEqual(6);
+    expect(
+      within(overrides).getByText(/read-only until Core exposes/),
+    ).toBeDefined();
+    expect(overrides.textContent).not.toContain(
+      ["semantic", "reviewer"].join("_"),
+    );
+    expect(overrides.textContent).not.toContain(
+      ["reviewer", "security"].join("_"),
+    );
   });
 
   it("enforces the exact role, runtime and supervisor limit boundaries", () => {
@@ -412,6 +472,13 @@ describe("AgentRoles", () => {
         supervisorPolicyFixture,
         t,
       ).noProgressPercent,
+    ).toBeDefined();
+    expect(
+      validateSupervisorDraft(
+        { ...supervisor, maxInterventionsPerCampaign: "0" },
+        supervisorPolicyFixture,
+        t,
+      ).maxInterventionsPerCampaign,
     ).toBeDefined();
     expect(
       validateSupervisorDraft(
@@ -1179,13 +1246,11 @@ describe("AgentRoles", () => {
     expect(mocks.updateAgentRuntimePolicy).not.toHaveBeenCalled();
   });
 
-  it("renders all supervisor triggers, limits and modes", async () => {
+  it("renders all supervision policy triggers, limits and modes without an enable toggle", async () => {
     renderAgentRoles();
     const supervisor = await screen.findByTestId("agent-supervisor-policy");
     expect(
-      within(supervisor).getByRole("checkbox", {
-        name: "Enable the operation supervisor",
-      }),
+      within(supervisor).getByText(/Operation supervision is always active/),
     ).toBeDefined();
     expect(
       within(supervisor).getByRole("checkbox", { name: "Stage transition" }),
@@ -1217,38 +1282,29 @@ describe("AgentRoles", () => {
       }),
     ).toBeDefined();
     expect(
-      within(supervisor).getByText(/The Supervisor is read-only/),
+      within(supervisor).getByText(/The Operation Manager is read-only/),
     ).toBeDefined();
-    const supervisorEnabled = within(supervisor).getByRole("checkbox", {
-      name: "Enable the operation supervisor",
-    });
-    expect(supervisorEnabled.getAttribute("aria-describedby")).toBeTruthy();
   });
 
-  it("links the supervisor policy to its role route editor", async () => {
+  it("links the supervision policy to the Operation Manager route editor", async () => {
     const user = userEvent.setup();
     renderAgentRoles();
     const supervisor = await screen.findByTestId("agent-supervisor-policy");
     await user.click(
       within(supervisor).getByRole("button", {
-        name: "Edit supervisor route",
+        name: "Edit Operation Manager route",
       }),
     );
     const editor = await screen.findByTestId("agent-role-editor");
     expect(
-      within(editor).getByRole("heading", { name: "Supervisor" }),
+      within(editor).getByRole("heading", { name: "Operation Manager" }),
     ).toBeDefined();
   });
 
-  it("blocks an enabled supervisor without an active trigger", async () => {
+  it("blocks a supervision policy without an active trigger", async () => {
     const user = userEvent.setup();
     renderAgentRoles();
     const supervisor = await screen.findByTestId("agent-supervisor-policy");
-    await user.click(
-      within(supervisor).getByRole("checkbox", {
-        name: "Enable the operation supervisor",
-      }),
-    );
     await user.click(
       within(supervisor).getByRole("checkbox", { name: "Stage transition" }),
     );
@@ -1269,13 +1325,13 @@ describe("AgentRoles", () => {
     );
     expect(
       await screen.findByText(
-        "An enabled Supervisor requires at least one trigger.",
+        "Operation supervision requires at least one trigger.",
       ),
     ).toBeDefined();
     expect(mocks.updateAgentSupervisorPolicy).not.toHaveBeenCalled();
   });
 
-  it("confirms before enabling the supervisor and sends every policy field", async () => {
+  it("saves every supervision policy field without an enabled field", async () => {
     const user = userEvent.setup();
     mocks.getAgentPolicies.mockResolvedValueOnce({
       runtime: runtimePolicyFixture,
@@ -1283,11 +1339,6 @@ describe("AgentRoles", () => {
     });
     renderAgentRoles();
     const supervisor = await screen.findByTestId("agent-supervisor-policy");
-    await user.click(
-      within(supervisor).getByRole("checkbox", {
-        name: "Enable the operation supervisor",
-      }),
-    );
     await user.selectOptions(
       within(supervisor).getByLabelText("Intervention mode"),
       "PROPOSAL_WITH_BOUNDED_PAUSE",
@@ -1295,24 +1346,10 @@ describe("AgentRoles", () => {
     await user.click(
       within(supervisor).getByRole("button", { name: "Save revision" }),
     );
-    expect(
-      screen.getByText(/Enabling the Supervisor authorizes bounded/),
-    ).toBeDefined();
-    expect(mocks.updateAgentSupervisorPolicy).not.toHaveBeenCalled();
-    await user.click(
-      within(supervisor).getByRole("button", { name: "Save revision" }),
-    );
-    expect(mocks.updateAgentSupervisorPolicy).not.toHaveBeenCalled();
-    await user.click(
-      within(supervisor).getByRole("button", {
-        name: "Enable supervisor and save",
-      }),
-    );
     await waitFor(() =>
       expect(mocks.updateAgentSupervisorPolicy).toHaveBeenCalledWith(
         2,
         expect.objectContaining({
-          enabled: true,
           triggers: {
             stageTransition: true,
             failedAttemptsThreshold: 3,
@@ -1333,23 +1370,20 @@ describe("AgentRoles", () => {
         }),
       ),
     );
+    const payload = mocks.updateAgentSupervisorPolicy.mock.calls[0]?.[1];
+    expect(payload).not.toHaveProperty("enabled");
   });
 
-  it("rejects enabling the supervisor when its role route is not executable", async () => {
+  it("rejects a supervision policy when the Operation Manager route is not executable", async () => {
     const user = userEvent.setup();
     renderAgentRoles();
     const panel = await screen.findByTestId("agent-supervisor-policy");
-    await user.click(
-      within(panel).getByRole("checkbox", {
-        name: "Enable the operation supervisor",
-      }),
-    );
     await user.click(
       within(panel).getByRole("button", { name: "Save revision" }),
     );
     expect(
       await screen.findByText(
-        "The supervisor role route is not executable. Configure and probe it before enabling supervision.",
+        "The Operation Manager route is not executable. Configure and probe it before saving supervision policy.",
       ),
     ).toBeDefined();
     expect(mocks.updateAgentSupervisorPolicy).not.toHaveBeenCalled();

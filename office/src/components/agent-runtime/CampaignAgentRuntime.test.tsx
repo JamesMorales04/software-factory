@@ -369,7 +369,9 @@ describe("CampaignAgentRuntime", () => {
     expect(
       screen.getAllByRole("button", { name: "Cancel handoff" }),
     ).toHaveLength(1);
-    expect(screen.getByText(/No cancel from COMPLETED/)).toBeDefined();
+    expect(
+      screen.getAllByText(/No cancel from COMPLETED/).length,
+    ).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Cancel handoff" }));
     const confirm = screen.getByRole("button", {
@@ -533,6 +535,27 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.getByText("No handoffs")).toBeDefined();
     expect(screen.getByText("No supervision records")).toBeDefined();
     expect(screen.getByText("No role usage")).toBeDefined();
+  });
+
+  it("shows reviewer mode, independence, prompt bundle, schema and skill metadata", async () => {
+    renderRuntime();
+    await screen.findByText("Role sessions");
+    expect(
+      screen.getByText(/Prompt bundle bundle-review-2026-12-23/),
+    ).toBeDefined();
+    expect(
+      screen.getAllByText(/factory\.review_receipt\.v1/).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText(/role\/reviewer\/security@/)).toBeDefined();
+    expect(screen.getByText(/Reviewer: INDEPENDENT · security/)).toBeDefined();
+    expect(screen.getByText("Independent review")).toBeDefined();
+    expect(
+      screen.getAllByText(/Reviewer: INDEPENDENT · security/).length,
+    ).toBeGreaterThan(0);
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain(["reviewer", "Role"].join(""));
+    expect(text).not.toContain(["semantic", "reviewer"].join("_"));
+    expect(text).not.toContain(["semantic", "Reviewer"].join(""));
   });
 
   it("renders the Spanish surface", async () => {

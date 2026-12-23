@@ -125,7 +125,6 @@ export function validateRuntimeDraft(
 }
 
 export interface SupervisorPolicyDraft {
-  enabled: boolean;
   stageTransition: boolean;
   failedAttemptsEnabled: boolean;
   failedAttemptsThreshold: string;
@@ -148,7 +147,6 @@ export interface SupervisorPolicyDraft {
 }
 
 type SupervisorPolicyField =
-  | "enabled"
   | "route"
   | "triggers"
   | "failedAttemptsThreshold"
@@ -174,7 +172,6 @@ export function supervisorDraftFromPolicy(
   policy: AgentSupervisorPolicy,
 ): SupervisorPolicyDraft {
   return {
-    enabled: policy.enabled,
     stageTransition: policy.triggers.stageTransition,
     failedAttemptsEnabled: policy.triggers.failedAttemptsThreshold !== null,
     failedAttemptsThreshold: thresholdText(
@@ -232,7 +229,6 @@ export function supervisorDraftToPolicy(
   draft: SupervisorPolicyDraft,
 ): AgentSupervisorPolicy {
   return {
-    enabled: draft.enabled,
     triggers: {
       stageTransition: draft.stageTransition,
       failedAttemptsThreshold: draft.failedAttemptsEnabled
@@ -333,13 +329,13 @@ export function validateSupervisorDraft(
   if (
     parseIntegerField(
       draft.maxInterventionsPerCampaign,
-      0,
+      1,
       SUPERVISOR_POLICY_LIMITS.maxInterventionsPerCampaign,
     ) === null
   ) {
     errors.maxInterventionsPerCampaign = t("agentRoles.validation.range", {
       field: t("agentRoles.supervisor.maxInterventions"),
-      min: 0,
+      min: 1,
       max: SUPERVISOR_POLICY_LIMITS.maxInterventionsPerCampaign,
     });
   }
@@ -368,16 +364,10 @@ export function validateSupervisorDraft(
     draft.noProgressEnabled ||
     Number(draft.budgetWarningPercent) > 0 ||
     draft.providerFailureEnabled;
-  if (draft.enabled && !hasTrigger) {
+  if (!hasTrigger) {
     errors.triggers = t("agentRoles.validation.supervisorTriggerRequired");
   }
-  if (draft.enabled && draft.maxInterventionsPerCampaign === "0") {
-    errors.maxInterventionsPerCampaign = t(
-      "agentRoles.validation.supervisorInterventionsRequired",
-    );
-  }
   if (
-    draft.enabled &&
     draft.interventionMode === "PROPOSAL_WITH_BOUNDED_PAUSE" &&
     draft.cooldownSeconds === "0"
   ) {
@@ -385,7 +375,7 @@ export function validateSupervisorDraft(
       "agentRoles.validation.supervisorCooldownRequired",
     );
   }
-  if (draft.enabled && !view.route.executable) {
+  if (!view.route.executable) {
     errors.route = t("agentRoles.validation.supervisorRouteBlocked");
   }
   return errors;

@@ -168,9 +168,9 @@ export const en = {
     "This profile declares R0 auto-start, but autonomous execution currently requires OpenCode Go subscription routes for both the Lead and the implementer. Sending will use manual plan review.",
   "home.autopilot.hint":
     "This profile runs R0 requests automatically: the Lead assesses, freezes and starts without per-request approval.",
-  "home.profile.routes": "Route detail",
+  "home.profile.routes": "Execution policy detail",
   "home.profile.routesHint":
-    "These routes are part of the profile revision Core freezes for this request.",
+    "Model routes come from Agents → agents.routes. Profiles carry policy only.",
   "home.profile.coreDefaultUnavailable": "Default profile (list unavailable)",
   "home.profile.loading": "Loading profiles…",
   "home.profile.coreDefault": "Default profile",
@@ -2596,7 +2596,6 @@ export const en = {
   "runtime.filters.role": "Role",
   "runtime.filters.allRoles": "All roles",
   "runtime.filters.roleLead": "Lead",
-  "runtime.filters.roleSemanticReviewer": "Semantic reviewer",
   "runtime.filters.roleEvaluation": "Evaluation",
   "runtime.calls.emptyTitle": "No matching model calls",
   "runtime.calls.emptyDescription":
@@ -2656,8 +2655,7 @@ export const en = {
     "Every call is filtered by the Core-owned role catalog and persisted with an argument digest. Endpoints, credentials and raw arguments are never shown.",
   "runtime.policy.title": "Runtime policy",
   "runtime.policy.openSettings": "Open Settings",
-  "runtime.policy.semanticReview": "Semantic review",
-  "runtime.policy.modelReceipts": "MODEL receipts authorized",
+  "runtime.policy.modelReceipts": "Reviewer model calls are enabled.",
   "runtime.policy.deterministicReceipts": "DETERMINISTIC receipts only",
   "runtime.policy.updated": "Updated",
   "runtime.policy.empty": "No runtime settings returned.",
@@ -2815,7 +2813,7 @@ export const en = {
   "campaignPulse.agent.assessorDetail": "Analyzing context",
   "campaignPulse.agent.implementer": "Implementer",
   "campaignPulse.agent.implementerDetail": "Implementing changes",
-  "campaignPulse.agent.reviewer": "Semantic reviewer",
+  "campaignPulse.agent.reviewer": "Reviewer",
   "campaignPulse.agent.reviewerDetail": "Independent review",
   "campaignPulse.agent.verifier": "Verifier",
   "campaignPulse.agent.verifierDetail": "Executing checks",
@@ -3507,7 +3505,7 @@ export const en = {
   "settings.description.access":
     "Review local and private remote access, pair trusted devices, and revoke sessions.",
   "settings.description.profiles":
-    "Create versioned, Core-owned execution profiles for the Lead, Implementer and Semantic Reviewer roles. A profile is configuration, not an authorization.",
+    "Create versioned, Core-owned policy-only execution profiles for operations, progress, autoStart and review policy. A profile is configuration, not an authorization; model routes live in Agents.",
   "settings.description.providers":
     "Configure Core-owned provider routes and review policy. Credentials are encrypted at rest and never returned after submission. A configured route is not proof of live coding inference.",
   "settings.loading": "Loading settings…",
@@ -3651,11 +3649,11 @@ export const en = {
   "settings.runtime.hint":
     "This policy is separate from a provider route or Campaign authorization",
   "settings.runtime.description":
-    "Semantic Reviewer model calls are disabled by default. Enabling them authorizes bounded Core-owned model calls for each candidate review; they may incur provider charges. The verifier always executes the frozen checks independently.",
+    "This policy describes reviewer model-call behavior. Reviewer calls may incur provider charges; the verifier always executes the frozen checks independently.",
   "settings.runtime.enable":
-    "Enable semantic Reviewer model calls (paid provider route)",
+    "Enable reviewer model calls (paid provider route)",
   "settings.runtime.alwaysOn":
-    "Semantic Reviewer model calls are always enabled for every candidate; there is no off switch. If the reviewer route is unavailable, candidates fail closed and are never accepted without semantic evidence.",
+    "Reviewer model calls are always enabled for every candidate; there is no off switch. If the reviewer route is unavailable, candidates fail closed and are never accepted without review evidence.",
   "settings.runtime.current": "Current: {mechanism} · updated {date}",
   "settings.runtime.notLoaded": "Runtime policy not loaded.",
   "settings.runtime.save": "Save runtime policy",
@@ -3681,15 +3679,14 @@ export const en = {
 
   "execProfiles.title": "Execution profiles ({count})",
   "execProfiles.description":
-    "Versioned operator configuration for the model-backed roles. Pick a profile, inspect its routes and keep technical operation limits in Advanced. A profile is not an authorization or a capability grant.",
+    "Versioned policy-only operator configuration. Model routes live in Agents → agents.routes; a profile only sets operations, progress, autoStart and reviewPolicy.",
   "execProfiles.newProfile": "New profile",
   "execProfiles.refresh": "Refresh",
   "execProfiles.meta":
-    "Fetched {date} · {routes} baseline tested routes · {providers} provider connections",
+    "Fetched {date} · {providers} policy-bound project context(s)",
   "execProfiles.loading": "Loading execution profiles…",
   "execProfiles.unavailableTitle": "Execution profiles unavailable",
   "execProfiles.error.load": "Execution profiles could not be loaded.",
-  "execProfiles.error.discovery": "Provider model discovery failed.",
   "execProfiles.error.resolution": "Project profile resolution is unavailable.",
   "execProfiles.error.reload": "The current revision could not be reloaded.",
   "execProfiles.error.save": "The execution profile could not be saved.",
@@ -3699,7 +3696,7 @@ export const en = {
   "execProfiles.error.stale": "{error} The displayed profiles may be stale.",
   "execProfiles.emptyTitle": "No execution profiles",
   "execProfiles.emptyDescription":
-    "Create a profile from the Core-supported routes. A draft with an unconfigured provider is saved as non-executable and cannot become a default.",
+    "Create a policy-only profile with technical bounds, progress supervision, autoStart and reviewPolicy. Model routes are configured in Agents.",
   "execProfiles.emptyAction": "Create execution profile",
   "execProfiles.table.profile": "Profile",
   "execProfiles.table.category": "Category",
@@ -3725,43 +3722,16 @@ export const en = {
   "execProfiles.category.BALANCED": "Balanced",
   "execProfiles.category.QUALITY": "Maximum quality",
   "execProfiles.category.CUSTOM": "Custom",
-  "execProfiles.role.lead": "Lead",
-  "execProfiles.role.leadResponsibility":
-    "Semantic assessment and plan proposal",
-  "execProfiles.role.implementer": "Implementer",
-  "execProfiles.role.implementerResponsibility":
-    "Campaign implementation session route",
-  "execProfiles.role.semanticReviewer": "Semantic Reviewer",
-  "execProfiles.role.semanticReviewerResponsibility":
-    "Semantic review model call, when enabled",
   "execProfiles.validation.nameRequired": "Name is required.",
   "execProfiles.validation.nameTooLong": "Name must be at most 80 characters.",
   "execProfiles.validation.descriptionTooLong":
     "Description must be at most 500 characters.",
   "execProfiles.validation.riskRequired":
     "Select at least one risk class when autonomous start is enabled.",
-  "execProfiles.validation.providerRequired":
-    "Select a configured provider for the {role} role.",
-  "execProfiles.validation.modelRequired": "Model ID is required.",
-  "execProfiles.validation.modelTooLong":
-    "Model ID must be at most 128 characters.",
-  "execProfiles.validation.modelWhitespace":
-    "Model ID must not contain whitespace.",
   "execProfiles.validation.operationRange":
     "{field} must be between {min} and {max}.",
   "execProfiles.validation.progressRange":
     "{field} must be between {min} and {max}.",
-  "execProfiles.warning.unknownProvider":
-    "The {role} provider is not a configured Core connection; this profile stays a non-executable draft.",
-  "execProfiles.warning.unconfiguredProvider":
-    "The {role} provider {provider} has no stored credential; this profile stays a non-executable draft.",
-  "execProfiles.warning.disabledProvider":
-    "The {role} provider {provider} is disabled; this profile stays a non-executable draft.",
-  "execProfiles.warning.appServerProvider":
-    "The {role} route needs a chat-completions gateway; the {kind} App Server has no chat transport. Choose an OpenAI-compatible provider for this role.",
-  "execProfiles.transport.chatReview":
-    "Review transport: chat-completions gateway",
-  "execProfiles.transport.nativeReview": "Review transport: native adapter",
   "execProfiles.progress.autonomyEnabled":
     "Enable autonomous diagnosis and bounded repair",
   "execProfiles.progress.autonomyHint":
@@ -3772,15 +3742,13 @@ export const en = {
   "execProfiles.progress.r1Cycles": "R1 repair cycles (max 1)",
   "execProfiles.validation.autonomyBudget":
     "Autonomous repair requires a positive R0 budget, at most 5 points/1 cycle for R1, and zero R2/R3 budgets.",
-  "execProfiles.warning.unadvertisedModel":
-    "The {role} model {model} is not advertised by {provider}; run model discovery or select an advertised model.",
   "execProfiles.defaults.aria": "Execution profile defaults",
   "execProfiles.defaults.title": "Defaults and effective profile",
   "execProfiles.defaults.revision": "Revision",
   "execProfiles.defaults.revisionId": "Revision ID",
   "execProfiles.defaults.contentHash": "Content hash",
   "execProfiles.defaults.warning":
-    "This profile is a non-executable draft. Core will reject it as a default or execution route until every warning is resolved.",
+    "Core reports warnings for this profile. Core will reject it as a default or execution route until every warning is resolved.",
   "execProfiles.defaults.clearGlobal": "Clear global default",
   "execProfiles.defaults.setGlobal": "Set global default",
   "execProfiles.defaults.project": "Default project",
@@ -3799,48 +3767,14 @@ export const en = {
   "execProfiles.editor.editTitle": "Edit {name}",
   "execProfiles.editor.newTitle": "New execution profile",
   "execProfiles.editor.description":
-    "Every save creates an immutable revision. The expected revision prevents overwriting a newer operator edit.",
+    "Every save creates an immutable policy revision. The expected revision prevents overwriting a newer operator edit.",
   "execProfiles.editor.editingRevision": "Editing revision {revision}",
   "execProfiles.editor.stale":
     "Core rejected this save because the profile changed since it was loaded. No revision was written.",
   "execProfiles.editor.reload": "Reload current revision",
-  "execProfiles.editor.draftWarning":
-    "This draft is not executable. Core refuses to bind or use a profile until every role route is substantiated.",
-  "execProfiles.editor.legacyV1":
-    "This is a historical V1 revision. Saving it writes a new V2 revision with the technical defaults shown in Advanced; the old turn, attempt, session, token, cost and deadline caps are not carried forward.",
   "execProfiles.editor.name": "Name",
   "execProfiles.editor.category": "Category",
   "execProfiles.editor.profileDescription": "Description",
-  "execProfiles.matrix.aria": "Role matrix",
-  "execProfiles.matrix.title": "Role matrix",
-  "execProfiles.matrix.hint":
-    "Each role resolves its own provider connection, model and reasoning. These routes are the normal configuration; the deterministic Verifier is not a profile role.",
-  "execProfiles.matrix.refresh": "Refresh model catalog",
-  "execProfiles.matrix.role": "Role",
-  "execProfiles.matrix.provider": "Provider",
-  "execProfiles.matrix.model": "Model",
-  "execProfiles.matrix.reasoning": "Reasoning",
-  "execProfiles.matrix.providerLabel": "{role} provider",
-  "execProfiles.matrix.notConfigured": "{provider} (not configured)",
-  "execProfiles.matrix.discovering": "Discovering models…",
-  "execProfiles.matrix.catalogUnavailable":
-    "Model catalog unavailable: {error}",
-  "execProfiles.matrix.discovered": "Models discovered: {count}",
-  "execProfiles.matrix.discoveryUnavailable": "Discovery unavailable: {detail}",
-  "execProfiles.matrix.catalogNotLoaded": "Model catalog not loaded",
-  "execProfiles.matrix.providerUnconfigured": "Provider is not configured",
-  "execProfiles.matrix.searchModels": "Search {role} models",
-  "execProfiles.matrix.filterPlaceholder": "Filter discovered models",
-  "execProfiles.matrix.modelLabel": "{role} model",
-  "execProfiles.matrix.noAdvertisedModel": "No advertised model",
-  "execProfiles.matrix.unverified": "{model} (unverified)",
-  "execProfiles.matrix.manualLabel": "{role} manual model ID (unverified)",
-  "execProfiles.matrix.manualHelp":
-    "Core keeps a profile non-executable until the provider advertises this exact model.",
-  "execProfiles.matrix.manualToggle":
-    "Advanced: manual {role} model ID (unverified)",
-  "execProfiles.matrix.reasoningLabel": "{role} reasoning",
-  "execProfiles.matrix.providerDefault": "Provider default",
   "execProfiles.advanced.title": "Progress and autonomy",
   "execProfiles.advanced.hint":
     "Progress thresholds trigger autonomous diagnosis; the no-progress breaker is the only automatic stop. Token, time, retry and cost observations are telemetry.",
@@ -4230,12 +4164,6 @@ export const en = {
   "knowledge.skill.scope": "Skill scope",
   "knowledge.skill.status": "Skill status",
   "knowledge.skill.uses": "Successful / failed uses",
-  "knowledge.skill.expires": "Temporary expiry",
-  "knowledge.adopt.action": "Adopt for this operation",
-  "knowledge.adopt.active":
-    "This read-only skill is adopted for the next implementer assignment.",
-  "knowledge.adopt.done": "The temporary skill was adopted for this operation.",
-  "knowledge.adopt.error": "The temporary skill could not be adopted.",
   "knowledge.use.evidence": "Use evidence",
   "knowledge.use.successAction": "Record successful use",
   "knowledge.use.failureAction": "Record failed use",
@@ -4786,13 +4714,13 @@ export const en = {
   "agentRoles.validation.fallbackCapabilityUnknown":
     "No declared capability exists for fallback {provider}/{model}.",
   "agentRoles.validation.supervisorTriggerRequired":
-    "An enabled Supervisor requires at least one trigger.",
+    "Operation supervision requires at least one trigger.",
   "agentRoles.validation.supervisorInterventionsRequired":
-    "An enabled Supervisor requires a positive intervention bound.",
+    "Operation supervision requires a positive intervention bound.",
   "agentRoles.validation.supervisorCooldownRequired":
     "A bounded pause requires a positive cooldown.",
   "agentRoles.validation.supervisorRouteBlocked":
-    "The supervisor role route is not executable. Configure and probe it before enabling supervision.",
+    "The Operation Manager route is not executable. Configure and probe it before saving supervision policy.",
   "agentRoles.audit.title": "{title} ({count})",
   "agentRoles.audit.roleTitle": "Role audit — {role}",
   "agentRoles.audit.runtimeTitle": "Runtime policy audit",
@@ -4877,7 +4805,7 @@ export const en = {
   "agentRoles.runtime.noProgressThresholdPercent":
     "No-progress observation threshold (%)",
   "agentRoles.runtime.noProgressThresholdPercentHelp":
-    "1–100% observation threshold for Supervisor triggering. It cannot disable or weaken the deterministic no-progress breaker.",
+    "1\u2013100% observation threshold for operation supervision triggering. It cannot disable or weaken the deterministic no-progress breaker.",
   "agentRoles.runtime.fallbackMode": "Fallback mode",
   "agentRoles.runtime.fallbackModeHelp":
     "FAIL_CLOSED forbids a declared fallback; PER_ROLE_DECLARED permits an exact declared fallback route.",
@@ -4893,16 +4821,13 @@ export const en = {
     "Runtime policy reset to the default revision.",
   "agentRoles.supervisor.title": "Supervisor policy",
   "agentRoles.supervisor.description":
-    "The read-only operation supervisor observes and proposes. Core decides; this policy only selects triggers, bounds and intervention mode.",
+    "The read-only Operation Manager observes and proposes. Core decides; this policy selects triggers, bounds and intervention mode and is always active.",
   "agentRoles.supervisor.defaultNote":
     "Default revision {revision}, updated {date}.",
-  "agentRoles.supervisor.routeAria": "Supervisor role route",
-  "agentRoles.supervisor.route": "Supervisor route",
+  "agentRoles.supervisor.routeAria": "Operation Manager role route",
+  "agentRoles.supervisor.route": "Operation Manager route",
   "agentRoles.supervisor.routeDetail":
     "{provider}/{model} · thinking {thinking}",
-  "agentRoles.supervisor.enabled": "Enable the operation supervisor",
-  "agentRoles.supervisor.enabledHelp":
-    "Disabled means no supervisor calls. Enabling requires an executable supervisor route and at least one trigger.",
   "agentRoles.supervisor.triggers": "Triggers",
   "agentRoles.supervisor.triggersHelp":
     "Event-driven triggers. Thresholds are bounded 1–{max}.",
@@ -4931,7 +4856,7 @@ export const en = {
   "agentRoles.supervisor.intervention": "Intervention bounds",
   "agentRoles.supervisor.maxInterventions": "Max interventions per campaign",
   "agentRoles.supervisor.maxInterventionsHelp":
-    "0 disables interventions but not findings; an enabled Supervisor requires a positive bound (max {max}).",
+    "Supervision is always active and requires a positive bound (max {max}).",
   "agentRoles.supervisor.interventionMode": "Intervention mode",
   "agentRoles.supervisor.interventionModeHelp":
     "PROPOSAL_ONLY leaves every decision to the Owner. Bounded pause lets Core apply only a bounded pause; every other decision still needs the Owner.",
@@ -4942,29 +4867,27 @@ export const en = {
     "0–{max} seconds between supervisor calls. A bounded pause requires a positive cooldown.",
   "agentRoles.supervisor.escalate": "Escalate to the Owner",
   "agentRoles.supervisor.authorityNote":
-    "The Supervisor is read-only. It cannot change authority, budgets, routes, leases, candidate acceptance or delivery. ESCALATE and ABORT always require the Owner.",
-  "agentRoles.supervisor.confirmEnable":
-    "Enabling the Supervisor authorizes bounded diagnostic model calls under this policy. Confirm the enable.",
-  "agentRoles.supervisor.confirmEnableAction": "Enable supervisor and save",
+    "The Operation Manager is read-only. It cannot change authority, budgets, routes, leases, candidate acceptance or delivery. ESCALATE and ABORT always require the Owner.",
   "agentRoles.supervisor.confirmReset":
-    "Reset the Supervisor policy to default revision {revision}? The explicit revision remains in audit but stops being effective.",
-  "agentRoles.supervisor.defaultValues": "Default policy values",
+    "Reset the operation supervision policy to default revision {revision}? The explicit revision remains in audit but stops being effective.",
+  "agentRoles.supervisor.defaultValues": "Default supervision policy values",
   "agentRoles.supervisor.defaultTriggers":
     "Stage {stageTransition} · failed attempts {failedAttempts} · repairs {repair} · no progress {noProgress}% · reviewer blocked {reviewerBlocked}",
   "agentRoles.supervisor.defaultTriggersExtended":
     "Additional S2b trigger defaults",
   "agentRoles.supervisor.defaultTriggersExtra":
     "Risk change {riskChange} · spec ambiguity {specAmbiguity} · owner message {ownerMessage} · budget warning {budgetWarning}% · provider failure {providerFailure} · diagnose after {diagnoseAfter} stagnant checkpoints",
-  "agentRoles.supervisor.saved": "Supervisor policy revision {revision} saved.",
+  "agentRoles.supervisor.saved":
+    "Operation supervision policy revision {revision} saved.",
   "agentRoles.supervisor.resetDone":
-    "Supervisor policy reset to the default revision.",
+    "Operation supervision policy reset to the default revision.",
   "agentRoles.blockers.title": "Blockers from Core",
   "agentRoles.refreshing": "Refreshing agent configuration…",
   "agentRoles.editor.unsaved": "Unsaved changes in an editor below.",
   "agentRoles.editor.confirmRefresh":
     "Refresh replaces unsaved edits in the selected role editor. Continue?",
   "agentRoles.editor.confirmRefreshAction": "Refresh and discard edits",
-  "agentRoles.supervisor.editRoute": "Edit supervisor route",
+  "agentRoles.supervisor.editRoute": "Edit Operation Manager route",
   "agentRoles.probe.savedRouteNote":
     "Probing the saved route {provider}/{model}; unsaved draft changes are not probed.",
   "agentRoles.probe.configureRoute":
@@ -5043,7 +4966,7 @@ export const en = {
   "agentRuntime.prepare.staleTarget":
     "The Campaign changed while this confirmation was open. Nothing was prepared; review the new Campaign and try again.",
   "agentRuntime.prepare.confirmBody":
-    "Core routes Lead → Triage, then Lead → Planner, then Lead → Spec Manager (a formal-spec route adds the Spec Manager; an enabled Supervisor is activated too and may run its bounded stage-transition diagnosis). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
+    "Core routes Lead → Triage, then Lead → Planner, then Lead → Spec Manager (a formal-spec route adds the Spec Manager; operation supervision is always active and may run its bounded stage-transition diagnosis). Each model-backed step uses the frozen per-role route and this Campaign's existing authorization; paid inference may occur.",
   "agentRuntime.prepare.confirmCost":
     "No fixed token or cost cap is shown: Core applies provider-derived bounds and the existing authorization, and records per-role usage as telemetry.",
   "agentRuntime.prepare.confirmGates":
@@ -5194,7 +5117,6 @@ export const en = {
   "agentRuntime.handoffs.terminal": "Terminal",
   "agentRuntime.handoffs.open": "Open",
   "agentRuntime.handoffs.revisions": "spec {spec} · graph {graph}",
-  "agentRuntime.handoffs.reviewerRole": "reviewer {role}",
   "agentRuntime.handoffs.leaseGeneration": "generation {generation}",
   "agentRuntime.handoffs.created": "created {date}",
   "agentRuntime.handoffs.updated": "updated {date}",
@@ -5241,7 +5163,7 @@ export const en = {
 
   "agentRuntime.supervision.title": "Operation supervision",
   "agentRuntime.supervision.hint":
-    "The Supervisor is read-only: it diagnoses and proposes; Core decides and applies.",
+    "The Operation Manager is read-only: it diagnoses and proposes; Core decides and applies.",
   "agentRuntime.supervision.emptyTitle": "No supervision records",
   "agentRuntime.supervision.emptyDescription":
     "No finding, proposal or decision is recorded for this Campaign.",
@@ -5781,6 +5703,133 @@ export const en = {
   "campaignProgress.tracked.title": "Tracked progress work items",
   "campaignProgress.tracked.item":
     "{id}: {stagnant} stagnant, {replans} unsuccessful replans, {advances} verified advances",
+  "agentRoles.reviewer.title": "Reviewer specializations",
+  "agentRoles.reviewer.description":
+    "One reviewer role runs with one base route. Each specialization skill inherits the base route unless an explicit override selects another provider and model.",
+  "agentRoles.reviewer.baseRoute": "Reviewer base route",
+  "agentRoles.reviewer.notExposed":
+    "Core did not expose reviewer specialization overrides. No override is assumed; every specialization inherits the base reviewer route.",
+  "agentRoles.reviewer.specialization": "Specialization",
+  "agentRoles.reviewer.effectiveRoute": "Effective route",
+  "agentRoles.reviewer.source": "Source",
+  "agentRoles.reviewer.override": "Explicit override",
+  "agentRoles.reviewer.inherited": "Inherits base route",
+  "agentRoles.reviewer.readOnlyNote":
+    "Overrides are read-only until Core exposes the reviewer route override endpoint.",
+  "agentRoles.reviewer.specialization.functional": "Functional",
+  "agentRoles.reviewer.specialization.architecture": "Architecture",
+  "agentRoles.reviewer.specialization.code_quality": "Code quality",
+  "agentRoles.reviewer.specialization.security": "Security",
+  "agentRoles.reviewer.specialization.testing": "Testing",
+  "agentRoles.reviewer.specialization.operability": "Operability",
+  "agentRoles.supervisor.alwaysActive":
+    "Operation supervision is always active. This policy selects triggers, bounds and intervention mode; it cannot disable supervision.",
+  "execProfiles.routeSourceNote":
+    "Model routes live in Agents → agents.routes. Execution profiles contain policy only: operations, progress, autoStart and reviewPolicy.",
+  "execProfiles.table.reviewPolicy": "Review policy",
+  "execProfiles.state.notReported": "state not reported",
+  "execProfiles.reviewPolicy.title": "Review policy",
+  "execProfiles.reviewPolicy.hint":
+    "Owner policy can only harden the deterministic Core review floor; it cannot lower the required mode or remove mandatory specializations.",
+  "execProfiles.reviewPolicy.missing":
+    "Core did not report reviewPolicy for this revision. The editor initializes the contract default; saving writes an explicit reviewPolicy.",
+  "execProfiles.reviewPolicy.minimumMode": "Minimum reviewer mode",
+  "execProfiles.reviewPolicy.modeHelp":
+    "ELEVATED, CRITICAL, FORMAL_SPEC, security, schema and public-contract changes always require INDEPENDENT.",
+  "execProfiles.reviewPolicy.specializations":
+    "Required reviewer specializations",
+  "execProfiles.reviewPolicy.none": "no mandatory specialization",
+  "execProfiles.reviewPolicy.unavailable": "review policy not reported",
+  "execProfiles.reviewPolicy.summary":
+    "{mode} · {count} specialization(s): {specializations}",
+  "execProfiles.reviewPolicy.mode.COMBINED": "Combined",
+  "execProfiles.reviewPolicy.mode.INDEPENDENT": "Independent",
+  "execProfiles.reviewPolicy.specialization.functional": "Functional",
+  "execProfiles.reviewPolicy.specialization.architecture": "Architecture",
+  "execProfiles.reviewPolicy.specialization.code_quality": "Code quality",
+  "execProfiles.reviewPolicy.specialization.security": "Security",
+  "execProfiles.reviewPolicy.specialization.testing": "Testing",
+  "execProfiles.reviewPolicy.specialization.operability": "Operability",
+  "execProfiles.editor.routesMoved":
+    "Model routes are configured per role in Agents → agents.routes, not in an execution profile.",
+  "execProfiles.operations.title": "Technical operation bounds",
+  "home.profile.reviewPolicy": "Review policy",
+  "home.profile.autoStart": "Autonomous start",
+  "home.profile.autoStartValue": "{enabled} · risk classes {risks}",
+  "home.profile.noSpecializations": "no mandatory specialization",
+  "home.profile.notReported": "not reported by Core",
+  "home.profile.none": "none",
+  "runtime.filters.roleTriage": "Triage",
+  "runtime.filters.rolePlanner": "Planner",
+  "runtime.filters.roleSpecManager": "Spec manager",
+  "runtime.filters.roleExplorer": "Explorer",
+  "runtime.filters.roleLibrarian": "Librarian",
+  "runtime.filters.roleImplementer": "Implementer",
+  "runtime.filters.roleRepairer": "Repairer",
+  "runtime.filters.roleReviewer": "Reviewer",
+  "runtime.filters.roleOperationManager": "Operation manager",
+  "runtime.policy.reviewer": "Reviewer model calls",
+  "agentRuntime.sessions.promptBundle": "Prompt bundle {revision} · {hash}",
+  "agentRuntime.sessions.outputSchema": "Output schema {schema} · {hash}",
+  "agentRuntime.sessions.skills": "Skills: {skills}",
+  "agentRuntime.sessions.reviewer": "Reviewer: {reviewer}",
+  "agentRuntime.sessions.action": "Action: {action}",
+  "agentRuntime.handoffs.reviewerMode": "Reviewer mode",
+  "agentRuntime.handoffs.reviewerModeValue": "{mode} · {specialization}",
+  "agentRuntime.handoffs.independence": "Independence",
+  "agentRuntime.handoffs.independent": "Independent review",
+  "agentRuntime.handoffs.notIndependent": "Combined review (independent=false)",
+  "agentRuntime.usage.definitionRevision": "definition revision {revision}",
+  "skills.advisoryBoundary":
+    "Skills are advisory untrusted context. They never grant tools, paths, scope, budget or commands; Core authority and frozen ActionSpec checks remain authoritative.",
+  "skills.gaps.title": "Knowledge and skill gaps",
+  "skills.gaps.description":
+    "KnowledgeGap means external knowledge is needed and not available. SkillGap means no ACTIVE, compatible, fresh, licensed, unrevoked and in-scope SkillRevision exists.",
+  "skills.gaps.unavailable":
+    "Core did not return a gaps projection for this view.",
+  "skills.gaps.knowledge": "KnowledgeGap",
+  "skills.gaps.skills": "SkillGap",
+  "skills.gaps.none": "No gap is reported.",
+  "skills.gaps.query": "Query",
+  "skills.gaps.library": "Library",
+  "skills.gaps.evidence": "Evidence",
+  "skills.scope": "Scope",
+  "skills.status": "Status",
+  "skills.contentHash": "Content hash",
+  "skills.freshness": "Freshness",
+  "skills.reviewAfter": "Review after {date}",
+  "skills.createdAt": "Created",
+  "skills.supersedes": "Supersedes",
+  "skills.initialRevision": "initial revision",
+  "skills.compatibility": "Compatibility",
+  "skills.none": "none",
+  "skills.sources": "Sources and provenance",
+  "skills.sources.none": "No source reference is recorded.",
+  "skills.refreshRevision.action": "Refresh revision",
+  "skills.refreshRevision.unavailable":
+    "Creating a superseding revision is not exposed by the Core API yet. Existing revisions and active-session pins remain immutable.",
+  "skills.promote.blocked.status": "Only ACTIVE revisions can be promoted.",
+  "skills.promote.blocked.uses":
+    "Promotion requires two verified successful uses.",
+  "skills.promote.blocked.license": "Promotion requires a reviewed license.",
+  "skills.promote.blocked.review":
+    "Promotion is blocked by an overdue weekly review.",
+  "skills.promote.blocked.expired": "An expired revision cannot be promoted.",
+  "knowledge.gaps.title": "Knowledge and skill gaps",
+  "knowledge.gaps.unavailable":
+    "Core did not return gap details for this request.",
+  "knowledge.gaps.last": "Last KnowledgeGap: {library} ({code}).",
+  "knowledge.skill.revision": "Skill revision",
+  "knowledge.skill.reviewAfter": "Review after",
+  "knowledge.skill.provenance": "Provenance",
+  "knowledge.skill.license": "License",
+  "knowledge.skill.contentHash": "Content hash",
+  "knowledge.skill.missing":
+    "No skill revision is attached to this knowledge pack.",
+  "skills.immutableNote":
+    "Skill revisions are immutable and append-only. A refresh creates a new revision with supersedesRevisionId; old revisions and active-session pins are untouched.",
+  "agentRuntime.handoffs.reviewerModeMissing":
+    "Reviewer mode not recorded by Core.",
 } as const;
 
 export type MessageKey = keyof typeof en;

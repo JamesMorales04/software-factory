@@ -2,14 +2,13 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgenticKnowledgeResponse, AgenticSkillRecord } from "../coreApi";
+import type { AgenticKnowledgeResponse, SkillRevision } from "../coreApi";
 import { I18nProvider } from "../i18n";
 import { KnowledgePanel } from "./KnowledgePanel";
 
 const mocks = vi.hoisted(() => ({
   getAgenticKnowledge: vi.fn(),
   researchAgenticKnowledge: vi.fn(),
-  adoptAgenticSkill: vi.fn(),
   recordAgenticSkillUse: vi.fn(),
   reviewAgenticSkillLicense: vi.fn(),
 }));
@@ -26,38 +25,55 @@ vi.mock("../coreApi", () => ({
   },
 }));
 
-const skill: AgenticSkillRecord = {
-  id: "skill-1",
-  projectId: "project-1",
-  requestId: "request-1",
+const skill: SkillRevision = {
+  revisionId: "revision-1",
+  skillId: "skill-1",
   name: "context7-chrono",
-  scope: "RUN",
   status: "ACTIVE",
-  manifestJson: JSON.stringify({
-    sourceUrl: "https://context7.com/chronotope/chrono",
-  }),
-  manifestSha256: "a".repeat(64),
+  scope: "RUN",
+  contentSha256: "a".repeat(64),
+  sourceRefs: [
+    {
+      url: "https://context7.com/chronotope/chrono",
+      title: "Chrono — Context7",
+      kind: "CONTEXT7_MCP",
+      sha256: "b".repeat(64),
+    },
+  ],
   provenance: "CONTEXT7_MCP:/chronotope/chrono",
-  license: "NOASSERTION",
-  licenseReviewedAt: null,
-  compatibilityJson: '["rust","chrono"]',
+  license: { license: "NOASSERTION", status: "UNREVIEWED" },
+  compatibility: ["rust", "chrono"],
+  reviewAfter: "2026-11-16T00:00:00Z",
+  createdAt: "2026-11-09T00:00:00Z",
+  supersedesRevisionId: null,
   successCount: 0,
   failureCount: 0,
-  lastUsedAt: null,
-  promotedAt: null,
-  lastReviewedAt: null,
-  nextReviewAt: null,
-  revokedAt: null,
-  ownerApprovedBy: null,
   expiresAt: "2026-11-16T00:00:00Z",
-  createdAt: "2026-11-09T00:00:00Z",
-  updatedAt: "2026-11-09T00:00:00Z",
+};
+
+const gaps = {
+  knowledge: [
+    {
+      library: "chrono",
+      query: "timezone-aware export",
+      reason: "library is absent from known repository manifests",
+      code: "KNOWLEDGE_GAP",
+    },
+  ],
+  skills: [
+    {
+      capability: "timezone-export",
+      reason: "no ACTIVE revision exists",
+      code: "SKILL_GAP",
+      library: "chrono",
+    },
+  ],
 };
 
 const empty: AgenticKnowledgeResponse = {
   pack: null,
-  skills: [],
-  adoptions: [],
+  revisions: [],
+  gaps,
   inventory: {
     manifests: ["Cargo.toml"],
     libraries: [{ name: "serde", version: "1", manifest: "Cargo.toml" }],
@@ -96,8 +112,8 @@ const withPack: AgenticKnowledgeResponse = {
     fetchedAt: "2026-11-09T00:00:00Z",
     createdAt: "2026-11-09T00:00:00Z",
   },
-  skills: [skill],
-  adoptions: [],
+  revisions: [skill],
+  gaps: null,
   inventory: empty.inventory,
 };
 
@@ -114,15 +130,31 @@ function renderPanel() {
 describe("KnowledgePanel", () => {
   beforeEach(() => {
     mocks.getAgenticKnowledge.mockReset().mockResolvedValue(empty);
-    mocks.researchAgenticKnowledge.mockReset().mockResolvedValue({});
-    mocks.adoptAgenticSkill.mockReset().mockResolvedValue({});
+    mocks.researchAgenticKnowledge.mockReset().mockResolvedValue({
+      gap: {
+        library: "chrono",
+        query: "timezone-aware export",
+        reason: "library is absent from known repository manifests",
+        code: "KNOWLEDGE_GAP",
+      },
+      pack: withPack.pack,
+      revision: skill,
+      inventory: empty.inventory,
+    });
     mocks.recordAgenticSkillUse.mockReset().mockResolvedValue({});
     mocks.reviewAgenticSkillLicense.mockReset().mockResolvedValue({});
   });
 
-  it("shows Explorer evidence and researches an evidenced gap", async () => {
+  it("shows gaps with reasons, Explorer evidence and researches an evidenced gap", async () => {
     renderPanel();
     expect(await screen.findByText(/Manifests: Cargo.toml/)).toBeDefined();
+    expect(
+      screen.getByText("library is absent from known repository manifests"),
+    ).toBeDefined();
+    expect(screen.getByText("no ACTIVE revision exists")).toBeDefined();
+    expect(
+      screen.queryByText(/Core did not return gap details for this request/),
+    ).toBeNull();
     await userEvent.type(screen.getByLabelText("Library"), "chrono");
     await userEvent.type(
       screen.getByLabelText("Documentation query"),
@@ -136,20 +168,30 @@ describe("KnowledgePanel", () => {
       "chrono",
       "timezone-aware export",
     );
+    expect(await screen.findByText(/Last KnowledgeGap: chrono/)).toBeDefined();
   });
 
-  it("shows the KnowledgePack, adopts the skill and records a successful use", async () => {
+  it("shows honest gap state when Core does not report gaps", async () => {
+    mocks.getAgenticKnowledge.mockResolvedValue({ ...empty, gaps: null });
+    renderPanel();
+    expect(
+      await screen.findByText(
+        "Core did not return gap details for this request.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows the KnowledgePack and immutable revision metadata, records use and license review", async () => {
     mocks.getAgenticKnowledge.mockResolvedValue(withPack);
     renderPanel();
     expect(await screen.findByText("Chrono — Context7")).toBeDefined();
     expect(screen.getByText(/Use Utc::now/)).toBeDefined();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Adopt for this operation" }),
-    );
-    expect(mocks.adoptAgenticSkill).toHaveBeenCalledWith(
-      "request-1",
-      "skill-1",
-    );
+    expect(screen.getByText("revision-1")).toBeDefined();
+    expect(screen.getByText("CONTEXT7_MCP:/chronotope/chrono")).toBeDefined();
+    expect(screen.getByText(/NOASSERTION · UNREVIEWED/)).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: /Adopt for this operation/i }),
+    ).toBeNull();
     await userEvent.type(
       screen.getByLabelText("Use evidence"),
       "candidate accepted",
@@ -157,11 +199,22 @@ describe("KnowledgePanel", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Record successful use" }),
     );
-    expect(mocks.recordAgenticSkillUse).toHaveBeenCalledWith("skill-1", {
+    expect(mocks.recordAgenticSkillUse).toHaveBeenCalledWith("revision-1", {
       request_id: "request-1",
       outcome: "SUCCESS",
       evidence: "candidate accepted",
     });
+    await userEvent.type(
+      screen.getByLabelText("Reviewed upstream license"),
+      "MIT",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Record license review" }),
+    );
+    expect(mocks.reviewAgenticSkillLicense).toHaveBeenCalledWith(
+      "revision-1",
+      "MIT",
+    );
   });
 
   it("requires evidence before recording a use", async () => {

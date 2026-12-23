@@ -368,7 +368,7 @@ export function AgentRoles() {
         current.map((role) => (role.role === updated.role ? updated : role)),
       ),
     );
-    if (updated.role === "supervisor") {
+    if (updated.role === "operation_manager") {
       setPolicies((current) =>
         current
           ? {
@@ -388,13 +388,18 @@ export function AgentRoles() {
       const response = await coreApi.listAgentRoles();
       const sorted = sortRoles(response.roles);
       setRoles(sorted);
-      const supervisor = sorted.find((role) => role.role === "supervisor");
-      if (supervisor) {
+      const operationManager = sorted.find(
+        (role) => role.role === "operation_manager",
+      );
+      if (operationManager) {
         setPolicies((current) =>
           current
             ? {
                 ...current,
-                supervisor: { ...current.supervisor, route: supervisor },
+                supervisor: {
+                  ...current.supervisor,
+                  route: operationManager,
+                },
               }
             : current,
         );
@@ -734,11 +739,11 @@ export function AgentRoles() {
   }
 
   function editSupervisorRoute() {
-    if (roleDirty && selectedRoleRef.current !== "supervisor") {
-      setPendingRole("supervisor");
+    if (roleDirty && selectedRoleRef.current !== "operation_manager") {
+      setPendingRole("operation_manager");
       return;
     }
-    commitRoleSelection("supervisor");
+    commitRoleSelection("operation_manager");
     const reduced = window.matchMedia?.(
       "(prefers-reduced-motion: reduce)",
     ).matches;

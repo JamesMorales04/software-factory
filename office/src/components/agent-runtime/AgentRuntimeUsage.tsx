@@ -110,6 +110,45 @@ export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
                           revision: entry.routeRevision,
                         })}
                       </span>
+                      {entry.roleDefinitionRevision !== undefined &&
+                        entry.roleDefinitionRevision !== null && (
+                          <span className="agent-runtime-note">
+                            {t("agentRuntime.usage.definitionRevision", {
+                              revision: entry.roleDefinitionRevision,
+                            })}
+                          </span>
+                        )}
+                      {entry.promptBundleRevision && (
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.promptBundle", {
+                            revision: entry.promptBundleRevision,
+                            hash: entry.bundleSha256
+                              ? shortId(entry.bundleSha256, 12)
+                              : t("agentRuntime.value.notRecorded"),
+                          })}
+                        </span>
+                      )}
+                      {entry.outputSchemaId && (
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.outputSchema", {
+                            schema: entry.outputSchemaId,
+                            hash: entry.schemaSha256
+                              ? shortId(entry.schemaSha256, 12)
+                              : t("agentRuntime.value.notRecorded"),
+                          })}
+                        </span>
+                      )}
+                      {(entry.reviewerMode || entry.reviewerSpecialization) && (
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.reviewer", {
+                            reviewer: `${entry.reviewerMode ?? "—"}${
+                              entry.reviewerSpecialization
+                                ? ` · ${entry.reviewerSpecialization}`
+                                : ""
+                            }`,
+                          })}
+                        </span>
+                      )}
                     </td>
                     <td data-label={t("agentRuntime.usage.route")}>
                       <code>

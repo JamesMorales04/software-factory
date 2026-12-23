@@ -439,8 +439,8 @@ describe("Director", () => {
     mocks.freezeAgenticSpec.mockReset();
     mocks.getAgenticKnowledge.mockReset().mockResolvedValue({
       pack: null,
-      skills: [],
-      adoptions: [],
+      revisions: [],
+      gaps: null,
       inventory: null,
     });
     mocks.setAgenticPriority.mockReset().mockResolvedValue({

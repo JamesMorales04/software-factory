@@ -431,10 +431,8 @@ export function SupervisorPolicyEditor({
   const [draft, setDraft] = useState<SupervisorPolicyDraft>(initialDraft);
   const [errors, setErrors] = useState<SupervisorPolicyErrors>({});
   const [confirmReset, setConfirmReset] = useState(false);
-  const [confirmEnable, setConfirmEnable] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const id = useId();
-  const effective = view.effectivePolicy;
   const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
 
   useEffect(() => {
@@ -450,7 +448,7 @@ export function SupervisorPolicyEditor({
       if (invalid) {
         invalid.focus();
       } else if (next.triggers) {
-        document.getElementById(`${id}-enabled`)?.focus();
+        document.getElementById(`${id}-stage-transition`)?.focus();
       } else if (next.route) {
         document.getElementById(`${id}-edit-route`)?.focus();
       }
@@ -460,20 +458,14 @@ export function SupervisorPolicyEditor({
   function update(patch: Partial<SupervisorPolicyDraft>) {
     setDraft((current) => ({ ...current, ...patch }));
     setErrors({});
-    setConfirmEnable(false);
   }
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (confirmEnable) return;
     const next = validateSupervisorDraft(draft, view, t);
     if (Object.keys(next).length > 0) {
       setErrors(next);
       focusFirstError(next);
-      return;
-    }
-    if (draft.enabled && !effective.enabled) {
-      setConfirmEnable(true);
       return;
     }
     onSave(supervisorDraftToPolicy(draft));
@@ -592,17 +584,8 @@ export function SupervisorPolicyEditor({
         onSubmit={submit}
         noValidate
       >
-        <div className="agent-supervisor-toggle">
-          <Checkbox
-            id={`${id}-enabled`}
-            aria-describedby={`${id}-enabled-help`}
-            label={t("agentRoles.supervisor.enabled")}
-            checked={draft.enabled}
-            onChange={(event) => update({ enabled: event.target.checked })}
-          />
-          <p className="muted" id={`${id}-enabled-help`}>
-            {t("agentRoles.supervisor.enabledHelp")}
-          </p>
+        <div className="ui-callout ui-callout--info">
+          <p>{t("agentRoles.supervisor.alwaysActive")}</p>
         </div>
 
         <fieldset className="agent-role-fields">
@@ -615,6 +598,7 @@ export function SupervisorPolicyEditor({
           )}
           <div className="agent-supervisor-triggers">
             <Checkbox
+              id={`${id}-stage-transition`}
               label={t("agentRoles.supervisor.stageTransition")}
               checked={draft.stageTransition}
               onChange={(event) =>
@@ -847,32 +831,6 @@ export function SupervisorPolicyEditor({
           <p>{t("agentRoles.supervisor.authorityNote")}</p>
         </div>
 
-        {confirmEnable && (
-          <div className="ui-callout ui-callout--danger" role="alert">
-            <p>{t("agentRoles.supervisor.confirmEnable")}</p>
-            <div className="row">
-              <Button
-                type="button"
-                variant="danger"
-                disabled={busy}
-                onClick={() => {
-                  setConfirmEnable(false);
-                  onSave(supervisorDraftToPolicy(draft));
-                }}
-              >
-                {t("agentRoles.supervisor.confirmEnableAction")}
-              </Button>
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmEnable(false)}
-              >
-                {t("common.cancel")}
-              </Button>
-            </div>
-          </div>
-        )}
-
         <div className="row">
           <Button type="submit" variant="primary" busy={busy} disabled={busy}>
             {busy ? t("agentRoles.editor.saving") : t("agentRoles.editor.save")}
@@ -926,12 +884,6 @@ export function SupervisorPolicyEditor({
       <details className="agent-role-defaults">
         <summary>{t("agentRoles.supervisor.defaultValues")}</summary>
         <dl className="agent-role-facts">
-          <div>
-            <dt>{t("agentRoles.supervisor.enabled")}</dt>
-            <dd>
-              {view.defaultPolicy.enabled ? t("common.yes") : t("common.no")}
-            </dd>
-          </div>
           <div>
             <dt>{t("agentRoles.supervisor.triggers")}</dt>
             <dd>

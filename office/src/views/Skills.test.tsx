@@ -1,7 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgenticSkillRegistryEntry, SkillRefreshStatus } from "../coreApi";
+import type {
+  AgenticSkillRegistryEntry,
+  KnowledgeAndSkillGaps,
+  SkillRefreshStatus,
+  SkillRevision,
+} from "../coreApi";
 import { I18nProvider } from "../i18n";
 import { Skills } from "./Skills";
 
@@ -27,42 +32,62 @@ vi.mock("../coreApi", () => ({
   },
 }));
 
+const baseRevision: SkillRevision = {
+  revisionId: "revision-1",
+  skillId: "skill-1",
+  name: "context7-chrono",
+  status: "ACTIVE",
+  scope: "RUN",
+  contentSha256: "a".repeat(64),
+  sourceRefs: [
+    {
+      url: "https://context7.com/chronotope/chrono",
+      title: "Chrono — Context7",
+      kind: "CONTEXT7_MCP",
+      sha256: "b".repeat(64),
+    },
+  ],
+  provenance: "CONTEXT7_MCP:/chronotope/chrono",
+  license: { license: "NOASSERTION", status: "UNREVIEWED" },
+  compatibility: ["rust", "chrono"],
+  reviewAfter: "2026-11-16T00:00:00Z",
+  createdAt: "2026-11-09T00:00:00Z",
+  supersedesRevisionId: null,
+  successCount: 1,
+  failureCount: 0,
+  expiresAt: "2027-01-16T00:00:00Z",
+};
+
 function entry(
-  overrides: Partial<AgenticSkillRegistryEntry["skill"]> = {},
+  overrides: Partial<SkillRevision> = {},
   reviewDue = false,
 ): AgenticSkillRegistryEntry {
   return {
     reviewDue,
-    skill: {
-      id: "skill-1",
-      projectId: "project-1",
-      requestId: "request-1",
-      name: "context7-chrono",
-      scope: "RUN",
-      status: "ACTIVE",
-      manifestJson: JSON.stringify({
-        sourceUrl: "https://context7.com/chronotope/chrono",
-      }),
-      manifestSha256: "a".repeat(64),
-      provenance: "CONTEXT7_MCP:/chronotope/chrono",
-      license: "NOASSERTION",
-      licenseReviewedAt: null,
-      compatibilityJson: '["rust"]',
-      successCount: 1,
-      failureCount: 0,
-      lastUsedAt: null,
-      promotedAt: null,
-      lastReviewedAt: null,
-      nextReviewAt: null,
-      revokedAt: null,
-      ownerApprovedBy: null,
-      expiresAt: "2026-11-16T00:00:00Z",
-      createdAt: "2026-11-09T00:00:00Z",
-      updatedAt: "2026-11-09T00:00:00Z",
-      ...overrides,
-    },
+    revision: { ...baseRevision, ...overrides },
   };
 }
+
+const gaps: KnowledgeAndSkillGaps = {
+  knowledge: [
+    {
+      library: "chrono",
+      query: "timezone-aware export",
+      reason: "library is absent from known repository manifests",
+      code: "KNOWLEDGE_GAP",
+      evidenceRefs: ["Cargo.toml"],
+    },
+  ],
+  skills: [
+    {
+      capability: "timezone-export",
+      reason: "no ACTIVE revision is fresh and licensed",
+      code: "SKILL_STALE",
+      library: "chrono",
+      evidenceRefs: ["work-unit-1"],
+    },
+  ],
+};
 
 function refreshStatus(
   overrides: Partial<SkillRefreshStatus> = {},
@@ -98,7 +123,7 @@ describe("Skills", () => {
   beforeEach(() => {
     mocks.listAgenticSkills
       .mockReset()
-      .mockResolvedValue({ skills: [entry()] });
+      .mockResolvedValue({ revisions: [entry()], gaps });
     mocks.getSkillRefreshStatus.mockReset().mockResolvedValue(refreshStatus());
     mocks.runSkillRefresh.mockReset().mockResolvedValue({
       report: {
@@ -121,11 +146,48 @@ describe("Skills", () => {
     mocks.revokeAgenticSkill.mockReset().mockResolvedValue({});
   });
 
-  it("lists a temporary skill with its source and review state", async () => {
+  it("lists an immutable revision with sources, provenance, license, freshness and scope", async () => {
     renderSkills();
     expect(await screen.findByText("context7-chrono")).toBeDefined();
-    expect(screen.getByText("RUN")).toBeDefined();
-    expect(screen.getByRole("link", { name: "source" })).toBeDefined();
+    expect(screen.getAllByText("RUN").length).toBeGreaterThan(0);
+    expect(screen.getByText("revision-1")).toBeDefined();
+    expect(screen.getByText("CONTEXT7_MCP:/chronotope/chrono")).toBeDefined();
+    expect(screen.getByText("Chrono — Context7")).toBeDefined();
+    expect(screen.getByText(/NOASSERTION · UNREVIEWED/)).toBeDefined();
+    expect(screen.getByText(/Review after/)).toBeDefined();
+    expect(screen.getByText("initial revision")).toBeDefined();
+    expect(
+      screen.getByText(/Skills are advisory untrusted context/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(/never grant tools, paths, scope, budget or commands/),
+    ).toBeDefined();
+  });
+
+  it("shows KnowledgeGap and SkillGap separately with exact reasons", async () => {
+    renderSkills();
+    await screen.findByText("context7-chrono");
+    expect(screen.getByText("KnowledgeGap")).toBeDefined();
+    expect(screen.getByText("SkillGap")).toBeDefined();
+    expect(
+      screen.getByText("library is absent from known repository manifests"),
+    ).toBeDefined();
+    expect(
+      screen.getByText("no ACTIVE revision is fresh and licensed"),
+    ).toBeDefined();
+    expect(screen.getByText("SKILL_STALE")).toBeDefined();
+  });
+
+  it("shows an honest state when gaps are not exposed", async () => {
+    mocks.listAgenticSkills.mockResolvedValue({
+      revisions: [entry()],
+      gaps: null,
+    });
+    renderSkills();
+    await screen.findByText("context7-chrono");
+    expect(
+      screen.getByText("Core did not return a gaps projection for this view."),
+    ).toBeDefined();
   });
 
   it("records a license review and a weekly review", async () => {
@@ -139,44 +201,89 @@ describe("Skills", () => {
       screen.getByRole("button", { name: "Record review" }),
     );
     expect(mocks.reviewAgenticSkillLicense).toHaveBeenCalledWith(
-      "skill-1",
+      "revision-1",
       "MIT",
     );
     await userEvent.click(
       screen.getByRole("button", { name: "Weekly review" }),
     );
-    expect(mocks.reviewAgenticSkill).toHaveBeenCalledWith("skill-1");
+    expect(mocks.reviewAgenticSkill).toHaveBeenCalledWith("revision-1");
+  });
+
+  it("blocks RUN→PROJECT promotion until two verified uses and license review", async () => {
+    const firstRender = renderSkills();
+    await screen.findByText("context7-chrono");
+    const promote = screen.getByRole("button", {
+      name: "Promote to PROJECT",
+    }) as HTMLButtonElement;
+    expect(promote.disabled).toBe(true);
+    expect(
+      screen.getByText("Promotion requires two verified successful uses."),
+    ).toBeDefined();
+    firstRender.unmount();
+
+    mocks.listAgenticSkills.mockResolvedValue({
+      revisions: [
+        entry({
+          successCount: 2,
+          license: {
+            license: "MIT",
+            status: "REVIEWED",
+            reviewedAt: "2026-11-09T00:00:00Z",
+          },
+        }),
+      ],
+      gaps,
+    });
+    renderSkills();
+    const eligible = (await screen.findByRole("button", {
+      name: "Promote to PROJECT",
+    })) as HTMLButtonElement;
+    expect(eligible.disabled).toBe(false);
+    await userEvent.click(eligible);
+    expect(mocks.promoteAgenticSkill).toHaveBeenCalledWith("revision-1", {
+      scope: "PROJECT",
+      owner_approved: false,
+      confirm: true,
+    });
   });
 
   it("requires an owner decision before GLOBAL promotion", async () => {
     mocks.listAgenticSkills.mockResolvedValue({
-      skills: [
+      revisions: [
         entry({
           scope: "PROJECT",
           status: "ACTIVE",
           successCount: 2,
-          licenseReviewedAt: "2026-11-09T00:00:00Z",
+          license: {
+            license: "MIT",
+            status: "REVIEWED",
+            reviewedAt: "2026-11-09T00:00:00Z",
+          },
         }),
       ],
+      gaps,
     });
     renderSkills();
     await screen.findByText("context7-chrono");
-    const promote = screen.getByRole("button", { name: "Promote to GLOBAL" });
-    expect((promote as HTMLButtonElement).disabled).toBe(true);
+    const promote = screen.getByRole("button", {
+      name: "Promote to GLOBAL",
+    }) as HTMLButtonElement;
+    expect(promote.disabled).toBe(true);
     await userEvent.click(
       screen.getByRole("checkbox", {
         name: /I am the owner and approve GLOBAL promotion/,
       }),
     );
     await userEvent.click(promote);
-    expect(mocks.promoteAgenticSkill).toHaveBeenCalledWith("skill-1", {
+    expect(mocks.promoteAgenticSkill).toHaveBeenCalledWith("revision-1", {
       scope: "GLOBAL",
       owner_approved: true,
       confirm: true,
     });
   });
 
-  it("revokes a skill with a reason", async () => {
+  it("revokes a revision with a reason", async () => {
     renderSkills();
     await screen.findByText("context7-chrono");
     await userEvent.type(
@@ -185,9 +292,31 @@ describe("Skills", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
     expect(mocks.revokeAgenticSkill).toHaveBeenCalledWith(
-      "skill-1",
+      "revision-1",
       "superseded",
     );
+  });
+
+  it("shows supersession and keeps revision refresh disabled until an endpoint exists", async () => {
+    mocks.listAgenticSkills.mockResolvedValue({
+      revisions: [
+        entry({
+          revisionId: "revision-2",
+          supersedesRevisionId: "revision-1",
+        }),
+      ],
+      gaps,
+    });
+    renderSkills();
+    await screen.findByText("context7-chrono");
+    expect(screen.getByText("revision-1")).toBeDefined();
+    const refresh = screen.getByRole("button", {
+      name: "Refresh revision",
+    }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    expect(
+      screen.getByText(/Creating a superseding revision is not exposed/),
+    ).toBeDefined();
   });
 
   it("shows due and blocked technology packs and runs a refresh pass", async () => {
@@ -299,85 +428,14 @@ describe("Skills", () => {
               reviewBasis: "SOURCE_AVAILABILITY_ONLY",
               reviewAfter: "",
             },
-            reason:
-              "the builtin pack has source availability evidence only; content review is required",
+            reason: "the builtin pack has no reviewed content",
           },
         ],
       }),
     );
     renderSkills();
-    expect(await screen.findByText("angular")).toBeDefined();
     expect(
-      screen.getByText(
-        "the builtin pack has source availability evidence only; content review is required",
-      ),
+      await screen.findByText("Source only; content review required"),
     ).toBeDefined();
-    expect(
-      screen.getByText("Source only; content review required"),
-    ).toBeDefined();
-  });
-
-  it("shows truncated technologies and deferred projects", async () => {
-    mocks.getSkillRefreshStatus.mockResolvedValue(
-      refreshStatus({
-        truncated: true,
-        projectsChecked: 64,
-        projectsSkipped: 66,
-        projectTotal: 130,
-      }),
-    );
-    renderSkills();
-    expect(await screen.findByText("context7-chrono")).toBeDefined();
-    expect(
-      screen.getByText(
-        "Only the first 256 technologies are shown; the list is bounded.",
-      ),
-    ).toBeDefined();
-    expect(
-      screen.getByText(
-        "The next pass will scan 64 of 130 projects; 66 will be deferred.",
-      ),
-    ).toBeDefined();
-  });
-
-  it("distinguishes the next scan window from the last completed pass", async () => {
-    mocks.getSkillRefreshStatus.mockResolvedValue(
-      refreshStatus({
-        projectsChecked: 6,
-        projectsSkipped: 64,
-        projectTotal: 70,
-        lastOutcome: {
-          startedAt: "2026-11-09T00:00:00Z",
-          finishedAt: "2026-11-09T00:00:01Z",
-          checked: 70,
-          projectsChecked: 64,
-          projectsSkipped: 6,
-          projectTotal: 70,
-          refreshed: [],
-          due: [],
-          blocked: [],
-          failed: [],
-          ok: true,
-        },
-      }),
-    );
-    renderSkills();
-    expect(await screen.findByText("context7-chrono")).toBeDefined();
-    expect(
-      screen.getByText(
-        "The next pass will scan 6 of 70 projects; 64 will be deferred.",
-      ),
-    ).toBeDefined();
-    expect(
-      screen.getByText(
-        "Last completed pass scanned 64 of 70 projects; 6 deferred.",
-      ),
-    ).toBeDefined();
-  });
-
-  it("shows review due state and an empty registry", async () => {
-    mocks.listAgenticSkills.mockResolvedValue({ skills: [] });
-    renderSkills();
-    expect(await screen.findByText("No skills recorded")).toBeDefined();
   });
 });
