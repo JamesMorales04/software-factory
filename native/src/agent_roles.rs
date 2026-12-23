@@ -127,13 +127,14 @@ pub struct ReviewerRouteOverride {
     pub specialization: ReviewerSpecialization,
     pub provider: String,
     pub model: String,
+    pub thinking: AgentThinking,
     pub revision: u32,
     pub source: AgentConfigSource,
     pub updated_at: String,
 }
 
-/// Apply one specialization override to the base reviewer route. Only the
-/// provider/model selection changes; limits, thinking, fallback and tool pack
+/// Apply one specialization override to the base reviewer route. The
+/// provider/model/thinking selection changes; limits, fallback and tool pack
 /// stay inherited from the single canonical reviewer route.
 pub fn resolve_reviewer_specialization_route(
     base: &AgentRoleRoute,
@@ -145,6 +146,7 @@ pub fn resolve_reviewer_specialization_route(
     let mut route = base.clone();
     route.provider = override_route.provider.clone();
     route.model = override_route.model.clone();
+    route.thinking = override_route.thinking;
     route
 }
 
@@ -2584,6 +2586,7 @@ mod tests {
             specialization: ReviewerSpecialization::Security,
             provider: "codex".into(),
             model: "gpt-6-luna".into(),
+            thinking: AgentThinking::High,
             revision: 1,
             source: AgentConfigSource::Explicit,
             updated_at: "2026-12-23T00:00:00Z".into(),
@@ -2591,6 +2594,7 @@ mod tests {
         let overridden = resolve_reviewer_specialization_route(&base, Some(&override_route));
         assert_eq!(overridden.provider, "codex");
         assert_eq!(overridden.model, "gpt-6-luna");
+        assert_eq!(overridden.thinking, AgentThinking::High);
         assert_eq!(overridden.max_input_tokens, base.max_input_tokens);
     }
 }

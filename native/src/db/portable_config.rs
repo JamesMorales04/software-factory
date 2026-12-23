@@ -33,10 +33,15 @@ impl Database {
         for view in views {
             let provider = view.configured_route.provider.clone();
             let model = view.configured_route.model.clone();
+            let thinking = view.configured_route.thinking;
             if provider.is_empty() || model.is_empty() {
                 continue;
             }
-            let route = AgentRouteConfig { provider, model };
+            let route = AgentRouteConfig {
+                provider,
+                model,
+                thinking,
+            };
             match view.role.as_str() {
                 "lead" => routes.lead = Some(route),
                 "triage" => routes.triage = Some(route),
@@ -51,6 +56,7 @@ impl Database {
                     routes.reviewer = Some(ReviewerRouteConfig {
                         provider: route.provider,
                         model: route.model,
+                        thinking: route.thinking,
                         specialization_overrides: overrides
                             .iter()
                             .map(|(specialization, route)| {
@@ -59,6 +65,7 @@ impl Database {
                                     AgentRouteConfig {
                                         provider: route.provider.clone(),
                                         model: route.model.clone(),
+                                        thinking: route.thinking,
                                     },
                                 )
                             })
@@ -112,6 +119,7 @@ impl Database {
                     .map(|reviewer| AgentRouteConfig {
                         provider: reviewer.provider.clone(),
                         model: reviewer.model.clone(),
+                        thinking: reviewer.thinking,
                     })
             } else {
                 config.agents.routes.route(role).cloned()
@@ -127,6 +135,7 @@ impl Database {
             route.enabled = true;
             route.provider = route_config.provider.clone();
             route.model = route_config.model.clone();
+            route.thinking = route_config.thinking;
             route.tool_pack = definition.default_tool_pack;
             route.fallback_policy = AgentFallbackPolicy::FailClosed;
             route.fallback = None;
@@ -179,7 +188,9 @@ impl Database {
                 match (desired, previous) {
                     (Some(desired), _) => {
                         if previous.is_some_and(|previous| {
-                            previous.provider == desired.provider && previous.model == desired.model
+                            previous.provider == desired.provider
+                                && previous.model == desired.model
+                                && previous.thinking == desired.thinking
                         }) {
                             continue;
                         }
@@ -190,13 +201,14 @@ impl Database {
                             .ok_or(Error::Conflict("reviewer route override revision overflow"))?;
                         sqlx::query::query(
                             "INSERT INTO agent_reviewer_route_override_revisions
-                             (specialization,revision,source,provider,model,actor,created_at)
-                             VALUES (?1,?2,'EXPLICIT',?3,?4,?5,?6)",
+                             (specialization,revision,source,provider,model,thinking,actor,created_at)
+                             VALUES (?1,?2,'EXPLICIT',?3,?4,?5,?6,?7)",
                         )
                         .bind(specialization.as_str())
                         .bind(i64::from(next))
                         .bind(&desired.provider)
                         .bind(&desired.model)
+                        .bind(desired.thinking.as_str())
                         .bind(actor)
                         .bind(&now)
                         .execute(&mut *transaction)
@@ -222,10 +234,11 @@ impl Database {
                             "reviewer_override_imported",
                             actor,
                             &format!(
-                                "specialization={} revision={next} provider={}/{}",
+                                "specialization={} revision={next} provider={}/{} thinking={}",
                                 specialization.as_str(),
                                 desired.provider,
-                                desired.model
+                                desired.model,
+                                desired.thinking.as_str()
                             ),
                             &now,
                         )

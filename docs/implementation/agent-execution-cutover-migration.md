@@ -93,29 +93,34 @@ Forma canónica en `factory.example.json` (contrato de cutover §2):
 {
   "agents": {
     "routes": {
-      "lead": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "triage": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "planner": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "spec_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "explorer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "librarian": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "implementer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "repairer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "lead": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "triage": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "planner": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "spec_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "explorer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "librarian": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "implementer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "repairer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
       "reviewer": {
         "provider": "opencode-go",
         "model": "deepseek-v4.1-flash",
+        "thinking": "medium",
         "specializationOverrides": {
-          "security": { "provider": "codex", "model": "gpt-6-luna" }
+          "security": { "provider": "codex", "model": "gpt-6-luna", "thinking": "high" }
         }
       },
-      "operation_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" }
+      "operation_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" }
     }
   },
   "executionProfiles": []
 }
 ```
 
-- Precedencia: `env > config > defaults`.
+- Precedencia: `env > config > defaults`; los overrides de entorno aceptan
+  `provider/model` o `provider/model/thinking`.
+- Cada ruta portable incluye `provider`, `model` y `thinking` (`default`, `low`,
+  `medium`, `high`); la migración 0125 añade `thinking` a los overrides de
+  reviewer.
 - Las capabilities salen de hechos configurados de provider/model y probes
   reales, nunca de un seed estático.
 - Export/import portable round-trips la forma canónica y nunca importa estado de

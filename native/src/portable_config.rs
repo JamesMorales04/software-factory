@@ -8,9 +8,9 @@
 //! Resolution precedence is `env > config > defaults`: a caller supplies the
 //! defaults layer, overlays the on-disk config, then applies explicit
 //! `FACTORY_AGENT_ROUTE_<ROLE>` / `FACTORY_REVIEWER_ROUTE_<SPECIALIZATION>`
-//! overrides (`provider/model`). Missing values are never silently invented;
-//! the merged result is validated against the mandatory `lead` and
-//! `operation_manager` routes.
+//! overrides (`provider/model` or `provider/model/thinking`). Missing values are
+//! never silently invented; the merged result is validated against the mandatory
+//! `lead` and `operation_manager` routes.
 //!
 //! Decision mechanism: `DETERMINISTIC`. This module reads and validates
 //! configuration only. It never grants authority, imports work state or imports
@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_roles::{
-    AgentRoleError, AgentSupervisorPolicy, MAX_MODEL_CHARS, MAX_PROVIDER_CHARS,
+    AgentRoleError, AgentSupervisorPolicy, AgentThinking, MAX_MODEL_CHARS, MAX_PROVIDER_CHARS,
     ReviewerSpecialization,
 };
 use crate::execution_profile::ExecutionProfileContent;
@@ -71,12 +71,14 @@ impl PortableConfigError {
 pub struct AgentRouteConfig {
     pub provider: String,
     pub model: String,
+    pub thinking: AgentThinking,
 }
 
 impl AgentRouteConfig {
     fn validate(&self, field: &str) -> Result<(), PortableConfigError> {
         validate_provider(&format!("{field}.provider"), &self.provider)?;
         validate_model(&format!("{field}.model"), &self.model)?;
+        validate_thinking(&format!("{field}.thinking"), self.thinking)?;
         Ok(())
     }
 }
@@ -88,6 +90,7 @@ impl AgentRouteConfig {
 pub struct ReviewerRouteConfig {
     pub provider: String,
     pub model: String,
+    pub thinking: AgentThinking,
     #[serde(default)]
     pub specialization_overrides: BTreeMap<ReviewerSpecialization, AgentRouteConfig>,
 }
@@ -97,6 +100,7 @@ impl ReviewerRouteConfig {
         AgentRouteConfig {
             provider: self.provider.clone(),
             model: self.model.clone(),
+            thinking: self.thinking,
         }
     }
 
@@ -112,6 +116,7 @@ impl ReviewerRouteConfig {
     fn validate(&self) -> Result<(), PortableConfigError> {
         validate_provider("reviewer.provider", &self.provider)?;
         validate_model("reviewer.model", &self.model)?;
+        validate_thinking("reviewer.thinking", self.thinking)?;
         for (specialization, route) in &self.specialization_overrides {
             route.validate(&format!(
                 "reviewer.specializationOverrides.{}",
@@ -234,6 +239,7 @@ impl AgentRoutesConfig {
                 Some(base) => {
                     base.provider = reviewer.provider.clone();
                     base.model = reviewer.model.clone();
+                    base.thinking = reviewer.thinking;
                     for (specialization, route) in &reviewer.specialization_overrides {
                         base.specialization_overrides
                             .insert(*specialization, route.clone());
@@ -383,6 +389,11 @@ fn validate_model(field: &str, value: &str) -> Result<(), PortableConfigError> {
         .map_err(|message| PortableConfigError::Invalid(format!("{field}: {message}")))
 }
 
+fn validate_thinking(_field: &str, _thinking: AgentThinking) -> Result<(), PortableConfigError> {
+    // AgentThinking is a closed enum; serde rejects unknown values at decode.
+    Ok(())
+}
+
 fn apply_route_env_overrides(
     routes: &mut AgentRoutesConfig,
     env: &BTreeMap<String, String>,
@@ -430,14 +441,34 @@ fn apply_route_env_overrides(
 }
 
 fn parse_env_route(key: &str, raw: &str) -> Result<AgentRouteConfig, PortableConfigError> {
-    let Some((provider, model)) = raw.split_once('/') else {
+    let mut parts = raw.split('/');
+    let Some(provider) = parts.next() else {
         return Err(PortableConfigError::Invalid(format!(
-            "{key} must be provider/model"
+            "{key} must be provider/model or provider/model/thinking"
         )));
     };
+    let Some(model) = parts.next() else {
+        return Err(PortableConfigError::Invalid(format!(
+            "{key} must be provider/model or provider/model/thinking"
+        )));
+    };
+    let thinking = match parts.next() {
+        Some(value) => AgentThinking::parse(value).ok_or_else(|| {
+            PortableConfigError::Invalid(format!(
+                "{key} thinking must be default, low, medium or high"
+            ))
+        })?,
+        None => AgentThinking::Default,
+    };
+    if parts.next().is_some() {
+        return Err(PortableConfigError::Invalid(format!(
+            "{key} must be provider/model or provider/model/thinking"
+        )));
+    }
     let route = AgentRouteConfig {
         provider: provider.to_owned(),
         model: model.to_owned(),
+        thinking,
     };
     route.validate(key)?;
     Ok(route)
@@ -474,6 +505,19 @@ mod tests {
                 .unwrap()
                 .model,
             "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            config.agents.routes.route("lead").unwrap().thinking,
+            AgentThinking::Medium
+        );
+        assert_eq!(
+            config
+                .agents
+                .routes
+                .reviewer_route_for(ReviewerSpecialization::Security)
+                .unwrap()
+                .thinking,
+            AgentThinking::High
         );
         assert_eq!(config.execution_profiles.len(), 1);
         assert_eq!(
@@ -540,6 +584,7 @@ mod tests {
         let functional = reviewer.route_for(ReviewerSpecialization::Functional);
         assert_eq!(functional.provider, reviewer.provider);
         assert_eq!(functional.model, reviewer.model);
+        assert_eq!(functional.thinking, AgentThinking::Medium);
         assert_eq!(
             config
                 .agents
@@ -551,6 +596,7 @@ mod tests {
         let security = reviewer.route_for(ReviewerSpecialization::Security);
         assert_eq!(security.provider, "codex");
         assert_eq!(security.model, "gpt-6-luna");
+        assert_eq!(security.thinking, AgentThinking::High);
         assert_eq!(
             config
                 .agents
@@ -601,10 +647,16 @@ mod tests {
     fn env_overrides_config_and_config_overrides_defaults() {
         let defaults = example_config().agents.routes;
         let mut config_value: serde_json::Value = serde_json::from_str(&example_json()).unwrap();
-        config_value["agents"]["routes"]["lead"] =
-            serde_json::json!({"provider": "opencode", "model": "config-model"});
-        config_value["agents"]["routes"]["triage"] =
-            serde_json::json!({"provider": "opencode", "model": "config-triage"});
+        config_value["agents"]["routes"]["lead"] = serde_json::json!({
+            "provider": "opencode",
+            "model": "config-model",
+            "thinking": "high"
+        });
+        config_value["agents"]["routes"]["triage"] = serde_json::json!({
+            "provider": "opencode",
+            "model": "config-triage",
+            "thinking": "low"
+        });
         let config: AgentRoutesConfig =
             serde_json::from_value(config_value["agents"]["routes"].clone()).unwrap();
         let mut env = BTreeMap::new();
@@ -614,23 +666,29 @@ mod tests {
         );
         env.insert(
             "FACTORY_REVIEWER_ROUTE_SECURITY".to_owned(),
-            "opencode-go/security-model".to_owned(),
+            "opencode-go/security-model/high".to_owned(),
         );
         let resolved = AgentRoutesConfig::resolve(&defaults, &config, &env).unwrap();
         assert_eq!(resolved.route("lead").unwrap().provider, "codex");
         assert_eq!(resolved.route("lead").unwrap().model, "gpt-6-luna");
+        assert_eq!(
+            resolved.route("lead").unwrap().thinking,
+            AgentThinking::Default
+        );
         assert_eq!(resolved.route("triage").unwrap().model, "config-triage");
+        assert_eq!(
+            resolved.route("triage").unwrap().thinking,
+            AgentThinking::Low
+        );
         assert_eq!(
             resolved.route("planner").unwrap().model,
             defaults.route("planner").unwrap().model
         );
-        assert_eq!(
-            resolved
-                .reviewer_route_for(ReviewerSpecialization::Security)
-                .unwrap()
-                .model,
-            "security-model"
-        );
+        let env_security = resolved
+            .reviewer_route_for(ReviewerSpecialization::Security)
+            .unwrap();
+        assert_eq!(env_security.model, "security-model");
+        assert_eq!(env_security.thinking, AgentThinking::High);
         assert_eq!(
             resolved
                 .reviewer_route_for(ReviewerSpecialization::Functional)

@@ -1234,6 +1234,7 @@ impl Database {
         specialization: ReviewerSpecialization,
         provider: &str,
         model: &str,
+        thinking: AgentThinking,
         expected_revision: Option<u32>,
         actor: &str,
     ) -> Result<ReviewerRouteOverride, Error> {
@@ -1275,13 +1276,14 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         sqlx::query::query(
             "INSERT INTO agent_reviewer_route_override_revisions
-             (specialization,revision,source,provider,model,actor,created_at)
-             VALUES (?1,?2,'EXPLICIT',?3,?4,?5,?6)",
+             (specialization,revision,source,provider,model,thinking,actor,created_at)
+             VALUES (?1,?2,'EXPLICIT',?3,?4,?5,?6,?7)",
         )
         .bind(specialization.as_str())
         .bind(i64::from(next))
         .bind(provider)
         .bind(model)
+        .bind(thinking.as_str())
         .bind(actor)
         .bind(&now)
         .execute(&mut *transaction)
@@ -1307,10 +1309,11 @@ impl Database {
             "reviewer_override_updated",
             actor,
             &format!(
-                "specialization={} revision={next} provider={}/{}",
+                "specialization={} revision={next} provider={}/{} thinking={}",
                 specialization.as_str(),
                 provider,
-                model
+                model,
+                thinking.as_str()
             ),
             &now,
         )
@@ -1320,6 +1323,7 @@ impl Database {
             specialization,
             provider: provider.to_owned(),
             model: model.to_owned(),
+            thinking,
             revision: next,
             source: AgentConfigSource::Explicit,
             updated_at: now,
@@ -3885,7 +3889,7 @@ pub(super) async fn load_reviewer_route_overrides(
 ) -> Result<BTreeMap<ReviewerSpecialization, ReviewerRouteOverride>, Error> {
     let rows = sqlx::query::query(
         "SELECT h.specialization,h.current_revision,h.source AS head_source,
-                h.updated_at,r.provider,r.model
+                h.updated_at,r.provider,r.model,r.thinking
          FROM agent_reviewer_route_override_heads h
          JOIN agent_reviewer_route_override_revisions r
            ON r.specialization=h.specialization AND r.revision=h.current_revision
@@ -3904,12 +3908,16 @@ pub(super) async fn load_reviewer_route_overrides(
         )?;
         let revision = u32::try_from(row.try_get::<i64, _>("current_revision")?)
             .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))?;
+        let thinking = AgentThinking::parse(&row.try_get::<String, _>("thinking")?).ok_or(
+            Error::Conflict("stored reviewer override thinking is invalid"),
+        )?;
         overrides.insert(
             specialization,
             ReviewerRouteOverride {
                 specialization,
                 provider: row.try_get("provider")?,
                 model: row.try_get("model")?,
+                thinking,
                 revision,
                 source,
                 updated_at: row.try_get("updated_at")?,

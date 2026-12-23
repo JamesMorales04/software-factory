@@ -3355,6 +3355,7 @@ mod tests {
             ReviewerSpecialization::Security,
             "fake-security-reviewer",
             "security-review-model",
+            crate::agent_roles::AgentThinking::High,
             None,
             "owner",
         )
@@ -3407,6 +3408,7 @@ mod tests {
             ReviewerSpecialization::Testing,
             "missing-reviewer-provider",
             "missing-review-model",
+            crate::agent_roles::AgentThinking::Low,
             None,
             "owner",
         )

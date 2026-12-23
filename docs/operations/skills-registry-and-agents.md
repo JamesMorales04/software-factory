@@ -15,7 +15,9 @@ Autoridades: [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutov
 
 - `agents.routes` es la única fuente de rutas para los diez roles
   (`lead`, `triage`, `planner`, `spec_manager`, `explorer`, `librarian`,
-  `implementer`, `repairer`, `reviewer`, `operation_manager`).
+  `implementer`, `repairer`, `reviewer`, `operation_manager`). Cada ruta
+  incluye `provider`, `model` y `thinking` (`default`, `low`, `medium`, `high`);
+  los overrides de reviewer pueden fijar su propio `thinking`.
 - `lead` y `operation_manager` son obligatorios en todo deployment completo; su
   ausencia, deshabilitación o capability no verificada falla cerrado.
 - `reviewer` admite `specializationOverrides` por `functional`, `architecture`,

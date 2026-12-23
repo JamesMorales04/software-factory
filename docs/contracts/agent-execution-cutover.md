@@ -62,30 +62,33 @@ Typed errors are stable contract codes:
 {
   "agents": {
     "routes": {
-      "lead": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "triage": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "planner": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "spec_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "explorer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "librarian": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "implementer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
-      "repairer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" },
+      "lead": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "triage": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "planner": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "spec_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "explorer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "librarian": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "implementer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
+      "repairer": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" },
       "reviewer": {
         "provider": "opencode-go",
         "model": "deepseek-v4.1-flash",
+        "thinking": "medium",
         "specializationOverrides": {
-          "security": { "provider": "codex", "model": "gpt-6-luna" }
+          "security": { "provider": "codex", "model": "gpt-6-luna", "thinking": "high" }
         }
       },
-      "operation_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" }
+      "operation_manager": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking": "medium" }
     }
   },
   "executionProfiles": []
 }
 ```
 
-`agents.routes` is the only route source. A reviewer specialization without an
-override inherits the base reviewer route. `executionProfiles[]` has only
+`agents.routes` is the only route source. Each route carries `provider`,
+`model` and `thinking` (`default`, `low`, `medium`, `high`). A reviewer
+specialization without an override inherits the base reviewer route; an
+explicit override may also set its own `thinking`. `executionProfiles[]` has only
 `name`, `description`, `category`, `operations`, `progress`, `autoStart` and
 `reviewPolicy`; it has no `roles` and no `semanticReviewer`. Capability records
 come from configured provider/model facts and real probes, never from a static

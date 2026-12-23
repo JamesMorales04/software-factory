@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use factory_native::agent_assets::{ACTION_SPECS, BundleOptions, assert_contract, compose_bundle};
+use factory_native::agent_roles::AgentThinking;
 use factory_native::agent_roles::{
     AgentSupervisorPolicy, AgentSupervisorTriggers, ReviewerSpecialization,
     SupervisorInterventionMode,
@@ -1055,6 +1056,7 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
     configured.triage = Some(AgentRouteConfig {
         provider: "opencode-go".into(),
         model: "config-model".into(),
+        thinking: AgentThinking::Low,
     });
     let mut env = BTreeMap::new();
     env.insert("FACTORY_AGENT_ROUTE_LEAD".into(), "codex/gpt-6-luna".into());
@@ -1111,6 +1113,7 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
             ReviewerSpecialization::Security,
             "codex",
             "gpt-6-luna",
+            AgentThinking::High,
             None,
             "owner",
         )
@@ -1120,6 +1123,7 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
         override_record.specialization,
         ReviewerSpecialization::Security
     );
+    assert_eq!(override_record.thinking, AgentThinking::High);
     let overrides = fresh.agent_reviewer_route_overrides().await.unwrap();
     assert_eq!(overrides.len(), 1);
     assert_eq!(
