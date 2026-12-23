@@ -10,6 +10,13 @@ implemented, what was tested, and what remains unverified. It does not claim
 `TRUSTED_LOCAL` isolation. Exact merge commits, conflicts and validation results
 are in [Wave 12 integration evidence](wave12-integration-evidence.md).
 
+**Cutover status note — 2026-12-23:** the implementation recorded here predates
+[ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md) and the
+[agent execution cutover contract](../contracts/agent-execution-cutover.md). Its
+legacy role/reviewer process descriptions are historical; the cutover is pending
+package evidence and is not claimed by the WP3–WP12 results above. See the
+[cutover docs report](agent-execution-cutover-docs-report.md).
+
 - Branch: `factory/quality-wave12-integration`
 - WP12 branch: `factory/quality-wp12-chaos-matrix` (`693d08d`, merge `979a1ef`)
 - WP10 branch: `factory/quality-wp10-browser-acceptance` (`9abbf08`, merge

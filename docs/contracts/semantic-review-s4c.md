@@ -1,6 +1,15 @@
 # Contract: Independent semantic review (S4-C)
 
-**Status:** Implemented on the semantic-reviewer branch; final candidate
+**Status:** Superseded target — 2026-12-23. [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md),
+the [agent execution cutover contract](agent-execution-cutover.md) and the
+[prompts, skills and outputs contract](agent-prompts-skills-outputs.md) retire
+the `semantic_reviewer` role/route and `POST /model/calls` as a generic
+role-prompt path. Review is now the single `reviewer` role with `COMBINED` or
+`INDEPENDENT` modes, specialization skills and receipts validated by the Gate.
+This file records historical pre-cutover behavior only; it is not active
+normative authority.
+
+**Historical implementation note:** Implemented on the semantic-reviewer branch; final candidate
 acceptance is recorded by the Director. Experimental pre-release contract.
 
 S4-C adds an optional model-backed semantic Reviewer on the existing

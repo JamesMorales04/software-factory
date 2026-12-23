@@ -4,6 +4,19 @@
 **Supersedes:** none.
 **Extends:** [ADR-0016](ADR-0016-dual-mode-autonomous-engineering.md), [ADR-0025](ADR-0025-container-native-and-office-parity.md), [ADR-0033](ADR-0033-provider-agnostic-review-and-bounded-autonomy.md), [ADR-0034](ADR-0034-model-capability-telemetry-and-agent-scope.md) and [ADR-0036](ADR-0036-owner-granted-autonomous-r0-intake.md).
 
+**Status:** Partial supersession — 2026-12-23. [ADR-0051](ADR-0051-agent-execution-cutover.md)
+and the [agent execution cutover contract](../../contracts/agent-execution-cutover.md)
+supersede the migration-era aspects of this ADR: Planner now declares
+capabilities/skill needs and `reviewPlan`; the Librarian defines/proposes skills
+through the Skill Registry (no hardcoded Skill Author/Planner skill authorship);
+there is one `reviewer` role with `COMBINED`/`INDEPENDENT` modes and
+specialization skills; `operation_manager` replaces the agent role `supervisor`
+and supervision is always active without `supervisorPolicy.enabled`;
+`semanticReviewer` is removed; routes come only from `agents.routes` and execution
+profiles are policy-only. The topology, deterministic composition, context,
+repair, spec-projection, reviewer-independence amendment and owner-charter
+invariants remain in force. Original rationale preserved below.
+
 **Partial supersession — 2026-11-25:** [ADR-0049](ADR-0049-per-role-agents-and-operation-supervision.md)
 changes the canonical role roster and the Lead/Director and Operation Manager
 definitions in decision 2, and replaces the current bounded-Lead implementation

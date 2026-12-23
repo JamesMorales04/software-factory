@@ -4,6 +4,17 @@
 production, Windows or SEC-01 isolation claim. Only the rootless
 `TRUSTED_LOCAL` boundary is offered.
 
+**Cutover note — 2026-12-23:** the six-service `reviewer_*` fleet and the
+semantic-reviewer toggle described below are pre-cutover behavior. The target
+[ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md) /
+[cutover contract](../contracts/agent-execution-cutover.md) aligns compose/deploy
+reviewer identities with the single `reviewer` role and modes; SA-5/SA-6 own
+that implementation. This operator guide keeps the current runtime truth until
+those packages land and does not claim the cutover is deployed. The
+`factory-supervisor` process name is unchanged; Office local-direct and private
+Tailscale origin/socket boundaries are unchanged. See
+[skills registry and agent cutover operator guide](skills-registry-and-agents.md).
+
 ## Host prerequisites
 
 - A working **rootless** Podman 6.x installation. The runtime entrypoint and

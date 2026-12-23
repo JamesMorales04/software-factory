@@ -18,7 +18,8 @@
 | Risk-tiered delivery | `delivery-policy.md` | WP0 / program | DeliveryPolicy, exact-head merge, R0/R1/R2/R3 eligibility, fresh checks, idempotency, incidents and manual revert |
 | Issue-linked delivery lifecycle | `issue-lifecycle.md` | WP0 / program | frozen issue links, six lifecycle states, PR comment, close-after-merge and partial-issue handling |
 | Intake follow-up and merged base lineage | `intake-follow-up.md` | WP0 / program | one child per terminal request, exact profile/policy continuity, no parent evidence reuse, and verified default-branch base advance |
-| Agent roles, handoffs and operation supervision | `agent-roles.md` | F1-S10 (proposed) | canonical roles and authority, per-role identity/session/context/tool pack/model route, `factory.handoff.v1`, `supervisor_policy`, `agent_runtime_policy`, persistence, API/Office and cutover evidence |
+| Agent roles, handoffs and operation supervision | `agent-roles.md` | F1-S10 (cutover target) | canonical ten-role topology and actions, per-role identity/session/context/tool pack/route, `agents.routes`, supervisor→`operation_manager`, single reviewer with `COMBINED`/`INDEPENDENT` modes and specializations, always-active supervision, persistence, API/Office and cutover evidence |
+| Prompts, skills and structured outputs | `agent-prompts-skills-outputs.md` | cutover target | code-owned `agents/` assets and loader, composition order, frozen hashes, output registry/metadata, reviewer plan/floors/receipts, KnowledgeGap/SkillGap/Skill Registry and `factory-self-maintenance` |
 
 The WP0 program contracts are interfaces for the
 [delivery and environment program](../implementation/delivery-environment-program.md)
@@ -30,11 +31,14 @@ Issue lifecycle and risk-tiered delivery have native implementations (migrations
 check binding (migration 0076) but its production runtime-broker builder wiring
 is still pending. Capability and parity states remain the source of truth.
 
-The [agent roles contract](agent-roles.md) is a **proposed, contract-only**
-F1-S10 target (`CAP-069` `not_implemented`). The current implementation still
-exposes three model-backed execution roles and performs Planner, Semantic Triage
-and Spec Manager as bounded Lead structured calls; the contract does not describe
-current behavior.
+The [agent roles contract](agent-roles.md) and the
+[prompts, skills and outputs contract](agent-prompts-skills-outputs.md) are
+**cutover-target** F1-S10 contracts (`CAP-069`, not implemented until package
+evidence exists). The pre-cutover implementation still exposes the migration-era
+routes and bounded Lead calls; these contracts do not describe pre-cutover
+behavior. [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
+and the [agent execution cutover contract](agent-execution-cutover.md) define
+the cutover.
 
 The remaining F0 rows below (Agent Session, Quality–Delivery beyond S4-A/S4-B) are still proposed. Legacy session-identity and recovery contracts are archived; their invariants must be re-expressed against direct provider adapters when provider execution is implemented.
 

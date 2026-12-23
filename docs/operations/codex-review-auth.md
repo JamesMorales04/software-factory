@@ -3,6 +3,14 @@
 **Status:** implemented for deterministic and protocol testing. Real inference
 remains blocked until a separate bounded execution authorization is issued.
 
+**Cutover note — 2026-12-23:** the six `reviewer-*` Compose services and roles
+named below are pre-cutover. The target [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
+cutover aligns deployment identities with the single `reviewer` role, optional
+per-specialization route overrides and `COMBINED`/`INDEPENDENT` modes; SA-5/SA-6
+own the implementation and compose/deploy changes. Codex authentication,
+credential placement and read-only review boundary remain applicable to the
+single reviewer role. This guide does not claim the cutover is deployed.
+
 Factory uses the official Codex App Server for authentication and review. It
 does not implement a custom OAuth/token store, does not copy the host
 `~/.codex`, and does not expose the credential to Workers, project workspaces,

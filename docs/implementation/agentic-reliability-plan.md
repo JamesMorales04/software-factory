@@ -5,6 +5,22 @@
 and the [quality-first planning plan](quality-first-planning-plan.md).
 No behavior is claimed until the acceptance tests below exist and pass.
 
+**Cutover alignment — 2026-12-23:** [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
+and the [agent execution cutover contract](../contracts/agent-execution-cutover.md)
+govern the role topology, prompts/skills/outputs and reviewer model. Where this
+historical plan says "Skill Author/Planner composes the pack", "six reviewer
+roles", separate reviewer processes per role, or different-model critical
+review, read the cutover contract: the Planner declares
+`requiredCapabilities`/`requiredSkills` and `reviewPlan`; the Librarian
+defines/proposes skills through Core-validated `factory.skill_proposal.v1` and
+the immutable Skill Registry; KnowledgeGap and SkillGap are separate gates; the
+single `reviewer` role runs `COMBINED` or `INDEPENDENT` according to the Core
+floor; reviewer independence is identity/session/principal-based (same
+provider/model allowed); `operation_manager` replaces the agent role
+`supervisor` with always-active supervision and no `supervisorPolicy.enabled`;
+`semantic_reviewer`/`semanticReviewer` is removed. Implementation is pending
+package evidence and is not claimed here.
+
 ## 1. Purpose
 
 The Factory can produce an accepted candidate, but a long agentic flow still has
@@ -63,7 +79,7 @@ The target is:
 | I | Deterministic tests and environment | P0 | No flaky green, pinned timezone/locale/ports/network |
 | J | Prompt injection and untrusted content | P0 | Repo/issues/docs/skills cannot change authority |
 | K | Observability, trace and replay | P1 | Every step is inspectable and replayable |
-| L | Reviewer independence and specialization | P0 | Separate identities/processes per role, no self-review |
+| L | Reviewer independence and specialization | P0 | Single `reviewer` role, identity-based independence, `COMBINED`/`INDEPENDENT` modes per Core floor and specialization skills |
 | M | Technology skill packs and docs freshness | P1 | Current, cited, versioned skills per stack |
 | N | Chaos/fault-injection evaluation | P0 | Failure modes are tested, not assumed |
 
@@ -138,8 +154,8 @@ limits and session cleanup are recurring failure sources.
 - No partial candidate on provider error; a candidate is created only after the
   plan/unit DoD is satisfied.
 - Model/provider difference tests: same fixture through each supported route;
-  no silent route substitution; critical review may require a different
-  provider/model.
+  no silent route substitution; provider/model diversity is a non-blocking
+  observation, never a gate for reviewer independence.
 
 ### Acceptance
 
@@ -416,20 +432,30 @@ that hide real failures.
 
 ### Design
 
-- Separate reviewer processes/identities per role: Functional, Architecture,
-  Code Quality, Security, Testing/Traceability, Operability/Performance.
-- Separate read-only sessions; no implementer self-review; critical work uses a
-  different provider/model where available.
+- One `reviewer` role with specialization skills (`functional`,
+  `architecture`, `code_quality`, `security`, `testing`, `operability`).
+- Planner declares `reviewPlan`; Core computes the deterministic floor and
+  rejects incomplete plans/deficient modes (`REVIEW_PLAN_INCOMPLETE`,
+  `REVIEW_MODE_INSUFFICIENT`).
+- `COMBINED` uses one session/principal/model and one combined receipt with
+  `independent=false`; it is rejected when the floor requires `INDEPENDENT`.
+- `INDEPENDENT` uses a separate read-only identity, session and principal per
+  required specialization; same provider/model is allowed; no implementer
+  self-review.
 - Reviewer bundle includes spec/OpenSpec/stack/architecture/docs/DoD/
-  traceability/diff/source/verifier evidence.
-- Gate requires every required role PASS with zero open findings.
+  traceability/diff/source/verifier evidence and frozen bundle/schema/skill
+  hashes.
+- Gate requires every required specialization receipt to pass with zero open
+  findings in the required mode.
 - Reviewer findings are durable and route through the Finding Router.
 
 ### Acceptance
 
-- One role cannot submit two receipts under one principal.
-- A missing required role is `NOT_TESTED`, not accepted.
-- A critical candidate with same-model review is flagged or blocked by policy.
+- One role cannot submit two receipts under one principal in `INDEPENDENT`.
+- A `COMBINED` receipt is rejected when the floor requires independence; a
+  missing required specialization is `NOT_TESTED`, not accepted.
+- A critical candidate with same-model `INDEPENDENT` reviewers is independent
+  by identity/principal; same principal is rejected.
 - Reviewer prompts cannot edit code or accept work.
 
 ## 16. M. Technology skill packs and documentation freshness
@@ -462,9 +488,10 @@ primary source. Cite exact deep links; flag unverified patterns explicitly.
 
 - **Assessment:** detect stack and docs; check registry for a matching,
   non-stale skill pack.
-- **Gap:** Librarian fetches official docs; Skill Author/Planner composes the
-  pack; Core validates schema/size/license/provenance; owner reviews if
-  required.
+- **Gap:** Librarian `research` fetches official docs into a KnowledgePack;
+  Librarian `skill-author` proposes a typed `factory.skill_proposal.v1`; Core
+  validates schema/bounds/size/license/provenance/freshness and persists an
+  immutable SkillRevision; Owner reviews GLOBAL promotion if required.
 - **Use:** Planner uses the pack for stack/architecture/dependency decisions;
   implementer and reviewers receive the applicable pack as read-only context.
 - **Refresh:** periodic `review_after` (e.g., 30 days for fast-moving
@@ -564,8 +591,9 @@ P1: K, M. P2: broader provider matrix and cross-repo OpenSpec stores.
 1. Which workflow engine primitive to use inside Core: hand-rolled SQLx state
    machine, or a Rust durable-execution crate? Core ownership and no second
    orchestrator remain constraints.
-2. Exact reviewer fleet topology: separate processes per role vs one service
-   with role-scoped principals.
+2. Reviewer topology: resolved by ADR-0051 — one `reviewer` role with optional
+   per-specialization route overrides; `COMBINED` or `INDEPENDENT` per Core
+   floor; deployment identities align with the single role and modes.
 3. Skill refresh cadence by technology class and who owns approval.
 4. Vendor tree in git vs digest-pinned cache image per project.
 5. Whether `cargo-vet` is mandatory for all Rust projects or only high-assurance

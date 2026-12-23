@@ -4,6 +4,18 @@
 [ADR-0039](../architecture/decisions/ADR-0039-quality-first-planning-and-stack-selection.md).
 No behavior is claimed until the phases below have candidate-bound evidence.
 
+**Cutover alignment — 2026-12-23:** [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
+and the [agent execution cutover contract](../contracts/agent-execution-cutover.md)
+supersede this plan's reviewer topology, skill authorship and role vocabulary
+where they differ: one `reviewer` role with `COMBINED`/`INDEPENDENT` modes and
+specialization skills (not six separate reviewer roles/processes); the Planner
+declares `requiredCapabilities`/`requiredSkills` and `reviewPlan`; the Librarian
+defines/proposes skills through the Core-validated Skill Registry (no hardcoded
+Skill Author/Planner skill authorship); `operation_manager` replaces the agent
+role `supervisor` with always-active supervision and no `supervisorPolicy.enabled`;
+`semantic_reviewer`/`semanticReviewer` is removed; routes come only from
+`agents.routes` and execution profiles are policy-only.
+
 ## Owner decisions
 
 The 2026-11-09 owner decisions are now part of the design:
