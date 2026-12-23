@@ -8,9 +8,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 ## Current status
 
 - Program owner/orchestrator: main session
-- Current wave: `W8 — Lead chat + Planner plan-consistency review, autonomy exceptions UI/enforcement, full real browser journey, config-restore E2E, minimal fixture evals/traces`
-- Current branch: `phase4/core-w8-lead-evals` (stacked on W7 head `d03cd330`)
-- Last update: W0/W1/W2 merged; W3–W7 delivered/REVIEW; W8 implementation locally complete (verification recorded in delivery log; W9 untouched).
+- Current wave: W0–W9 complete — Core deterministic configurable kernel, portable local config, Lead/Planner review, autonomy exceptions, fixture evals/traces and Windows launcher/path-policy/doctor surface
+- Current branch: `main` (W5/W6/W7/W9/W8 stacked PRs merged through green CI; residual real-host verification recorded below)
+- Last update: W0–W9 delivered; W5–W9 merged via PR #122/#123/#124/#125/#126; real Windows host, live provider/real-agent eval, real host Tailscale Serve and real Compose/Nix execution remain BLOCKED/NOT_TESTED.
 - Legacy compatibility: explicitly not required
 - Priority: functional product first; non-blocking security hardening deferred
 
@@ -23,11 +23,11 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | MERGED (PR #119) | `main` | projects policy fields | 6/6 CI checks green on `0da3a512`; Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS |
 | W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | MERGED (PR #120) | `main` | tools | 6/6 CI checks green on `b0a4e40a`; registry/packs/sandbox tests and local intake-full PASS |
 | W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | MERGED (PR #121) | `main` | projects[].dependencies | 6/6 CI checks green on `cb41825e`; adapter-driven dependency/knowledge tests and migrations 0117/0118 PASS |
-| W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | REVIEW | `phase4/core-w5-mutable-environment` | environment.dynamicTools | Migration `0119`; DB/config/revision/projection/worker/Gate/builder/broker tests listed in W5 delivery log; real Nix/Podman install and browser acceptance NOT_TESTED |
-| W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | REVIEW | `phase4/core-w6-flexible-workflow-limits` | runtime.storage/progress/environmentBuilder, projects.documentationBaseline/platforms/planning, optional budgets | Implementation complete locally; see W6 implementation notes; delivery verification pending final CI |
-| W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | REVIEW | `phase4/core-w7-portable-config` | full config schema | Migration `0121`; Core `/config/export|validate|import`, `./factory config ...`, schema/validation/precedence/roundtrip/atomic/redaction/Tailscale tests; live host Tailscale device verification NOT_TESTED; see W7 notes/delivery log |
-| W8 | Lead chat + Planner plan-consistency review, exceptions UI/enforcement, full browser journey, config restore E2E, eval/traces | REVIEW | `phase4/core-w8-lead-evals` | none (config schema unchanged) | Migration `0122`; contracts + Core routes/DB/domain tests, Office components, real fixture browser journey PASS (`w8LeadJourney` incl. UI Project/config, PlanSummary + Planner consistency, delivery exception approval, accepted Gate, follow-up), fresh-volume config-restore E2E PASS, fixture eval matrix/traces PASS; live provider/real-agent/host Tailscale/Windows remain NOT_TESTED |
-| W9 | Windows real launcher/WSL2/Podman Machine/path policy/doctor/evidence | PLANNED | — | windows/runtime | — |
+| W5 | Environment mutable head + revisions, automatic `install_tool`, stale-check revalidation | MERGED (PR #122) | `main` | environment.dynamicTools | 6/6 CI checks green on `41b7858b`; migration `0119`; merged at `0bed1372`; real Nix/Podman install and live browser acceptance NOT_TESTED |
+| W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | MERGED (PR #123) | `main` | runtime.storage/progress/environmentBuilder, projects.documentationBaseline/platforms/planning, optional budgets | 6/6 CI checks green on `94c78a2b`; migration `0120`; merged at `04cff491`; real Nix/Podman stack and live provider NOT_TESTED |
+| W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | MERGED (PR #124) | `main` | full config schema | 6/6 CI checks green on `977587c5`; migration `0121`; live host Tailscale device verification NOT_TESTED; see W7 notes/delivery log |
+| W8 | Lead chat + Planner plan-consistency review, exceptions UI/enforcement, full browser journey, config restore E2E, eval/traces | MERGED (PR #126) | `main` | none (config schema unchanged) | 6/6 CI checks green on `10c6fcde`; migration `0122`; real fixture browser journeys and config restore E2E PASS; live provider/real-agent/host Tailscale/Windows NOT_TESTED |
+| W9 | Windows real launcher/WSL2/Podman Machine/path policy/doctor/evidence | MERGED (PR #125) | `main` | windows/runtime (CLI/launcher, no schema) | 6/6 CI checks green on `ed33ad50`; launcher/path-policy/doctor deterministic tests PASS; real Windows host verification BLOCKED/NOT_TESTED |
 
 ## Migration reservations
 
@@ -42,6 +42,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W7 | `0121_config_state_cleanup.sql` | Local single-owner secret columns (no master key/ciphertext), access config/MCP server config persistence, config import bookkeeping, retired auth cleanup |
 | W8 | `0122_core_w8_reviews_and_evals.sql` | Append-only Planner plan-consistency reviews and deterministic multi-stack fixture evaluation run reports |
 
+| W9 | — (none) | Launcher, path policy and doctor are host CLI code; no schema change |
 Numbers are reserved by the orchestrator. No subagent may create a migration
 without confirmation; destructive/clean schema changes are acceptable because
 legacy compatibility is not required.
@@ -61,9 +62,16 @@ legacy compatibility is not required.
 
 ## Other deferred / watched items
 
-- **Windows real**: W9; `factory.ps1` exists but untested; WSL2 ext4 path policy,
-  Podman Machine rootless, `factory doctor`, config restore; target Nix platform
-  config in W6 does not equal Windows host support.
+- **Windows real**: W9 implemented the Rust `factory-launcher` (portable
+  `windows_launcher` + `path_policy` modules), WSL2/Podman Machine preflight
+  (WSL2 distro/kernel, WSL2 backend, rootless, Compose), WSL2 ext4 path policy
+  (drive/verbatim/UNC/`/mnt`/OneDrive/profile/HOME/symlink/overlap rejection),
+  unified `factory open`/`doctor [--json]`, read-only doctor checks and a thin
+  `factory.ps1` wrapper. Deterministic cross-platform tests PASS; **real
+  Windows 11/WSL2/Podman Machine host verification remains `BLOCKED`/
+  `NOT_TESTED`** (no host available). Target Nix platform config in W6 does not
+  equal Windows host support; per-Attempt workspace materialization/cleanup and
+  service credentials remain existing/`NOT_IMPLEMENTED`.
 - **Workspace/state snapshots**: config file does not restore in-flight work;
   if desired, add separate DB/workspace checkpoint feature (RunState/Session/
   Snapshot split).
@@ -337,6 +345,73 @@ legacy compatibility is not required.
   budgets. Office types/editors/panels/tests/i18n updated; contracts, example
   config and docs updated.
 
+## W9 implementation notes
+
+- Windows launcher: `factory-cli/src/bin/factory-launcher.rs` is the
+  Windows-targeted binary; portable `factory-cli/src/windows_launcher.rs`
+  implements option/env parsing (`--distro`/`FACTORY_WSL_DISTRO` required,
+  `--machine`, `--factory-bin`), UTF-16/UTF-8 `wsl.exe --list --verbose`
+  parsing with WSL version 2 enforcement, Podman Machine JSON parsing
+  (`VMType` `wsl`/`wsl2`, running/stopped, `Rootful`), `podman info` rootless
+  check, Compose check, `podman machine start` only for existing stopped
+  machines on regular commands (never `doctor`), `\wsl.localhost\<distro>\...`
+  / `\wsl$\<distro>\...` cwd translation constrained to the configured
+  distribution and WSL2 ext4 policy, `wsl.exe -d <distro> --cd <linux> --exec
+  <factory-bin> <args>` invocation, streamed stdio/exit-code propagation,
+  credential-argument rejection with redaction, cleared child environment with a
+  small Windows allowlist, and no Windows-native/host-network fallback.
+  `factory-launcher doctor [--json]` runs check-only Windows preflight and
+  invokes/merges the Linux `factory doctor`.
+- `factory.ps1` is now a thin wrapper that locates `factory-launcher.exe` (or
+  `FACTORY_LAUNCHER_BIN`), transports the PowerShell filesystem location
+  through `FACTORY_LAUNCHER_WINDOWS_CWD` for Rust validation, forwards args and
+  exits with the launcher code; it contains no compose/container logic or
+  secrets. Real PowerShell/Windows execution is `NOT_TESTED`.
+- Path policy: `factory-cli/src/path_policy.rs` implements deterministic lexical
+  validation and Windows-display translation plus canonical/symlink filesystem
+  validation and disjoint-root checks. It rejects Windows drive/verbatim/UNC
+  paths, `/mnt/<drive>` and `/mnt`/Docker Desktop host mounts, pseudo/system
+  paths, OneDrive/AppData, distribution HOME, `.`/`..`, non-canonical
+  separators, escaping or dangling symlinks and duplicate/overlapping roots.
+  Wired into `config::project_roots` (now rejects overlaps/duplicates instead of
+  deduping), Supervisor workspace/state root validation, token/managed-env path
+  validation, `doctor`, `start` and the launcher. The existing Rust worktree
+  allocator is not claimed as this policy; per-Attempt materialization/cleanup
+  remains existing Supervisor code and unverified on Windows.
+- Unified CLI: `factory` adds `open` (Core `/health` check then platform opener:
+  `wslview`/`explorer.exe`, `xdg-open` or `open`; never mutates containers) and
+  `doctor [--json]` (`schema: factory.doctor.v1`) alongside existing
+  start/status/logs/stop behavior. `factory-cli` now exposes a `factory_cli`
+  library (`command`, `path_policy`, `report`, `secret_boundary`, `text`,
+  `windows_launcher`) and `command::CommandRunner`/`SystemRunner` so Podman,
+  Compose, image/digest, container inspect, openers and launcher probes are
+  injectable in tests. Arg parsing keeps existing messages/exit codes and
+  redacts secret-looking argument values in usage errors.
+- Doctor is fail-closed and read-only: WSL2 kernel/host context (WSL1/unknown
+  fails); workspace path policy for cwd, project roots, Supervisor workspace and
+  state roots; loopback Core URL and container publication policy (generated
+  `run_args` audit plus read-only container inspect for network mode, port
+  bindings and host sockets when a container exists); Core model/Worker provider
+  env allowlists; `0600` token-file inspection and runtime log token-leak scan;
+  argv/environment secret-name boundary; Podman executable/rootless/Compose;
+  OCI image presence and resolved `sha256` digest; host runtime binaries
+  (`factory-supervisor`/`factory-worker`) when host execution is enabled; Core
+  health (informational unless `FACTORY_CORE_URL` explicit). It never runs
+  container/machine create/start/stop/remove commands and never prints values.
+- Verification (local): `cargo test --locked -p factory-cli` (lib 40, factory
+  bin 70, integration 14, launcher 0; total 124 passed); `cargo clippy
+  --locked -p factory-cli --all-targets -- -D warnings` PASS; `cargo fmt --all
+  -- --check` PASS. Evidence:
+  `docs/evidence/core-w9-windows-2026-12-23.json`.
+- Migrations: none added/touched (`0121_config_state_cleanup.sql` untouched).
+  W7 portable `factory.local.json` work is untouched; doctor/launcher/path policy
+  are integration points that can rebase onto W7.
+- Real Windows host residual (`BLOCKED`/`NOT_TESTED`): no Windows 11 build, WSL2
+  distribution, Podman Machine, `factory-launcher.exe` Windows compile/run,
+  PowerShell wrapper, Windows browser open, Windows loopback/port forwarding,
+  firewall, same-image run on Windows, Windows container E2E, real Windows
+  crash/restart reconciliation or independent verification was exercised.
+
 ## W4 implementation notes
 
 - Shared adapter registry `native/src/manifest_adapters.rs` is data-driven and
@@ -456,3 +531,6 @@ legacy compatibility is not required.
 | 2026-12-23 | W6 | subagent | Flexible planning/docs/workflow, no productivity caps, nullable visible budgets, evidence-delta progress, storage pagination/payload/retention, target Nix platforms, migration 0120, Office/docs/tests | `phase4/core-w6-flexible-workflow-limits` | see W6 implementation notes and final verification report |
 | 2026-12-23 | W7 | subagent | Portable `factory.local.json` schema/loader/export/validate/import, clear local single-owner secrets + migration 0121, `factory.example.json`, Core routes + `./factory config`, MCP/access persistence, Tailscale config validation/overlay policy, docs/tracker/Office copy/tests | `phase4/core-w7-portable-config` | PASS: fmt; workspace check (`--features test-support --tests`); clippy workspace all-targets/all-features `-D warnings`; `cargo xtask migrate` (0121 applied); reset-test-data shell test; architecture governance; Office typecheck/lint/lint:typed/594 tests; office parity checker; factory-cli 54+9 tests; xtask 71+2 tests; Python E2E 306 tests; recovery provision 5 tests; targeted native lib portable_config 8, access_status 4, runtime_config 4, runtime_settings 2, model_routing 5, github_sync 11, db issue_intake 12, delivery 42, runtime builder 5; `factory-core` full 174/174; shell `factory config` mock export mode 0600; repo hygiene strict PASS. Real host Tailscale device/remote HTTPS, live provider, real Compose browser and Windows remain NOT_TESTED. |
 | 2026-12-23 | W8 | subagent | Lead chat context/redaction + PlanSummary questions; Planner role/route consistency review, migration 0122 immutable reviews, blocking/owner gating and Office panel; autonomy exceptions routes/UI/enforcement (reserved start, delivery merge, repair budget, forbidden effects); W8 real browser journey; fresh-volume config restore E2E; deterministic multi-stack fixture evals + correlated OTLP spans/metrics; docs/contracts/parity/evidence | `phase4/core-w8-lead-evals` | see final verification report: fmt/check/clippy, targeted native + Core bin tests, xtask migrate, reset-test-data, Office typecheck/lint/lint:typed/full 606 tests/build/parity, W8 Chromium journey PASS, config-restore Chromium E2E PASS, fixture-evals report; live provider/real-agent/Compose/Tailscale/Windows NOT_TESTED |
+| 2026-12-23 | W9 | subagent | Windows launcher + portable WSL2/Podman Machine preflight, WSL2 ext4 path policy (symlink/overlap rejection), unified `factory open`/`doctor [--json]` with injectable runner and read-only checks, thin `factory.ps1`, docs/evidence; no migration | `phase4/core-w9-windows` | `cargo test --locked -p factory-cli` 124 passed; clippy/fmt PASS; architecture/hygiene checks PASS; real Windows 11/WSL2/Podman Machine host verification `BLOCKED`/`NOT_TESTED` |
+| 2026-12-23 | W5/W6 | orchestrator | Merged W5 PR #122 (`0bed1372`) and W6 PR #123 (`04cff491`) after all 6 checks green; fixed generated agent-tool drift, paginated `/events` consumers, progress-policy fixture migration and deterministic intake fake-model timeout | `main` | tests/checks green on candidate heads |
+| 2026-12-23 | W7/W8/W9 | orchestrator | Final stacked PRs #124/#125/#126 all green; tracker consolidated with W8/W9 notes, migrations 0121/0122 and residual NOT_TESTED/BLOCKED items; merged to `main` | `main` | real Windows host/live provider/host Tailscale/Compose/Nix remain NOT_TESTED/BLOCKED |

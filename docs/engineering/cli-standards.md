@@ -6,9 +6,47 @@
 
 `factory-cli` uses `clap` 4.6.9 with default features disabled
 (`std`, `help`, `usage`, `error-context`; no color, no derive). It owns the host
-lifecycle commands (`doctor`, `start`, `stop [--purge]`, `logs`, `status`) and
-the explicit `NOT_IMPLEMENTED` lifecycle placeholders (`install`, `restart`,
-`update`, `dev`).
+lifecycle commands (`open`, `doctor [--json]`, `start`, `stop [--purge]`,
+`logs`, `status`) and the explicit `NOT_IMPLEMENTED` lifecycle placeholders
+(`install`, `restart`, `update`, `dev`).
+
+`factory` also builds the Windows-targeted `factory-launcher` binary from the
+same crate. Its portable policy/command logic lives in the `factory_cli` library
+(`path_policy`, `secret_boundary`, `windows_launcher`, `report`, `command`,
+`text`) and is compiled and unit-tested on Linux with injectable command
+execution; only the real Windows process runner and entrypoint are
+`#[cfg(windows)]`.
+
+`open` validates the loopback `FACTORY_CORE_URL`, requires Core `/health` HTTP
+200, then invokes the platform browser opener (`wslview`/`explorer.exe` under
+WSL2, `xdg-open` on Linux, `open` on macOS). It does not mutate container state
+and prints the URL if no opener is available. A failed health check exits
+non-zero without opening a browser.
+
+`doctor [--json]` is a fail-closed, read-only preflight. Human output preserves
+the `PASS`/`FAIL`/`BLOCKED` line format and final `doctor: PASS`/`FAIL` summary;
+`--json` emits a bounded `factory.doctor.v1` document with `result`,
+`required_failures` and `checks[{state,name,detail,required}]`. It checks:
+WSL2 kernel/host context; workspace path policy (working directory, project
+roots, Supervisor workspace/state roots, symlinks, overlaps); loopback Core URL
+and container publication policy (generated arguments, plus read-only container
+inspect of network mode, port bindings and mounts when a container exists);
+Core model and Worker provider private env allowlists; token file permissions and
+runtime log token leaks; argv/environment secret boundaries; Podman
+executable/rootless/Compose; OCI image presence and resolved `sha256` digest;
+host runtime binaries when host execution is enabled; and Core health. It never
+runs container/machine create/start/stop/remove commands and never prints secret
+values.
+
+`factory-launcher` preflight covers WSL2 distribution/version, Podman Machine
+existence/WSL2 backend/running state/rootless/Compose, cwd translation only for
+`\\wsl.localhost\<distro>\...` or `\\wsl$\<distro>\...` inside WSL2 ext4,
+`wsl.exe -d <distro> --cd <linux-path> --exec <factory-bin> <args...>` invocation,
+stdio streaming, exit-code propagation, secret-argument rejection and an
+allowlisted child environment. Regular commands may start an existing stopped
+Podman Machine; `doctor` is check-only. `factory-launcher doctor [--json]` runs
+checks then invokes/merges the Linux `factory doctor`. No real Windows host run
+is claimed; see `docs/operations/windows-podman-machine.md`.
 
 The parser preserves the existing caller contract:
 
@@ -17,9 +55,12 @@ The parser preserves the existing caller contract:
 - Usage errors exit `2` and keep the existing caller-facing messages
   (`unknown command '<x>'; run 'factory --help'`, `unexpected argument '<x>';
   run 'factory --help'`, `unexpected argument '<x>' for 'factory stop'; usage:
-  factory stop [--purge]`, `duplicate option '--purge'`).
+  factory stop [--purge]`, `duplicate option '--purge'`). Secret-looking
+  argument values are redacted as `<redacted>` in these messages.
 - `NOT_IMPLEMENTED` commands still exit `2` with the same message.
 - Trailing arguments after a help form are rejected rather than ignored.
+- `doctor` accepts only the optional `--json` flag; `open` accepts no extra
+  arguments.
 
 `clap` is a `factory-cli` dependency only. It does not add a product runtime
 service, change the Compose topology or grant any capability. Help text,

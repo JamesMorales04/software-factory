@@ -212,6 +212,10 @@ fn path_from_value(variable: &str, value: Option<OsString>) -> Result<Option<Pat
     if !path.is_absolute() {
         return Err(format!("{variable} must be an absolute path"));
     }
+    if let Some(text) = path.to_str() {
+        factory_cli::path_policy::validate_linux_workspace_path(text)
+            .map_err(|error| format!("{variable}: {error}"))?;
+    }
     Ok(Some(path))
 }
 

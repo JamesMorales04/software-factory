@@ -13,6 +13,7 @@ pub(crate) fn run(purge: bool) -> u8 {
 }
 
 fn execute(purge: bool) -> Result<(), Failure> {
+    let runner = factory_cli::command::SystemRunner;
     let name = config::container_name().map_err(Failure::usage)?;
     podman::validate_container_name(&name).map_err(Failure::usage)?;
     let volume = config::volume().map_err(Failure::usage)?;
@@ -31,7 +32,7 @@ fn execute(purge: bool) -> Result<(), Failure> {
         false
     };
 
-    match podman::container_state(&name).map_err(Failure::operation)? {
+    match podman::container_state(&runner, &name).map_err(Failure::operation)? {
         Some(state) => {
             if matches!(state.as_str(), "running" | "paused") {
                 let args = vec![
@@ -40,11 +41,11 @@ fn execute(purge: bool) -> Result<(), Failure> {
                     "10".to_owned(),
                     name.clone(),
                 ];
-                podman::run(&args).map_err(Failure::operation)?;
+                podman::run(&runner, &args).map_err(Failure::operation)?;
                 println!("Container {name}: stopped");
             }
             let args = vec!["rm".to_owned(), "--force".to_owned(), name.clone()];
-            podman::run(&args).map_err(Failure::operation)?;
+            podman::run(&runner, &args).map_err(Failure::operation)?;
             println!("Container {name}: removed");
         }
         None => println!("Container {name}: not present"),
@@ -63,9 +64,10 @@ fn execute(purge: bool) -> Result<(), Failure> {
 }
 
 fn purge_volume(volume: &str) -> Result<(), Failure> {
-    if podman::volume_exists(volume).map_err(Failure::operation)? {
+    let runner = factory_cli::command::SystemRunner;
+    if podman::volume_exists(&runner, volume).map_err(Failure::operation)? {
         let args = vec!["volume".to_owned(), "rm".to_owned(), volume.to_owned()];
-        podman::run(&args).map_err(Failure::operation)?;
+        podman::run(&runner, &args).map_err(Failure::operation)?;
         println!("Data volume {volume}: removed");
     } else {
         println!("Data volume {volume}: not present");

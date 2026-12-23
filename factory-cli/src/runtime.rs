@@ -267,22 +267,7 @@ fn load_or_create_supervisor_token(dir: &Path) -> Result<String, String> {
 }
 
 fn binary_dir() -> Result<PathBuf, Failure> {
-    if let Some(value) = std::env::var_os("FACTORY_BIN_DIR") {
-        let value = value
-            .into_string()
-            .map_err(|_| Failure::usage("FACTORY_BIN_DIR is not valid UTF-8"))?;
-        if value.is_empty() {
-            return Err(Failure::usage("FACTORY_BIN_DIR is empty"));
-        }
-        return Ok(PathBuf::from(value));
-    }
-    let executable = std::env::current_exe().map_err(|error| {
-        Failure::operation(format!("cannot locate the factory executable: {error}"))
-    })?;
-    executable
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| Failure::operation("factory executable has no parent directory"))
+    config::binary_dir().map_err(Failure::usage)
 }
 
 fn open_log(path: &Path) -> Result<File, String> {

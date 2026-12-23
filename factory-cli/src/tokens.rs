@@ -57,6 +57,49 @@ pub(crate) fn ensure(path: &Path) -> Result<TokenFileState, String> {
     }
 }
 
+/// Non-mutating inspection of an existing private token file. Returns `None`
+/// when the file does not exist yet and the token values when it is valid.
+pub(crate) fn inspect(path: &Path) -> Result<Option<Vec<String>>, String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "cannot inspect token env file {}: {error}",
+            path.display()
+        )),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "token env file {} must not be a symbolic link",
+                    path.display()
+                ));
+            }
+            if !metadata.is_file() {
+                return Err(format!(
+                    "token env file {} is not a regular file",
+                    path.display()
+                ));
+            }
+            check_private_permissions(path, &metadata)?;
+            let content = fs::read_to_string(path).map_err(|error| {
+                format!("cannot read token env file {}: {error}", path.display())
+            })?;
+            validate_content(&content)?;
+            let values = content
+                .lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        return None;
+                    }
+                    line.split_once('=')
+                        .map(|(_, value)| value.trim().to_owned())
+                })
+                .collect();
+            Ok(Some(values))
+        }
+    }
+}
+
 fn check_private_permissions(path: &Path, metadata: &fs::Metadata) -> Result<(), String> {
     let mode = metadata.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {

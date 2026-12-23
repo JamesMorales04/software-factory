@@ -18,3 +18,7 @@ proptest = "1.11.0"
 [[bin]]
 name = "factory"
 path = "src/main.rs"
+
+[[bin]]
+name = "factory-launcher"
+path = "src/bin/factory-launcher.rs"
