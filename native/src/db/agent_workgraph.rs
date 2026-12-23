@@ -129,7 +129,8 @@ impl Database {
                 "AGENT_V3_TOOL_PACK_LOCKED: configure the V3 tool pack before materializing the WorkGraph",
             ));
         }
-        validate_v3_tool_pack(&action.spec, allowed_tools, gateway_tools, skills)?;
+        let catalog = self.agent_tool_catalog().await?;
+        validate_v3_tool_pack(&action.spec, allowed_tools, gateway_tools, skills, &catalog)?;
         let allowed_json = serde_json::to_string(allowed_tools)
             .map_err(|_| Error::Validation("agent V3 allowed tools".into()))?;
         let gateway_json = serde_json::to_string(gateway_tools)
@@ -509,14 +510,22 @@ async fn insert_derived_v3_tool_pack_tx(
         return Ok(());
     }
     // The V3 subscription Campaign has no V2 allowed_tools_json. Derive a
-    // minimal default-deny pack from the frozen ActionSpec: writes require
-    // allowed paths, commands require a frozen check. No model output or
-    // implicit broad tool is accepted.
-    let mut allowed_tools = vec!["write_file".to_string()];
+    // minimal default-deny pack from the frozen ActionSpec: ordinary read and
+    // file operations need allowed paths, commands require a frozen check. No
+    // model output or implicit broad tool is accepted.
+    let mut allowed_tools = vec![
+        "read_file".to_string(),
+        "list_dir".to_string(),
+        "grep".to_string(),
+        "write_file".to_string(),
+        "patch_file".to_string(),
+        "delete_file".to_string(),
+        "rename_file".to_string(),
+    ];
     if !spec.checks.is_empty() {
         allowed_tools.push("run_command".to_string());
     }
-    validate_v3_tool_pack(spec, &allowed_tools, &[], adopted_skills)?;
+    validate_v3_tool_pack(spec, &allowed_tools, &[], adopted_skills, &[])?;
     let allowed_json = serde_json::to_string(&allowed_tools)
         .map_err(|_| Error::Validation("agent V3 allowed tools".into()))?;
     let skills_json = serde_json::to_string(adopted_skills)
@@ -542,76 +551,16 @@ fn validate_v3_tool_pack(
     allowed_tools: &[String],
     gateway_tools: &[crate::tool_gateway::GatewayToolSummary],
     skills: &[crate::db::AssignmentSkill],
+    catalog: &[crate::agent_tools::AgentToolCatalogEntry],
 ) -> Result<(), Error> {
-    if allowed_tools.is_empty() {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a writer assignment requires at least one tool".into(),
-        ));
-    }
-    if !allowed_tools.iter().any(|tool| tool == "write_file") {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: a V3 tool pack requires write_file".into(),
-        ));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for tool in allowed_tools {
-        if !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
-            || !seen.insert(tool.as_str())
-        {
-            return Err(Error::Forbidden(
-                "AGENT_V3_TOOL_PACK_INVALID: unsupported or duplicate tool".into(),
-            ));
-        }
-        match tool.as_str() {
-            "write_file" if spec.allowed_paths.is_empty() => {
-                return Err(Error::Forbidden(
-                    "AGENT_V3_TOOL_PACK_INVALID: write_file has no ActionSpec path scope".into(),
-                ));
-            }
-            "run_command" if spec.checks.is_empty() => {
-                return Err(Error::Forbidden(
-                    "AGENT_V3_TOOL_PACK_INVALID: run_command has no frozen check".into(),
-                ));
-            }
-            "gateway_call" if gateway_tools.is_empty() => {
-                return Err(Error::Forbidden(
-                    "AGENT_V3_TOOL_PACK_INVALID: gateway_call has no gateway tool".into(),
-                ));
-            }
-            _ => {}
-        }
-    }
-    if !gateway_tools.is_empty() && !allowed_tools.iter().any(|tool| tool == "gateway_call") {
-        return Err(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_INVALID: gateway tools require gateway_call".into(),
-        ));
-    }
-    for tool in gateway_tools {
-        if tool.id.trim().is_empty() || tool.server.trim().is_empty() || !tool.read_only {
-            return Err(Error::Forbidden(
-                "AGENT_V3_TOOL_PACK_INVALID: a gateway tool must be read-only and identified"
-                    .into(),
-            ));
-        }
-    }
-    for skill in skills {
-        if skill.id.trim().is_empty() || skill.instructions.trim().is_empty() {
-            return Err(Error::Forbidden(
-                "AGENT_V3_TOOL_PACK_INVALID: a skill is not identified or has no instructions"
-                    .into(),
-            ));
-        }
-        if skill
-            .tools
-            .iter()
-            .any(|tool| !allowed_tools.iter().any(|allowed| allowed == tool))
-        {
-            return Err(Error::Forbidden(
-                "AGENT_V3_TOOL_PACK_INVALID: an adopted skill requires a tool outside the V3 pack"
-                    .into(),
-            ));
-        }
-    }
+    let _ = crate::tool_registry::validate_tool_pack(
+        allowed_tools,
+        spec,
+        gateway_tools,
+        skills,
+        catalog,
+    )
+    .map_err(Error::Forbidden)?;
     Ok(())
 }
 
@@ -1920,6 +1869,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claim_assignment_accepts_a_read_only_v3_pack_without_write_file() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-v3-read-only-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        freeze_v3_campaign(
+            &db,
+            "campaign-v3-read",
+            "fixture-authorization",
+            "unit-v3-read",
+        )
+        .await;
+        db.record_agent_v3_tool_pack(AgentV3ToolPackWrite {
+            campaign_id: "campaign-v3-read",
+            role: "implementer",
+            allowed_tools: &["read_file".into(), "list_dir".into(), "grep".into()],
+            gateway_tools: &[],
+            skills: &[],
+            source: "OWNER_CONFIGURED",
+            actor: "owner",
+        })
+        .await
+        .unwrap();
+        db.materialize_agent_work_graph("campaign-v3-read", "owner")
+            .await
+            .unwrap();
+        bind_fixture_environment(&db, "campaign-v3-read").await;
+        let assignment = db
+            .claim_assignment("worker-v3-read", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("read-only V3 assignment");
+        assert_eq!(
+            assignment.allowed_tools,
+            vec!["read_file", "list_dir", "grep"]
+        );
+        assert!(
+            !assignment
+                .allowed_tools
+                .iter()
+                .any(|tool| tool == "write_file")
+        );
+        assert_eq!(assignment.tool_definitions.len(), 3);
+        assert!(assignment.tool_definitions.iter().all(|definition| {
+            definition.is_read_only()
+                && matches!(
+                    definition.kind,
+                    crate::tool_registry::ToolKind::ReadFile
+                        | crate::tool_registry::ToolKind::ListDir
+                        | crate::tool_registry::ToolKind::Grep
+                )
+        }));
+        assert_eq!(assignment.tool_grants.len(), 3);
+        for grant in &assignment.tool_grants {
+            assert!(
+                !grant.scope.paths.is_empty(),
+                "read grants must bind the frozen ActionSpec boundary"
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn v3_tool_pack_rejects_an_unauthorized_tool() {
         let path = std::env::temp_dir().join(format!(
             "factory-agent-v3-tool-unauthorized-{}.sqlite",
@@ -2132,7 +2146,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query::query(
-            "UPDATE agent_v3_tool_packs SET allowed_tools_json='[\"run_command\"]'
+            "UPDATE agent_v3_tool_packs SET allowed_tools_json='[\"delete_all\"]'
              WHERE campaign_id='campaign-v3' AND role='implementer'",
         )
         .execute(&db.pool)
@@ -2150,7 +2164,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v3_tool_pack_requires_write_file_and_gateway_call_for_gateway_tools() {
+    async fn v3_tool_pack_allows_read_only_and_requires_gateway_call_for_gateway_tools() {
         let path = std::env::temp_dir().join(format!(
             "factory-agent-v3-pack-write-required-{}.sqlite",
             uuid::Uuid::new_v4()
@@ -2163,22 +2177,24 @@ mod tests {
             read_only: true,
             hint: "{\"query\": string}".into(),
         };
-        let error = db
+        let read_only = db
             .record_agent_v3_tool_pack(AgentV3ToolPackWrite {
                 campaign_id: "campaign-1",
                 role: "implementer",
-                allowed_tools: &["gateway_call".into()],
-                gateway_tools: std::slice::from_ref(&gateway),
+                allowed_tools: &["read_file".into(), "list_dir".into(), "grep".into()],
+                gateway_tools: &[],
                 skills: &[],
                 source: "OWNER_CONFIGURED",
                 actor: "owner",
             })
             .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Forbidden(ref detail) if detail.contains("requires write_file")
-        ));
+            .unwrap();
+        assert!(
+            !read_only
+                .allowed_tools
+                .iter()
+                .any(|tool| tool == "write_file")
+        );
         let error = db
             .record_agent_v3_tool_pack(AgentV3ToolPackWrite {
                 campaign_id: "campaign-1",

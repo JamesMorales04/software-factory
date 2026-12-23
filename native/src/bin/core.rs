@@ -7774,7 +7774,12 @@ fn intake_execution_mode(mechanism: &str) -> &'static str {
 
 fn intake_allowed_tools(mechanism: &str, gateway_enabled: bool) -> Vec<String> {
     if mechanism == "MODEL" {
-        let mut tools = vec!["run_command".into(), "write_file".into()];
+        let registry = factory_native::tool_registry::builtin_registry();
+        let mut tools = registry
+            .pack("workspace-write")
+            .map(|pack| pack.tools.clone())
+            .unwrap_or_default();
+        tools.push("run_command".into());
         if gateway_enabled {
             tools.push("gateway_call".into());
         }
@@ -10564,6 +10569,7 @@ async fn supervisor_workspace_operation_valid(
     {
         Ok(authorization)
             if authorization.allowed_paths == claims.allowed_paths
+                && authorization.excluded_paths == claims.excluded_paths
                 && authorization.checks == claims.checks =>
         {
             Json(json!({"valid": true})).into_response()
@@ -10625,6 +10631,7 @@ async fn worker_workspace_operation(
                 workspace_id: input.workspace_id,
                 operation: input.operation,
                 allowed_paths: authorization.allowed_paths,
+                excluded_paths: authorization.excluded_paths,
                 checks: authorization.checks,
                 request_sha256: input.request_sha256,
                 nonce: uuid::Uuid::new_v4().to_string(),
@@ -26043,6 +26050,8 @@ async fn register_agent_tool_entry(
             input.capability_class,
             input.read_only,
             input.side_effects,
+            input.tool_kind,
+            input.scope_requirement,
             input.schema_json,
             input.default_scope,
             &input.roles,
@@ -28713,7 +28722,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(policy["revision"], 1);
+        assert_eq!(policy["revision"], 2);
         assert!(
             !policy["policy"]["autoGrantClasses"]
                 .as_array()

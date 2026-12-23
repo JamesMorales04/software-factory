@@ -33,7 +33,7 @@ pub const MAX_TOOL_SCHEMA_BYTES: usize = 64 * 1024;
 pub const MAX_GRANTS_PER_ATTEMPT_HARD: u32 = 64;
 pub const MAX_GRANT_TTL_SECS_HARD: u32 = 86_400;
 pub const MAX_REPLANS_HARD: u32 = 10;
-pub const DEFAULT_MAX_GRANTS_PER_ATTEMPT: u32 = 8;
+pub const DEFAULT_MAX_GRANTS_PER_ATTEMPT: u32 = 32;
 pub const DEFAULT_GRANT_TTL_SECS: u32 = 900;
 pub const DEFAULT_MAX_TTL_SECS: u32 = 3_600;
 pub const DEFAULT_MAX_REPLANS_BEFORE_ESCALATION: u32 = 2;
@@ -519,11 +519,10 @@ impl ToolGrantScope {
     }
 
     pub fn permits_path(&self, path: &str) -> bool {
-        self.paths.is_empty()
-            || self
-                .paths
-                .iter()
-                .any(|granted| path == granted || path.starts_with(&format!("{granted}/")))
+        !self.paths.is_empty()
+            && self.paths.iter().any(|granted| {
+                granted == "." || path == granted || path.starts_with(&format!("{granted}/"))
+            })
     }
 
     pub fn permits_argv(&self, argv: &[String]) -> bool {
@@ -555,6 +554,8 @@ pub struct AgentToolCatalogEntry {
     pub default_scope: ToolGrantScope,
     pub roles: Vec<String>,
     pub enabled: bool,
+    pub tool_kind: crate::tool_registry::ToolKind,
+    pub scope_requirement: crate::tool_registry::ToolScopeRequirement,
     pub registered_by: String,
     pub registered_at: String,
 }
@@ -577,6 +578,9 @@ impl AgentToolCatalogEntry {
         {
             return Err(AgentToolError::Invalid("catalog schema digest"));
         }
+        if schema_sha256(&self.schema_json) != self.schema_sha256 {
+            return Err(AgentToolError::Invalid("catalog schema digest mismatch"));
+        }
         self.default_scope.validate()?;
         if self.roles.is_empty() || self.roles.len() > 64 {
             return Err(AgentToolError::Invalid("catalog role list"));
@@ -585,6 +589,63 @@ impl AgentToolCatalogEntry {
         for role in &self.roles {
             if !is_role_slug(role) || !seen.insert(role.as_str()) {
                 return Err(AgentToolError::Invalid("catalog role identity"));
+            }
+        }
+        let kind = self.tool_kind;
+        if kind.is_local_worker_tool() {
+            if self.scope_requirement != kind.scope_requirement() {
+                return Err(AgentToolError::Invalid(
+                    "catalog scope requirement does not match tool kind",
+                ));
+            }
+            let capability_ok = match kind {
+                crate::tool_registry::ToolKind::ReadFile
+                | crate::tool_registry::ToolKind::ListDir
+                | crate::tool_registry::ToolKind::Grep => {
+                    self.capability_class == ToolCapabilityClass::ReadRepository
+                }
+                crate::tool_registry::ToolKind::WriteFile
+                | crate::tool_registry::ToolKind::PatchFile
+                | crate::tool_registry::ToolKind::DeleteFile
+                | crate::tool_registry::ToolKind::RenameFile => {
+                    self.capability_class == ToolCapabilityClass::WriteScoped
+                }
+                crate::tool_registry::ToolKind::RunCommand => matches!(
+                    self.capability_class,
+                    ToolCapabilityClass::ExecuteFrozen | ToolCapabilityClass::ExecuteArbitrary
+                ),
+                crate::tool_registry::ToolKind::GatewayCall => matches!(
+                    self.capability_class,
+                    ToolCapabilityClass::McpReadonly
+                        | ToolCapabilityClass::ExternalSideEffect
+                        | ToolCapabilityClass::Network
+                ),
+                crate::tool_registry::ToolKind::McpTool => unreachable!(),
+            };
+            if !capability_ok {
+                return Err(AgentToolError::Invalid(
+                    "catalog capability class does not match tool kind",
+                ));
+            }
+            let expected_read_only = matches!(
+                kind,
+                crate::tool_registry::ToolKind::ReadFile
+                    | crate::tool_registry::ToolKind::ListDir
+                    | crate::tool_registry::ToolKind::Grep
+            );
+            if self.read_only != expected_read_only || self.side_effects == expected_read_only {
+                return Err(AgentToolError::Invalid(
+                    "catalog effects do not match tool kind",
+                ));
+            }
+        } else {
+            if self.scope_requirement != crate::tool_registry::ToolScopeRequirement::None {
+                return Err(AgentToolError::Invalid(
+                    "MCP tool scope requirement must be NONE",
+                ));
+            }
+            if self.capability_class == ToolCapabilityClass::WriteScoped {
+                return Err(AgentToolError::Invalid("MCP tool cannot be WRITE_SCOPED"));
             }
         }
         Ok(())
@@ -913,6 +974,8 @@ pub struct AgentToolEntryRegisterRequest {
     pub capability_class: ToolCapabilityClass,
     pub read_only: bool,
     pub side_effects: bool,
+    pub tool_kind: crate::tool_registry::ToolKind,
+    pub scope_requirement: crate::tool_registry::ToolScopeRequirement,
     #[ts(type = "unknown")]
     pub schema_json: Value,
     #[serde(default)]
@@ -1058,7 +1121,7 @@ pub fn is_role_slug(value: &str) -> bool {
 }
 
 fn scope_path_is_safe(path: &str) -> bool {
-    path.len() <= MAX_SCOPE_PATH_CHARS && crate::lead::is_safe_relative_path(path)
+    path.len() <= MAX_SCOPE_PATH_CHARS && crate::lead::is_safe_scope_path(path)
 }
 
 fn scope_url_is_safe(value: &str) -> bool {
@@ -1101,6 +1164,24 @@ pub fn schema_sha256(value: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(&encoded);
     format!("{:x}", hasher.finalize())
+}
+
+/// Read-only repository tools are scoped to the frozen ActionSpec boundary;
+/// exclusions/hard exclusions are still enforced by the Worker/Supervisor.
+pub fn read_grant_paths(project_boundary: &[String]) -> Result<Vec<String>, AgentToolError> {
+    if project_boundary.is_empty() || project_boundary.len() > MAX_SCOPE_PATHS {
+        return Err(AgentToolError::Invalid("project read boundary"));
+    }
+    let mut granted = BTreeSet::new();
+    for path in project_boundary {
+        if !scope_path_is_safe(path) {
+            return Err(AgentToolError::Invalid(
+                "project read boundary must be a safe relative path",
+            ));
+        }
+        granted.insert(path.clone());
+    }
+    Ok(granted.into_iter().collect())
 }
 
 /// `WRITE_SCOPED` paths come from the exact frozen WorkGraph unit, not from a
@@ -1171,7 +1252,11 @@ pub fn normalize_grant_scope_for_class(
         | ToolCapabilityClass::Secrets
         | ToolCapabilityClass::ExternalSideEffect => {
             scope.network = false;
-            if class == ToolCapabilityClass::WriteScoped && scope.paths.is_empty() {
+            if matches!(
+                class,
+                ToolCapabilityClass::WriteScoped | ToolCapabilityClass::ReadRepository
+            ) && scope.paths.is_empty()
+            {
                 return Err(AgentToolError::GrantScopeMismatch);
             }
         }
@@ -1543,6 +1628,24 @@ mod tests {
 
     fn entry(tool_id: &str, class: ToolCapabilityClass, roles: &[&str]) -> AgentToolCatalogEntry {
         let schema = serde_json::json!({"type":"object","properties":{}});
+        let (tool_kind, scope_requirement) = match class {
+            ToolCapabilityClass::ReadRepository => (
+                crate::tool_registry::ToolKind::ReadFile,
+                crate::tool_registry::ToolScopeRequirement::Path,
+            ),
+            ToolCapabilityClass::WriteScoped => (
+                crate::tool_registry::ToolKind::WriteFile,
+                crate::tool_registry::ToolScopeRequirement::Path,
+            ),
+            ToolCapabilityClass::ExecuteFrozen | ToolCapabilityClass::ExecuteArbitrary => (
+                crate::tool_registry::ToolKind::RunCommand,
+                crate::tool_registry::ToolScopeRequirement::Argv,
+            ),
+            _ => (
+                crate::tool_registry::ToolKind::McpTool,
+                crate::tool_registry::ToolScopeRequirement::None,
+            ),
+        };
         AgentToolCatalogEntry {
             tool_id: tool_id.into(),
             source_id: "workspace".into(),
@@ -1554,6 +1657,8 @@ mod tests {
             default_scope: ToolGrantScope::default(),
             roles: roles.iter().map(|role| (*role).to_string()).collect(),
             enabled: true,
+            tool_kind,
+            scope_requirement,
             registered_by: "owner".into(),
             registered_at: "2026-11-25T00:00:00Z".into(),
         }
@@ -1986,6 +2091,8 @@ mod bindings {
             AgentToolCatalogSourceKind::decl(&cfg),
             AgentToolCatalogSource::decl(&cfg),
             ToolGrantScope::decl(&cfg),
+            crate::tool_registry::ToolKind::decl(&cfg),
+            crate::tool_registry::ToolScopeRequirement::decl(&cfg),
             AgentToolCatalogEntry::decl(&cfg),
             AgentToolGrantState::decl(&cfg),
             AgentToolGrant::decl(&cfg),

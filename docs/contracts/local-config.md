@@ -105,8 +105,11 @@ role refactor is tracked separately in `docs/implementation/core-program-tracker
 
 ### `tools`
 
-Tool acquisition policy, catalog overrides, MCP server definitions with
+Tool acquisition policy, catalog overrides/entries (including handler kind and
+scope requirement), tool packs, MCP server definitions with
 transport/url/token, temporary grants excluded (state, not configuration).
+See [tool capabilities](tool-capabilities.md) for the validated registry/pack
+data model and workspace read sandbox contract.
 
 ### `integrations`
 

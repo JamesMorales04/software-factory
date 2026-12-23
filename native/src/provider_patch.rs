@@ -65,6 +65,14 @@ pub enum ProviderAction {
         #[serde(default = "default_command_timeout")]
         timeout_secs: u64,
         #[serde(default)]
+        query: String,
+        #[serde(default)]
+        edits: Vec<crate::tool_registry::PatchEdit>,
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
         arguments: Value,
     },
     Final {
@@ -333,6 +341,10 @@ mod tests {
                 content: String::new(),
                 argv: vec!["cargo".into(), "test".into()],
                 timeout_secs: 30,
+                query: String::new(),
+                edits: Vec::new(),
+                from: String::new(),
+                to: String::new(),
                 arguments: Value::Null,
             }
         );
@@ -341,6 +353,27 @@ mod tests {
         assert!(matches!(
             extract_action(&final_action).unwrap(),
             ProviderAction::Final { files, .. } if files.len() == 1
+        ));
+        let patch = message(
+            "{\"type\":\"tool_request\",\"call_id\":\"call-2\",\"tool\":\"patch_file\",\"path\":\"src/a\",\"edits\":[{\"old_text\":\"old\",\"new_text\":\"new\"}]}",
+        );
+        assert!(matches!(
+            extract_action(&patch).unwrap(),
+            ProviderAction::ToolRequest { tool, edits, .. }
+                if tool == "patch_file"
+                    && edits
+                        == vec![crate::tool_registry::PatchEdit {
+                            old_text: "old".into(),
+                            new_text: "new".into()
+                        }]
+        ));
+        let rename = message(
+            "{\"type\":\"tool_request\",\"call_id\":\"call-3\",\"tool\":\"rename_file\",\"from\":\"src/a\",\"to\":\"src/b\"}",
+        );
+        assert!(matches!(
+            extract_action(&rename).unwrap(),
+            ProviderAction::ToolRequest { tool, from, to, .. }
+                if tool == "rename_file" && from == "src/a" && to == "src/b"
         ));
     }
 

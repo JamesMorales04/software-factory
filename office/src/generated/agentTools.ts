@@ -19,7 +19,11 @@ export type AgentToolCatalogSource = { sourceId: string, sourceKind: AgentToolCa
 
 export type ToolGrantScope = { paths: Array<string>, argv: Array<Array<string>>, urls: Array<string>, leaseId: string | null, network: boolean, };
 
-export type AgentToolCatalogEntry = { toolId: string, sourceId: string, capabilityClass: ToolCapabilityClass, readOnly: boolean, sideEffects: boolean, schemaJson: unknown, schemaSha256: string, defaultScope: ToolGrantScope, roles: Array<string>, enabled: boolean, registeredBy: string, registeredAt: string, };
+export type ToolKind = "READ_FILE" | "LIST_DIR" | "GREP" | "WRITE_FILE" | "PATCH_FILE" | "DELETE_FILE" | "RENAME_FILE" | "RUN_COMMAND" | "GATEWAY_CALL" | "MCP_TOOL";
+
+export type ToolScopeRequirement = "PATH" | "RENAME_PATHS" | "ARGV" | "NONE";
+
+export type AgentToolCatalogEntry = { toolId: string, sourceId: string, capabilityClass: ToolCapabilityClass, readOnly: boolean, sideEffects: boolean, schemaJson: unknown, schemaSha256: string, defaultScope: ToolGrantScope, roles: Array<string>, enabled: boolean, toolKind: ToolKind, scopeRequirement: ToolScopeRequirement, registeredBy: string, registeredAt: string, };
 
 export type AgentToolGrantState = "ACTIVE" | "CONSUMED" | "EXPIRED" | "REVOKED";
 
@@ -60,7 +64,7 @@ export type AgentToolSourceRegisterRequest = { sourceId: string, sourceKind: Age
 
 export type AgentToolSourceTrustRequest = { reason: string, };
 
-export type AgentToolEntryRegisterRequest = { toolId: string, sourceId: string, capabilityClass: ToolCapabilityClass, readOnly: boolean, sideEffects: boolean, schemaJson: unknown, defaultScope: ToolGrantScope, roles: Array<string>, enabled: boolean, reason: string, };
+export type AgentToolEntryRegisterRequest = { toolId: string, sourceId: string, capabilityClass: ToolCapabilityClass, readOnly: boolean, sideEffects: boolean, toolKind: ToolKind, scopeRequirement: ToolScopeRequirement, schemaJson: unknown, defaultScope: ToolGrantScope, roles: Array<string>, enabled: boolean, reason: string, };
 
 export type AgentToolOwnerDecisionRequest = { approve: boolean, reason: string, };
 

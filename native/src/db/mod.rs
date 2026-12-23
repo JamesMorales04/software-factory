@@ -311,6 +311,10 @@ pub struct WorkerAssignment {
     /// only and never dispatch under V2.
     pub execution_policy: Option<crate::execution_policy::FrozenExecutionPolicy>,
     pub allowed_tools: Vec<String>,
+    /// Frozen Core tool definitions resolved from the code-owned registry and
+    /// trusted catalog. The Worker dispatches by kind and never by closed id.
+    #[serde(default)]
+    pub tool_definitions: Vec<crate::tool_registry::ToolDefinition>,
     /// Role-filtered MCP gateway catalog. Core populates it at claim time; the
     /// Worker never invents a gateway tool or connects to an MCP server.
     #[serde(default)]
@@ -350,6 +354,7 @@ pub struct WorkspaceOperationAuthorization {
     pub worker_id: String,
     pub generation: i64,
     pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
     pub checks: Vec<Vec<String>>,
 }
 
