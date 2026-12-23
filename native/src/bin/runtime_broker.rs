@@ -2331,7 +2331,7 @@ async fn try_setup_dependency_acquisition(
         .map_err(egress_failure)?;
     let allowlist = parse_egress_allowlist(
         env::var("FACTORY_RUNTIME_DEPENDENCY_EGRESS_ALLOW").unwrap_or_else(|_| {
-            "index.crates.io:443,static.crates.io:443,github.com:443,codeload.github.com:443".into()
+            "index.crates.io:443,static.crates.io:443,github.com:443,codeload.github.com:443,registry.npmjs.org:443,registry.yarnpkg.com:443,pypi.org:443,files.pythonhosted.org:443,proxy.golang.org:443,sum.golang.org:443".into()
         }),
     )
     .map_err(egress_failure)?;

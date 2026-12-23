@@ -101,7 +101,22 @@ role refactor is tracked separately in `docs/implementation/core-program-tracker
   `reservedActions`, `budgets` with `null` = unlimited, optionally visible in UI.
 - `environment.dynamicTools`: `enabled`, `autoInstall`, `licensePolicy`,
   `maxToolInstalls` (null = unlimited).
-- `dependencies`: strategy/adapter config if not Nix-provided/default.
+- `dependencies`: validated project dependency/knowledge policy
+  `{ "mode": "AUTO", "adapters": [], "excludedAdapters": [], "manifestPaths": [], "ignoredPaths": [], "registries": [], "egressHosts": [] }`.
+  `mode` is `AUTO` (default), `NIX_PROVIDED`, `VENDOR_CACHE` or
+  `BROKERED_FETCH`; `adapters`/`excludedAdapters` select bounded adapter ids
+  from the shared registry (`cargo`, `npm`, `pnpm`, `yarn`, `bun`,
+  `python-uv`, `python-poetry`, `python-pip`, `python-pipenv`, `go`, `nix`,
+  `generic`); `manifestPaths`/`ignoredPaths` are safe repository-relative
+  prefixes/globs; `registries` are bounded registry URLs/refs (empty means the
+  selected adapter's default registries, never a Cargo-only default);
+  `egressHosts` are bounded `host:port` allowlist entries. Defaults are
+  Nix-first/generic: Nix/devenv conventions select `NIX_PROVIDED` with no
+  broker fetch, manifests select their own adapter, committed vendor/cache
+  selects `VENDOR_CACHE` only when evidence exists, and unknown/unsupported
+  manifests produce explicit `UNSUPPORTED` generic evidence rather than
+  silently claiming no dependencies. See
+  [dependencies and knowledge](dependencies-knowledge.md).
 
 ### `tools`
 

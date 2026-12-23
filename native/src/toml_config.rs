@@ -19,6 +19,7 @@
 //! Decision mechanism: `DETERMINISTIC`. Parsed values are configuration data,
 //! never authority.
 
+#![allow(dead_code)]
 use std::collections::BTreeMap;
 
 /// Why a document is outside the strict Cargo-config TOML subset.

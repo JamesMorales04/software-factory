@@ -1699,6 +1699,16 @@ export interface NewActionRequest {
   checks: SpecCheck[];
 }
 
+export interface DependencyPolicy {
+  mode: "AUTO" | "NIX_PROVIDED" | "VENDOR_CACHE" | "BROKERED_FETCH";
+  adapters: string[];
+  excludedAdapters: string[];
+  manifestPaths: string[];
+  ignoredPaths: string[];
+  registries: string[];
+  egressHosts: string[];
+}
+
 export interface ProjectConfig {
   projectId: string;
   revision: number;
@@ -1710,6 +1720,7 @@ export interface ProjectConfig {
   capabilities: string[];
   qualityProfile: QualityProfile;
   licensePolicy: LicensePolicy;
+  dependencies?: DependencyPolicy;
   active: boolean;
   updatedAt: string;
 }
@@ -1721,6 +1732,7 @@ export interface NewProjectConfig {
   capabilities?: string[];
   qualityProfile?: QualityProfile;
   licensePolicy?: LicensePolicy;
+  dependencies?: DependencyPolicy;
   active: boolean;
 }
 

@@ -195,15 +195,21 @@ ENTRYPOINT ["/usr/local/bin/factory-runtime-entrypoint"]
 STOPSIGNAL SIGTERM
 
 # Dedicated credential-free dependency acquisition image. It contains the
-# pinned Rust toolchain and the Factory acquisition binary, not Core authority,
-# provider credentials or repository content. Compose exports its rootfs to the
-# shared image-bundle volume; the runtime broker imports it into the dedicated
-# engine with the fixed acquisition entrypoint.
+# pinned Rust toolchain plus Node/npm, Python/pip/venv and Go so the trusted
+# adapter registry can execute multi-ecosystem acquisition templates without
+# project scripts or credentials. It contains no Core authority, provider
+# credentials or repository content. Compose exports its rootfs to the shared
+# image-bundle volume; the runtime broker imports it into the dedicated engine
+# with the fixed acquisition entrypoint and adapter-driven argv/env.
 FROM rust:${RUST_VERSION}-bookworm AS dependency
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git \
+    && apt-get install -y --no-install-recommends ca-certificates git nodejs npm python3 python3-venv python3-pip golang-go \
     && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/node /usr/local/bin/node \
+    && ln -sf /usr/bin/npm /usr/local/bin/npm \
+    && ln -sf /usr/bin/python3 /usr/local/bin/python3 \
+    && ln -sf /usr/bin/go /usr/local/bin/go \
     && install -d -m 0755 /workspace
 
 COPY --from=workspace /build/target/release/factory-dependency-acquire /usr/local/bin/factory-dependency-acquire

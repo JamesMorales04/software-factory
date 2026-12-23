@@ -5585,6 +5585,7 @@ mod tests {
                 required_tags: Vec::new(),
             },
             license_policy: crate::lead::LicensePolicy::default(),
+            dependencies: Default::default(),
             active: true,
             updated_at: "2026-10-24T00:00:00Z".into(),
         };
@@ -8366,6 +8367,7 @@ mod tests {
                 },
                 license_policy: crate::lead::LicensePolicy::default(),
                 active: true,
+                dependencies: None,
             },
         )
         .await

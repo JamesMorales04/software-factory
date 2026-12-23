@@ -72,6 +72,8 @@ fn live_registry_acquisition_is_explicit_and_optional() {
         .args([
             "--root",
             root.to_str().unwrap(),
+            "--adapter",
+            "cargo",
             "--workdir",
             ".",
             "--lockfile",
@@ -83,7 +85,7 @@ fn live_registry_acquisition_is_explicit_and_optional() {
             "--registry",
             "sparse+https://index.crates.io/",
         ])
-        .env("FACTORY_DEPENDENCY_CARGO", &cargo)
+        .env("FACTORY_DEPENDENCY_TOOL", &cargo)
         .env("FACTORY_DEPENDENCY_RUSTUP_HOME", &rustup_home)
         .env(
             "FACTORY_DEPENDENCY_IMAGE",

@@ -780,6 +780,7 @@ impl VolumeBackend for BrokerVolumes {
         }
         let wire = crate::dependency_service::DependencyAcquireWireRequest {
             volume: volume.to_owned(),
+            adapter: request.adapter.clone(),
             container: container.to_owned(),
             workdir: request.workdir.clone(),
             lockfile_path: request.lockfile_path.clone(),
@@ -3728,6 +3729,7 @@ mod tests {
             let hex = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
             Ok(crate::dependency_service::DependencyAcquireReceipt {
                 image: "test/dependency:1".into(),
+                adapter: request.adapter.clone(),
                 lockfile_sha256: request.lockfile_sha256.clone(),
                 vendor_sha256: hex(b"vendor"),
                 vendor_entries: 2,
@@ -5661,6 +5663,7 @@ mod tests {
             );
         }
         let request = crate::dependency_service::DependencyAcquireRequest {
+            adapter: "cargo".into(),
             workdir: ".".into(),
             lockfile_path: "Cargo.lock".into(),
             lockfile_sha256: "a".repeat(64),

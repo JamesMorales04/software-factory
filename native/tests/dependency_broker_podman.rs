@@ -389,6 +389,7 @@ async fn podman_acquirer_enforces_egress_and_pins_the_image() {
     let request = DependencyAcquireWireRequest {
         volume: volume.clone(),
         container: container.clone(),
+        adapter: "cargo".into(),
         workdir: ".".into(),
         lockfile_path: "Cargo.lock".into(),
         lockfile_sha256: lockfile_sha256.clone(),

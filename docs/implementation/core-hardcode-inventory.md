@@ -101,12 +101,18 @@ ceilings high/configurable; evidence-delta no-progress configurable/disableable.
 
 ## 4. Technology and ecosystem coupling
 
-- Cargo-only dependency broker/service/acquire: `dependency_broker.rs`,
+- ~~Cargo-only dependency broker/service/acquire: `dependency_broker.rs`,
   `dependency_service.rs`, `bin/dependency_acquire.rs`, `dependencies.rs`
   (crates.io only), `core.rs` literal `Cargo.lock`, stack dependency plan only
-  for Rust. **W4**.
-- Knowledge/explorer only Cargo/package.json: `knowledge.rs`,
-  `core.rs::explorer_inventory`. **W4**.
+  for Rust.~~ **W4 resolved:** shared data-driven `manifest_adapters` registry,
+  generic Nix-first `DependencyPlan`, adapter-driven broker/evidence and
+  multi-ecosystem runtime defaults; see
+  `docs/contracts/dependencies-knowledge.md`.
+- ~~Knowledge/explorer only Cargo/package.json: `knowledge.rs`,
+  `core.rs::explorer_inventory`.~~ **W4 resolved:** shared committed-tree
+  inventory with nested/workspace manifests, adapters, provenance, duplicate
+  counts and pinned/range semantics, wired to `ProjectDiscovery` and Core
+  explorer/knowledge endpoints.
 - Fixed `x86_64-linux`: `planning/environment.rs` `DEFAULT_PLATFORM`/pin/Nix
   template, `environment_builder/{policy,request,metadata,nix,closure}.rs`,
   `runtime_broker.rs`, `core.rs` Nix versions. **W5/W6**; host Windows is W9.

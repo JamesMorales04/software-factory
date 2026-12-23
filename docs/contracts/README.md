@@ -20,6 +20,7 @@
 | Intake follow-up and merged base lineage | `intake-follow-up.md` | WP0 / program | one child per terminal request, exact profile/policy continuity, no parent evidence reuse, and verified default-branch base advance |
 | Agent roles, handoffs and operation supervision | `agent-roles.md` | F1-S10 (proposed) | canonical roles and authority, per-role identity/session/context/tool pack/model route, `factory.handoff.v1`, `supervisor_policy`, `agent_runtime_policy`, persistence, API/Office and cutover evidence |
 | Tool capabilities and read sandbox | `tool-capabilities.md` | ADR-0051 W3 | data-driven tool registry/packs, read-only pack without mandatory `write_file`, workspace read/list/grep/patch/delete/rename safety and bounds |
+| Dependencies and knowledge inventory | `dependencies-knowledge.md` | ADR-0051 W4 | shared manifest adapters, Nix-first/generic dependency plan, multi-ecosystem broker/evidence and committed-tree knowledge inventory |
 
 The WP0 program contracts are interfaces for the
 [delivery and environment program](../implementation/delivery-environment-program.md)

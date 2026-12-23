@@ -16,9 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::agentic::StackProfile;
 use crate::planning::environment::EnvironmentProposal;
 use crate::planning::route::UserPlanningConstraints;
-use crate::planning::{
-    DependencyPlan, DependencyStrategy, PlanningLane, StackDecision, StackOption, StackSource,
-};
+use crate::planning::{DependencyPlan, PlanningLane, StackDecision, StackOption, StackSource};
 
 const MAX_CAPABILITIES: usize = 16;
 pub const MAX_SELECTION_RATIONALE_CHARS: usize = 500;
@@ -461,13 +459,7 @@ pub fn build_stack_decision(
             selected_language.unwrap_or_default(),
             selected_framework.unwrap_or_default(),
         );
-        let dependency_plan = dependency_plan_for(
-            if detected.languages.iter().any(|language| language == "rust") {
-                "rust"
-            } else {
-                ""
-            },
-        );
+        let dependency_plan = DependencyPlan::default();
         let decision = StackDecision {
             schema_version: crate::planning::SCHEMA_VERSION,
             source: StackSource::Existing,
@@ -501,7 +493,7 @@ pub fn build_stack_decision(
         .and_then(|()| validate_stack_identifier("framework", framework))
         .map_err(|error| StackBuildError::Invalid(error.to_string()))?;
     let capabilities = capabilities(detected, language, framework);
-    let dependency_plan = dependency_plan_for(language);
+    let dependency_plan = DependencyPlan::default();
     let decision = StackDecision {
         schema_version: crate::planning::SCHEMA_VERSION,
         source: StackSource::User,
@@ -528,20 +520,6 @@ pub fn build_stack_decision(
     };
     decision.validate(lane).map_err(StackBuildError::Invalid)?;
     Ok(decision)
-}
-
-fn dependency_plan_for(language: &str) -> DependencyPlan {
-    if language.eq_ignore_ascii_case("rust") {
-        DependencyPlan {
-            strategy: DependencyStrategy::VendorCache,
-            items: Vec::new(),
-            cache_ref: "vendor".into(),
-            sbom_ref: "artifacts/sbom.json".into(),
-            owner_approval: None,
-        }
-    } else {
-        DependencyPlan::default()
-    }
 }
 
 fn catalog_option(candidate: &StackSelectionOption, selected_id: &str) -> StackOption {
@@ -602,7 +580,7 @@ pub fn build_model_stack_decision(
         ),
         confidence: "model-selected".into(),
         required_capabilities: capabilities(detected, &selected.language, &selected.framework),
-        dependency_plan: dependency_plan_for(&selected.language),
+        dependency_plan: DependencyPlan::default(),
         stack_change: false,
         autonomy_points: 0,
         owner_approval: None,

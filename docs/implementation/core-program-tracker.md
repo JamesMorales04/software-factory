@@ -20,9 +20,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 |---|---|---|---|---|---|
 | W0 | ADR-0051, local-config contract, tracker, `core-engineering` skill, hardcode inventory, migration reservations | MERGED (PR #117) | `main` | skeleton | 6/6 CI checks passed |
 | W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | MERGED (PR #118) | `main` | providers, executionProfiles, access, tailscale, exceptions | 6/6 CI checks green on `713558e8`; includes pricing baseline, automatic semantic triage, METERED provider turns and environment telemetry fixes; full intake-full browser journey PASS locally |
-| W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | REVIEW | `phase4/core-w2-policy-taxonomy` / PR #119 | projects policy fields | Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS; PR/CI pending |
-| W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | REVIEW | `phase4/core-w3-tools-read-sandbox` | tools | Data-driven tool registry/catalog (`tool_kind`, `scope_requirement`) + read-only/workspace packs; read/list/grep/patch/delete/rename Supervisor ops with allowed/excluded/symlink/bounds enforcement; prompts/schemas/codex dynamic tools data-driven; migration `0117_tool_registry.sql`; focused lib/supervisor/worker tests pass (see W3 notes) |
-| W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | PLANNED | — | dependencies, knowledge | — |
+| W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | MERGED (PR #119) | `main` | projects policy fields | 6/6 CI checks green on `0da3a512`; Core bin 172/172; license policy 8, environment 54, environment_builder 81, license decision 21+7; Office 591 + typecheck/lint/typed/knip/build; Python 306; xtask 71+2; migrate 0116; parity/architecture/hygiene PASS; intake-full PASS |
+| W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | REVIEW | `phase4/core-w3-tools-read-sandbox` / PR #120 | tools | Data-driven tool registry/catalog (`tool_kind`, `scope_requirement`) + read-only/workspace packs; read/list/grep/patch/delete/rename Supervisor ops with allowed/excluded/symlink/bounds enforcement; prompts/schemas/codex dynamic tools data-driven; migration `0117_tool_registry.sql`; focused lib/supervisor/worker tests pass (see W3 notes) |
+| W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | REVIEW | `phase4/core-w4-dependencies-knowledge` | projects[].dependencies | Shared `manifest_adapters` registry + committed-tree inventory; generic dependency plan NixProvided/VendorCache/BrokeredFetch/Both/Unsupported (no Cargo default); adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration `0118`; unit/worker/Core/lib tests + compose/reset checks per delivery note |
 | W5 | Mutable environment head + revisions, automatic `install_tool`, stale-check revalidation | PLANNED | — | environment.dynamicTools | — |
 | W6 | Planning/docs/workflow flexible, no productivity caps, optional visible budgets, no-progress by evidence delta, storage retention/pagination, platform targets | PLANNED | — | runtime, storage, progress, limits optional | — |
 | W7 | Portable `factory.local.json` export/import/validate + `factory.example.json` + Tailscale configuration | PLANNED | — | full config schema | — |
@@ -36,7 +36,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 | W1 | `0115_provider_registry_and_autonomy_exceptions.sql` | Provider connections/adapters, provider-agnostic receipts, autonomy exceptions, METERED campaign mode, retired auth tables |
 | W2 | `0116_project_policy_config.sql` | Project policy/quality/check/license config tokens/tables |
 | W3 | `0117_tool_registry.sql` | Tool registry/packs if persisted |
-| W4 | `0118_dependency_knowledge_config.sql` | Project dependency/knowledge adapter and acquisition config if persisted |
+| W4 | `0118_dependency_knowledge_config.sql` | Project dependency adapter/knowledge policy configuration |
 | W5 | `0119_environment_revisions.sql` | Mutable environment head + revisions/activation |
 | W7 | `0120_config_state_cleanup.sql` | Auth/enrollment/session cleanup and config import bookkeeping if needed |
 
@@ -112,6 +112,40 @@ legacy compatibility is not required.
   frozen definitions; no `FIRST response MUST be write_file` requirement exists
   for read-only packs. See `docs/contracts/tool-capabilities.md`.
 
+## W4 implementation notes
+
+- Shared adapter registry `native/src/manifest_adapters.rs` is data-driven and
+  used by dependency planning, knowledge inventory, project discovery and
+  stack detection. It covers Nix/devenv/flake conventions, Cargo, npm/pnpm/
+  yarn/bun `package.json` + lockfiles, Python pyproject/requirements/Poetry/uv/
+  Pipfile, Go modules and explicit generic evidence for unsupported manifests.
+  Scans are bounded, deterministic, committed-tree-only for Core evidence and
+  report truncated/skipped counts; library rows carry adapter/ecosystem/
+  manifest/section/version constraint/pinned/provenance/occurrence counts.
+- Generic `DependencyPlan`/`DependencyStrategy` replaces the Cargo-shaped
+  plan: `NIX_PROVIDED` (no broker/Cargo fetch), `VENDOR_CACHE` only with
+  committed vendor evidence, `BROKERED_FETCH`/`BOTH` with adapter-selected
+  trusted command templates and pinned lock/manifest digests, `UNSUPPORTED`
+  for unknown manifests, and `NOT_REQUIRED` only when no dependency/environment
+  manifests exist. `StackDecision` no longer derives a plan from language;
+  Core computes/attaches the plan from the committed base tree and policy.
+- Project config gains `dependencies` (`mode`, `adapters`, `excludedAdapters`,
+  `manifestPaths`, `ignoredPaths`, `registries`, `egressHosts`) with validation,
+  config hash coverage and migration `0118_dependency_knowledge_config.sql`.
+  `factory.example.json` and `docs/contracts/local-config.md` include it.
+- Broker/service/acquire binary validate adapter id, adapter path shape and
+  adapter receipt identity, use trusted adapter command templates and produce
+  deterministic adapter-driven SBOM/license/advisory evidence (advisory
+  `NOT_CHECKED`, unknown licenses `UNKNOWN`). Worker forwards the frozen
+  primary adapter request, rejects unsupported generic plans and keeps
+  Nix-provided plans non-acquiring/fixture-safe. Runtime broker defaults,
+  Compose registry/egress env and dependency image contents are multi-ecosystem
+  and not Cargo-only.
+- Core knowledge/explorer inventory and `ProjectDiscovery.inventory` use the
+  shared committed-tree scanner; `detect_knowledge_gap` checks pinned/range
+  semantics across all adapter occurrences. See
+  `docs/contracts/dependencies-knowledge.md`.
+
 ## Open reconciliation items (W0 findings)
 
 - Decide/reconcile ADR-0034 historical V1/V2 read-only evidence against
@@ -145,4 +179,5 @@ legacy compatibility is not required.
 | 2026-12-22 | W1 | office-w1 + e2e scripts | Office direct access/AccessStatus/single autonomous flow/provider-agnostic UI; scripts/xtask/office e2e harness updated for no enrollment/operator token; Office 588 tests + build/lint/knip PASS; Python E2E 304 + Node 48 + xtask 71 PASS | `phase4/core-w1-provider-access` | real Compose/browser NOT_TESTED |
 | 2026-12-22 | W1 | orchestrator | Verification pass: fixed fixture drift from adapter ids/autonomous profile requirements/metered funding, removed Core env default provider/model, added METERED campaign mode + regression, governance/hygiene/migrate/clippy/fmt PASS | `phase4/core-w1-provider-access` | full workspace CI pending |
 | 2026-12-23 | W1 | orchestrator | PR #118 merged to `main` (`85833c4c`); all 6 required checks green; duplicate push/edit workflow runs cleaned up and flaky Settings locale assertion stabilized in W2 | `main` / `phase4/core-w2-policy-taxonomy` | W1 closed; W2 PR #119 rebased on merge commit |
-| 2026-12-23 | W2 | orchestrator + subagents | W2 policy taxonomy, project license policy snapshots/builder validation, Office/docs/fixtures updates; local validation complete; PR #119 CI running | `phase4/core-w2-policy-taxonomy` | full rootless Podman/Tailscale/live-provider not tested |
+| 2026-12-23 | W2 | orchestrator + subagents | W2 policy taxonomy, project license policy snapshots/builder validation, Office/docs/fixtures updates; PR #119 merged to `main` (`88bec78b`) with all 6 required checks green | `main` | full rootless Podman/Tailscale/live-provider not tested |
+| 2026-12-22 | W4 | subagent | Shared manifest adapter registry + committed-tree multi-manifest knowledge inventory; generic Nix-first/generic DependencyPlan and strategy selection; adapter-driven broker/service/acquire/worker/runtime defaults; project dependency policy migration 0118; contracts/example/tracker updated; tests added | `phase4/core-w4-dependencies-knowledge` | Core bin 173 pass; worker bin 59; supervisor bin 24; targeted lib modules (manifest_adapters 7, knowledge 5, dependencies 6, broker 10, service 9, stack 12, project_import 16, project_configs 8, agentic 18, planning 16, db/sqlite authorization + execution deps) pass; broker HTTP/podman/live tests pass; clippy -D warnings, fmt, check --workspace --tests, architecture/hygiene, reset-test-data, Office typecheck + 19 focused tests pass; real live registry acquisition, real Podman image build and browser Compose NOT_TESTED |

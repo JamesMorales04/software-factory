@@ -50,6 +50,7 @@ pub struct ProviderPlan {
     pub commands: Vec<ProviderCommand>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderAction {

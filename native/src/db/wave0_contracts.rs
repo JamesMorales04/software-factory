@@ -91,6 +91,7 @@ impl Database {
                     quality_profile: current.quality_profile,
                     license_policy: current.license_policy,
                     active: current.active,
+                    dependencies: None,
                 },
             )
             .await?;

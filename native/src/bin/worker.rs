@@ -956,7 +956,16 @@ struct DependencyAcquisitionState {
 /// dependency plan therefore cannot be satisfied in this mode; fail closed
 /// before workspace allocation or candidate submission.
 fn fixture_dependency_blocker(spec: &ActionSpec) -> Option<&'static str> {
-    (spec.dependencies_required || spec.dependency_plan.is_some()).then_some(
+    let acquisition_required = spec.dependency_plan.as_ref().is_some_and(|plan| {
+        matches!(
+            plan.acquisition,
+            factory_native::dependencies::DependencyAcquisition::VendorCache
+                | factory_native::dependencies::DependencyAcquisition::BrokeredFetch
+                | factory_native::dependencies::DependencyAcquisition::Both
+                | factory_native::dependencies::DependencyAcquisition::Unsupported
+        )
+    });
+    (spec.dependencies_required || acquisition_required).then_some(
         "FIXTURE execution cannot satisfy a frozen dependency plan; no candidate was created. Use TRUSTED_LOCAL_PROVIDER or remove the dependency plan",
     )
 }
@@ -976,20 +985,40 @@ fn dependency_acquisition_request(
     };
     plan.validate()
         .map_err(|error| format!("frozen dependency plan is invalid: {error}"))?;
+    if plan.acquisition == factory_native::dependencies::DependencyAcquisition::Unsupported {
+        return Err(
+            "the frozen dependency plan contains an unsupported manifest adapter and cannot proceed without explicit dependency evidence"
+                .into(),
+        );
+    }
     if !plan.acquisition.uses_broker() {
         return Ok(None);
     }
-    let fetch = plan
-        .brokered_fetch
+    let contract = plan
+        .contract
         .as_ref()
-        .ok_or_else(|| "brokered dependency plan has no frozen acquisition contract".to_string())?;
+        .ok_or_else(|| "brokered dependency plan has no frozen adapter contract".to_string())?;
+    let input = plan
+        .planning
+        .adapter_inputs
+        .iter()
+        .find(|input| input.adapter == plan.adapter);
+    if let Some(input) = input
+        && (input.lockfile_path != contract.lockfile_path
+            || input.lockfile_sha256 != contract.lockfile_sha256
+            || input.vendor_path != contract.vendor_path
+            || input.registry != contract.registry)
+    {
+        return Err("frozen dependency plan adapter input does not match its contract".into());
+    }
     Ok(Some(
         factory_native::dependency_service::DependencyAcquireRequest {
+            adapter: contract.adapter.clone(),
             workdir: ".".into(),
-            lockfile_path: fetch.lockfile_path.clone(),
-            lockfile_sha256: fetch.lockfile_sha256.clone(),
-            vendor_path: fetch.vendor_path.clone(),
-            registry: fetch.registry.clone(),
+            lockfile_path: contract.lockfile_path.clone(),
+            lockfile_sha256: contract.lockfile_sha256.clone(),
+            vendor_path: contract.vendor_path.clone(),
+            registry: contract.registry.clone(),
             timeout_secs: 600,
         },
     ))
@@ -1080,6 +1109,12 @@ async fn ensure_dependencies(
     if receipt.lockfile_sha256 != request.lockfile_sha256 {
         return Err(
             "dependency acquisition receipt does not bind the frozen lockfile; candidate blocked"
+                .into(),
+        );
+    }
+    if receipt.adapter != request.adapter {
+        return Err(
+            "dependency acquisition receipt does not bind the frozen adapter; candidate blocked"
                 .into(),
         );
     }
@@ -11273,44 +11308,62 @@ mod tests {
     }
 
     fn dependency_plan() -> factory_native::dependencies::DependencyPlan {
-        use factory_native::dependencies::{
-            BrokeredFetch, DependencyEvidence, DependencyKind, DependencyPlan,
-        };
-        use factory_native::planning::{
-            DependencyItem, DependencyPlan as PlanningDependencyPlan, DependencyStrategy,
-        };
-        let planning = PlanningDependencyPlan {
-            strategy: DependencyStrategy::BrokeredFetch,
-            items: vec![DependencyItem {
-                name: "itoa".into(),
-                version: "1.0.17".into(),
-                source: "registry+https://github.com/rust-lang/crates.io-index".into(),
-                license: "MIT OR Apache-2.0".into(),
-                checksum: "a".repeat(64),
-                advisory_status: "no-known-advisories".into(),
-                sbom_ref: "artifacts/sbom.json".into(),
-            }],
-            cache_ref: "vendor".into(),
-            sbom_ref: "artifacts/sbom.json".into(),
-            owner_approval: None,
-        };
-        let evidence = DependencyEvidence {
+        let mut planning = factory_native::planning::DependencyPlan::default();
+        planning.strategy = factory_native::planning::DependencyStrategy::BrokeredFetch;
+        planning.adapter = "cargo".into();
+        planning.adapters = vec!["cargo".into()];
+        planning.adapter_inputs = vec![factory_native::planning::DependencyAdapterInput {
+            adapter: "cargo".into(),
+            manifests: vec!["Cargo.toml".into()],
+            lockfile_path: "Cargo.lock".into(),
             lockfile_sha256: "b".repeat(64),
-            vendor_sha256: "c".repeat(64),
+            vendor_path: "vendor".into(),
+            registry: "registry+https://github.com/rust-lang/crates.io-index".into(),
+            allowed_registries: vec![
+                "registry+https://github.com/rust-lang/crates.io-index".into(),
+            ],
+        }];
+        planning.manifests = vec![
+            factory_native::planning::DependencyManifestRecord {
+                path: "Cargo.toml".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "manifest".into(),
+                sha256: "a".repeat(64),
+            },
+            factory_native::planning::DependencyManifestRecord {
+                path: "Cargo.lock".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "lockfile".into(),
+                sha256: "b".repeat(64),
+            },
+        ];
+        planning.items = vec![factory_native::planning::DependencyItem {
+            name: "itoa".into(),
+            version: "1.0.17".into(),
+            source: "registry+https://github.com/rust-lang/crates.io-index".into(),
+            license: "MIT OR Apache-2.0".into(),
+            checksum: "a".repeat(64),
+            advisory_status: "no-known-advisories".into(),
             sbom_ref: "artifacts/sbom.json".into(),
-            sbom_sha256: "d".repeat(64),
-            license_report_ref: "artifacts/licenses.json".into(),
-            license_report_sha256: "e".repeat(64),
-            advisory_report_ref: "artifacts/advisories.json".into(),
-            advisory_report_sha256: "f".repeat(64),
-        };
-        let fetch = BrokeredFetch::new(
-            "registry+https://github.com/rust-lang/crates.io-index",
-            "Cargo.lock",
-            "b".repeat(64),
-            "vendor",
-        );
-        DependencyPlan::from_planning(&planning, DependencyKind::Rust, evidence, Some(fetch))
+            adapter: "cargo".into(),
+            manifest: "Cargo.lock".into(),
+            section: "lockfile".into(),
+            version_constraint: "1.0.17".into(),
+            pinned: true,
+        }];
+        planning.cache_ref = "vendor".into();
+        planning.lockfile_path = "Cargo.lock".into();
+        planning.lockfile_sha256 = "b".repeat(64);
+        planning.vendor_path = "vendor".into();
+        planning.registry = "registry+https://github.com/rust-lang/crates.io-index".into();
+        planning.allowed_registries =
+            vec!["registry+https://github.com/rust-lang/crates.io-index".into()];
+        planning.sbom_ref = "artifacts/sbom.json".into();
+        planning.evidence_refs = vec!["Cargo.lock".into()];
+        factory_native::dependencies::from_frozen_planning(&planning, "artifacts/sbom.json")
+            .unwrap()
             .expect("fixture dependency plan")
     }
 
@@ -11340,6 +11393,7 @@ mod tests {
             let lockfile = body["lockfileSha256"].as_str().unwrap().to_owned();
             Json(serde_json::json!({
                 "image": "localhost/software-factory-dependency:dev",
+                "adapter": body["adapter"].as_str().unwrap_or("cargo"),
                 "lockfileSha256": lockfile,
                 "vendorSha256": "c".repeat(64),
                 "vendorEntries": 1,
@@ -11593,6 +11647,96 @@ mod tests {
                 .to_string()
                 .contains("requires dependency acquisition"),
             "error: {error}"
+        );
+    }
+
+    #[test]
+    fn dependency_request_forwards_generic_adapter_and_nix_needs_no_broker() {
+        use factory_native::planning::{
+            DependencyPlan as PlanningDependencyPlan, DependencyStrategy,
+        };
+        let mut assignment = assignment_for_progress();
+        let mut node_inventory = std::collections::BTreeMap::new();
+        node_inventory.insert(
+            "web/package.json".into(),
+            r#"{"dependencies":{"react":"18.3.1"}}"#.into(),
+        );
+        node_inventory.insert(
+            "web/pnpm-lock.yaml".into(),
+            "lockfileVersion: '9.0'\n".into(),
+        );
+        let inventory = factory_native::manifest_adapters::scan_contents(&node_inventory);
+        let planning: PlanningDependencyPlan = factory_native::dependencies::plan_from_inventory(
+            &inventory,
+            &factory_native::manifest_adapters::DependencyPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(planning.strategy, DependencyStrategy::BrokeredFetch);
+        let node_plan =
+            factory_native::dependencies::from_frozen_planning(&planning, "artifacts/sbom.json")
+                .unwrap()
+                .unwrap();
+        assignment.action_spec.dependencies_required = true;
+        assignment.action_spec.dependency_plan = Some(node_plan.clone());
+        let request = super::dependency_acquisition_request(&assignment.action_spec, "/tmp")
+            .unwrap()
+            .expect("pnpm request");
+        assert_eq!(request.adapter, "pnpm");
+        assert_eq!(request.lockfile_path, "web/pnpm-lock.yaml");
+        assert_eq!(request.vendor_path, "node_modules");
+        assert_eq!(request.registry, "https://registry.npmjs.org/");
+        assert!(super::fixture_dependency_blocker(&assignment.action_spec).is_some());
+
+        let nix_inventory = std::collections::BTreeMap::from([
+            ("flake.nix".to_string(), "{ }\n".to_string()),
+            (
+                "flake.lock".to_string(),
+                "{\"nodes\":{\"root\":{\"inputs\":{}}}}\n".to_string(),
+            ),
+        ]);
+        let nix_inventory = factory_native::manifest_adapters::scan_contents(&nix_inventory);
+        let nix_planning = factory_native::dependencies::plan_from_inventory(
+            &nix_inventory,
+            &factory_native::manifest_adapters::DependencyPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(nix_planning.strategy, DependencyStrategy::NixProvided);
+        let nix_plan = factory_native::dependencies::from_frozen_planning(
+            &nix_planning,
+            "artifacts/sbom.json",
+        )
+        .unwrap()
+        .unwrap();
+        assignment.action_spec.dependencies_required = false;
+        assignment.action_spec.dependency_plan = Some(nix_plan);
+        assert!(
+            super::dependency_acquisition_request(&assignment.action_spec, "/tmp")
+                .unwrap()
+                .is_none()
+        );
+        assert!(super::fixture_dependency_blocker(&assignment.action_spec).is_none());
+
+        let mut unsupported_inventory = std::collections::BTreeMap::new();
+        unsupported_inventory.insert("pom.xml".into(), "<project/>\n".into());
+        let unsupported_inventory =
+            factory_native::manifest_adapters::scan_contents(&unsupported_inventory);
+        let unsupported_planning = factory_native::dependencies::plan_from_inventory(
+            &unsupported_inventory,
+            &factory_native::manifest_adapters::DependencyPolicy::default(),
+        )
+        .unwrap();
+        let unsupported_plan = factory_native::dependencies::from_frozen_planning(
+            &unsupported_planning,
+            "artifacts/sbom.json",
+        )
+        .unwrap()
+        .unwrap();
+        assignment.action_spec.dependencies_required = true;
+        assignment.action_spec.dependency_plan = Some(unsupported_plan);
+        assert!(
+            super::dependency_acquisition_request(&assignment.action_spec, "/tmp")
+                .unwrap_err()
+                .contains("unsupported manifest adapter")
         );
     }
 }

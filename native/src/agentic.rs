@@ -445,6 +445,76 @@ fn detect_data_technologies(manifest: &str, stack: &mut StackProfile) {
 pub fn detect_stack(root: &Path) -> StackProfile {
     let mut stack = StackProfile::default();
     let root_entries = root_entry_names(root);
+    let scanned = crate::manifest_adapters::scan_working_tree(root);
+    for path in &scanned.inventory.manifests {
+        StackProfile::push_unique(&mut stack.evidence_refs, path);
+    }
+    for adapter_id in &scanned.inventory.adapters {
+        let Some(adapter) = crate::manifest_adapters::adapter(adapter_id) else {
+            continue;
+        };
+        match adapter.ecosystem.as_str() {
+            "rust" => {
+                StackProfile::push_unique(&mut stack.languages, "rust");
+                StackProfile::push_unique(&mut stack.package_managers, "cargo");
+                StackProfile::push_unique(&mut stack.build_tools, "cargo");
+            }
+            "node" => {
+                StackProfile::push_unique(&mut stack.languages, "typescript");
+                StackProfile::push_unique(&mut stack.runtimes, "node");
+                StackProfile::push_unique(&mut stack.package_managers, &adapter.id);
+                StackProfile::push_unique(&mut stack.build_tools, &adapter.id);
+            }
+            "python" => {
+                StackProfile::push_unique(&mut stack.languages, "python");
+                StackProfile::push_unique(&mut stack.runtimes, "python3");
+                StackProfile::push_unique(&mut stack.package_managers, "pip");
+                StackProfile::push_unique(
+                    &mut stack.package_managers,
+                    adapter.id.trim_start_matches("python-"),
+                );
+            }
+            "go" => {
+                StackProfile::push_unique(&mut stack.languages, "go");
+                StackProfile::push_unique(&mut stack.package_managers, "go");
+                StackProfile::push_unique(&mut stack.build_tools, "go");
+            }
+            "nix" => {
+                StackProfile::push_unique(&mut stack.conventions, "nix/devenv");
+            }
+            _ => {}
+        }
+        if adapter.kind == "unsupported" {
+            StackProfile::push_unique(
+                &mut stack.unknowns,
+                &format!("unsupported manifest adapter {}", adapter.id),
+            );
+        }
+    }
+    let lower_paths = scanned
+        .all_paths
+        .iter()
+        .map(|path| path.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    if lower_paths
+        .iter()
+        .any(|path| path.contains("playwright.config"))
+    {
+        StackProfile::push_unique(&mut stack.test_frameworks, "playwright");
+        StackProfile::push_unique(&mut stack.browser, "playwright");
+    }
+    if lower_paths
+        .iter()
+        .any(|path| path.contains("cypress.config"))
+    {
+        StackProfile::push_unique(&mut stack.test_frameworks, "cypress");
+        StackProfile::push_unique(&mut stack.browser, "cypress");
+    }
+    for library in &scanned.inventory.libraries {
+        if library.adapter == "python-uv" && library.name == "pytest" {
+            StackProfile::push_unique(&mut stack.test_frameworks, "pytest");
+        }
+    }
 
     if let Some(cargo) = inspect_manifest(root, &mut stack, "Cargo.toml") {
         StackProfile::push_unique(&mut stack.languages, "rust");

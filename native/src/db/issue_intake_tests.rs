@@ -131,6 +131,7 @@ async fn fixture(project: &str, repo: &str, repo_id: i64, auto_start: bool) -> F
                 },
                 license_policy: crate::lead::LicensePolicy::default(),
                 active: true,
+                dependencies: None,
             },
         )
         .await

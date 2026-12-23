@@ -667,7 +667,16 @@ pub(super) async fn authorize_campaign_in_tx(
             });
         }
     }
-    if fixture && (action_spec.dependencies_required || action_spec.dependency_plan.is_some()) {
+    let acquisition_required = action_spec.dependency_plan.as_ref().is_some_and(|plan| {
+        matches!(
+            plan.acquisition,
+            crate::dependencies::DependencyAcquisition::VendorCache
+                | crate::dependencies::DependencyAcquisition::BrokeredFetch
+                | crate::dependencies::DependencyAcquisition::Both
+                | crate::dependencies::DependencyAcquisition::Unsupported
+        )
+    });
+    if fixture && (action_spec.dependencies_required || acquisition_required) {
         return Err(Error::Forbidden(
             "FIXTURE execution cannot satisfy a frozen dependency plan; no candidate is authorized. Use TRUSTED_LOCAL_PROVIDER or remove the dependency plan".into(),
         ));
@@ -1306,22 +1315,50 @@ mod tests {
                 .await
                 .unwrap();
         let mut spec: ActionSpec = serde_json::from_str(&spec_json).unwrap();
-        let planning = crate::planning::DependencyPlan {
-            strategy: crate::planning::DependencyStrategy::BrokeredFetch,
-            items: Vec::new(),
-            cache_ref: "vendor".into(),
-            sbom_ref: "artifacts/sbom.json".into(),
-            owner_approval: None,
-        };
-        let plan = crate::dependencies::from_frozen_planning(
-            &planning,
-            crate::dependencies::DependencyKind::Rust,
-            Some(&"a".repeat(64)),
-            "vendor",
-            "artifacts/sbom.json",
-        )
-        .unwrap()
-        .expect("brokered plan");
+        let lock_sha = "a".repeat(64);
+        let mut planning = crate::planning::DependencyPlan::default();
+        planning.strategy = crate::planning::DependencyStrategy::BrokeredFetch;
+        planning.adapter = "cargo".into();
+        planning.adapters = vec!["cargo".into()];
+        planning.adapter_inputs = vec![crate::planning::DependencyAdapterInput {
+            adapter: "cargo".into(),
+            manifests: vec!["Cargo.toml".into()],
+            lockfile_path: "Cargo.lock".into(),
+            lockfile_sha256: lock_sha.clone(),
+            vendor_path: "vendor".into(),
+            registry: "registry+https://github.com/rust-lang/crates.io-index".into(),
+            allowed_registries: vec![
+                "registry+https://github.com/rust-lang/crates.io-index".into(),
+            ],
+        }];
+        planning.manifests = vec![
+            crate::planning::DependencyManifestRecord {
+                path: "Cargo.toml".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "manifest".into(),
+                sha256: "a".repeat(64),
+            },
+            crate::planning::DependencyManifestRecord {
+                path: "Cargo.lock".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "lockfile".into(),
+                sha256: lock_sha.clone(),
+            },
+        ];
+        planning.cache_ref = "vendor".into();
+        planning.lockfile_path = "Cargo.lock".into();
+        planning.lockfile_sha256 = lock_sha.clone();
+        planning.vendor_path = "vendor".into();
+        planning.registry = "registry+https://github.com/rust-lang/crates.io-index".into();
+        planning.allowed_registries =
+            vec!["registry+https://github.com/rust-lang/crates.io-index".into()];
+        planning.sbom_ref = "artifacts/sbom.json".into();
+        planning.evidence_refs = vec!["Cargo.lock".into()];
+        let plan = crate::dependencies::from_frozen_planning(&planning, "artifacts/sbom.json")
+            .unwrap()
+            .expect("dependency plan");
         spec.dependencies_required = true;
         spec.dependency_plan = Some(plan);
         let spec_json = serde_json::to_string(&spec).unwrap();
