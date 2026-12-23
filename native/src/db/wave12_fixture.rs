@@ -801,10 +801,10 @@ impl Database {
         // CODE_QUALITY requests changes and SECURITY fails so the Director can
         // render result, evidence and tone for every receipt state.
         let receipts = [
-            ("FUNCTIONAL", "reviewer-functional", "PASS"),
-            ("ARCHITECTURE", "reviewer-architecture", "PASS"),
-            ("CODE_QUALITY", "reviewer-code-quality", "CHANGES_REQUESTED"),
-            ("SECURITY", "reviewer-security", "FAIL"),
+            ("FUNCTIONAL", "reviewer-specialty-functional", "PASS"),
+            ("ARCHITECTURE", "reviewer-specialty-architecture", "PASS"),
+            ("CODE_QUALITY", "reviewer-specialty-code-quality", "CHANGES_REQUESTED"),
+            ("SECURITY", "reviewer-specialty-security", "FAIL"),
         ];
         for (role, principal, result) in receipts {
             sqlx::query::query(
@@ -846,7 +846,7 @@ impl Database {
                 route,
                 status: FindingStatus::Open,
                 candidate_id: candidate_id.clone(),
-                reviewer_principal: "reviewer-functional".into(),
+                reviewer_principal: "reviewer-specialty-functional".into(),
                 resolved_by: String::new(),
                 evidence_refs: Vec::new(),
                 owner_principal: None,

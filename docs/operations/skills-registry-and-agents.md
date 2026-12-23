@@ -1,9 +1,9 @@
 # Skills Registry, agentes y procesos reviewer — guía de operador
 
-**Estado:** target del cutover — 2026-12-23. La implementación de UI/Registry y
-Compose/reviewer corresponde a SA-4, SA-5, SA-6 y SA-7 y está **`PENDIENTE`**
-hasta evidencia. Este documento describe el comportamiento esperado y los límites
-actuales; no afirma que el cutover esté desplegado.
+**Estado:** implementación del cutover — 2026-12-23. La evidencia de código y
+tests deterministas está en el reporte de verificación; la evidencia real de
+Compose/Podman, navegador y acceptance independiente permanece
+`NOT_TESTED`/`BLOCKED` y este documento no afirma despliegue ni aceptación.
 
 Autoridades: [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md),
 [cutover contract](../contracts/agent-execution-cutover.md),
@@ -22,11 +22,11 @@ Autoridades: [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutov
   `code_quality`, `security`, `testing`, `operability`; sin override se hereda
   la ruta base `reviewer`.
 - Los `executionProfiles` son solo-política (`name`, `description`, `category`,
-  `operations`, `progress`, `autoStart`, `reviewPolicy`); no contienen `roles`
-  ni `semanticReviewer`.
-- La supervisión está siempre activa: no existe `supervisorPolicy.enabled` ni un
-  estado "supervisor deshabilitado" en la UI. El proceso `factory-supervisor`
-  conserva su nombre y no es el rol `operation_manager`.
+  `operations`, `progress`, `autoStart`, `reviewPolicy`); no contienen rutas ni
+  roles de modelo.
+- La supervisión está siempre activa y no tiene estado deshabilitado en
+  configuración, schema, DB ni UI. El proceso `factory-supervisor` conserva su
+  nombre y no es el rol `operation_manager`.
 
 ## 2. Skills UI y Skill Registry
 
@@ -71,23 +71,19 @@ revisiones/gaps y la regeneración de tipos/fixtures de Office están
   rechaza receipts combinados, duplicados o con principal duplicado.
 - `ELEVATED`, `CRITICAL`, `FORMAL_SPEC`, security, schema y public-contract
   requieren `INDEPENDENT`.
-- Procesos Compose/deploy: el target alinea las identidades del reviewer con el
-  rol único y sus modos (SA-5/SA-6), eliminando la flota de seis servicios
-  `reviewer_*` y la conversión `semantic_reviewer`/`semanticReviewer` y de
-  `semantic_review_prompt`. El binario `reviewer` sigue siendo el único entry
-  point de review y consume bundles congelados emitidos por Core; no construye
-  system prompts de rol ni elige proveedor/modelo. `/model/calls` no es una API
-  genérica de ejecución de roles.
+- Procesos Compose/deploy: hay un único servicio `reviewer` con un token,
+  principal y volumen de estado. Las especialidades se resuelven como sesiones
+  y skills emitidas por Core, no como procesos o roles separados. El binario
+  `reviewer` es el único entry point de review y consume bundles congelados
+  emitidos por Core; no construye system prompts de rol ni elige
+  proveedor/modelo. `/model/calls` no es una API genérica de ejecución de roles.
 - La autenticación Codex/ChatGPT, el aislamiento read-only de credenciales y la
   ubicación de `/codex-home` descritos en
-  [codex-review-auth](codex-review-auth.md) siguen aplicando al rol único
-  `reviewer`; la evidencia de Composer/Office para el cutover queda pendiente.
+  [codex-review-auth](codex-review-auth.md) aplican al rol único `reviewer`.
 
-Estado real: la flota de seis servicios y el alias `semantic_reviewer` siguen
-presentes en el árbol pre-cutover y en
-[compose-deployment](compose-deployment.md)/[codex-review-auth](codex-review-auth.md)
-como verdad de implementación actual con nota de cutover. No afirmar que el
-despliegue nuevo existe hasta evidencia SA-5/SA-6/SA-9.
+Estado real: el contrato de rol único y Compose está implementado en el árbol;
+la evidencia real de navegador/Compose/Playwright y acceptance independiente
+sigue `NOT_TESTED`/`BLOCKED` hasta el reporte de verificación.
 
 ## 4. Límites de seguridad y alcance sin cambios
 

@@ -251,7 +251,10 @@ mod tests {
     fn identity_assignments_fail_closed_when_a_specialization_is_missing() {
         let plan = ReviewerPlan::for_lane(PlanningLane::FormalSpec, true);
         let mut principals = std::collections::BTreeMap::new();
-        principals.insert(ReviewerRole::Functional, "reviewer-functional".into());
+        principals.insert(
+            ReviewerRole::Functional,
+            "reviewer-specialty-functional".into(),
+        );
         assert!(identity_assignments(&plan, "codex", "gpt-6-luna", &principals).is_err());
     }
 

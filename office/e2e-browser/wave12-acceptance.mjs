@@ -690,11 +690,11 @@ try {
       assert.equal(await roles.count(), 5);
       const text = await planPanel.innerText();
       for (const principal of [
-        "reviewer-functional",
-        "reviewer-architecture",
-        "reviewer-code-quality",
-        "reviewer-security",
-        "reviewer-testing",
+        "reviewer-specialty-functional",
+        "reviewer-specialty-architecture",
+        "reviewer-specialty-code-quality",
+        "reviewer-specialty-security",
+        "reviewer-specialty-testing",
       ]) {
         assert.match(text, new RegExp(principal));
       }

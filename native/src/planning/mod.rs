@@ -1338,7 +1338,7 @@ mod tests {
             route: FindingRoute::Repairer,
             status: FindingStatus::Resolved,
             candidate_id: "candidate-2".into(),
-            reviewer_principal: "reviewer-code-quality".into(),
+            reviewer_principal: "reviewer-specialty-code-quality".into(),
             resolved_by: "candidate-2".into(),
             evidence_refs: vec!["receipt-1".into()],
             owner_principal: None,

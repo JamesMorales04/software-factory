@@ -23,8 +23,9 @@ Container runtime: the Core accepts `FACTORY_CONTAINER_MODE=1` with an explicit 
 
 ## Core-owned model calls
 
-Lead assessment, semantic review and CAP-014 evaluation share one Core-owned
-authorization path. Core reserves a bounded token/cost envelope before any
+Role sessions (including Lead routing and the single Reviewer role), structured
+output contracts and CAP-014 evaluation share one Core-owned authorization
+path. Core reserves a bounded token/cost envelope before any
 upstream request, records measured usage, and refuses automatic retries after an
 ambiguous or unknown outcome. The provider credential stays in Core; a Worker,
 reviewer or evaluator never receives it.
@@ -43,9 +44,10 @@ export FACTORY_MODEL_GLOBAL_MAX_COST_MICROS=10000000
 
 `FACTORY_ALLOW_TEST_UPSTREAM=1` permits plain loopback HTTP for deterministic
 tests only. The legacy `FACTORY_LEAD_MODEL_URL` name is retired and Core refuses
-to start with it. `POST /model/calls` accepts `semantic_reviewer` under the
-reviewer credential and `evaluation` under the operator credential; `lead` is
-internal-only and cannot be called over HTTP. An `AMBIGUOUS` or `UNKNOWN`
+to start with it. `POST /model/calls` accepts only internal `evaluation`
+calls under the operator credential; production roles execute through
+Core-issued sessions and frozen bundles, never through free-form prompts.
+An `AMBIGUOUS` or `UNKNOWN`
 reservation blocks the same request identity until an operator resolves it via
 `POST /model/calls/{id}/resolve`.
 
@@ -120,8 +122,8 @@ allowlists and redacted status output.
 The Worker rejects an empty `final` response, corrects invalid model actions,
 and preserves already-applied writes for independent verification if a live
 turn ends with an error or the four-turn budget is exhausted. Applied writes
-still require the independent verifier, semantic Reviewer and deterministic
-Quality Gate; the model's final message is not authority. The Worker heartbeat
+still require the independent verifier, the single Reviewer role and the
+deterministic Quality Gate; the model's final message is not authority. The Worker heartbeat
 extends the lease by 60 seconds every 15 seconds, and a failed provider
 check-command leaves the worktree available for a later write or finalize.
 

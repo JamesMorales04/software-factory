@@ -3,13 +3,13 @@
 **Status:** implemented for deterministic and protocol testing. Real inference
 remains blocked until a separate bounded execution authorization is issued.
 
-**Cutover note — 2026-12-23:** the six `reviewer-*` Compose services and roles
-named below are pre-cutover. The target [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
-cutover aligns deployment identities with the single `reviewer` role, optional
-per-specialization route overrides and `COMBINED`/`INDEPENDENT` modes; SA-5/SA-6
-own the implementation and compose/deploy changes. Codex authentication,
-credential placement and read-only review boundary remain applicable to the
-single reviewer role. This guide does not claim the cutover is deployed.
+**Cutover — 2026-12-23:** deployment uses one canonical `reviewer` role,
+process, token and principal. Reviewer specializations are Core-issued
+sessions/principals and skills, with optional per-specialization route
+overrides and `COMBINED`/`INDEPENDENT` modes. See
+[ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md).
+Codex authentication, credential placement and the read-only review boundary
+apply to that single reviewer role.
 
 Factory uses the official Codex App Server for authentication and review. It
 does not implement a custom OAuth/token store, does not copy the host
@@ -87,9 +87,10 @@ command exits nonzero after printing the status JSON.
 `modelAccess` remains `NOT_VERIFIED`: `model/list` is a catalog check, not
 proof that the plan can use Luna. Only an actual review request can verify
 access for that request; a failed request produces `NOT_TESTED`, never PASS.
-Every reviewer fleet service is built from the dedicated `reviewer` image
-target and mounts `factory-codex-home` at `/codex-home`; none is the verifier
-image. Each role authenticates with its own token, principal and role.
+The single `reviewer` service is built from the dedicated `reviewer` image
+target; it is not the verifier image. It authenticates with its canonical
+process token and principal. Reviewer specialization sessions are derived by
+Core from the frozen review assignment, not from separate processes or roles.
 
 ## Enable native review
 
@@ -104,9 +105,7 @@ For the bounded real-provider UAT, `compose.real-provider-uat.yaml` sets it to
 `1` on Core. Restart Core and the reviewer after changing it:
 
 ```sh
-podman compose -f compose.yaml -f compose.real-provider-uat.yaml up -d core \
-  reviewer-functional reviewer-architecture reviewer-code-quality \
-  reviewer-security reviewer-testing reviewer-operability
+podman compose -f compose.yaml -f compose.real-provider-uat.yaml up -d core reviewer
 ```
 
 Core then answers `GET /review/config` with `mechanism: "CODEX_APP_SERVER"`.

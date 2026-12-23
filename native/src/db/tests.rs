@@ -2320,7 +2320,7 @@ async fn gate_accepts_distinct_principals_with_same_model_and_exact_role_assignm
         .unwrap();
     let first = quality_reviewer_receipt(
         &fixture,
-        "reviewer-functional-role",
+        "reviewer-specialty-functional-role",
         "reviewer-a",
         ReviewerRole::Functional,
     );
@@ -2335,7 +2335,7 @@ async fn gate_accepts_distinct_principals_with_same_model_and_exact_role_assignm
     );
     let second = quality_reviewer_receipt(
         &fixture,
-        "reviewer-code-quality-role",
+        "reviewer-specialty-code-quality-role",
         "reviewer-b",
         ReviewerRole::CodeQuality,
     );
@@ -2491,7 +2491,7 @@ async fn reviewer_receipt_rejects_a_role_outside_the_frozen_plan() {
     let extra = quality_reviewer_receipt(
         &fixture,
         "reviewer-extra-role",
-        "reviewer-security",
+        "reviewer-specialty-security",
         ReviewerRole::Security,
     );
     assert!(matches!(
@@ -2554,7 +2554,7 @@ async fn gate_blocks_an_extra_role_receipt_even_when_required_roles_pass() {
     insert_reviewer_receipt_direct(
         &fixture,
         "reviewer-extra-gate-security",
-        "reviewer-security",
+        "reviewer-specialty-security",
         Some(ReviewerRole::Security),
     )
     .await;
@@ -2687,7 +2687,7 @@ async fn gate_blocks_a_roleless_legacy_receipt_when_required_roles_exist() {
     let pending = fixture
         .db
         .pending_quality_candidates_for_reviewer(
-            "reviewer-code-quality-process",
+            "reviewer-specialty-code-quality-process",
             ReviewerRole::CodeQuality,
         )
         .await

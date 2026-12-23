@@ -4,13 +4,12 @@
 production, Windows or SEC-01 isolation claim. Only the rootless
 `TRUSTED_LOCAL` boundary is offered.
 
-**Cutover note — 2026-12-23:** the six-service `reviewer_*` fleet and the
-semantic-reviewer toggle described below are pre-cutover behavior. The target
-[ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md) /
-[cutover contract](../contracts/agent-execution-cutover.md) aligns compose/deploy
-reviewer identities with the single `reviewer` role and modes; SA-5/SA-6 own
-that implementation. This operator guide keeps the current runtime truth until
-those packages land and does not claim the cutover is deployed. The
+**Cutover — 2026-12-23:** Compose runs one canonical `reviewer` service with
+one token, principal and state volume. Reviewer specializations are skills and
+Core-issued sessions/principals; `COMBINED`/`INDEPENDENT` modes and the
+deterministic review floor live in Core. See
+[ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md) and
+[cutover contract](../contracts/agent-execution-cutover.md). The
 `factory-supervisor` process name is unchanged; Office local-direct and private
 Tailscale origin/socket boundaries are unchanged. See
 [skills registry and agent cutover operator guide](skills-registry-and-agents.md).
@@ -57,27 +56,22 @@ podman compose up -d --build
 This builds the images (the first build compiles all binaries once), creates
 the private networks and durable volumes, generates per-service secrets,
 imports the provider image into the dedicated engine, starts Core/Office,
-Supervisor, Worker, verifier, the six-service reviewer fleet and the runtime
+Supervisor, Worker, verifier, the single `reviewer` service and the runtime
 broker, and waits for the Core, Supervisor, Worker and runtime health checks.
 The verifier and reviewer services are started after the runtime is healthy but
 have no Compose healthcheck.
 
-The reviewer fleet is `reviewer-functional`, `reviewer-architecture`,
-`reviewer-code-quality`, `reviewer-security`, `reviewer-testing` and
-`reviewer-operability`. Each service has its own token file, principal, role
-and state volume. `factory-compose-init` writes one token per identity into the
-matching service volume and into Core's `/config`, plus
-`/config/reviewer-identities.json`, which Core reads through
-`FACTORY_REVIEWER_IDENTITIES_FILE`. No reviewer token is shared across roles and
-no token is printed. Reviewer independence is identity/process based; the same
-provider/model may serve every role.
+The canonical `reviewer` service uses one token file, principal and state
+volume. `factory-compose-init` writes that token into the reviewer service
+volume and into Core's `/config`. Reviewer specializations are Core-issued
+sessions/principals and skills; independence is identity/session/principal
+based, not a separate process per specialization, and the same provider/model
+may be shared when policy allows.
 
-Codex ChatGPT authentication and native review are opt-in. The reviewer image
-contains the pinned Codex App Server, and the dedicated `factory-codex-home`
-volume is mounted into every reviewer role and the one-shot `codex-auth` /
-`codex-status` services. See
-[Codex ChatGPT authentication and native review](codex-review-auth.md) for the
-device-code login and `FACTORY_ENABLE_CODEX_REVIEW=1` activation steps.
+Codex ChatGPT authentication and native review remain opt-in for the single
+reviewer role. See
+[Codex ChatGPT authentication and native review](codex-review-auth.md) for
+the login and `FACTORY_ENABLE_CODEX_REVIEW=1` activation steps.
 
 Office is published only on loopback:
 

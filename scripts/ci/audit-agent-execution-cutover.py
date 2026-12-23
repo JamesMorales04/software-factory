@@ -244,6 +244,12 @@ EXCLUSIONS: list[ExclusionRule] = [
         "negative unit test asserts /model/calls rejects free-form removed role prompts",
     ),
     ExclusionRule(
+        "native/src/bin/worker.rs",
+        frozenset({"removed_semantic_reviewer"}),
+        re.compile(r'"semantic_reviewer"|"semanticReviewer"|for legacy in'),
+        "negative worker test asserts hardcoded role prompts and removed role names are absent",
+    ),
+    ExclusionRule(
         "native/src/db/agent_roles.rs",
         None,
         None,

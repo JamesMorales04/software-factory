@@ -270,8 +270,8 @@ mod tests {
         let security = token_file("security-token-bbbbbbbbbbbbbbbbbbbbbb");
         let raw = format!(
             "[{},{}]",
-            config_entry(&functional, "reviewer-functional", "FUNCTIONAL"),
-            config_entry(&security, "reviewer-security", "SECURITY")
+            config_entry(&functional, "reviewer-specialty-functional", "FUNCTIONAL"),
+            config_entry(&security, "reviewer-specialty-security", "SECURITY")
         );
         let set = ReviewerIdentitySet::from_json(&raw).unwrap();
         assert_eq!(set.principals().count(), 2);
@@ -292,8 +292,8 @@ mod tests {
         let second = token_file("shared-token-aaaaaaaaaaaaaaaaaaaaaa");
         let duplicate_token = format!(
             "[{},{}]",
-            config_entry(&first, "reviewer-functional", "FUNCTIONAL"),
-            config_entry(&second, "reviewer-security", "SECURITY")
+            config_entry(&first, "reviewer-specialty-functional", "FUNCTIONAL"),
+            config_entry(&second, "reviewer-specialty-security", "SECURITY")
         );
         assert!(ReviewerIdentitySet::from_json(&duplicate_token).is_err());
         let other = token_file("other-token-ccccccccccccccccccccccc");

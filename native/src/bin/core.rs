@@ -27918,32 +27918,32 @@ mod tests {
     fn test_reviewer_identities() -> factory_native::reviewer_identity::ReviewerIdentitySet {
         factory_native::reviewer_identity::ReviewerIdentitySet::from_material(vec![
             (
-                "reviewer-functional-process".into(),
+                "reviewer-specialty-functional-process".into(),
                 factory_native::planning::ReviewerRole::Functional,
                 "reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb".into(),
             ),
             (
-                "reviewer-architecture-process".into(),
+                "reviewer-specialty-architecture-process".into(),
                 factory_native::planning::ReviewerRole::Architecture,
                 "reviewer-token-cccccccccccccccccccccccc".into(),
             ),
             (
-                "reviewer-code-quality-process".into(),
+                "reviewer-specialty-code-quality-process".into(),
                 factory_native::planning::ReviewerRole::CodeQuality,
                 "reviewer-token-dddddddddddddddddddddddd".into(),
             ),
             (
-                "reviewer-security-process".into(),
+                "reviewer-specialty-security-process".into(),
                 factory_native::planning::ReviewerRole::Security,
                 "reviewer-token-eeeeeeeeeeeeeeeeeeeeeeee".into(),
             ),
             (
-                "reviewer-testing-process".into(),
+                "reviewer-specialty-testing-process".into(),
                 factory_native::planning::ReviewerRole::Testing,
                 "reviewer-token-ffffffffffffffffffffffff".into(),
             ),
             (
-                "reviewer-operability-process".into(),
+                "reviewer-specialty-operability-process".into(),
                 factory_native::planning::ReviewerRole::Operability,
                 "reviewer-token-111111111111111111111111".into(),
             ),
@@ -29758,7 +29758,7 @@ mod tests {
                 "Bearer reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
             )
             .body(axum::body::Body::from(body(
-                "reviewer-functional-process",
+                "reviewer-specialty-functional-process",
                 "SECURITY",
             )))
             .unwrap();

@@ -1373,7 +1373,6 @@ try {
             FACTORY_REVIEWER_TOKEN: identity.token,
             FACTORY_CANDIDATE_ID: candidate.id,
             FACTORY_REVIEWER_PRINCIPAL: identity.principalId,
-            FACTORY_REVIEWER_ROLE: role,
             FACTORY_REVIEW_MECHANISM: "MODEL",
           },
         },

@@ -2820,7 +2820,7 @@ capabilities:
     - native/src/bin/core.rs
     - office/src/views/ExecutionProfiles.test.tsx
   acceptance:
-    deterministic: 'The frozen profile semanticReviewer route selects chat or native review transport; a first-time frozen-check PASS is progress; critical findings, R2/R3 and exhausted budgets are human stops; repair authorization and the no-progress breaker are append-only Core evidence; disabled autonomy preserves historical policy hashes.'
+    deterministic: 'The single reviewer route in agents.routes (with optional specialization overrides) selects chat or native review transport; Planner emits reviewPlan and Core enforces the deterministic COMBINED/INDEPENDENT floor; a first-time frozen-check PASS is progress; critical findings, R2/R3 and exhausted budgets are human stops; repair authorization and the no-progress breaker are append-only Core evidence; disabled autonomy preserves historical policy hashes.'
     real: 'A fresh Compose Campaign selects the Codex reviewer through the profile, receives an exact-candidate PASS with measured usage and an ACCEPTED gate, and Office renders the selected transport, findings points/rationale and repair authorization without inventing state.'
   evidence:
     deterministic:

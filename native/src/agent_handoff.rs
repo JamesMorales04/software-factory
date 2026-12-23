@@ -51,7 +51,7 @@ pub const MODEL_ROLES: [&str; 10] = [
 ];
 
 /// Exact frozen reviewer wire values. A handoff or receipt may use only these
-/// values; `semantic_reviewer` is an execution route, not a reviewer role.
+/// values; every one is a specialization of the single `reviewer` role.
 pub const FROZEN_REVIEWER_ROLES: [&str; 6] = [
     "FUNCTIONAL",
     "ARCHITECTURE",
