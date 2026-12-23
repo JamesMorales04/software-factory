@@ -8241,6 +8241,7 @@ mod tests {
         assert_eq!(spec.spec_sha256, original_spec_hash);
         spec.validate().unwrap();
     }
+    #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn test_environment_builder_installs_bounded_tool_metadata() {
         use crate::planning::environment_revision::InstallToolRequest;
