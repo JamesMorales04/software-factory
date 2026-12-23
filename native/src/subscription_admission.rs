@@ -30,7 +30,7 @@ pub const MAX_STATEMENT_CHARS: usize = 2_000;
 pub enum TestModelRole {
     Lead,
     Implementer,
-    SemanticReviewer,
+    Reviewer,
 }
 
 impl TestModelRole {
@@ -38,7 +38,7 @@ impl TestModelRole {
         match self {
             Self::Lead => "lead",
             Self::Implementer => "implementer",
-            Self::SemanticReviewer => "semanticReviewer",
+            Self::Reviewer => "reviewer",
         }
     }
 }
@@ -59,7 +59,7 @@ pub const TEST_MODEL_ROUTES: &[TestModelRoute] = &[TestModelRoute {
     roles: &[
         TestModelRole::Lead,
         TestModelRole::Implementer,
-        TestModelRole::SemanticReviewer,
+        TestModelRole::Reviewer,
     ],
     transport: "OPENCODE_GO_SUBSCRIPTION",
 }];

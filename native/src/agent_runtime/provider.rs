@@ -29,10 +29,20 @@ pub struct AgentProviderRequest {
     pub model: String,
     pub base_url: String,
     pub thinking: AgentThinking,
+    pub action: String,
     pub system_prompt: String,
     pub user_prompt: String,
     pub expected_schema: String,
     pub max_output_tokens: u32,
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

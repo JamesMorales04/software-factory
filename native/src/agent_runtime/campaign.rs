@@ -1099,7 +1099,7 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
     );
     let mut ledger = SupervisorLedger::new();
     let run = runtime
-        .run_supervisor(&route, &context, provider, &event, &mut ledger)
+        .run_operation_manager(&route, &context, provider, &event, &mut ledger)
         .await?;
     record_valid_verdict(
         database,

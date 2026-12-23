@@ -65,8 +65,35 @@ pub struct AgentSession {
     pub state: String,
     pub provider: String,
     pub model: String,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl AgentSession {
+    pub fn metadata(&self) -> crate::agent_runtime::RoleExecutionMetadata {
+        crate::agent_runtime::RoleExecutionMetadata {
+            role_definition_revision: self.role_definition_revision,
+            route_revision: self.route_revision,
+            prompt_bundle_revision: self.prompt_bundle_revision.clone(),
+            prompt_bundle_sha256: self.prompt_bundle_sha256.clone(),
+            skill_revisions: self.skill_revisions.clone(),
+            skill_hashes: self.skill_hashes.clone(),
+            schema_id: self.schema_id.clone(),
+            schema_sha256: self.schema_sha256.clone(),
+            reviewer_mode: crate::execution_profile::ReviewMode::parse(&self.reviewer_mode),
+            reviewer_specialization: crate::agent_roles::ReviewerSpecialization::parse(
+                &self.reviewer_specialization,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +273,16 @@ pub struct RoleVerdict {
     pub output_sha256: String,
     pub validation: String,
     pub detail: String,
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
     pub created_at: String,
 }
 
@@ -266,6 +303,7 @@ pub struct NewRoleUsage<'a> {
     pub latency_ms: u64,
     pub usage_known: bool,
     pub outcome: &'a str,
+    pub metadata: &'a crate::agent_runtime::RoleExecutionMetadata,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -773,6 +811,8 @@ impl Database {
         let row = sqlx::query::query(
             "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
                     role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
                     created_at,updated_at
              FROM agent_sessions WHERE session_id=?1",
         )
@@ -806,6 +846,72 @@ impl Database {
             .execute(&self.pool)
             .await?;
         self.agent_session(session_id).await
+    }
+
+    /// Freeze the exact prompt bundle/schema/skill metadata for a session the
+    /// first time it executes. A later attempt must present the same frozen
+    /// bundle; a mismatch fails closed with `AGENT_BUNDLE_FROZEN`.
+    pub async fn freeze_agent_session_metadata(
+        &self,
+        session_id: &str,
+        metadata: &crate::agent_runtime::RoleExecutionMetadata,
+    ) -> Result<AgentSession, Error> {
+        if metadata.prompt_bundle_revision.trim().is_empty()
+            || metadata.prompt_bundle_sha256.len() != 64
+            || metadata.schema_id.trim().is_empty()
+            || metadata.schema_sha256.len() != 64
+        {
+            return Err(Error::Invalid("agent session execution metadata"));
+        }
+        let session = self.agent_session(session_id).await?;
+        if session.prompt_bundle_sha256.is_empty() {
+            let skill_revisions_json = serde_json::to_string(&metadata.skill_revisions)
+                .map_err(|_| Error::Invalid("agent session skill revisions"))?;
+            let skill_hashes_json = serde_json::to_string(&metadata.skill_hashes)
+                .map_err(|_| Error::Invalid("agent session skill hashes"))?;
+            let now = Utc::now().to_rfc3339();
+            let _write = self.write_lock.lock().await;
+            sqlx::query::query(
+                "UPDATE agent_sessions
+                 SET role_definition_revision=?1,route_revision=?2,
+                     prompt_bundle_revision=?3,prompt_bundle_sha256=?4,
+                     skill_revisions_json=?5,skill_hashes_json=?6,
+                     schema_id=?7,schema_sha256=?8,reviewer_mode=?9,
+                     reviewer_specialization=?10,updated_at=?11
+                 WHERE session_id=?12 AND prompt_bundle_sha256=''",
+            )
+            .bind(i64::from(metadata.role_definition_revision))
+            .bind(i64::from(session.route_revision))
+            .bind(&metadata.prompt_bundle_revision)
+            .bind(&metadata.prompt_bundle_sha256)
+            .bind(&skill_revisions_json)
+            .bind(&skill_hashes_json)
+            .bind(&metadata.schema_id)
+            .bind(&metadata.schema_sha256)
+            .bind(&metadata.reviewer_mode_str())
+            .bind(&metadata.reviewer_specialization_str())
+            .bind(&now)
+            .bind(session_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sql)?;
+            return self.agent_session(session_id).await;
+        }
+        if session.prompt_bundle_sha256 != metadata.prompt_bundle_sha256
+            || session.prompt_bundle_revision != metadata.prompt_bundle_revision
+            || session.schema_id != metadata.schema_id
+            || session.schema_sha256 != metadata.schema_sha256
+            || session.skill_revisions != metadata.skill_revisions
+            || session.skill_hashes != metadata.skill_hashes
+            || session.reviewer_mode != metadata.reviewer_mode_str()
+            || session.reviewer_specialization != metadata.reviewer_specialization_str()
+        {
+            return Err(Error::Validation(format!(
+                "AGENT_BUNDLE_FROZEN: session {session_id} is frozen to bundle {} and cannot execute a different bundle",
+                session.prompt_bundle_sha256
+            )));
+        }
+        Ok(session)
     }
 
     pub async fn create_agent_lease(&self, input: NewAgentLease<'_>) -> Result<AgentLease, Error> {
@@ -4068,12 +4174,34 @@ impl Database {
         let verdict_id = format!("verdict-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
         let output_sha256 = super::sha256_hex(output_json.as_bytes());
+        let contract_metadata = crate::model_output::output_contract_metadata_by_schema_id(schema);
+        let schema_id = if session.schema_id.is_empty() {
+            schema.to_owned()
+        } else {
+            session.schema_id.clone()
+        };
+        let schema_sha256 = if session.schema_sha256.is_empty() {
+            contract_metadata
+                .map(|metadata| metadata.schema_sha256)
+                .unwrap_or_default()
+        } else {
+            session.schema_sha256.clone()
+        };
+        let prompt_bundle_revision = session.prompt_bundle_revision.clone();
+        let prompt_bundle_sha256 = session.prompt_bundle_sha256.clone();
+        let skill_revisions_json = serde_json::to_string(&session.skill_revisions)
+            .map_err(|_| Error::Invalid("agent verdict skill revisions"))?;
+        let skill_hashes_json = serde_json::to_string(&session.skill_hashes)
+            .map_err(|_| Error::Invalid("agent verdict skill hashes"))?;
+        let detail = detail.chars().take(1_024).collect::<String>();
         let _write = self.write_lock.lock().await;
         sqlx::query::query(
             "INSERT INTO role_verdicts
              (verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
-              validation,detail,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+              validation,detail,created_at,role_definition_revision,route_revision,
+              prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+              skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         )
         .bind(&verdict_id)
         .bind(handoff_id)
@@ -4083,8 +4211,18 @@ impl Database {
         .bind(output_json)
         .bind(&output_sha256)
         .bind(validation)
-        .bind(detail.chars().take(1_024).collect::<String>())
+        .bind(&detail)
         .bind(&now)
+        .bind(i64::from(session.role_definition_revision))
+        .bind(i64::from(session.route_revision))
+        .bind(&prompt_bundle_revision)
+        .bind(&prompt_bundle_sha256)
+        .bind(&skill_revisions_json)
+        .bind(&skill_hashes_json)
+        .bind(&schema_id)
+        .bind(&schema_sha256)
+        .bind(&session.reviewer_mode)
+        .bind(&session.reviewer_specialization)
         .execute(&self.pool)
         .await
         .map_err(map_sql)?;
@@ -4096,7 +4234,17 @@ impl Database {
             schema: schema.into(),
             output_sha256,
             validation: validation.into(),
-            detail: detail.chars().take(1_024).collect(),
+            detail,
+            role_definition_revision: session.role_definition_revision,
+            route_revision: session.route_revision,
+            prompt_bundle_revision,
+            prompt_bundle_sha256,
+            skill_revisions: session.skill_revisions,
+            skill_hashes: session.skill_hashes,
+            schema_id,
+            schema_sha256,
+            reviewer_mode: session.reviewer_mode,
+            reviewer_specialization: session.reviewer_specialization,
             created_at: now,
         })
     }
@@ -4104,23 +4252,16 @@ impl Database {
     pub async fn role_verdict(&self, handoff_id: &str) -> Result<RoleVerdict, Error> {
         let row = sqlx::query::query(
             "SELECT verdict_id,handoff_id,role,session_id,schema,output_sha256,validation,
-                    detail,created_at FROM role_verdicts WHERE handoff_id=?1",
+                    detail,created_at,role_definition_revision,route_revision,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
+             FROM role_verdicts WHERE handoff_id=?1",
         )
         .bind(handoff_id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(Error::NotFound)?;
-        Ok(RoleVerdict {
-            verdict_id: row.try_get("verdict_id")?,
-            handoff_id: row.try_get("handoff_id")?,
-            role: row.try_get("role")?,
-            session_id: row.try_get("session_id")?,
-            schema: row.try_get("schema")?,
-            output_sha256: row.try_get("output_sha256")?,
-            validation: row.try_get("validation")?,
-            detail: row.try_get("detail")?,
-            created_at: row.try_get("created_at")?,
-        })
+        verdict_from_row(&row)
     }
 
     pub async fn role_verdict_with_output(
@@ -4129,7 +4270,9 @@ impl Database {
     ) -> Result<(RoleVerdict, String), Error> {
         let row = sqlx::query::query(
             "SELECT verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
-                    validation,detail,created_at
+                    validation,detail,created_at,role_definition_revision,route_revision,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
              FROM role_verdicts WHERE handoff_id=?1",
         )
         .bind(handoff_id)
@@ -4141,20 +4284,7 @@ impl Database {
         if super::sha256_hex(output_json.as_bytes()) != output_sha256 {
             return Err(Error::Conflict("role verdict output digest mismatch"));
         }
-        Ok((
-            RoleVerdict {
-                verdict_id: row.try_get("verdict_id")?,
-                handoff_id: row.try_get("handoff_id")?,
-                role: row.try_get("role")?,
-                session_id: row.try_get("session_id")?,
-                schema: row.try_get("schema")?,
-                output_sha256,
-                validation: row.try_get("validation")?,
-                detail: row.try_get("detail")?,
-                created_at: row.try_get("created_at")?,
-            },
-            output_json,
-        ))
+        Ok((verdict_from_row(&row)?, output_json))
     }
 
     /// Persist one finding and optional proposal only after the current policy
@@ -4548,13 +4678,20 @@ impl Database {
     pub async fn record_role_usage(&self, usage: NewRoleUsage<'_>) -> Result<(), Error> {
         let usage_id = format!("usage-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
+        let metadata = usage.metadata;
+        let skill_revisions_json = serde_json::to_string(&metadata.skill_revisions)
+            .map_err(|_| Error::Invalid("role usage skill revisions"))?;
+        let skill_hashes_json = serde_json::to_string(&metadata.skill_hashes)
+            .map_err(|_| Error::Invalid("role usage skill hashes"))?;
         let _write = self.write_lock.lock().await;
         sqlx::query::query(
             "INSERT INTO role_usage
              (usage_id,role,session_id,handoff_id,campaign_id,operation_id,route_revision,
               provider,model,purpose,input_tokens,output_tokens,cost_micros,latency_ms,
-              usage_known,outcome,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+              usage_known,outcome,created_at,role_definition_revision,prompt_bundle_revision,
+              prompt_bundle_sha256,skill_revisions_json,skill_hashes_json,schema_id,
+              schema_sha256,reviewer_mode,reviewer_specialization)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
         )
         .bind(&usage_id)
         .bind(usage.role)
@@ -4573,6 +4710,15 @@ impl Database {
         .bind(i64::from(usage.usage_known))
         .bind(usage.outcome)
         .bind(&now)
+        .bind(i64::from(metadata.role_definition_revision))
+        .bind(&metadata.prompt_bundle_revision)
+        .bind(&metadata.prompt_bundle_sha256)
+        .bind(&skill_revisions_json)
+        .bind(&skill_hashes_json)
+        .bind(&metadata.schema_id)
+        .bind(&metadata.schema_sha256)
+        .bind(metadata.reviewer_mode_str())
+        .bind(metadata.reviewer_specialization_str())
         .execute(&self.pool)
         .await
         .map_err(map_sql)?;
@@ -4583,7 +4729,9 @@ impl Database {
         let rows = sqlx::query::query(
             "SELECT role,session_id,handoff_id,campaign_id,operation_id,route_revision,
                     provider,model,purpose,input_tokens,output_tokens,cost_micros,latency_ms,
-                    usage_known,outcome,created_at
+                    usage_known,outcome,created_at,role_definition_revision,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
              FROM role_usage WHERE campaign_id=?1 ORDER BY created_at,usage_id",
         )
         .bind(campaign_id)
@@ -4611,9 +4759,20 @@ pub struct NewRoleUsageOwned {
     pub usage_known: bool,
     pub outcome: String,
     pub created_at: String,
+    pub role_definition_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
 }
 
 fn role_usage_from_row(row: &SqliteRow) -> Result<NewRoleUsageOwned, Error> {
+    let skill_revisions_json: String = row.try_get("skill_revisions_json")?;
+    let skill_hashes_json: String = row.try_get("skill_hashes_json")?;
     Ok(NewRoleUsageOwned {
         role: row.try_get("role")?,
         session_id: row.try_get("session_id")?,
@@ -4632,10 +4791,56 @@ fn role_usage_from_row(row: &SqliteRow) -> Result<NewRoleUsageOwned, Error> {
         usage_known: row.try_get::<i64, _>("usage_known")? != 0,
         outcome: row.try_get("outcome")?,
         created_at: row.try_get("created_at")?,
+        role_definition_revision: u32::try_from(
+            row.try_get::<i64, _>("role_definition_revision")?,
+        )
+        .map_err(|_| Error::Invalid("role usage definition revision"))?,
+        prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+        prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+        skill_revisions: serde_json::from_str(&skill_revisions_json)
+            .map_err(|_| Error::Invalid("role usage skill revisions"))?,
+        skill_hashes: serde_json::from_str(&skill_hashes_json)
+            .map_err(|_| Error::Invalid("role usage skill hashes"))?,
+        schema_id: row.try_get("schema_id")?,
+        schema_sha256: row.try_get("schema_sha256")?,
+        reviewer_mode: row.try_get("reviewer_mode")?,
+        reviewer_specialization: row.try_get("reviewer_specialization")?,
+    })
+}
+
+fn verdict_from_row(row: &SqliteRow) -> Result<RoleVerdict, Error> {
+    let skill_revisions_json: String = row.try_get("skill_revisions_json")?;
+    let skill_hashes_json: String = row.try_get("skill_hashes_json")?;
+    Ok(RoleVerdict {
+        verdict_id: row.try_get("verdict_id")?,
+        handoff_id: row.try_get("handoff_id")?,
+        role: row.try_get("role")?,
+        session_id: row.try_get("session_id")?,
+        schema: row.try_get("schema")?,
+        output_sha256: row.try_get("output_sha256")?,
+        validation: row.try_get("validation")?,
+        detail: row.try_get("detail")?,
+        role_definition_revision: u32::try_from(row.try_get::<i64, _>("role_definition_revision")?)
+            .map_err(|_| Error::Invalid("agent verdict definition revision"))?,
+        route_revision: u32::try_from(row.try_get::<i64, _>("route_revision")?)
+            .map_err(|_| Error::Invalid("agent verdict route revision"))?,
+        prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+        prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+        skill_revisions: serde_json::from_str(&skill_revisions_json)
+            .map_err(|_| Error::Invalid("agent verdict skill revisions"))?,
+        skill_hashes: serde_json::from_str(&skill_hashes_json)
+            .map_err(|_| Error::Invalid("agent verdict skill hashes"))?,
+        schema_id: row.try_get("schema_id")?,
+        schema_sha256: row.try_get("schema_sha256")?,
+        reviewer_mode: row.try_get("reviewer_mode")?,
+        reviewer_specialization: row.try_get("reviewer_specialization")?,
+        created_at: row.try_get("created_at")?,
     })
 }
 
 fn session_from_row(row: &SqliteRow) -> Result<AgentSession, Error> {
+    let skill_revisions_json: String = row.try_get("skill_revisions_json")?;
+    let skill_hashes_json: String = row.try_get("skill_hashes_json")?;
     Ok(AgentSession {
         session_id: row.try_get("session_id")?,
         campaign_id: row.try_get("campaign_id")?,
@@ -4651,6 +4856,16 @@ fn session_from_row(row: &SqliteRow) -> Result<AgentSession, Error> {
         state: row.try_get("state")?,
         provider: row.try_get("provider")?,
         model: row.try_get("model")?,
+        prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+        prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+        skill_revisions: serde_json::from_str(&skill_revisions_json)
+            .map_err(|_| Error::Invalid("agent session skill revisions"))?,
+        skill_hashes: serde_json::from_str(&skill_hashes_json)
+            .map_err(|_| Error::Invalid("agent session skill hashes"))?,
+        schema_id: row.try_get("schema_id")?,
+        schema_sha256: row.try_get("schema_sha256")?,
+        reviewer_mode: row.try_get("reviewer_mode")?,
+        reviewer_specialization: row.try_get("reviewer_specialization")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -4999,6 +5214,8 @@ impl Database {
         let row = sqlx::query::query(
             "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
                     role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
                     created_at,updated_at
              FROM agent_sessions
              WHERE campaign_id=?1 AND role=?2
@@ -5392,6 +5609,8 @@ impl Database {
         let rows = sqlx::query::query(
             "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
                     role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
                     created_at,updated_at
              FROM agent_sessions WHERE campaign_id=?1 ORDER BY role,created_at",
         )

@@ -2327,8 +2327,54 @@ impl App {
         .await
     }
 
-    /// Exact Lead gateway for a frozen intake request. Legacy, non-intake Lead
-    /// assessment keeps the deployment default gateway.
+    /// Resolve one canonical role route from `agents.routes`. A missing,
+    /// disabled, unverified or non-executable route is a typed error; there is
+    /// never a fallback to another role or the deployment default gateway.
+    async fn role_route_view(
+        &self,
+        role: &str,
+    ) -> Result<
+        factory_native::agent_roles::AgentRoleConfigView,
+        factory_native::model_routing::RouteError,
+    > {
+        use factory_native::model_routing::RouteError;
+        let view = self
+            .db
+            .agent_role_view(role)
+            .await
+            .map_err(|error| match error {
+                factory_native::db::Error::NotFound => match role {
+                    "lead" => RouteError::ProviderNotConfigured {
+                        provider: format!("role:{role}"),
+                    },
+                    _ => RouteError::ProviderNotConfigured {
+                        provider: format!("role:{role}"),
+                    },
+                },
+                other => RouteError::Database(other.to_string()),
+            })?;
+        factory_native::agent_runtime::ExecutableAgentRoute::from_view(&view, role).map_err(
+            |error| RouteError::Invalid {
+                provider: view.effective_route.provider.clone(),
+                model: view.effective_route.model.clone(),
+                detail: error.to_string(),
+            },
+        )?;
+        Ok(view)
+    }
+
+    fn gateway_route_from_view(
+        view: &factory_native::agent_roles::AgentRoleConfigView,
+    ) -> factory_native::execution_profile::ExecutionRoleRoute {
+        factory_native::execution_profile::ExecutionRoleRoute {
+            provider: view.effective_route.provider.clone(),
+            model: view.effective_route.model.clone(),
+            reasoning: None,
+        }
+    }
+
+    /// Exact Lead gateway for a frozen intake request, resolved from the
+    /// canonical `agents.routes.lead` route.
     async fn intake_assess_gateway(
         &self,
         profile: &factory_native::db::ExecutionProfileRecord,
@@ -2336,64 +2382,14 @@ impl App {
         factory_native::model_gateway::ModelGateway,
         factory_native::model_routing::RouteError,
     > {
-        use factory_native::model_routing::RouteError;
-        let content = profile.content.v2().ok_or_else(|| RouteError::Invalid {
-            provider: String::new(),
-            model: String::new(),
-            detail:
-                "legacy V1 execution profile is historical evidence and cannot start new execution"
-                    .into(),
-        })?;
+        let view = self.role_route_view("lead").await?;
+        let route = Self::gateway_route_from_view(&view);
         self.gateway_for_role(
             factory_native::execution_profile::ExecutionRole::Lead,
-            &content.roles.lead,
-            &content.operations,
+            &route,
+            &profile.content.operations,
         )
         .await
-    }
-
-    /// Resolve the semantic reviewer route from the exact Campaign that
-    /// produced the candidate. A Campaign without a frozen Execution Profile is
-    /// a legacy Campaign and keeps the deployment default gateway; a Campaign
-    /// with a frozen profile never falls back to a different model.
-    async fn semantic_reviewer_gateway(
-        &self,
-        candidate_id: &str,
-    ) -> Result<
-        factory_native::model_gateway::ModelGateway,
-        factory_native::model_routing::RouteError,
-    > {
-        use factory_native::model_routing::RouteError;
-        let frozen = self
-            .db
-            .frozen_profile_for_candidate(candidate_id)
-            .await
-            .map_err(|error| RouteError::Database(error.to_string()))?;
-        match frozen {
-            Some(profile) => {
-                let content = profile.content.v2().ok_or_else(|| RouteError::Invalid {
-                    provider: String::new(),
-                    model: String::new(),
-                    detail:
-                        "legacy V1 execution profile is historical evidence and cannot dispatch a new review"
-                            .into(),
-                })?;
-                self.gateway_for_role(
-                    factory_native::execution_profile::ExecutionRole::SemanticReviewer,
-                    &content.roles.semantic_reviewer,
-                    &content.operations,
-                )
-                .await
-            }
-            None => self
-                .current_model_gateway()
-                .await
-                .ok_or(RouteError::Invalid {
-                    provider: String::new(),
-                    model: String::new(),
-                    detail: "the deployment default model gateway is not configured".into(),
-                }),
-        }
     }
 }
 
@@ -2890,6 +2886,7 @@ fn api_error(error: Error) -> Response {
             factory_native::execution_policy::SubscriptionFundingRefusal::InvalidEvidence,
         ) => StatusCode::FORBIDDEN,
         Error::SubscriptionFunding(_) => StatusCode::SERVICE_UNAVAILABLE,
+        Error::PortableConfig(_) => StatusCode::BAD_REQUEST,
         Error::Sqlx(_) | Error::Migrate(_) | Error::File(_) => StatusCode::INTERNAL_SERVER_ERROR,
         Error::AgentRole(ref error) => match error {
             factory_native::agent_roles::AgentRoleError::UnknownRole(_) => StatusCode::NOT_FOUND,
@@ -2923,6 +2920,13 @@ fn api_error(error: Error) -> Response {
         },
     };
     if let Error::AgentTool(error) = &error {
+        return (
+            status,
+            Json(json!({"error": error.to_string(), "code": error.code()})),
+        )
+            .into_response();
+    }
+    if let Error::PortableConfig(error) = &error {
         return (
             status,
             Json(json!({"error": error.to_string(), "code": error.code()})),
@@ -3043,7 +3047,7 @@ async fn update_runtime_settings(
 async fn review_config(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
+    AxumPath(_id): AxumPath<String>,
 ) -> Response {
     let Some(identity) = quality_identity(&app, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -3051,49 +3055,39 @@ async fn review_config(
     if identity.role != QualityRole::Reviewer {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let selection = match app.db.reviewer_selection(&id).await {
-        Ok(selection) => selection,
-        Err(factory_native::db::Error::Unavailable(reason)) => {
+    let view = match app.role_route_view("reviewer").await {
+        Ok(view) => view,
+        Err(route_error) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": reason})),
+                Json(json!({
+                    "error": route_error.to_string(),
+                    "code": "MODEL_ROUTE_UNAVAILABLE",
+                    "routeCode": route_error.code(),
+                })),
             )
                 .into_response();
         }
-        Err(error) => return api_error(error),
     };
-    let (mechanism, transport, provider, model, reason) = match selection {
-        factory_native::semantic_review::ReviewerSelection::Deterministic => (
-            "DETERMINISTIC",
-            "DETERMINISTIC",
-            String::new(),
-            String::new(),
-            "semantic review is always enabled but no reviewer route is configured",
-        ),
-        factory_native::semantic_review::ReviewerSelection::Chat { provider, model } => (
-            "MODEL",
-            "CHAT_COMPLETIONS",
-            provider,
-            model,
-            "the frozen execution profile selected the chat-completions review transport",
-        ),
-        factory_native::semantic_review::ReviewerSelection::Native { provider, model } => (
-            "CODEX_APP_SERVER",
-            "NATIVE_ADAPTER",
-            provider,
-            model,
-            "the frozen execution profile selected the native review adapter",
-        ),
-    };
+    let provider = view.effective_route.provider.clone();
+    let model = view.effective_route.model.clone();
+    let max_output_tokens = view.effective_route.max_output_tokens;
+    let overrides = app.db.agent_reviewer_route_overrides().await.unwrap_or_default();
     Json(json!({
-        "mechanism": mechanism,
-        "transport": transport,
+        "mechanism": "MODEL",
+        "transport": "CORE_BUNDLE",
         "provider": provider,
         "model": model,
-        "maxOutputTokens": 0,
-        "reason": reason,
+        "maxOutputTokens": max_output_tokens,
+        "reason": "reviewer executes a Core-issued frozen session bundle",
         "principalId": identity.principal_id,
-        "reviewerRole": identity.reviewer_role.map(|role| role.as_str()),
+        "reviewerRole": "reviewer",
+        "specializationOverrides": overrides.values().map(|route| json!({
+            "specialization": route.specialization.as_str(),
+            "provider": route.provider,
+            "model": route.model,
+            "revision": route.revision,
+        })).collect::<Vec<_>>(),
     }))
     .into_response()
 }
@@ -3109,13 +3103,9 @@ async fn pending_quality(
     if query.role != identity.role.as_str() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let candidates = match (identity.role, identity.reviewer_role) {
-        (QualityRole::Reviewer, Some(reviewer_role)) => {
-            app.db
-                .pending_quality_candidates_for_reviewer(&identity.principal_id, reviewer_role)
-                .await
-        }
-        _ => app.db.pending_quality_candidates(&query.role).await,
+    let candidates = match identity.role {
+        QualityRole::Reviewer => app.db.pending_quality_candidates("reviewer").await,
+        QualityRole::Verifier => app.db.pending_quality_candidates(&query.role).await,
     };
     match candidates {
         Ok(candidates) => Json(json!({"candidates": candidates})).into_response(),
@@ -8476,15 +8466,27 @@ async fn ensure_inference_pricing_quote(
 /// upstream call.
 async fn ensure_profile_pricing_quotes(
     app: &App,
-    content: &factory_native::execution_profile::ExecutionProfileContent,
+    _content: &factory_native::execution_profile::ExecutionProfileContent,
     actor: &str,
 ) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
-    for (_, route) in content.roles.entries() {
-        if !seen.insert((route.provider.clone(), route.model.clone())) {
-            continue;
+    for view in app.db.agent_role_views().await? {
+        for route in [
+            &view.configured_route,
+            &view.effective_route,
+            &view.default_route,
+        ] {
+            if route.provider.trim().is_empty() || route.model.trim().is_empty() {
+                continue;
+            }
+            seen.insert((route.provider.clone(), route.model.clone()));
         }
-        ensure_inference_pricing_quote(app, &route.provider, &route.model, actor).await?;
+    }
+    for route in app.db.agent_reviewer_route_overrides().await?.values() {
+        seen.insert((route.provider.clone(), route.model.clone()));
+    }
+    for (provider, model) in seen {
+        ensure_inference_pricing_quote(app, &provider, &model, actor).await?;
     }
     Ok(())
 }
@@ -8609,8 +8611,8 @@ fn decision_permissions_from_intake(
         "allowed_tools": intake_allowed_tools(&context.mechanism, gateway_enabled),
         "delegation_id": context.grant.id,
         "route": {
-            "provider": context.profile.roles.implementer.provider,
-            "model": context.profile.roles.implementer.model,
+            "provider": context.grant.route.provider,
+            "model": context.grant.route.model,
             "mode": "build",
         },
     })
@@ -10359,12 +10361,18 @@ async fn prepare_repair_campaign_request(
     {
         return Err(response);
     }
-    let Some(content) = profile.content.v2() else {
-        return Err(api_error(Error::Forbidden(
-            "repair requires a V2 execution profile".into(),
-        )));
+    let lead_view = match app.db.agent_role_view("lead").await {
+        Ok(view) => view,
+        Err(error) => return Err(api_error(error)),
     };
-    if !factory_native::intake::autonomous_subscription_profile(content) {
+    let implementer_view = match app.db.agent_role_view("implementer").await {
+        Ok(view) => view,
+        Err(error) => return Err(api_error(error)),
+    };
+    if !factory_native::intake::autonomous_subscription_profile(
+        &lead_view.effective_route.provider,
+        &implementer_view.effective_route.provider,
+    ) {
         return Err(api_error(Error::Forbidden(
             "repair currently requires OpenCode Go subscription Lead and implementer routes".into(),
         )));
@@ -12201,47 +12209,36 @@ async fn model_call(
     Json(input): Json<ModelCallHttpRequest>,
 ) -> Response {
     let role = input.role;
-    let authenticated = match role {
-        factory_native::db::ModelCallRole::SemanticReviewer => {
-            quality_role(&app, &headers) == Some(QualityRole::Reviewer)
-        }
-        factory_native::db::ModelCallRole::Evaluation => authorized(&headers, &app.operator_token),
-        factory_native::db::ModelCallRole::Lead | factory_native::db::ModelCallRole::Agent => false,
-    };
-    if !authenticated {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if matches!(
-        role,
-        factory_native::db::ModelCallRole::SemanticReviewer
-            | factory_native::db::ModelCallRole::Evaluation
-    ) && input.scope_id != input.objective_id
+    // `/model/calls` is an internal evaluation-only control. Production role
+    // execution happens only through Core-issued agent sessions/handoffs and
+    // their frozen prompt bundles; free-form role prompts are rejected.
+    if role != factory_native::db::ModelCallRole::Evaluation
+        || !authorized(&headers, &app.operator_token)
     {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "model role prompts are not accepted here; roles execute through Core sessions",
+                "code": "MODEL_CALL_ROLE_FORBIDDEN",
+            })),
+        )
+            .into_response();
+    }
+    if input.scope_id != input.objective_id {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":"model call scope must identify the objective"})),
         )
             .into_response();
     }
-    let gateway = match role {
-        factory_native::db::ModelCallRole::SemanticReviewer => {
-            app.semantic_reviewer_gateway(&input.objective_id).await
-        }
-        factory_native::db::ModelCallRole::Evaluation => app
-            .current_model_gateway()
-            .await
-            .ok_or_else(|| factory_native::model_routing::RouteError::Invalid {
-                provider: String::new(),
-                model: String::new(),
-                detail: "the deployment default model gateway is not configured".into(),
-            }),
-        factory_native::db::ModelCallRole::Lead => {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        factory_native::db::ModelCallRole::Agent => {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-    };
+    let gateway = app
+        .current_model_gateway()
+        .await
+        .ok_or_else(|| factory_native::model_routing::RouteError::Invalid {
+            provider: String::new(),
+            model: String::new(),
+            detail: "the deployment default model gateway is not configured".into(),
+        });
     let gateway = match gateway {
         Ok(gateway) => gateway,
         Err(route_error) => {
@@ -12318,16 +12315,6 @@ async fn quality_receipt(State(app): State<Arc<App>>, headers: HeaderMap, body: 
             Json(json!({
                 "error": "receipt principal does not match the authenticated quality identity",
                 "code": "QUALITY_PRINCIPAL_MISMATCH",
-            })),
-        )
-            .into_response();
-    }
-    if input.reviewer_role != identity.reviewer_role {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "receipt reviewer role does not match the authenticated quality identity",
-                "code": "QUALITY_ROLE_MISMATCH",
             })),
         )
             .into_response();
@@ -13710,35 +13697,22 @@ async fn intake_policy_scope(
         },
     }
     .map(|profile| {
-        let version = profile.content.schema_version();
-        let content = profile.content.v2();
-        let terms = content.map(factory_native::intake::execution_policy_terms);
+        let content = &profile.content;
+        let terms = factory_native::intake::execution_policy_terms(content);
         json!({
             "id": profile.id,
             "revisionId": profile.revision_id,
             "revision": profile.revision,
-            "schemaVersion": version,
-            "name": content.map(|content| content.name.as_str()),
+            "schemaVersion": profile.schema_version,
+            "name": content.name,
+            "description": content.description,
+            "category": content.category,
             "contentHash": profile.content_hash,
-            "executable": profile.executable,
-            "warnings": profile.warnings,
-            "operations": content.map(|content| content.operations),
-            "progress": content.map(|content| content.progress),
-            "autoStart": content.map(|content| content.auto_start.clone()),
-            "implementer": content.map(|content| content.roles.implementer.clone()),
+            "operations": content.operations,
+            "progress": content.progress,
+            "autoStart": content.auto_start,
+            "reviewPolicy": content.review_policy,
             "grantTerms": terms,
-            // V1 cap evidence remains readable as historical provenance and is
-            // never projected as current execution authority.
-            "legacyV1": match &profile.content {
-                factory_native::execution_profile::ExecutionProfileRevisionContent::V1(legacy) => {
-                    Some(json!({
-                        "budgets": legacy.budgets,
-                        "roles": legacy.roles,
-                        "autoStart": legacy.auto_start,
-                    }))
-                }
-                factory_native::execution_profile::ExecutionProfileRevisionContent::V2(_) => None,
-            },
         })
     });
     json!({"project": project, "profile": profile})
@@ -13768,15 +13742,13 @@ async fn validate_intake_assess_authority(
             message: "the frozen execution profile revision no longer matches the request".into(),
         });
     }
-    if !profile.executable {
-        return Err(Error::IntakeConflict {
+    profile
+        .content
+        .validate()
+        .map_err(|error| Error::IntakeConflict {
             code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: format!(
-                "the frozen execution profile is not executable: {}",
-                profile.warnings.join("; ")
-            ),
-        });
-    }
+            message: format!("the frozen execution profile is invalid: {error}"),
+        })?;
     let config = app
         .db
         .project_config(&record.project_id)
@@ -13818,13 +13790,14 @@ async fn validate_intake_assess_authority(
         });
     }
     grant.validate(chrono::Utc::now())?;
-    let autonomous_profile = profile.content.v2().is_some_and(|content| {
+    let autonomous_profile = {
+        let content = &profile.content;
         content.auto_start.enabled
             && content
                 .auto_start
                 .risk_classes
                 .contains(&factory_native::lead::RiskClass::R0)
-    });
+    };
     let autonomy_matches = match record.mode {
         factory_native::intake::IntakeMode::ReviewPlan => {
             !grant.autonomous_start && grant.autonomous_risk_classes.is_empty()
@@ -13844,13 +13817,26 @@ async fn validate_intake_assess_authority(
                 .into(),
         });
     }
-    let content = profile.content.v2().ok_or_else(|| Error::IntakeConflict {
-        code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-        message:
-            "a legacy V1 execution profile is historical evidence and cannot start new execution"
-                .into(),
+    let implementer_view = app
+        .db
+        .agent_role_view("implementer")
+        .await
+        .map_err(|error| match error {
+            Error::NotFound => Error::IntakeConflict {
+                code: "ROLE_ROUTE_MISSING",
+                message: "the mandatory implementer route is not configured".into(),
+            },
+            other => other,
+        })?;
+    factory_native::agent_runtime::ExecutableAgentRoute::from_view(
+        &implementer_view,
+        "implementer",
+    )
+    .map_err(|error| Error::IntakeConflict {
+        code: "ROLE_ROUTE_MISSING",
+        message: error.to_string(),
     })?;
-    let implementer = &content.roles.implementer;
+    let implementer = &implementer_view.effective_route;
     if grant.route.provider != implementer.provider
         || grant.route.model != implementer.model
         || grant.route.mode != "build"
@@ -13884,13 +13870,14 @@ async fn validate_intake_assess_authority(
 
 fn build_intake_authorization(
     context: &factory_native::db::IntakeApprovalContext,
+    implementer_route: &factory_native::agent_roles::AgentRoleRoute,
     principal_label: Option<&str>,
     principal_id: &str,
     rationale: &str,
     monetary_envelope_id: &str,
     gateway_enabled: bool,
 ) -> NewCampaignAuthorization {
-    let route = &context.profile.roles.implementer;
+    let route = implementer_route;
     let execution_mode = intake_execution_mode(&context.mechanism);
     let allowed_tools = intake_allowed_tools(&context.mechanism, gateway_enabled);
     NewCampaignAuthorization {
@@ -20134,10 +20121,29 @@ async fn deterministic_participant_plan(
             code: "PROFILE_NOT_EXECUTABLE",
             message: "the frozen execution profile is not executable".into(),
         })?;
-    let content = profile.content.v2().ok_or(ParticipantPlanFailure {
-        code: "PROFILE_NOT_EXECUTABLE",
-        message: "the frozen execution profile has no executable v2 content".into(),
-    })?;
+    profile
+        .content
+        .validate()
+        .map_err(|_| ParticipantPlanFailure {
+            code: "PROFILE_NOT_EXECUTABLE",
+            message: "the frozen execution profile content is invalid".into(),
+        })?;
+    let implementer_view = app
+        .db
+        .agent_role_view("implementer")
+        .await
+        .map_err(|_| ParticipantPlanFailure {
+            code: "ROLE_ROUTE_MISSING",
+            message: "the mandatory implementer route is not configured".into(),
+        })?;
+    let reviewer_view = app
+        .db
+        .agent_role_view("reviewer")
+        .await
+        .map_err(|_| ParticipantPlanFailure {
+            code: "ROLE_ROUTE_MISSING",
+            message: "the reviewer route is not configured".into(),
+        })?;
     let lane = effective_planning_lane_for_request(app, &record.id, context.planning_lane)
         .await
         .map_err(|_| ParticipantPlanFailure {
@@ -20146,24 +20152,38 @@ async fn deterministic_participant_plan(
         })?;
     let reviewer_plan =
         factory_native::planning::route::required_reviewers(lane, context.assurance());
-    let reviewer_assignments = app
+    let overrides = app
+        .db
+        .agent_reviewer_route_overrides()
+        .await
+        .unwrap_or_default();
+    let mut reviewer_assignments = app
         .reviewer_identities
         .assignments_for_plan(
             &reviewer_plan,
-            &content.roles.semantic_reviewer.provider,
-            &content.roles.semantic_reviewer.model,
+            &reviewer_view.effective_route.provider,
+            &reviewer_view.effective_route.model,
         )
         .map_err(|message| ParticipantPlanFailure {
             code: "REVIEWER_INDEPENDENCE_REQUIRED",
             message,
         })?;
+    for assignment in &mut reviewer_assignments {
+        let specialization = factory_native::agent_roles::ReviewerSpecialization::from(
+            assignment.role,
+        );
+        if let Some(routed) = overrides.get(&specialization) {
+            assignment.provider = routed.provider.clone();
+            assignment.model = routed.model.clone();
+        }
+    }
     let mut plan = factory_native::agentic::participant_plan_for_graph(
         context.triage.route,
         context.assurance(),
         graph,
         &context.stack,
-        &content.roles.implementer.provider,
-        &content.roles.implementer.model,
+        &implementer_view.effective_route.provider,
+        &implementer_view.effective_route.model,
         "",
     )
     .map_err(|_| ParticipantPlanFailure {
@@ -23417,13 +23437,20 @@ async fn ensure_autopilot_subscription_admission(app: &Arc<App>, id: &str) -> Re
         .db
         .execution_profile_revision(&intake.profile_id, &intake.profile_revision_id)
         .await?;
-    let Some(content) = profile.content.v2() else {
-        return Err(Error::IntakeConflict {
+    profile
+        .content
+        .validate()
+        .map_err(|_| Error::IntakeConflict {
             code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: "a legacy V1 execution profile cannot request autonomous funding".into(),
-        });
-    };
-    let lead = &content.roles.lead;
+            message: "the frozen execution profile is invalid".into(),
+        })?;
+    let lead_view = app.db.agent_role_view("lead").await?;
+    factory_native::agent_runtime::ExecutableAgentRoute::from_view(&lead_view, "lead")
+        .map_err(|error| Error::IntakeConflict {
+            code: "LEAD_ROUTE_REQUIRED",
+            message: error.to_string(),
+        })?;
+    let lead = &lead_view.effective_route;
     let settings = match app.db.provider_settings(&lead.provider).await {
         Ok(settings) => settings,
         Err(Error::NotFound) => {
@@ -23559,8 +23586,18 @@ async fn autonomous_start_intake(app: &Arc<App>, id: &str) -> Result<(), Error> 
     } else {
         None
     };
+    let implementer_view = app.db.agent_role_view("implementer").await?;
+    factory_native::agent_runtime::ExecutableAgentRoute::from_view(
+        &implementer_view,
+        "implementer",
+    )
+    .map_err(|error| Error::IntakeConflict {
+        code: "ROLE_ROUTE_MISSING",
+        message: error.to_string(),
+    })?;
     let authorization = build_intake_authorization(
         &context,
+        &implementer_view.effective_route,
         Some("Lead (autopilot)"),
         "lead-autopilot",
         "Autonomous R0 start under the owner-granted execution policy",
@@ -24762,10 +24799,12 @@ async fn run_autopilot_inner(app: &Arc<App>, id: &str) -> Result<(), Error> {
         .db
         .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
         .await?;
-    let subscription_profile = profile
-        .content
-        .v2()
-        .is_some_and(factory_native::intake::autonomous_subscription_profile);
+    let lead_view = app.db.agent_role_view("lead").await?;
+    let implementer_view = app.db.agent_role_view("implementer").await?;
+    let subscription_profile = factory_native::intake::autonomous_subscription_profile(
+        &lead_view.effective_route.provider,
+        &implementer_view.effective_route.provider,
+    );
     if !policy.autonomous || !policy.subscription_confirmed || !subscription_profile {
         return Err(Error::IntakeConflict {
             code: "AUTONOMOUS_POLICY_REQUIRED",
@@ -24963,13 +25002,17 @@ async fn intake_funding_readiness(
         Ok(profile) => profile,
         Err(error) => return api_error(error),
     };
-    let Some(content) = profile.content.v2() else {
+    if let Err(error) = profile.content.validate() {
         return api_error(Error::IntakeConflict {
             code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: "a legacy V1 execution profile has no request funding route".into(),
+            message: format!("the frozen execution profile is invalid: {error}"),
         });
+    }
+    let lead_view = match app.db.agent_role_view("lead").await {
+        Ok(view) => view,
+        Err(error) => return api_error(error),
     };
-    let lead = &content.roles.lead;
+    let lead = &lead_view.effective_route;
     let settings = match app.db.provider_settings(&lead.provider).await {
         Ok(settings) => Some(settings),
         Err(Error::NotFound) => None,
@@ -25066,15 +25109,14 @@ async fn create_intake_request(
                     Ok(profile) => profile,
                     Err(error) => return api_error(error),
                 };
-                let Some(content) = profile.content.v2() else {
+                if let Err(error) = profile.content.validate() {
                     return api_error(Error::IntakeConflict {
                         code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-                        message: "a legacy V1 execution profile cannot request billable inference"
-                            .into(),
+                        message: format!("the frozen execution profile is invalid: {error}"),
                     });
-                };
+                }
                 if let Err(error) =
-                    ensure_profile_pricing_quotes(&app, content, &principal_id).await
+                    ensure_profile_pricing_quotes(&app, &profile.content, &principal_id).await
                 {
                     return api_error(error);
                 }
@@ -25312,12 +25354,13 @@ async fn assess_intake_request(
         Ok(profile) => profile,
         Err(error) => return api_error(error),
     };
-    let Some(profile_content) = profile.content.v2() else {
+    if let Err(error) = profile.content.validate() {
         return api_error(Error::IntakeConflict {
             code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: "a legacy V1 execution profile cannot start billable assessment".into(),
+            message: format!("the frozen execution profile is invalid: {error}"),
         });
-    };
+    }
+    let profile_content = &profile.content;
     let gateway = match app.intake_assess_gateway(&profile).await {
         Ok(gateway) => gateway,
         Err(route_error) => {
@@ -25564,11 +25607,13 @@ async fn create_intake_subscription_admission(
         Ok(profile) => profile,
         Err(error) => return api_error(error),
     };
-    let Some(content) = profile.content.v2() else {
-        return api_error(Error::Forbidden(
-            "subscription acceptance requires a V2 execution profile".into(),
-        ));
-    };
+    if let Err(error) = profile.content.validate() {
+        return api_error(Error::IntakeConflict {
+            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
+            message: format!("the frozen execution profile is invalid: {error}"),
+        });
+    }
+    let content = &profile.content;
     // Bind the admission to the frozen profile Lead route, not the deployment
     // default. A profile can select a different Lead provider/model than the
     // default gateway, and the assessment must be covered by the exact route.
@@ -25593,7 +25638,21 @@ async fn create_intake_subscription_admission(
             "assessment provider is outside the automated acceptance allowlist".into(),
         ));
     };
-    let implementer = &content.roles.implementer;
+    let implementer_view = match app.db.agent_role_view("implementer").await {
+        Ok(view) => view,
+        Err(error) => return api_error(error),
+    };
+    if let Err(error) = factory_native::agent_runtime::ExecutableAgentRoute::from_view(
+        &implementer_view,
+        "implementer",
+    ) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": error.to_string(), "code": error.code()})),
+        )
+            .into_response();
+    }
+    let implementer = &implementer_view.effective_route;
     let Some(implementer_transport) = test_transport_for_provider(&implementer.provider) else {
         return api_error(Error::Forbidden(
             "implementer provider is outside the automated acceptance allowlist".into(),
@@ -25643,12 +25702,16 @@ async fn create_intake_subscription_admission(
             transport: implementer_transport.to_owned(),
         },
     ];
-    let reviewer = &content.roles.semantic_reviewer;
+    let reviewer_view = match app.db.agent_role_view("reviewer").await {
+        Ok(view) => view,
+        Err(error) => return api_error(error),
+    };
+    let reviewer = &reviewer_view.effective_route;
     let mut reviewer_settings: Option<factory_native::db::ProviderSettingsRecord> = None;
     if reviewer.provider == "opencode-go" {
         let Some(reviewer_transport) = test_transport_for_provider(&reviewer.provider) else {
             return api_error(Error::Forbidden(
-                "semantic reviewer provider is outside the automated acceptance allowlist".into(),
+                "reviewer provider is outside the automated acceptance allowlist".into(),
             ));
         };
         let settings = match app.db.provider_settings(&reviewer.provider).await {
@@ -25657,14 +25720,14 @@ async fn create_intake_subscription_admission(
             }
             Ok(_) => {
                 return api_error(Error::Forbidden(
-                    "semantic reviewer provider is not configured and enabled".into(),
+                    "reviewer provider is not configured and enabled".into(),
                 ));
             }
             Err(error) => return api_error(error),
         };
         reviewer_settings = Some(settings.clone());
         routes.push(factory_native::subscription_admission::TestRouteBinding {
-            role: factory_native::subscription_admission::TestModelRole::SemanticReviewer,
+            role: factory_native::subscription_admission::TestModelRole::Reviewer,
             provider: reviewer.provider.clone(),
             model: reviewer.model.clone(),
             settings_revision: settings.revision.to_string(),
@@ -25962,8 +26025,23 @@ async fn approve_intake_request(
         }
         factory_native::db::NO_BILLABLE_ENVELOPE.to_owned()
     };
+    let implementer_view = match app.db.agent_role_view("implementer").await {
+        Ok(view) => view,
+        Err(error) => return api_error(error),
+    };
+    if let Err(error) = factory_native::agent_runtime::ExecutableAgentRoute::from_view(
+        &implementer_view,
+        "implementer",
+    ) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": error.to_string(), "code": error.code()})),
+        )
+            .into_response();
+    }
     let authorization = build_intake_authorization(
         &context,
+        &implementer_view.effective_route,
         principal_label,
         &principal_id,
         &input.rationale,
@@ -26364,7 +26442,6 @@ async fn quality_gate(
 struct AuthenticatedQuality {
     role: QualityRole,
     principal_id: String,
-    reviewer_role: Option<factory_native::planning::ReviewerRole>,
 }
 
 fn quality_identity(app: &App, headers: &HeaderMap) -> Option<AuthenticatedQuality> {
@@ -26376,14 +26453,12 @@ fn quality_identity(app: &App, headers: &HeaderMap) -> Option<AuthenticatedQuali
         return Some(AuthenticatedQuality {
             role: QualityRole::Verifier,
             principal_id: app.verifier_principal.clone(),
-            reviewer_role: None,
         });
     }
     let identity = app.reviewer_identities.authenticate(token)?;
     Some(AuthenticatedQuality {
         role: QualityRole::Reviewer,
         principal_id: identity.principal_id().to_owned(),
-        reviewer_role: Some(identity.role()),
     })
 }
 
@@ -26470,11 +26545,12 @@ struct ExecutionProfileRequest {
     #[serde(default)]
     description: String,
     category: factory_native::execution_profile::ExecutionProfileCategory,
-    roles: factory_native::execution_profile::ExecutionProfileRoles,
     operations: factory_native::execution_policy::OperationLimits,
     progress: factory_native::execution_policy::ProgressPolicy,
     #[serde(rename = "auto_start")]
     auto_start: ExecutionProfileAutoStartRequest,
+    #[serde(default)]
+    review_policy: factory_native::execution_profile::ReviewPolicy,
     #[serde(default)]
     expected_revision: Option<u32>,
 }
@@ -26487,13 +26563,13 @@ impl ExecutionProfileRequest {
             name: self.name,
             description: self.description,
             category: self.category,
-            roles: self.roles,
             operations: self.operations,
             progress: self.progress,
             auto_start: factory_native::execution_profile::AutoStartPolicy {
                 enabled: self.auto_start.enabled,
                 risk_classes: self.auto_start.risk_classes,
             },
+            review_policy: self.review_policy,
         };
         content.validate().map_err(|error| error.to_string())?;
         Ok(content)
@@ -26521,47 +26597,27 @@ impl ExecutionProfileDefaultRequest {
 }
 
 fn execution_profile_value(profile: &factory_native::db::ExecutionProfileRecord) -> Value {
-    let mut value = json!({
+    let content = &profile.content;
+    json!({
         "id": profile.id,
         "revision": profile.revision,
         "revisionId": profile.revision_id,
-        "schemaVersion": profile.content.schema_version(),
+        "schemaVersion": profile.schema_version,
         "contentHash": profile.content_hash,
         "globalDefault": profile.global_default,
         "projectDefaults": profile.project_defaults,
-        "executable": profile.executable,
-        "warnings": profile.warnings,
+        "executable": true,
+        "warnings": [],
+        "name": content.name,
+        "description": content.description,
+        "category": content.category,
+        "operations": content.operations,
+        "progress": content.progress,
+        "autoStart": content.auto_start,
+        "reviewPolicy": content.review_policy,
         "createdAt": profile.created_at,
         "updatedAt": profile.updated_at,
-    });
-    match &profile.content {
-        factory_native::execution_profile::ExecutionProfileRevisionContent::V2(content) => {
-            value["name"] = json!(content.name);
-            value["description"] = json!(content.description);
-            value["category"] = json!(content.category);
-            value["roles"] = json!(content.roles);
-            value["operations"] = json!(content.operations);
-            value["progress"] = json!(content.progress);
-            value["autoStart"] = json!(content.auto_start);
-            value["implementer"] = json!(content.roles.implementer);
-            value["legacyV1"] = Value::Null;
-        }
-        factory_native::execution_profile::ExecutionProfileRevisionContent::V1(legacy) => {
-            value["name"] = json!(legacy.name);
-            value["description"] = json!(legacy.description);
-            value["category"] = json!(legacy.category);
-            value["roles"] = json!(legacy.roles);
-            value["operations"] = Value::Null;
-            value["progress"] = Value::Null;
-            value["autoStart"] = json!(legacy.auto_start);
-            value["implementer"] = json!(legacy.roles.implementer);
-            value["legacyV1"] = json!({
-                "budgets": legacy.budgets,
-                "historical": true,
-            });
-        }
-    }
-    value
+    })
 }
 
 async fn execution_profiles_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -26571,7 +26627,6 @@ async fn execution_profiles_list(State(app): State<Arc<App>>, headers: HeaderMap
     match app.db.execution_profiles().await {
         Ok(profiles) => Json(json!({
             "profiles": profiles.iter().map(execution_profile_value).collect::<Vec<_>>(),
-            "supportedRoutes": factory_native::execution_profile::SUPPORTED_ROUTES,
         }))
         .into_response(),
         Err(error) => api_error(error),

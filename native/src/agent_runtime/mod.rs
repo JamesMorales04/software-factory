@@ -21,15 +21,17 @@ pub mod provider;
 pub mod routing;
 pub mod supervisor;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::agent_assets::{BundleOptions, DomainSkillInput, PromptBundle, compose_bundle};
 use crate::agent_handoff::{HandoffError, HandoffState, HandoffTask};
 use crate::agent_roles::{
     AgentCapabilityVerificationState, AgentRoleConfigView, AgentRoleDefinition, AgentRoleRoute,
-    AgentSupervisorPolicy, AgentThinking, ToolPack,
+    AgentSupervisorPolicy, AgentThinking, ReviewerSpecialization, ToolPack,
 };
 use crate::agentic::{
     AgenticTriageModel, Assurance, ChangeRoute, FrozenSpec, SpecDraftModel, TriageDecision,
@@ -38,10 +40,8 @@ use crate::agentic::{
 };
 use crate::db::{AgentHandoffRecord, AgentLease, AgentSession, Database, NewRoleUsage};
 use crate::lead::RiskClass;
-use crate::model_output::{
-    agentic_triage_schema, decode_agentic_triage, decode_spec_draft, decode_work_graph,
-    spec_draft_schema, work_graph_schema,
-};
+use crate::execution_profile::ReviewMode;
+use crate::output_contracts::{self, LeadRouteOutput};
 
 use provider::{AgentProvider, AgentProviderError, AgentProviderRequest, AgentProviderResponse};
 use routing::{
@@ -54,6 +54,63 @@ use supervisor::{
 };
 
 pub const ROLE_DEFINITION_REVISION: u32 = 1;
+
+/// Exact execution metadata frozen for one role session/call and echoed into
+/// verdicts, `role_usage` and the inference ledger.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleExecutionMetadata {
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: Option<crate::execution_profile::ReviewMode>,
+    pub reviewer_specialization: Option<crate::agent_roles::ReviewerSpecialization>,
+}
+
+impl RoleExecutionMetadata {
+    pub fn from_bundle(
+        route: &ExecutableAgentRoute,
+        bundle: &crate::agent_assets::PromptBundle,
+        reviewer_mode: Option<crate::execution_profile::ReviewMode>,
+        reviewer_specialization: Option<crate::agent_roles::ReviewerSpecialization>,
+    ) -> Self {
+        Self {
+            role_definition_revision: ROLE_DEFINITION_REVISION,
+            route_revision: route.route_revision,
+            prompt_bundle_revision: bundle.revision.clone(),
+            prompt_bundle_sha256: bundle.bundle_sha256.clone(),
+            skill_revisions: bundle
+                .skill_revisions
+                .iter()
+                .map(|skill| format!("{}@{}", skill.skill_id, skill.revision_id))
+                .collect(),
+            skill_hashes: bundle
+                .skill_revisions
+                .iter()
+                .map(|skill| skill.content_sha256.clone())
+                .collect(),
+            schema_id: bundle.schema_id.clone(),
+            schema_sha256: bundle.schema_sha256.clone(),
+            reviewer_mode,
+            reviewer_specialization,
+        }
+    }
+
+    pub fn reviewer_mode_str(&self) -> String {
+        self.reviewer_mode.map(|mode| mode.as_str().to_owned()).unwrap_or_default()
+    }
+
+    pub fn reviewer_specialization_str(&self) -> String {
+        self.reviewer_specialization
+            .map(|specialization| specialization.as_str().to_owned())
+            .unwrap_or_default()
+    }
+}
 /// Core-owned protected paths that are never writable by a role, regardless of
 /// a project or Campaign scope. A project may add more; it cannot remove these.
 pub const CORE_FORBIDDEN_PATHS: &[&str] = &[".github/workflows", ".github/actions", "deploy"];
@@ -68,6 +125,12 @@ pub enum AgentRuntimeError {
     RouteUnavailable { role: String, message: String },
     #[error("agent role output failed schema or domain validation ({schema}): {detail}")]
     OutputInvalid { schema: String, detail: String },
+    #[error("agent asset bundle is invalid ({code}): {detail}")]
+    Asset { code: &'static str, detail: String },
+    #[error("agent prompt bundle is frozen to another revision: {0}")]
+    BundleFrozen(String),
+    #[error("review plan failed deterministic validation ({code}): {detail}")]
+    ReviewPlan { code: &'static str, detail: String },
     #[error(transparent)]
     Provider(#[from] AgentProviderError),
     #[error(transparent)]
@@ -90,6 +153,9 @@ impl AgentRuntimeError {
             Self::RouteBlocked { .. } => "AGENT_ROUTE_BLOCKED",
             Self::RouteUnavailable { .. } => "AGENT_ROUTE_UNAVAILABLE",
             Self::OutputInvalid { .. } => "AGENT_OUTPUT_INVALID",
+            Self::Asset { code, .. } => code,
+            Self::BundleFrozen(_) => "AGENT_BUNDLE_FROZEN",
+            Self::ReviewPlan { code, .. } => code,
             Self::Provider(AgentProviderError::Transport(_)) => "AGENT_PROVIDER_TRANSPORT",
             Self::Provider(AgentProviderError::Refused(_)) => "AGENT_PROVIDER_REFUSED",
             Self::Provider(AgentProviderError::InvalidResponse(_)) => "AGENT_BAD_RESPONSE",
@@ -102,6 +168,25 @@ impl AgentRuntimeError {
         }
     }
 }
+
+/// Integration seam for SA-4's Skill Registry. The runtime passes already
+/// selected domain skill revisions into `compose_bundle`; until the registry
+/// is integrated this default resolver selects nothing. Domain skills are
+/// advisory untrusted context and never grant tools, scope or authority.
+pub trait DomainSkillResolver: Send + Sync {
+    fn resolve_domain_skills(
+        &self,
+        _role: &str,
+        _action: &str,
+    ) -> Result<Vec<DomainSkillInput>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct NoDomainSkills;
+
+impl DomainSkillResolver for NoDomainSkills {}
 
 /// Exact effective route frozen into a role call. No fallback is hidden here:
 /// an attempted fallback must be a separate recorded event.
@@ -242,15 +327,111 @@ impl AgentCallContext {
 
 pub struct AgentRuntime {
     database: Database,
+    domain_skills: Arc<dyn DomainSkillResolver>,
 }
 
 impl AgentRuntime {
     pub fn new(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            domain_skills: Arc::new(NoDomainSkills),
+        }
+    }
+
+    pub fn with_domain_skill_resolver(mut self, resolver: Arc<dyn DomainSkillResolver>) -> Self {
+        self.domain_skills = resolver;
+        self
     }
 
     pub fn database(&self) -> &Database {
         &self.database
+    }
+
+    /// Compose one deterministic code-owned bundle from the central output
+    /// contract, freeze its metadata into the role session and fail closed on
+    /// any schema/asset/frozen-bundle mismatch.
+    pub(crate) async fn prepare_bundle(
+        &self,
+        route: &ExecutableAgentRoute,
+        context: &AgentCallContext,
+        action: &str,
+        mut options: BundleOptions,
+        reviewer_mode: Option<ReviewMode>,
+        reviewer_specialization: Option<ReviewerSpecialization>,
+    ) -> Result<(PromptBundle, RoleExecutionMetadata), AgentRuntimeError> {
+        let contract = output_contracts::contract(&route.role, action).ok_or_else(|| {
+            AgentRuntimeError::Asset {
+                code: "AGENT_ASSET_INVALID",
+                detail: format!(
+                    "no registered output contract for canonical action {}/{}",
+                    route.role, action
+                ),
+            }
+        })?;
+        options.schema_id = contract.schema_id.to_owned();
+        options.schema_json = contract.schema_text().map_err(|error| AgentRuntimeError::Asset {
+            code: "AGENT_ASSET_INVALID",
+            detail: error.to_string(),
+        })?;
+        options.schema_sha256 = contract.schema_sha256.clone();
+        options.domain_skills = self
+            .domain_skills
+            .resolve_domain_skills(&route.role, action)
+            .map_err(|detail| AgentRuntimeError::Asset {
+                code: "AGENT_ASSET_INVALID",
+                detail,
+            })?;
+        let bundle = compose_bundle(&route.role, action, &options).map_err(|error| {
+            AgentRuntimeError::Asset {
+                code: error.code(),
+                detail: error.to_string(),
+            }
+        })?;
+        bundle.verify_frozen().map_err(|error| AgentRuntimeError::Asset {
+            code: error.code(),
+            detail: error.to_string(),
+        })?;
+        if bundle.schema_id != contract.schema_id || bundle.schema_sha256 != contract.schema_sha256
+        {
+            return Err(AgentRuntimeError::OutputInvalid {
+                schema: contract.schema_id.to_owned(),
+                detail: "the composed bundle schema digest does not match the output contract"
+                    .into(),
+            });
+        }
+        let metadata =
+            RoleExecutionMetadata::from_bundle(route, &bundle, reviewer_mode, reviewer_specialization);
+        self.database
+            .freeze_agent_session_metadata(&context.session_id, &metadata)
+            .await
+            .map_err(|error| match error {
+                crate::db::Error::Validation(message)
+                    if message.starts_with("AGENT_BUNDLE_FROZEN") =>
+                {
+                    AgentRuntimeError::BundleFrozen(message)
+                }
+                other => AgentRuntimeError::Database(other),
+            })?;
+        Ok((bundle, metadata))
+    }
+
+    fn decode_role_output<T: DeserializeOwned>(
+        &self,
+        role: &str,
+        action: &str,
+        response: &AgentProviderResponse,
+    ) -> Result<T, AgentRuntimeError> {
+        output_contracts::decode_typed::<T>(role, action, response.content.as_bytes()).map_err(
+            |error| {
+                let schema = output_contracts::contract(role, action)
+                    .map(|contract| contract.schema_id.to_owned())
+                    .unwrap_or_else(|| action.replace('/', "."));
+                AgentRuntimeError::OutputInvalid {
+                    schema,
+                    detail: error.to_string(),
+                }
+            },
+        )
     }
 
     pub async fn run_triage<P: AgentProvider>(
@@ -268,27 +449,41 @@ impl AgentRuntime {
             });
         }
         self.validate_context(route, context, None).await?;
-        let schema = agentic_triage_schema();
-        let prompt = triage_prompt(objective, &deterministic_signals, &schema);
+        let context_json = serde_json::json!({
+            "objective": objective,
+            "deterministicSignals": deterministic_signals,
+        })
+        .to_string();
+        let (bundle, metadata) = self
+            .prepare_bundle(
+                route,
+                context,
+                "assess",
+                BundleOptions {
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                None,
+                None,
+            )
+            .await?;
         let response = self
             .call_provider(
                 route,
                 context,
                 provider,
-                &prompt,
-                "factory.triage_decision.v1",
+                &bundle,
+                &metadata,
                 route.route.max_output_tokens,
             )
             .await?;
-        let model = match decode_agentic_triage(response.content.as_bytes()) {
+        let model: AgenticTriageModel = match self.decode_role_output("triage", "assess", &response)
+        {
             Ok(model) => model,
             Err(error) => {
-                self.record_usage(route, context, "triage", "OUTPUT_INVALID", &response)
+                self.record_usage(route, context, "assess", "OUTPUT_INVALID", &response, &metadata)
                     .await?;
-                return Err(AgentRuntimeError::OutputInvalid {
-                    schema: "factory.triage_decision.v1".into(),
-                    detail: error.to_string(),
-                });
+                return Err(error);
             }
         };
         let floor = triage(&deterministic_signals);
@@ -300,7 +495,7 @@ impl AgentRuntime {
                 detail: "the model lowered a deterministic floor".into(),
             });
         }
-        self.record_usage(route, context, "triage", "COMPLETED", &response)
+        self.record_usage(route, context, "assess", "COMPLETED", &response, &metadata)
             .await?;
         Ok(TriageRun {
             model,
@@ -334,22 +529,102 @@ impl AgentRuntime {
         self.require_assigned_handoff(&handoff, context, "planner", HandoffTask::Plan)?;
         let allowed_paths = handoff.envelope.constraints.allowed_paths.clone();
         let forbidden_paths = handoff.envelope.constraints.forbidden_paths.clone();
-        let schema = work_graph_schema();
-        let prompt = planner_prompt(&allowed_paths, &schema);
+        let context_json = serde_json::json!({
+            "handoffId": handoff.envelope.handoff_id,
+            "inputs": handoff.envelope.inputs,
+            "constraints": handoff.envelope.constraints,
+            "edges": handoff.envelope.evidence_refs,
+        })
+        .to_string();
+        let (bundle, metadata) = self
+            .prepare_bundle(
+                route,
+                context,
+                "work-graph",
+                BundleOptions {
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                None,
+                None,
+            )
+            .await?;
         let response = self
             .call_provider(
                 route,
                 context,
                 provider,
-                &prompt,
-                "factory.work_graph.v1",
+                &bundle,
+                &metadata,
                 route.route.max_output_tokens,
             )
             .await?;
-        let model: WorkGraphModel = match decode_work_graph(response.content.as_bytes()) {
+        let mut value: serde_json::Value = match serde_json::from_slice(response.content.as_bytes()) {
+            Ok(value) => value,
+            Err(error) => {
+                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
+                    .await?;
+                return Err(AgentRuntimeError::OutputInvalid {
+                    schema: "factory.work_graph.v1".into(),
+                    detail: format!("model output is not valid JSON: {error}"),
+                });
+            }
+        };
+        let review_plan_value = value
+            .as_object_mut()
+            .and_then(|object| object.remove("reviewPlan"));
+        let review_plan = match review_plan_value {
+            Some(value) => match serde_json::from_value::<crate::planning::ReviewPlan>(value) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.record_usage(
+                        route,
+                        context,
+                        "plan",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
+                    .await?;
+                    return Err(AgentRuntimeError::ReviewPlan {
+                        code: "REVIEW_PLAN_INCOMPLETE",
+                        detail: format!("reviewPlan is invalid: {error}"),
+                    });
+                }
+            },
+            None => {
+                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
+                    .await?;
+                return Err(AgentRuntimeError::ReviewPlan {
+                    code: "REVIEW_PLAN_INCOMPLETE",
+                    detail: "the Planner output omits reviewPlan".into(),
+                });
+            }
+        };
+        let floor_input = review_floor_input_from_handoff(&handoff);
+        crate::planning::route::validate_planner_review_plan(&review_plan, &floor_input).map_err(
+            |error| {
+                let code = error.code();
+                AgentRuntimeError::ReviewPlan {
+                    code,
+                    detail: error.to_string(),
+                }
+            },
+        )?;
+        let graph_bytes = serde_json::to_vec(&value).map_err(|error| {
+            AgentRuntimeError::OutputInvalid {
+                schema: "factory.work_graph.v1".into(),
+                detail: error.to_string(),
+            }
+        })?;
+        let model: WorkGraphModel = match output_contracts::decode_typed::<WorkGraphModel>(
+            "planner",
+            "work-graph",
+            &graph_bytes,
+        ) {
             Ok(model) => model,
             Err(error) => {
-                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response)
+                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
                     .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.work_graph.v1".into(),
@@ -360,7 +635,7 @@ impl AgentRuntime {
         let graph = match validate_work_graph(&model, &allowed_paths) {
             Ok(graph) => graph,
             Err(detail) => {
-                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response)
+                self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response, &metadata)
                     .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.work_graph.v1".into(),
@@ -375,8 +650,15 @@ impl AgentRuntime {
                         || path.starts_with(&format!("{forbidden}/"))
                         || forbidden.starts_with(&format!("{path}/"))
                 }) {
-                    self.record_usage(route, context, "plan", "OUTPUT_INVALID", &response)
-                        .await?;
+                    self.record_usage(
+                        route,
+                        context,
+                        "plan",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
+                    .await?;
                     return Err(AgentRuntimeError::OutputInvalid {
                         schema: "factory.work_graph.v1".into(),
                         detail: format!(
@@ -387,11 +669,12 @@ impl AgentRuntime {
                 }
             }
         }
-        self.record_usage(route, context, "plan", "COMPLETED", &response)
+        self.record_usage(route, context, "plan", "COMPLETED", &response, &metadata)
             .await?;
         Ok(PlannerRun {
             model,
             graph,
+            review_plan,
             route: route.evidence(),
         })
     }
@@ -430,27 +713,43 @@ impl AgentRuntime {
             .database
             .agent_frozen_work_graph(&context.campaign_id, revision)
             .await?;
-        let schema = spec_draft_schema();
-        let prompt = spec_prompt(&graph, revision, &schema);
+        let context_json = serde_json::json!({
+            "workGraphRevision": revision,
+            "workGraph": graph,
+            "handoffInputs": handoff.envelope.inputs,
+            "constraints": handoff.envelope.constraints,
+        })
+        .to_string();
+        let (bundle, metadata) = self
+            .prepare_bundle(
+                route,
+                context,
+                "specify",
+                BundleOptions {
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                None,
+                None,
+            )
+            .await?;
         let response = self
             .call_provider(
                 route,
                 context,
                 provider,
-                &prompt,
-                "factory.spec_draft.v1",
+                &bundle,
+                &metadata,
                 route.route.max_output_tokens,
             )
             .await?;
-        let model: SpecDraftModel = match decode_spec_draft(response.content.as_bytes()) {
+        let model: SpecDraftModel = match self.decode_role_output("spec_manager", "specify", &response)
+        {
             Ok(model) => model,
             Err(error) => {
-                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response)
+                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response, &metadata)
                     .await?;
-                return Err(AgentRuntimeError::OutputInvalid {
-                    schema: "factory.spec_draft.v1".into(),
-                    detail: error.to_string(),
-                });
+                return Err(error);
             }
         };
         let graph_units = graph
@@ -462,7 +761,7 @@ impl AgentRuntime {
             if requirement.work_unit_id.trim().is_empty()
                 || !graph_units.contains(requirement.work_unit_id.as_str())
             {
-                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response)
+                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response, &metadata)
                     .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.spec_draft.v1".into(),
@@ -473,7 +772,7 @@ impl AgentRuntime {
         let spec = match compile_spec(&model, revision) {
             Ok(spec) => spec,
             Err(detail) => {
-                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response)
+                self.record_usage(route, context, "specify", "OUTPUT_INVALID", &response, &metadata)
                     .await?;
                 return Err(AgentRuntimeError::OutputInvalid {
                     schema: "factory.spec_draft.v1".into(),
@@ -481,7 +780,7 @@ impl AgentRuntime {
                 });
             }
         };
-        self.record_usage(route, context, "specify", "COMPLETED", &response)
+        self.record_usage(route, context, "specify", "COMPLETED", &response, &metadata)
             .await?;
         Ok(SpecRun {
             model,
@@ -518,34 +817,73 @@ impl AgentRuntime {
                 })
             }
             routing::RoutingPlan::ModelRequired { reason } => {
-                let prompt = lead_prompt(snapshot, &reason);
+                let context_json = serde_json::json!({
+                    "ambiguityReason": reason,
+                    "snapshot": snapshot_json(snapshot),
+                })
+                .to_string();
+                let (bundle, metadata) = self
+                    .prepare_bundle(
+                        route,
+                        context,
+                        "route",
+                        BundleOptions {
+                            context_json,
+                            ..BundleOptions::default()
+                        },
+                        None,
+                        None,
+                    )
+                    .await?;
                 let response = self
                     .call_provider(
                         route,
                         context,
                         provider,
-                        &prompt,
-                        routing::ROUTING_SCHEMA,
+                        &bundle,
+                        &metadata,
                         route.route.max_output_tokens,
                     )
                     .await?;
-                let decision: RoutingDecision = match serde_json::from_str(&response.content) {
-                    Ok(decision) => decision,
-                    Err(error) => {
-                        self.record_usage(route, context, "route", "OUTPUT_INVALID", &response)
+                let output: LeadRouteOutput =
+                    match self.decode_role_output("lead", "route", &response) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            self.record_usage(
+                                route,
+                                context,
+                                "route",
+                                "OUTPUT_INVALID",
+                                &response,
+                                &metadata,
+                            )
                             .await?;
-                        return Err(AgentRuntimeError::OutputInvalid {
-                            schema: routing::ROUTING_SCHEMA.into(),
-                            detail: error.to_string(),
-                        });
-                    }
+                            return Err(error);
+                        }
+                    };
+                let decision = RoutingDecision {
+                    schema: output.schema,
+                    campaign_id: output.campaign_id,
+                    operation_id: output.operation_id,
+                    next_role: output.next_role,
+                    task: HandoffTask::from(output.task),
+                    reason: output.reason,
+                    escalate_to_owner: output.escalate_to_owner,
+                    confidence: output.confidence,
                 };
                 if let Err(error) = validate_routing_decision(snapshot, &decision) {
-                    self.record_usage(route, context, "route", "OUTPUT_INVALID", &response)
-                        .await?;
+                    self.record_usage(
+                        route,
+                        context,
+                        "route",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
+                    .await?;
                     return Err(error.into());
                 }
-                self.record_usage(route, context, "route", "COMPLETED", &response)
+                self.record_usage(route, context, "route", "COMPLETED", &response, &metadata)
                     .await?;
                 Ok(LeadRun {
                     decision,
@@ -556,7 +894,7 @@ impl AgentRuntime {
         }
     }
 
-    pub async fn run_supervisor<P: AgentProvider>(
+    pub async fn run_operation_manager<P: AgentProvider>(
         &self,
         route: &ExecutableAgentRoute,
         context: &AgentCallContext,
@@ -564,9 +902,9 @@ impl AgentRuntime {
         event: &SupervisorEvent,
         ledger: &mut SupervisorLedger,
     ) -> Result<SupervisorRun, AgentRuntimeError> {
-        if route.role != "supervisor" {
+        if route.role != "operation_manager" {
             return Err(AgentRuntimeError::RouteUnavailable {
-                role: "supervisor".into(),
+                role: "operation_manager".into(),
                 message: format!("the selected route is for {}", route.role),
             });
         }
@@ -579,34 +917,76 @@ impl AgentRuntime {
         {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: route.role.clone(),
-                message: "the supervisor event belongs to another campaign/session".into(),
+                message: "the operation_manager event belongs to another campaign/session".into(),
             });
         }
-        let prompt = supervisor_prompt(policy, event);
+        let context_json = serde_json::json!({
+            "policy": policy_view.effective_policy,
+            "policyRevision": policy_view.revision,
+            "event": {
+                "trigger": event.trigger.as_str(),
+                "failedAttempts": event.failed_attempts,
+                "repeatedRepairs": event.repeated_repairs,
+                "reviewerBlocked": event.reviewer_blocked,
+                "noProgressPercent": event.no_progress_percent,
+                "riskEscalated": event.risk_escalated,
+                "budgetWarningPercent": event.budget_warning_percent,
+                "specAmbiguous": event.spec_ambiguous,
+                "providerFailures": event.provider_failures,
+                "cancelled": event.cancelled,
+                "ownerMessage": event.owner_message,
+            }
+        })
+        .to_string();
+        let (bundle, metadata) = self
+            .prepare_bundle(
+                route,
+                context,
+                "supervise",
+                BundleOptions {
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                None,
+                None,
+            )
+            .await?;
         let response = self
             .call_provider(
                 route,
                 context,
                 provider,
-                &prompt,
-                supervisor::SUPERVISION_FINDING_SCHEMA,
+                &bundle,
+                &metadata,
                 route.route.max_output_tokens,
             )
             .await?;
-        let output: SupervisorModelOutput = match serde_json::from_str(&response.content) {
-            Ok(output) => output,
-            Err(error) => {
-                self.record_usage(route, context, "supervise", "OUTPUT_INVALID", &response)
+        let output: SupervisorModelOutput =
+            match self.decode_role_output("operation_manager", "supervise", &response) {
+                Ok(output) => output,
+                Err(error) => {
+                    self.record_usage(
+                        route,
+                        context,
+                        "supervise",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
                     .await?;
-                return Err(AgentRuntimeError::OutputInvalid {
-                    schema: supervisor::SUPERVISION_FINDING_SCHEMA.into(),
-                    detail: error.to_string(),
-                });
-            }
-        };
+                    return Err(error);
+                }
+            };
         if let Err(error) = admit_supervisor_output(policy, event, ledger, &output, Utc::now()) {
-            self.record_usage(route, context, "supervise", "OUTPUT_REJECTED", &response)
-                .await?;
+            self.record_usage(
+                route,
+                context,
+                "supervise",
+                "OUTPUT_REJECTED",
+                &response,
+                &metadata,
+            )
+            .await?;
             return Err(error.into());
         }
         ledger.findings = ledger.findings.saturating_add(1);
@@ -615,7 +995,7 @@ impl AgentRuntime {
             ledger.interventions = ledger.interventions.saturating_add(1);
             ledger.last_intervention_at = Some(Utc::now());
         }
-        self.record_usage(route, context, "supervise", "COMPLETED", &response)
+        self.record_usage(route, context, "supervise", "COMPLETED", &response, &metadata)
             .await?;
         Ok(SupervisorRun {
             output,
@@ -725,14 +1105,14 @@ impl AgentRuntime {
         route: &ExecutableAgentRoute,
         context: &AgentCallContext,
         provider: &P,
-        prompt: &str,
-        expected_schema: &str,
+        bundle: &PromptBundle,
+        metadata: &RoleExecutionMetadata,
         max_output_tokens: u32,
     ) -> Result<AgentProviderResponse, AgentRuntimeError> {
-        if prompt.len() > MAX_PROVIDER_PROMPT_BYTES {
+        if bundle.system_prompt.len() > MAX_PROVIDER_PROMPT_BYTES {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: route.role.clone(),
-                message: "the assembled prompt exceeds the context bound".into(),
+                message: "the assembled prompt bundle exceeds the context bound".into(),
             });
         }
         if max_output_tokens == 0 || max_output_tokens > route.route.max_output_tokens {
@@ -753,14 +1133,23 @@ impl AgentRuntime {
             model: route.route.model.clone(),
             base_url: route.route.base_url.clone(),
             thinking: route.route.thinking,
-            system_prompt: format!(
-                "You are the Software Factory {} role. Return only one JSON object for {expected_schema}. \
-                 Model output is advisory; Core validates it and grants no authority.",
-                route.definition.display_name
+            action: bundle.action.clone(),
+            system_prompt: bundle.system_prompt.clone(),
+            user_prompt: format!(
+                "Execute the frozen `{}` action for role `{}` using only the Core bundle. Return exactly one JSON object for `{}`.",
+                bundle.action, bundle.role, bundle.schema_id
             ),
-            user_prompt: prompt.into(),
-            expected_schema: expected_schema.into(),
+            expected_schema: bundle.schema_id.clone(),
             max_output_tokens,
+            role_definition_revision: metadata.role_definition_revision,
+            route_revision: metadata.route_revision,
+            prompt_bundle_revision: metadata.prompt_bundle_revision.clone(),
+            prompt_bundle_sha256: metadata.prompt_bundle_sha256.clone(),
+            skill_revisions: metadata.skill_revisions.clone(),
+            skill_hashes: metadata.skill_hashes.clone(),
+            schema_sha256: metadata.schema_sha256.clone(),
+            reviewer_mode: metadata.reviewer_mode_str(),
+            reviewer_specialization: metadata.reviewer_specialization_str(),
         };
         provider.complete(request).await.map_err(Into::into)
     }
@@ -772,6 +1161,7 @@ impl AgentRuntime {
         purpose: &str,
         outcome: &str,
         response: &AgentProviderResponse,
+        metadata: &RoleExecutionMetadata,
     ) -> Result<(), AgentRuntimeError> {
         self.database
             .record_role_usage(NewRoleUsage {
@@ -790,6 +1180,7 @@ impl AgentRuntime {
                 latency_ms: response.latency_ms,
                 usage_known: response.usage_known,
                 outcome,
+                metadata,
             })
             .await?;
         Ok(())
@@ -807,6 +1198,7 @@ pub struct TriageRun {
 pub struct PlannerRun {
     pub model: WorkGraphModel,
     pub graph: ValidatedWorkGraph,
+    pub review_plan: crate::planning::ReviewPlan,
     pub route: RouteEvidence,
 }
 
@@ -850,8 +1242,9 @@ pub fn validate_output_for_schema(
             review_fleet::validate_receipt_shape(output_json).map_err(|error| error.to_string())?;
         }
         "factory.triage_decision.v1" => {
-            let model =
-                decode_agentic_triage(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            let model: AgenticTriageModel =
+                output_contracts::decode_typed("triage", "assess", output_json.as_bytes())
+                    .map_err(|error| error.to_string())?;
             let Some(signals) = triage_signals else {
                 return Err("triage verdict requires the deterministic signals".into());
             };
@@ -863,8 +1256,9 @@ pub fn validate_output_for_schema(
             }
         }
         "factory.work_graph.v1" => {
-            let model =
-                decode_work_graph(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            let model: WorkGraphModel =
+                output_contracts::decode_typed("planner", "work-graph", output_json.as_bytes())
+                    .map_err(|error| error.to_string())?;
             let graph = validate_work_graph(&model, allowed_paths)?;
             for unit in &graph.units {
                 for path in &unit.paths {
@@ -882,8 +1276,9 @@ pub fn validate_output_for_schema(
             }
         }
         "factory.spec_draft.v1" => {
-            let model =
-                decode_spec_draft(output_json.as_bytes()).map_err(|error| error.to_string())?;
+            let model: SpecDraftModel =
+                output_contracts::decode_typed("spec_manager", "specify", output_json.as_bytes())
+                    .map_err(|error| error.to_string())?;
             let Some(units) = graph_units else {
                 return Err("spec verdict requires the frozen WorkGraph".into());
             };
@@ -950,44 +1345,6 @@ pub fn route_rank(route: ChangeRoute) -> u8 {
     }
 }
 
-fn triage_prompt(objective: &str, signals: &TriageSignals, schema: &serde_json::Value) -> String {
-    format!(
-        "Classify one request. You may propose requestKind, route, assurance and what is unknown; \
-         Core applies deterministic floors and never accepts a lower route or assurance. Do not invent \
-         project facts. Objective (bounded): {objective}\nDeterministic signals: {signals}\n\nJSON Schema:\n{schema}",
-        signals = serde_json::to_string(signals).unwrap_or_else(|_| "{}".into()),
-    )
-}
-
-fn planner_prompt(allowed_paths: &[String], schema: &serde_json::Value) -> String {
-    format!(
-        "Produce one WorkGraph proposal. Units must be non-empty, dependencies acyclic and every path \
-         inside the frozen scope. Do not emit explore/research handoffs and do not approve a candidate. \
-         Allowed paths: {allowed_paths:?}\n\nJSON Schema:\n{schema}"
-    )
-}
-
-fn spec_prompt(graph: &ValidatedWorkGraph, revision: u32, schema: &serde_json::Value) -> String {
-    format!(
-        "Produce one specification revision for the frozen WorkGraph. Every requirement must name an \
-         exact workUnitId, have observable acceptance cases and at least one negative case. Revision: \
-         {revision}. WorkGraph: {graph}\n\nJSON Schema:\n{schema}",
-        graph = serde_json::to_string(graph).unwrap_or_else(|_| "{}".into()),
-    )
-}
-
-fn lead_prompt(snapshot: &RoutingSnapshot, reason: &str) -> String {
-    format!(
-        "You are the Lead coordinator. Do not plan, decompose work, write a specification, write code \
-         or review a candidate. Choose exactly one next role from Core state or escalate to the owner. \
-         Return only this JSON object: {{\"schema\":\"factory.routing_decision.v1\",\
-         \"campaignId\":\"...\",\"operationId\":\"...\",\"nextRole\":\"...\",\"task\":\"route|triage|plan|specify|explore|research|implement|repair|review|supervise\",\
-         \"reason\":\"...\",\"escalateToOwner\":false,\"confidence\":0}}. Unknown fields are rejected. \
-         Ambiguity reason: {reason}\nCore state: {snapshot}",
-        snapshot = serde_json::to_string(&snapshot_json(snapshot)).unwrap_or_else(|_| "{}".into()),
-    )
-}
-
 fn snapshot_json(snapshot: &RoutingSnapshot) -> serde_json::Value {
     serde_json::json!({
         "campaignId": snapshot.campaign_id,
@@ -1008,33 +1365,74 @@ fn snapshot_json(snapshot: &RoutingSnapshot) -> serde_json::Value {
     })
 }
 
-fn supervisor_prompt(policy: &AgentSupervisorPolicy, event: &SupervisorEvent) -> String {
-    format!(
-        "Diagnose one bounded campaign event and return {{\"finding\": <factory.supervision_finding.v1>, \
-         \"proposal\": <factory.intervention_proposal.v1>|null}}. You are read-only: never mutate state, \
-         approve a candidate, grant authority or call another role. Decision must be one of CONTINUE, \
-         RETRY, REPLAN, ESCALATE, PAUSE, ABORT. ESCALATE and ABORT require the Owner. A finding must cite \
-         resolvable evidence. Policy: {policy}\nEvent: {event}\n\nFinding fields: schema, findingId, \
-         campaignId, operationId, supervisorSessionId, trigger, category, severity, summary, evidenceRefs, \
-         observedMetrics, hypothesis, confidence, proposedInterventionId, createdAt. Proposal fields: \
-         schema, proposalId, findingId, decision, targetRole, reason, expectedEffect, risk, requiresOwner, \
-         evidenceRefs, expiresAt, idempotencyKey, createdAt.",
-        policy = serde_json::to_string(policy).unwrap_or_else(|_| "{}".into()),
-        event = serde_json::to_string(&serde_json::json!({
-            "trigger": event.trigger.as_str(),
-            "failedAttempts": event.failed_attempts,
-            "repeatedRepairs": event.repeated_repairs,
-            "reviewerBlocked": event.reviewer_blocked,
-            "noProgressPercent": event.no_progress_percent,
-            "riskEscalated": event.risk_escalated,
-            "budgetWarningPercent": event.budget_warning_percent,
-            "specAmbiguous": event.spec_ambiguous,
-            "providerFailures": event.provider_failures,
-            "cancelled": event.cancelled,
-            "ownerMessage": event.owner_message,
-        }))
-        .unwrap_or_else(|_| "{}".into()),
-    )
+fn review_floor_input_from_handoff(
+    handoff: &crate::db::AgentHandoffRecord,
+) -> crate::planning::route::ReviewFloorInput {
+    use crate::execution_profile::ReviewPolicy;
+    use crate::planning::PlanningLane;
+    let inputs = &handoff.envelope.inputs;
+    let lane = inputs
+        .get("planningLane")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| match value {
+            "DIRECT" => Some(PlanningLane::Direct),
+            "DELEGATED" => Some(PlanningLane::Delegated),
+            "FORMAL_SPEC" => Some(PlanningLane::FormalSpec),
+            "REPAIR" => Some(PlanningLane::Repair),
+            _ => None,
+        })
+        .or_else(|| {
+            inputs
+                .get("route")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| match value {
+                    "DIRECT" => Some(PlanningLane::Direct),
+                    "DELEGATED" => Some(PlanningLane::Delegated),
+                    "FORMAL_SPEC" => Some(PlanningLane::FormalSpec),
+                    "REPAIR" => Some(PlanningLane::Repair),
+                    _ => None,
+                })
+        })
+        .unwrap_or_else(|| match handoff.envelope.constraints.assurance {
+            crate::agentic::Assurance::Elevated | crate::agentic::Assurance::Critical => {
+                PlanningLane::FormalSpec
+            }
+            _ => PlanningLane::Delegated,
+        });
+    let flags = |name: &str| inputs.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let tags = |name: &str| {
+        inputs
+            .get(name)
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let project_policy = inputs
+        .get("reviewPolicy")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ReviewPolicy>(value).ok())
+        .unwrap_or_default();
+    let mut input = crate::planning::route::ReviewFloorInput::new(
+        lane,
+        handoff.envelope.constraints.assurance,
+        handoff.envelope.constraints.risk,
+    );
+    input.public_contract = flags("publicContract");
+    input.data_or_schema = flags("dataOrSchema");
+    input.security_boundary = flags("securityBoundary");
+    input.project_policy = project_policy;
+    input.check_tags = tags("checkTags");
+    input.quality_profile_tags = tags("qualityProfileTags");
+    if let Some(profile) = inputs.get("qualityProfile").and_then(serde_json::Value::as_str) {
+        input.quality_profile_tags.push(profile.to_owned());
+    }
+    input
 }
 
 /// In-memory liveness guard. A streaming route is cancelled only when the

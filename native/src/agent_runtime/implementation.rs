@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::agent_assets::BundleOptions;
 use crate::agent_handoff::{HandoffEnvelope, HandoffTask};
+use crate::output_contracts;
 use crate::agent_roles::{AgentRoleClass, ToolPack};
 use crate::db::{AgentHandoffRecord, AgentLease, AgentRepairPacket, AgentSession, Database};
 use crate::lead::{is_safe_relative_path, path_within};
@@ -276,48 +278,105 @@ impl AgentRuntime {
         validate_writer_handoff(&handoff, context, role, Utc::now())?;
         let facts =
             load_writer_facts(self.database(), role, &handoff, &session, Utc::now()).await?;
-        let bundle = load_writer_context_bundle(self.database(), role, &facts, &handoff).await?;
-        let schema = change_set_schema();
-        let prompt = writer_prompt(role, &facts, &bundle, &schema);
+        let context_bundle = load_writer_context_bundle(self.database(), role, &facts, &handoff).await?;
+        let context_json = serde_json::json!({
+            "facts": {
+                "role": role.as_str(),
+                "workUnitId": facts.work_unit_id,
+                "leaseId": facts.lease_id,
+                "leaseGeneration": facts.lease_generation,
+                "baseSha": facts.base_sha,
+                "candidateOrdinal": facts.candidate_ordinal,
+                "parentCandidateSha": facts.parent_candidate_sha,
+                "repairPacketId": facts.repair_packet_id,
+                "allowedPaths": facts.allowed_paths,
+                "forbiddenPaths": facts.forbidden_paths,
+                "allowedCommands": facts.allowed_commands,
+                "maxOutputBytes": facts.max_output_bytes,
+                "repairPacket": facts.repair_packet.as_ref().map(|packet| serde_json::json!({
+                    "packetId": packet.packet_id,
+                    "rejectedCandidateSha": packet.rejected_candidate_sha,
+                    "candidateOrdinal": packet.candidate_ordinal,
+                    "nextCandidateOrdinal": packet.next_candidate_ordinal,
+                    "failedCheckRefs": packet.failed_check_refs,
+                    "findingRefs": packet.finding_refs,
+                    "rejectedEvidenceRefs": packet.rejected_evidence_refs,
+                })),
+            },
+            "handoffInputs": handoff.envelope.inputs,
+            "constraints": handoff.envelope.constraints,
+            "contextBundle": context_bundle,
+        })
+        .to_string();
+        let action = match role {
+            WriterRole::Implementer => "implement",
+            WriterRole::Repairer => "repair",
+        };
+        let (prompt_bundle, metadata) = self
+            .prepare_bundle(
+                route,
+                context,
+                action,
+                BundleOptions {
+                    repo_operations: true,
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                None,
+                None,
+            )
+            .await?;
         let response = self
             .call_provider(
                 route,
                 context,
                 provider,
-                &prompt,
-                CHANGE_SET_SCHEMA,
+                &prompt_bundle,
+                &metadata,
                 route.route.max_output_tokens,
             )
             .await?;
         if response.provider != route.route.provider || response.model != route.route.model {
-            self.record_usage(route, context, role.purpose(), "OUTPUT_REJECTED", &response)
+            self.record_usage(route, context, role.purpose(), "OUTPUT_REJECTED", &response, &metadata)
                 .await?;
             return Err(ImplementationError::Route(
                 "the provider response does not match the effective route".into(),
             ));
         }
         if response.content.len() > facts.max_output_bytes as usize {
-            self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response)
+            self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response, &metadata)
                 .await?;
             return Err(ImplementationError::ChangeSet(format!(
                 "change-set output exceeds max_output_bytes ({})",
                 facts.max_output_bytes
             )));
         }
-        let model = match decode_change_set(response.content.as_bytes()) {
-            Ok(model) => model,
-            Err(detail) => {
-                self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response)
+        let model: ChangeSetModel =
+            match output_contracts::decode_typed::<ChangeSetModel>(
+                role.as_str(),
+                action,
+                response.content.as_bytes(),
+            ) {
+                Ok(model) => model,
+                Err(error) => {
+                    self.record_usage(
+                        route,
+                        context,
+                        role.purpose(),
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
                     .await?;
-                return Err(ImplementationError::ChangeSet(detail));
-            }
-        };
+                    return Err(ImplementationError::ChangeSet(error.to_string()));
+                }
+            };
         if let Err(detail) = validate_change_set_model(&model, &facts) {
-            self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response)
+            self.record_usage(route, context, role.purpose(), "OUTPUT_INVALID", &response, &metadata)
                 .await?;
             return Err(ImplementationError::ChangeSet(detail));
         }
-        self.record_usage(route, context, role.purpose(), "COMPLETED", &response)
+        self.record_usage(route, context, role.purpose(), "COMPLETED", &response, &metadata)
             .await?;
         Ok(ImplementationRun {
             model,
@@ -1130,52 +1189,6 @@ pub(crate) async fn validate_change_set_for_handoff(
         .map_err(|error| error.to_string())?;
     let model = decode_change_set(output_json.as_bytes())?;
     validate_change_set_model(&model, &facts)
-}
-
-fn writer_prompt(
-    role: WriterRole,
-    facts: &WriterFacts,
-    bundle: &WriterContextBundle,
-    schema: &Value,
-) -> String {
-    let packet = facts
-        .repair_packet
-        .as_ref()
-        .map(|packet| {
-            serde_json::json!({
-                "packetId": packet.packet_id,
-                "rejectedCandidateSha": packet.rejected_candidate_sha,
-                "candidateOrdinal": packet.candidate_ordinal,
-                "nextCandidateOrdinal": packet.next_candidate_ordinal,
-                "failedCheckRefs": packet.failed_check_refs,
-                "findingRefs": packet.finding_refs,
-                "rejectedEvidenceRefs": packet.rejected_evidence_refs,
-            })
-        })
-        .unwrap_or(Value::Null);
-    format!(
-        "Produce one bounded change set for the Software Factory {role} role. Return only one JSON \
-         object for {CHANGE_SET_SCHEMA}. Core owns the lease, base, candidate ordinal, paths, commands \
-         and acceptance: do not approve, accept, merge, deploy, select tools, widen paths or reuse \
-         rejected evidence. WorkUnit: {work_unit}. Lease: {lease} generation {generation}. Base: \
-         {base}. Candidate ordinal: {ordinal}. Parent candidate: {parent}. Repair packet: {packet}. \
-         Allowed paths: {allowed:?}. Forbidden paths: {forbidden:?}. Frozen commands (exact strings \
-         only): {commands:?}. Core read-only bundle (authoritative; do not invent facts): {bundle}.\n\n\
-         JSON Schema:\n{schema}",
-        role = role.as_str(),
-        work_unit = facts.work_unit_id,
-        lease = facts.lease_id,
-        generation = facts.lease_generation,
-        base = facts.base_sha,
-        ordinal = facts.candidate_ordinal,
-        parent = facts.parent_candidate_sha.as_deref().unwrap_or("null"),
-        packet = packet,
-        allowed = facts.allowed_paths,
-        forbidden = facts.forbidden_paths,
-        commands = facts.allowed_commands,
-        bundle = serde_json::to_string(bundle).unwrap_or_else(|_| "{}".into()),
-        schema = serde_json::to_string(schema).unwrap_or_else(|_| "{}".into()),
-    )
 }
 
 fn parse_rfc3339(value: &str) -> Option<DateTime<Utc>> {
