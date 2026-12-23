@@ -83,6 +83,68 @@ class PlannerResponseTests(unittest.TestCase):
         )
 
 
+class NegativeCheckSemanticsTests(unittest.TestCase):
+    def test_negative_tag_is_a_negative_case_and_custom_kinds_remain_open(self) -> None:
+        fixture = load_fixture()
+        ctx = {
+            "projectId": "project-1",
+            "actionId": "action-1",
+            "requestId": "request-1",
+            "objective": "Add the deterministic Compose fixture candidate.",
+            "baseRevision": "base-1",
+            "projectConfigHash": "b" * 64,
+            "qualityProfile": {
+                "requiredKinds": ["functional", "custom-check"],
+                "requiredTags": ["negative"],
+            },
+            "provider": "fixture",
+            "model": "fixture-model",
+            "allowedPaths": ["src"],
+            "capabilities": ["repository-edit", "generic-toolchain"],
+            "checks": [
+                {
+                    "id": "functional",
+                    "kind": "custom-check",
+                    "description": "custom positive check",
+                    "command": ["true"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30,
+                },
+                {
+                    "id": "tagged-negative",
+                    "kind": "custom-check",
+                    "tags": ["negative"],
+                    "description": "tagged negative check",
+                    "command": ["false"],
+                    "expectExit": 1,
+                    "timeoutSecs": 30,
+                },
+            ],
+        }
+        body = content(
+            fixture.assessment(
+                "Objective: Add the deterministic Compose fixture candidate."
+                ". Project: project-1. Action: action-1. Request: request-1.",
+                ctx,
+            )
+        )
+        self.assertEqual(
+            [check["id"] for check in body["proposal"]["acceptanceCriteria"]],
+            ["functional"],
+        )
+        self.assertEqual(
+            [check["id"] for check in body["proposal"]["negativeCases"]],
+            ["tagged-negative"],
+        )
+        self.assertEqual(
+            body["proposal"]["qualityProfile"],
+            {
+                "requiredKinds": ["functional", "custom-check"],
+                "requiredTags": ["negative"],
+            },
+        )
+
+
 class EnvironmentReviewResponseTests(unittest.TestCase):
     def test_review_echoes_the_exact_plan_identity(self) -> None:
         fixture = load_fixture()
@@ -432,7 +494,10 @@ class PhaseTraversalTests(unittest.TestCase):
             "objective": "Add the deterministic Compose fixture candidate.",
             "baseRevision": "base-1",
             "projectConfigHash": "b" * 64,
-            "qualityProfile": "generic",
+            "qualityProfile": {
+                "requiredKinds": ["build", "test", "functional", "negative"],
+                "requiredTags": [],
+            },
             "provider": "fixture",
             "model": "fixture-model",
             "allowedPaths": ["src"],
@@ -600,7 +665,10 @@ class R5ContextRaceTests(unittest.TestCase):
             "objective": "Add the deterministic Compose fixture candidate.",
             "baseRevision": "base-1",
             "projectConfigHash": "b" * 64,
-            "qualityProfile": "generic",
+            "qualityProfile": {
+                "requiredKinds": ["build", "test", "functional", "negative"],
+                "requiredTags": [],
+            },
             "provider": "fixture",
             "model": "fixture-model",
             "allowedPaths": ["src"],
@@ -916,7 +984,10 @@ class UnknownPhaseFailsClosedTests(unittest.TestCase):
             "objective": objective,
             "baseRevision": "base-1",
             "projectConfigHash": "b" * 64,
-            "qualityProfile": "generic",
+            "qualityProfile": {
+                "requiredKinds": ["build", "test", "functional", "negative"],
+                "requiredTags": [],
+            },
             "provider": "fixture",
             "model": "fixture-model",
             "allowedPaths": ["src"],

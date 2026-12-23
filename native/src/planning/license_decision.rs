@@ -33,8 +33,8 @@ use super::lead_classification::{
     ClassificationRefusal, VerifiedLicenseMandate, is_sha256, sha256_hex,
 };
 use super::license_policy::{
-    CatalogEntry, LicenseContext, LicenseDecision, default_binding_sha256, default_catalog,
-    default_catalog_sha256, default_profile, default_profile_sha256, evaluate,
+    CatalogEntry, LicenseContext, LicenseDecision, LicensePolicySnapshot, binding_sha256,
+    default_catalog, default_catalog_sha256, evaluate, policy_sha256,
 };
 use serde::{Deserialize, Serialize};
 
@@ -242,7 +242,14 @@ impl StageBinding {
             return Err(LicenseDecisionRefusal::PolicyBindingIncomplete);
         }
         if plan.plan.license_inventory.catalog_sha256 != default_catalog_sha256()
-            || plan.plan.license_inventory.profile_sha256 != default_profile_sha256()
+            || plan
+                .plan
+                .license_inventory
+                .license_policy
+                .validate()
+                .is_err()
+            || plan.plan.license_inventory.policy_sha256
+                != policy_sha256(&plan.plan.license_inventory.license_policy)
         {
             return Err(LicenseDecisionRefusal::PolicyMismatch);
         }
@@ -320,7 +327,14 @@ impl StageBinding {
             return Err(LicenseDecisionRefusal::PolicyBindingIncomplete);
         }
         if plan.plan.license_inventory.catalog_sha256 != default_catalog_sha256()
-            || plan.plan.license_inventory.profile_sha256 != default_profile_sha256()
+            || plan
+                .plan
+                .license_inventory
+                .license_policy
+                .validate()
+                .is_err()
+            || plan.plan.license_inventory.policy_sha256
+                != policy_sha256(&plan.plan.license_inventory.license_policy)
         {
             return Err(LicenseDecisionRefusal::PolicyMismatch);
         }
@@ -376,12 +390,65 @@ fn validate_candidate(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_license_policy() -> LicensePolicySnapshot {
+    LicensePolicySnapshot {
+        allowed: [
+            "0BSD",
+            "Apache-2.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "BSD-4-Clause",
+            "BSD-4-Clause-UC",
+            "BSL-1.0",
+            "CC0-1.0",
+            "GPL-2.0-only",
+            "GPL-2.0-or-later",
+            "GPL-3.0-only",
+            "GPL-3.0-or-later",
+            "ISC",
+            "LGPL-2.0-only",
+            "LGPL-2.0-or-later",
+            "LGPL-2.1-only",
+            "LGPL-2.1-or-later",
+            "LGPL-3.0-only",
+            "LGPL-3.0-or-later",
+            "MIT",
+            "MIT-0",
+            "MPL-2.0",
+            "NCSA",
+            "OpenSSL",
+            "PostgreSQL",
+            "Python-2.0",
+            "Unlicense",
+            "Zlib",
+            "curl",
+            "publicDomain",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        denied: [
+            "AGPL-3.0-only",
+            "AGPL-3.0-or-later",
+            "BUSL-1.1",
+            "Commons-Clause",
+            "SSPL-1.0",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        allow_unfree: true,
+    }
+}
+
 /// Exact policy + stage binding persisted with the decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyBinding {
     catalog_sha256: String,
     profile_sha256: String,
     policy_sha256: String,
+    license_policy: LicensePolicySnapshot,
     stage: StageBinding,
 }
 
@@ -399,7 +466,14 @@ impl PolicyBinding {
         identity_facts: &BoundIdentityFacts,
     ) -> Result<Self, LicenseDecisionRefusal> {
         let stage = StageBinding::from_plan(plan, evidence_bundle, candidate, identity_facts)?;
-        Self::from_stage(catalog_sha256, profile_sha256, policy_sha256, stage)
+        let license_policy = plan.plan.license_inventory.license_policy.clone();
+        Self::from_stage(
+            catalog_sha256,
+            profile_sha256,
+            policy_sha256,
+            &license_policy,
+            stage,
+        )
     }
 
     /// Bind a decision to a real frozen spec and its real inventory. A
@@ -417,29 +491,38 @@ impl PolicyBinding {
     ) -> Result<Self, LicenseDecisionRefusal> {
         let stage =
             StageBinding::from_spec(plan, spec, evidence_bundle, candidate, identity_facts)?;
-        Self::from_stage(catalog_sha256, profile_sha256, policy_sha256, stage)
+        let license_policy = plan.plan.license_inventory.license_policy.clone();
+        Self::from_stage(
+            catalog_sha256,
+            profile_sha256,
+            policy_sha256,
+            &license_policy,
+            stage,
+        )
     }
 
     fn from_stage(
         catalog_sha256: impl Into<String>,
         profile_sha256: impl Into<String>,
         policy_sha256: impl Into<String>,
+        license_policy: &LicensePolicySnapshot,
         stage: StageBinding,
     ) -> Result<Self, LicenseDecisionRefusal> {
         let catalog_sha256 = catalog_sha256.into();
         let profile_sha256 = profile_sha256.into();
         let policy_sha256 = policy_sha256.into();
-        if catalog_sha256 != default_catalog_sha256() || profile_sha256 != default_profile_sha256()
+        if catalog_sha256 != default_catalog_sha256()
+            || license_policy.validate().is_err()
+            || profile_sha256 != super::license_policy::policy_sha256(license_policy)
+            || policy_sha256 != binding_sha256(default_catalog(), license_policy)
         {
-            return Err(LicenseDecisionRefusal::PolicyMismatch);
-        }
-        if policy_sha256 != default_binding_sha256() {
             return Err(LicenseDecisionRefusal::PolicyMismatch);
         }
         Ok(Self {
             catalog_sha256,
             profile_sha256,
             policy_sha256,
+            license_policy: license_policy.clone(),
             stage,
         })
     }
@@ -454,10 +537,12 @@ impl PolicyBinding {
         candidate: CandidateBinding,
         identity_facts_receipt_digest: &str,
     ) -> Self {
+        let license_policy = test_license_policy();
         Self {
             catalog_sha256: default_catalog_sha256().to_owned(),
-            profile_sha256: default_profile_sha256().to_owned(),
-            policy_sha256: default_binding_sha256().to_owned(),
+            profile_sha256: super::license_policy::policy_sha256(&license_policy),
+            policy_sha256: binding_sha256(default_catalog(), &license_policy),
+            license_policy,
             stage: StageBinding {
                 stage: if spec_sha256.is_some() {
                     StageKind::SpecInventoryEvidence
@@ -486,6 +571,10 @@ impl PolicyBinding {
 
     pub fn policy_sha256(&self) -> &str {
         &self.policy_sha256
+    }
+
+    pub fn license_policy(&self) -> &LicensePolicySnapshot {
+        &self.license_policy
     }
 
     pub fn stage(&self) -> &StageBinding {
@@ -1904,11 +1993,15 @@ fn verify_against_source_asset(
 
     // Binding: current policy, tagged real artefact, no disguised config/base.
     if context.binding.catalog_sha256() != default_catalog_sha256()
-        || context.binding.profile_sha256() != default_profile_sha256()
+        || context.binding.license_policy().validate().is_err()
+        || context.binding.profile_sha256()
+            != super::license_policy::policy_sha256(context.binding.license_policy())
     {
         return Err(LicenseDecisionRefusal::PolicyMismatch);
     }
-    if context.binding.policy_sha256() != default_binding_sha256() {
+    if context.binding.policy_sha256()
+        != binding_sha256(default_catalog(), context.binding.license_policy())
+    {
         return Err(LicenseDecisionRefusal::PolicyMismatch);
     }
     if context.binding.identity_facts_receipt_digest()
@@ -2228,13 +2321,13 @@ fn verify_against_source_asset(
         &review.license_expression,
         LicenseContext::Closure,
         default_catalog(),
-        default_profile(),
+        context.binding.license_policy(),
     );
     let software_verdict = match evaluate(
         &review.selected_branch,
         LicenseContext::Closure,
         default_catalog(),
-        default_profile(),
+        context.binding.license_policy(),
     ) {
         LicenseDecision::Allowed => "ALLOWED",
         LicenseDecision::Unknown => "UNKNOWN_CLASSIFIED",
@@ -2386,7 +2479,7 @@ fn verify_against_source_asset(
             &document.license,
             LicenseContext::Closure,
             default_catalog(),
-            default_profile(),
+            context.binding.license_policy(),
         ) {
             LicenseDecision::Allowed => "ALLOWED",
             LicenseDecision::Unknown => "UNKNOWN_CLASSIFIED",
@@ -2629,6 +2722,7 @@ pub struct LicenseDecisionOverlayContext<'a> {
     pub inventory_sha256: &'a str,
     pub evidence_bundle_sha256: &'a str,
     pub base_commit: &'a str,
+    pub license_policy: &'a LicensePolicySnapshot,
     pub delegation_revoked: bool,
     /// The current verified identity-facts receipt. The decision must be the
     /// exact decision made from this receipt, not merely the same plan.
@@ -3289,8 +3383,9 @@ pub fn verify_license_decision_overlay(
         return Err(LicenseDecisionRefusal::EvidenceBundleMismatch);
     }
     if record.catalog_sha256 != default_catalog_sha256()
-        || record.profile_sha256 != default_profile_sha256()
-        || record.policy_sha256 != default_binding_sha256()
+        || context.license_policy.validate().is_err()
+        || record.profile_sha256 != super::license_policy::policy_sha256(context.license_policy)
+        || record.policy_sha256 != binding_sha256(default_catalog(), context.license_policy)
     {
         return Err(LicenseDecisionRefusal::PolicyMismatch);
     }

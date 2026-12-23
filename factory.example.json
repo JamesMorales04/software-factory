@@ -104,6 +104,9 @@
         "url": "https://github.com/example/example-project.git",
         "defaultBranch": "main"
       },
+      "allowedPaths": [
+        "."
+      ],
       "exclusions": [
         "node_modules",
         "dist",
@@ -115,24 +118,13 @@
         "generic-toolchain"
       ],
       "qualityProfile": {
-        "requiredChecks": [
-          {
-            "kind": "build",
-            "required": true
-          },
-          {
-            "kind": "test",
-            "required": true
-          },
-          {
-            "kind": "functional",
-            "required": true
-          },
-          {
-            "kind": "negative",
-            "required": true
-          }
-        ]
+        "requiredKinds": [
+          "build",
+          "test",
+          "functional",
+          "negative"
+        ],
+        "requiredTags": []
       },
       "licensePolicy": {
         "allowed": [

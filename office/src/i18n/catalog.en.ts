@@ -681,6 +681,7 @@ export const en = {
   "request.plan.objective": "Objective",
   "request.plan.classRisk": "Class / risk",
   "request.plan.qualityProfile": "Quality profile",
+  "request.plan.qualityProfileValue": "Kinds: {kinds} · Tags: {tags}",
   "request.plan.route": "Route",
   "request.plan.bounds": "Execution bounds",
   "request.plan.checks": "Checks",
@@ -2079,34 +2080,47 @@ export const en = {
   "projects.detail.configureError": "Automatic project configuration failed.",
   "projects.detail.excludedPaths": "Excluded paths",
   "projects.detail.excludedPathsHelp":
-    "All repository paths are editable by default. Add paths or globs the Lead must not modify; sensitive paths are always excluded.",
+    "Paths or globs excluded from writes. Hard-excluded secret and credential paths always stay excluded.",
   "projects.detail.excludedPathsPlaceholder":
     "generated, docs/private.md, *.snap",
-  "projects.detail.savePolicy": "Save exclusions",
-  "projects.detail.policySaved": "Exclusions saved.",
-  "projects.detail.policyError": "Exclusions could not be saved.",
-  "projects.detail.capabilitiesReadOnly":
-    "Chosen automatically by the Lead during configuration; change them by chatting with the Lead.",
-  "projects.detail.qualityProfileReadOnly":
-    "Derived verification contract; not selected manually.",
-  "projects.config.title": "Project configuration — {id}",
-  "projects.config.revision": "Revision {revision}",
-  "projects.config.base": "base",
-  "projects.config.hash": "hash",
-  "projects.config.allowedPaths":
-    "Repository boundary (outer limit, comma separated)",
-  "projects.config.allowedPathsPlaceholder": ".",
-  "projects.config.allowedPathsHelp":
-    "`.` means the disposable repository root. This is only the outer boundary: the Planner decides each WorkGraph unit's exact paths and Office shows them read-only in the Campaign. Do not enumerate files here.",
-  "projects.config.allowedPathsDefaultNote":
-    "An empty field defaults to `.` (the repository root boundary) on save.",
-  "projects.config.capabilities": "Capabilities",
-  "projects.config.qualityProfile": "Quality profile",
-  "projects.config.active": "Active",
-  "projects.config.save": "Save project config",
-  "projects.config.saving": "Saving…",
-  "projects.config.notice":
-    "Project config revision {revision} saved ({hash}).",
+  "projects.detail.configTitle": "Project configuration",
+  "projects.detail.configDescription":
+    "Core-owned paths, open capability tokens, quality policy and license policy. Saving creates a new configuration revision.",
+  "projects.detail.savePolicy": "Save configuration",
+  "projects.detail.savingPolicy": "Saving…",
+  "projects.detail.policySaved": "Project configuration saved.",
+  "projects.detail.policyError": "Project configuration could not be saved.",
+  "projects.detail.capabilities": "Capabilities",
+  "projects.detail.capabilitiesPlaceholder":
+    "repository-edit, generic-toolchain",
+  "projects.detail.capabilitiesHelp":
+    "Optional open capability tokens, comma separated. Core validates each token without a closed allowlist.",
+  "projects.detail.qualityProfile": "Quality profile",
+  "projects.detail.qualityKinds": "Required check kinds",
+  "projects.detail.qualityKindsPlaceholder":
+    "build, test, functional, negative",
+  "projects.detail.qualityTags": "Required check tags",
+  "projects.detail.qualityTagsPlaceholder": "e2e, regression",
+  "projects.detail.qualityProfileHelp":
+    "Open kind and tag tokens required on checks. `negative` can be a check kind or tag; no preset list is enforced.",
+  "projects.detail.licensePolicy": "License policy",
+  "projects.detail.licenseAllowed": "Allowed licenses",
+  "projects.detail.licenseAllowedPlaceholder": "MIT, Apache-2.0, BSD-3-Clause",
+  "projects.detail.licenseDenied": "Denied licenses",
+  "projects.detail.licenseDeniedPlaceholder": "GPL-3.0-only, AGPL-3.0-only",
+  "projects.detail.licenseAllowUnfree": "Allow unfree packages",
+  "projects.detail.licenseHelp":
+    "License identifiers, comma separated. Denied licenses take precedence over allowed licenses.",
+  "projects.detail.configActive": "Project configuration active",
+  "projects.detail.activeHelp":
+    "Inactive configurations fail closed before execution.",
+  "projects.detail.summaryNone": "None",
+  "projects.detail.summaryKinds": "Required kinds: {value}",
+  "projects.detail.summaryTags": "Required tags: {value}",
+  "projects.detail.summaryLicenseAllowed": "Allowed: {value}",
+  "projects.detail.summaryLicenseDenied": "Denied: {value}",
+  "projects.detail.summaryUnfreeAllowed": "Unfree packages allowed",
+  "projects.detail.summaryUnfreeDenied": "Unfree packages denied",
   "projects.count": "{count} Projects",
   "projects.countOne": "{count} Project",
   "projects.openIssues": "GitHub integration",
@@ -2219,12 +2233,15 @@ export const en = {
   "projects.detail.noActiveCampaigns": "No active Campaigns.",
   "projects.detail.pendingDecisions": "Pending decisions: {count}",
   "projects.detail.noPendingDecisions": "No pending decisions.",
-  "projects.detail.capabilitiesTitle": "Tooling and capabilities",
   "projects.detail.noCapabilities":
-    "No capabilities are granted. Configure them explicitly before execution.",
-  "projects.detail.qualityProfile": "Quality profile",
+    "No capabilities are configured. Execution can still run with direct tools; add tokens to narrow or declare capabilities.",
   "projects.detail.configRevision": "Configuration revision",
-  "projects.detail.allowedPaths": "Repository boundary (outer limit)",
+  "projects.detail.allowedPaths": "Allowed paths",
+  "projects.detail.allowedPathsPlaceholder":
+    "Empty or `.` for the whole repository",
+  "projects.detail.allowedPathsHelp":
+    "Optional outer boundary. Leave empty or use `.` for allow-all (the whole repository minus exclusions and hard-excluded secrets), or enter comma-separated paths. The Planner still chooses each work unit's exact paths.",
+  "projects.detail.allowedPathsSummaryAll": "Whole repository (allow-all)",
   "projects.detail.toolingTitle": "Toolchain discovery",
   "projects.detail.toolingDescription":
     "A bounded scan reads known manifests from the frozen base commit. The result is advisory evidence, not proof that a command succeeds and not a capability grant.",
@@ -2244,19 +2261,7 @@ export const en = {
   "projects.detail.suggestedChecks": "Suggested safe checks",
   "projects.detail.noSuggestedChecks":
     "No check command was inferred from the available evidence.",
-  "projects.detail.allowedPathsRequired":
-    "Repository boundary (outer limit) for suggested capabilities",
-  "projects.detail.allowedPathsHelp":
-    "`.` is the disposable repository root and only the outer boundary. The Planner decides the exact WorkGraph unit paths; Office shows them read-only in the Campaign. Leave the field empty to send `.`.",
-  "projects.detail.allowedPathsEmptyNote":
-    "No narrower project boundary is stored; `.` represents the disposable repository root.",
-  "projects.detail.applyCapabilities": "Apply suggested capabilities",
-  "projects.detail.applying": "Applying…",
-  "projects.detail.applied":
-    "Suggested capabilities were added to the Project configuration revision.",
   "projects.detail.errorScan": "Toolchain discovery failed.",
-  "projects.detail.errorApply":
-    "Suggested capabilities could not be applied. Refresh the summary and retry.",
   "projects.detail.checkId": "Check",
   "projects.detail.checkKind": "Kind",
   "projects.detail.checkCommand": "Command",

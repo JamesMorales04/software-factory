@@ -20,7 +20,25 @@ use super::http::ApiClient;
 
 pub const PROJECT_ALLOWED_PATHS: &[&str] = &["src"];
 pub const PROJECT_CAPABILITIES: &[&str] = &["repository-edit", "generic-toolchain"];
-pub const PROJECT_QUALITY_PROFILE: &str = "generic";
+pub const PROJECT_QUALITY_KINDS: &[&str] = &["build", "test", "functional", "negative"];
+pub const PROJECT_QUALITY_TAGS: &[&str] = &[];
+pub const PROJECT_LICENSE_ALLOWED: &[&str] = &["MIT", "Apache-2.0", "BSD-3-Clause"];
+pub const PROJECT_LICENSE_DENIED: &[&str] = &[];
+
+fn project_quality_profile() -> Value {
+    json!({
+        "requiredKinds": PROJECT_QUALITY_KINDS,
+        "requiredTags": PROJECT_QUALITY_TAGS,
+    })
+}
+
+fn project_license_policy() -> Value {
+    json!({
+        "allowed": PROJECT_LICENSE_ALLOWED,
+        "denied": PROJECT_LICENSE_DENIED,
+        "allowUnfree": false,
+    })
+}
 pub const DEFAULT_REASONING_NOTE: &str =
     "the canonical deterministic profile; no turns, attempts, cumulative tokens or monetary cap";
 pub const DEFAULT_PROVIDER: &str = "opencode-go";
@@ -310,7 +328,8 @@ fn config_is_bound(config: &Value) -> bool {
     config.get("active").and_then(Value::as_bool) == Some(true)
         && same_list(config.get("allowedPaths"), PROJECT_ALLOWED_PATHS)
         && same_list(config.get("capabilities"), PROJECT_CAPABILITIES)
-        && config.get("qualityProfile").and_then(Value::as_str) == Some(PROJECT_QUALITY_PROFILE)
+        && config.get("qualityProfile") == Some(&project_quality_profile())
+        && config.get("licensePolicy") == Some(&project_license_policy())
 }
 
 fn config_payload(config: &Value) -> Result<Value> {
@@ -323,7 +342,8 @@ fn config_payload(config: &Value) -> Result<Value> {
         "expectedRevision": revision,
         "allowedPaths": PROJECT_ALLOWED_PATHS,
         "capabilities": PROJECT_CAPABILITIES,
-        "qualityProfile": PROJECT_QUALITY_PROFILE,
+        "qualityProfile": project_quality_profile(),
+        "licensePolicy": project_license_policy(),
         "active": true,
     }))
 }
@@ -699,7 +719,8 @@ pub fn plan_document(options: &BindOptions) -> Value {
                 "config": {
                     "allowedPaths": PROJECT_ALLOWED_PATHS,
                     "capabilities": PROJECT_CAPABILITIES,
-                    "qualityProfile": PROJECT_QUALITY_PROFILE,
+                    "qualityProfile": project_quality_profile(),
+                    "licensePolicy": project_license_policy(),
                     "active": true,
                 },
             },
@@ -1086,7 +1107,8 @@ mod apply_tests {
                     "active": true,
                     "allowedPaths": ["src"],
                     "capabilities": ["repository-edit", "generic-toolchain"],
-                    "qualityProfile": "generic",
+                    "qualityProfile": project_quality_profile(),
+                    "licensePolicy": project_license_policy(),
                     "configHash": "h".repeat(64),
                     "baseCommit": "b".repeat(40),
                 })
@@ -1125,6 +1147,8 @@ mod apply_tests {
         assert!(requests[1].path.ends_with("/config"));
         assert_eq!(requests[2].method, "PUT");
         assert!(requests[2].body.contains("\"expectedRevision\":1"));
+        assert!(requests[2].body.contains("\"requiredKinds\""));
+        assert!(requests[2].body.contains("\"licensePolicy\""));
         assert_eq!(requests[3].path, "/execution-profiles");
         assert_eq!(requests[4].method, "POST");
         assert!(requests[4].body.contains("\"category\":\"BALANCED\""));

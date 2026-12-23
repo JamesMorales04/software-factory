@@ -21,12 +21,12 @@ use serde_json::Value;
 
 use crate::planning::environment::{
     BuildNetwork, ClosureLicense, EnvironmentBlockerCode, EnvironmentError, FetchNetwork,
-    LicenseEntry, LicenseInventory, LicenseVersionState, NetworkPolicy, ResourceLimits,
-    SourceLicenseOrigin,
+    LicenseEntry, LicenseVersionState, NetworkPolicy, ResourceLimits, SourceLicenseOrigin,
+    is_substrate_license_entry, license_entries_sha256,
 };
 use crate::planning::license_policy::{
-    LicenseContext, LicenseDecision, default_catalog, default_catalog_sha256, default_profile,
-    default_profile_sha256, evaluate,
+    LicenseContext, LicenseDecision, LicensePolicySnapshot, default_catalog,
+    default_catalog_sha256, evaluate, policy_sha256,
 };
 
 use super::request::BuilderRequest;
@@ -853,11 +853,12 @@ pub fn validate_resolution_plan(
         ));
     }
     validate_nixpkgs_pin(&plan)?;
+    validate_plan_license_policy(&plan)?;
     let nix = plan.get("nix").unwrap_or(&null);
     if require_bool(nix.get("allowUnfree"), "plan.nix.allowUnfree")? {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentLicenseDenied,
-            "allowUnfree must remain false",
+            "the Nix global allowUnfree switch must remain false",
         ));
     }
     validate_sandbox(nix.get("sandbox").unwrap_or(&null))?;
@@ -1016,11 +1017,31 @@ pub fn validate_spec_and_plan(
         ));
     }
     validate_nixpkgs_pin(&plan)?;
+    let plan_policy = validate_plan_license_policy(&plan)?;
+    let spec_policy = validate_spec_license_policy(&spec)?;
+    if plan_policy != spec_policy {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the frozen spec license policy snapshot does not match the plan inventory",
+        ));
+    }
+    let inventory = require_mapping(
+        plan.get("licenseInventory").unwrap_or(&null),
+        "plan.licenseInventory",
+    )?;
+    if spec.get("licensePolicySha256") != inventory.get("policySha256")
+        || spec.get("licenseCatalogSha256") != inventory.get("catalogSha256")
+    {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the frozen spec license policy hashes do not match the plan inventory",
+        ));
+    }
     let nix = plan.get("nix").unwrap_or(&null);
     if require_bool(nix.get("allowUnfree"), "plan.nix.allowUnfree")? {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentLicenseDenied,
-            "allowUnfree must remain false; an unfree package requires an exact owner override",
+            "the Nix global allowUnfree switch must remain false; an unfree package requires the frozen project policy and an exact owner override",
         ));
     }
     validate_sandbox(nix.get("sandbox").unwrap_or(&null))?;
@@ -1744,11 +1765,7 @@ fn parse_license_entries(entries: &[Value]) -> Result<Vec<LicenseEntry>, Environ
 
 pub fn core_entries_sha256(entries: &[Value]) -> Result<String, EnvironmentError> {
     let entries = parse_license_entries(entries)?;
-    let inventory = LicenseInventory {
-        entries,
-        ..LicenseInventory::default()
-    };
-    Ok(inventory.compute_sbom_sha256())
+    Ok(license_entries_sha256(&entries))
 }
 
 pub fn validate_sbom_binding(spec: &Value, plan: &Value) -> Result<String, EnvironmentError> {
@@ -1799,7 +1816,117 @@ pub fn validate_sbom_binding(spec: &Value, plan: &Value) -> Result<String, Envir
     Ok(computed)
 }
 
-pub fn validate_license_expression(value: &str) -> Result<(), EnvironmentError> {
+/// Parse and validate the frozen project policy carried by a plan inventory.
+pub fn validate_plan_license_policy(
+    plan: &Value,
+) -> Result<LicensePolicySnapshot, EnvironmentError> {
+    let null = Value::Null;
+    let inventory = require_mapping(
+        plan.get("licenseInventory").unwrap_or(&null),
+        "plan.licenseInventory",
+    )?;
+    let raw_policy = inventory.get("licensePolicy").ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentPlanInvalid,
+            "the plan license inventory has no frozen licensePolicy",
+        )
+    })?;
+    let policy = parse_policy_snapshot(raw_policy, "plan.licenseInventory.licensePolicy")?;
+    if require_str(
+        inventory.get("policyRevision"),
+        "plan.licenseInventory.policyRevision",
+        128,
+    )? != LICENSE_POLICY_REVISION
+    {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentLicenseUnknown,
+            "the license inventory uses an unknown policy revision",
+        ));
+    }
+    let catalog_sha = require_str(
+        inventory.get("catalogSha256"),
+        "plan.licenseInventory.catalogSha256",
+        64,
+    )?;
+    if !is_sha256(&catalog_sha) || catalog_sha != default_catalog_sha256() {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the license inventory catalogue hash is inconsistent",
+        ));
+    }
+    let policy_sha = require_str(
+        inventory.get("policySha256"),
+        "plan.licenseInventory.policySha256",
+        64,
+    )?;
+    if !is_sha256(&policy_sha) || policy_sha != policy_sha256(&policy) {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the license inventory policy digest does not match its frozen policy",
+        ));
+    }
+    Ok(policy)
+}
+
+/// Parse and validate the frozen project policy carried by an environment spec.
+pub fn validate_spec_license_policy(
+    spec: &Value,
+) -> Result<LicensePolicySnapshot, EnvironmentError> {
+    let raw_policy = spec.get("licensePolicy").ok_or_else(|| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentSpecInvalid,
+            "the frozen spec has no licensePolicy snapshot",
+        )
+    })?;
+    let policy = parse_policy_snapshot(raw_policy, "spec.licensePolicy")?;
+    let policy_sha = require_str(
+        spec.get("licensePolicySha256"),
+        "spec.licensePolicySha256",
+        64,
+    )?;
+    if !is_sha256(&policy_sha) || policy_sha != policy_sha256(&policy) {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the frozen spec license policy digest does not match its policy",
+        ));
+    }
+    let catalog_sha = require_str(
+        spec.get("licenseCatalogSha256"),
+        "spec.licenseCatalogSha256",
+        64,
+    )?;
+    if !is_sha256(&catalog_sha) || catalog_sha != default_catalog_sha256() {
+        return Err(builder_error(
+            EnvironmentBlockerCode::EnvironmentHashMismatch,
+            "the frozen spec license catalogue hash is inconsistent",
+        ));
+    }
+    Ok(policy)
+}
+
+fn parse_policy_snapshot(
+    value: &Value,
+    label: &str,
+) -> Result<LicensePolicySnapshot, EnvironmentError> {
+    let snapshot: LicensePolicySnapshot =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentPlanInvalid,
+                format!("{label} is missing or invalid: {error}"),
+            )
+        })?;
+    snapshot.normalized().map_err(|error| {
+        builder_error(
+            EnvironmentBlockerCode::EnvironmentPlanInvalid,
+            format!("{label} is invalid: {error}"),
+        )
+    })
+}
+
+pub fn validate_license_expression(
+    value: &str,
+    policy: &LicensePolicySnapshot,
+) -> Result<(), EnvironmentError> {
     let value = value.trim();
     if value.is_empty() || matches!(value, "NONE" | "NOASSERTION" | "UNLICENSED" | "UNKNOWN") {
         return Err(builder_error(
@@ -1807,16 +1934,11 @@ pub fn validate_license_expression(value: &str) -> Result<(), EnvironmentError> 
             format!("the license expression {value:?} is unknown"),
         ));
     }
-    match evaluate(
-        value,
-        LicenseContext::Selected,
-        default_catalog(),
-        default_profile(),
-    ) {
+    match evaluate(value, LicenseContext::Selected, default_catalog(), policy) {
         LicenseDecision::Allowed => Ok(()),
         LicenseDecision::Denied => Err(builder_error(
             EnvironmentBlockerCode::EnvironmentLicenseDenied,
-            format!("the license expression {value} is denied by policy"),
+            format!("the license expression {value} is denied by the frozen project policy"),
         )),
         LicenseDecision::Unknown | LicenseDecision::NotEvaluated => Err(builder_error(
             EnvironmentBlockerCode::EnvironmentLicenseUnknown,
@@ -2000,7 +2122,10 @@ fn validate_source_license_origin(
     Ok(origin)
 }
 
-pub fn validate_closure_licenses(entries: &Value) -> Result<Vec<ClosureLicense>, EnvironmentError> {
+pub fn validate_closure_licenses(
+    entries: &Value,
+    policy: &LicensePolicySnapshot,
+) -> Result<Vec<ClosureLicense>, EnvironmentError> {
     let entries = require_list(entries, "closure license entries")?;
     if entries.len() > MAX_CLOSURE_PACKAGES {
         return Err(builder_error(
@@ -2060,17 +2185,19 @@ pub fn validate_closure_licenses(entries: &Value) -> Result<Vec<ClosureLicense>,
             (version, None)
         };
         let unfree = require_bool(entry.get("unfree"), "closure license unfree")?;
-        if unfree {
+        if unfree && !policy.allow_unfree {
             return Err(builder_error(
                 EnvironmentBlockerCode::EnvironmentUnfreeRequiresOwner,
-                format!("transitive closure package {name} {version} is unfree"),
+                format!(
+                    "transitive closure package {name} {version} is unfree and the frozen project policy does not allow unfree packages"
+                ),
             ));
         }
         match evaluate(
             &license_value,
             LicenseContext::Closure,
             default_catalog(),
-            default_profile(),
+            policy,
         ) {
             LicenseDecision::Allowed => {}
             LicenseDecision::Denied => {
@@ -2152,31 +2279,12 @@ pub fn validate_license_inventory(spec: &Value, plan: &Value) -> Result<Value, E
         plan.get("licenseInventory").unwrap_or(&null),
         "plan.licenseInventory",
     )?;
-    if require_bool(
-        inventory.get("allowUnfree"),
-        "plan.licenseInventory.allowUnfree",
-    )? {
-        return Err(builder_error(
-            EnvironmentBlockerCode::EnvironmentLicenseDenied,
-            "the license inventory must keep allowUnfree=false",
-        ));
-    }
-    if inventory.get("policyRevision").and_then(Value::as_str) != Some(LICENSE_POLICY_REVISION) {
-        return Err(builder_error(
-            EnvironmentBlockerCode::EnvironmentLicenseUnknown,
-            "the license inventory uses an unknown policy revision",
-        ));
-    }
-    if inventory.get("catalogSha256").and_then(Value::as_str) != Some(default_catalog_sha256()) {
+    let policy = validate_plan_license_policy(plan)?;
+    let spec_policy = validate_spec_license_policy(spec)?;
+    if policy != spec_policy {
         return Err(builder_error(
             EnvironmentBlockerCode::EnvironmentHashMismatch,
-            "the license inventory catalogue hash is inconsistent",
-        ));
-    }
-    if inventory.get("profileSha256").and_then(Value::as_str) != Some(default_profile_sha256()) {
-        return Err(builder_error(
-            EnvironmentBlockerCode::EnvironmentHashMismatch,
-            "the license inventory profile hash is inconsistent",
+            "the frozen spec license policy snapshot does not match the plan inventory",
         ));
     }
     let blockers: &[Value] = match inventory.get("blockers") {
@@ -2215,17 +2323,31 @@ pub fn validate_license_inventory(spec: &Value, plan: &Value) -> Result<Value, E
         let name = require_str(entry.get("name"), "license entry name", 200)?;
         let version = require_str(entry.get("version"), "license entry version", 64)?;
         let license = require_str(entry.get("license"), "license entry license", 200)?;
-        validate_license_expression(&license)?;
-        if require_bool(entry.get("unfree"), "license entry unfree")?
-            && entry
+        let parsed = parse_license_entries(std::slice::from_ref(entry))?;
+        if !is_substrate_license_entry(&parsed[0]) {
+            validate_license_expression(&license, &policy)?;
+        }
+        if require_bool(entry.get("unfree"), "license entry unfree")? {
+            if !policy.allow_unfree {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentLicenseDenied,
+                    format!(
+                        "{name} {version} is unfree and the frozen project policy does not allow unfree packages"
+                    ),
+                ));
+            }
+            if entry
                 .get("ownerOverrideId")
                 .and_then(Value::as_str)
                 .is_none_or(str::is_empty)
-        {
-            return Err(builder_error(
-                EnvironmentBlockerCode::EnvironmentUnfreeRequiresOwner,
-                format!("{name} {version} is unfree and the inventory has no owner override id"),
-            ));
+            {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentUnfreeRequiresOwner,
+                    format!(
+                        "{name} {version} is unfree and the inventory has no owner override id"
+                    ),
+                ));
+            }
         }
         by_package.insert((name.to_lowercase(), version), license);
     }
@@ -2243,8 +2365,16 @@ pub fn validate_license_inventory(spec: &Value, plan: &Value) -> Result<Value, E
         let version = get_str(package, "version");
         let license = get_str(package, "license");
         validate_package_source(package)?;
-        validate_license_expression(&license)?;
+        validate_license_expression(&license, &policy)?;
         if require_bool(package.get("unfree"), "package unfree")? {
+            if !policy.allow_unfree {
+                return Err(builder_error(
+                    EnvironmentBlockerCode::EnvironmentLicenseDenied,
+                    format!(
+                        "{name} {version} is unfree and the frozen project policy does not allow unfree packages"
+                    ),
+                ));
+            }
             let matching = overrides.iter().any(|override_value| {
                 let Some(override_value) = override_value.as_object() else {
                     return false;
@@ -2644,6 +2774,7 @@ pub fn validate_environment_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn resources_are_bounded() {
@@ -2745,6 +2876,268 @@ mod tests {
         assert_eq!(
             error.code,
             EnvironmentBlockerCode::EnvironmentSecretDetected
+        );
+    }
+
+    fn policy_snapshot_value(allowed: &[&str], denied: &[&str], allow_unfree: bool) -> Value {
+        serde_json::json!({
+            "allowed": allowed,
+            "denied": denied,
+            "allowUnfree": allow_unfree,
+        })
+    }
+
+    fn plan_with_policy(policy: Value) -> Value {
+        let snapshot: LicensePolicySnapshot = serde_json::from_value(policy.clone()).unwrap();
+        serde_json::json!({
+            "licenseInventory": {
+                "schemaVersion": 1,
+                "policyRevision": LICENSE_POLICY_REVISION,
+                "catalogSha256": default_catalog_sha256(),
+                "policySha256": policy_sha256(&snapshot),
+                "licensePolicy": policy,
+                "entries": [],
+                "overrides": [],
+                "blockers": [],
+                "inventorySha256": "a".repeat(64),
+                "sbomSha256": "b".repeat(64),
+            }
+        })
+    }
+
+    fn spec_with_policy(policy: Value) -> Value {
+        let snapshot: LicensePolicySnapshot = serde_json::from_value(policy.clone()).unwrap();
+        serde_json::json!({
+            "licensePolicy": policy,
+            "licensePolicySha256": policy_sha256(&snapshot),
+            "licenseCatalogSha256": default_catalog_sha256(),
+            "licenseInventorySha256": "a".repeat(64),
+            "sbomSha256": "b".repeat(64),
+        })
+    }
+
+    #[test]
+    fn builder_requires_frozen_policy_snapshot_and_exact_hashes() {
+        let policy = policy_snapshot_value(&["MIT"], &[], false);
+        let plan = plan_with_policy(policy.clone());
+        let parsed = validate_plan_license_policy(&plan).unwrap();
+        assert_eq!(parsed.allowed, vec!["MIT".to_owned()]);
+
+        let mut tampered_hash = plan.clone();
+        tampered_hash["licenseInventory"]["policySha256"] = json!("0".repeat(64));
+        assert_eq!(
+            validate_plan_license_policy(&tampered_hash)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentHashMismatch
+        );
+
+        let mut tampered_catalog = plan.clone();
+        tampered_catalog["licenseInventory"]["catalogSha256"] = json!("0".repeat(64));
+        assert_eq!(
+            validate_plan_license_policy(&tampered_catalog)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentHashMismatch
+        );
+
+        let mut missing_policy = plan.clone();
+        missing_policy["licenseInventory"]
+            .as_object_mut()
+            .unwrap()
+            .remove("licensePolicy");
+        assert_eq!(
+            validate_plan_license_policy(&missing_policy)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentPlanInvalid
+        );
+
+        let invalid_policy = policy_snapshot_value(&["MIT", "MIT"], &[], false);
+        let mut invalid_plan = plan_with_policy(policy.clone());
+        invalid_plan["licenseInventory"]["licensePolicy"] = invalid_policy;
+        assert_eq!(
+            validate_plan_license_policy(&invalid_plan)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentPlanInvalid
+        );
+
+        let spec = spec_with_policy(policy.clone());
+        assert!(validate_spec_license_policy(&spec).is_ok());
+        let mut missing_spec = spec.clone();
+        missing_spec
+            .as_object_mut()
+            .unwrap()
+            .remove("licensePolicy");
+        assert_eq!(
+            validate_spec_license_policy(&missing_spec)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentSpecInvalid
+        );
+        let mut bad_spec = spec;
+        bad_spec["licensePolicySha256"] = json!("0".repeat(64));
+        assert_eq!(
+            validate_spec_license_policy(&bad_spec).unwrap_err().code,
+            EnvironmentBlockerCode::EnvironmentHashMismatch
+        );
+    }
+
+    fn inventory_plan(policy: Value, entries: Vec<Value>, packages: Vec<Value>) -> (Value, Value) {
+        let mut plan = plan_with_policy(policy.clone());
+        plan["licenseInventory"]["entries"] = Value::Array(entries);
+        plan["packages"] = Value::Array(packages);
+        (spec_with_policy(policy), plan)
+    }
+
+    #[test]
+    fn builder_license_inventory_and_closure_follow_the_frozen_project_policy() {
+        let mit_policy = policy_snapshot_value(&["MIT"], &[], false);
+        let mit_entry = json!({
+            "name": "sample", "version": "1.0.0", "license": "MIT",
+            "source": "nixpkgs", "sha256": "", "unfree": false,
+            "ownerOverrideId": null, "attribution": ""
+        });
+        let mit_package = json!({
+            "name": "sample", "version": "1.0.0", "license": "MIT",
+            "source": "nixpkgs", "attr": "sample", "sha256": "", "unfree": false,
+            "attribution": ""
+        });
+        let (spec, plan) = inventory_plan(
+            mit_policy.clone(),
+            vec![mit_entry.clone()],
+            vec![mit_package.clone()],
+        );
+        assert!(validate_license_inventory(&spec, &plan).is_ok());
+
+        let gpl_entry = json!({
+            "name": "sample", "version": "1.0.0", "license": "GPL-3.0-or-later",
+            "source": "nixpkgs", "sha256": "", "unfree": false,
+            "ownerOverrideId": null, "attribution": ""
+        });
+        let gpl_package = json!({
+            "name": "sample", "version": "1.0.0", "license": "GPL-3.0-or-later",
+            "source": "nixpkgs", "attr": "sample", "sha256": "", "unfree": false,
+            "attribution": ""
+        });
+        let (gpl_spec, gpl_plan) = inventory_plan(
+            mit_policy.clone(),
+            vec![gpl_entry.clone()],
+            vec![gpl_package.clone()],
+        );
+        assert_eq!(
+            validate_license_inventory(&gpl_spec, &gpl_plan)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentLicenseUnknown
+        );
+
+        let denied_policy = policy_snapshot_value(&["MIT"], &["MIT"], false);
+        let (denied_spec, denied_plan) = inventory_plan(
+            denied_policy.clone(),
+            vec![mit_entry.clone()],
+            vec![mit_package.clone()],
+        );
+        assert_eq!(
+            validate_license_inventory(&denied_spec, &denied_plan)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentLicenseDenied
+        );
+
+        let other_policy = policy_snapshot_value(&["MIT", "Apache-2.0"], &[], false);
+        let (mismatch_spec, mismatch_plan) =
+            inventory_plan(mit_policy.clone(), vec![mit_entry], vec![mit_package]);
+        let mut mismatch_spec = mismatch_spec;
+        let other = spec_with_policy(other_policy);
+        mismatch_spec["licensePolicy"] = other["licensePolicy"].clone();
+        mismatch_spec["licensePolicySha256"] = other["licensePolicySha256"].clone();
+        assert_eq!(
+            validate_license_inventory(&mismatch_spec, &mismatch_plan)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentHashMismatch
+        );
+
+        let closure_gpl = json!([{
+            "path": format!("/nix/store/{}-sample-1.0.0", "a".repeat(32)),
+            "name": "sample", "version": "1.0.0", "license": "GPL-3.0-or-later",
+            "unfree": false
+        }]);
+        let parsed_mit: LicensePolicySnapshot = serde_json::from_value(mit_policy).unwrap();
+        assert_eq!(
+            validate_closure_licenses(&closure_gpl, &parsed_mit)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentLicenseUnknown
+        );
+        let parsed_gpl: LicensePolicySnapshot =
+            serde_json::from_value(policy_snapshot_value(&["GPL-3.0-or-later"], &[], false))
+                .unwrap();
+        assert!(validate_closure_licenses(&closure_gpl, &parsed_gpl).is_ok());
+
+        let closure_unfree = json!([{
+            "path": format!("/nix/store/{}-sample-1.0.0", "a".repeat(32)),
+            "name": "sample", "version": "1.0.0", "license": "MIT",
+            "unfree": true
+        }]);
+        assert_eq!(
+            validate_closure_licenses(&closure_unfree, &parsed_mit)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentUnfreeRequiresOwner
+        );
+        let parsed_unfree: LicensePolicySnapshot =
+            serde_json::from_value(policy_snapshot_value(&["MIT"], &[], true)).unwrap();
+        assert!(validate_closure_licenses(&closure_unfree, &parsed_unfree).is_ok());
+    }
+
+    #[test]
+    fn builder_unfree_policy_requires_policy_and_owner_override() {
+        let mit_entry = json!({
+            "name": "proprietary", "version": "1.0.0", "license": "MIT",
+            "source": "nixpkgs", "sha256": "", "unfree": true,
+            "ownerOverrideId": "override-1", "attribution": ""
+        });
+        let mit_package = json!({
+            "name": "proprietary", "version": "1.0.0", "license": "MIT",
+            "source": "nixpkgs", "attr": "proprietary", "sha256": "",
+            "unfree": true, "attribution": ""
+        });
+        let closure = json!({"package": "proprietary", "version": "1.0.0",
+            "license": "MIT", "reason": "Owner approved exactly",
+            "decisionId": "decision-1"});
+
+        let blocked = policy_snapshot_value(&["MIT"], &[], false);
+        let (spec, plan) = inventory_plan(
+            blocked.clone(),
+            vec![mit_entry.clone()],
+            vec![mit_package.clone()],
+        );
+        let mut plan = plan;
+        plan["licenseInventory"]["overrides"] = json!([closure.clone()]);
+        assert_eq!(
+            validate_license_inventory(&spec, &plan).unwrap_err().code,
+            EnvironmentBlockerCode::EnvironmentLicenseDenied
+        );
+
+        let allowed = policy_snapshot_value(&["MIT"], &[], true);
+        let (spec, plan) = inventory_plan(
+            allowed.clone(),
+            vec![mit_entry.clone()],
+            vec![mit_package.clone()],
+        );
+        let mut plan = plan;
+        plan["licenseInventory"]["overrides"] = json!([closure]);
+        assert!(validate_license_inventory(&spec, &plan).is_ok());
+
+        let no_override = inventory_plan(allowed, vec![mit_entry], vec![mit_package]);
+        assert_eq!(
+            validate_license_inventory(&no_override.0, &no_override.1)
+                .unwrap_err()
+                .code,
+            EnvironmentBlockerCode::EnvironmentUnfreeRequiresOwner
         );
     }
 }

@@ -14069,6 +14069,7 @@ fn blocked_environment_plan(
     revision: u32,
     risk_class: &str,
     conventions: &factory_native::planning::environment::ProjectConventions,
+    license_policy: &factory_native::planning::license_policy::LicensePolicySnapshot,
     blocker: factory_native::planning::environment::EnvironmentBlocker,
     builder: factory_native::planning::environment::EnvironmentBuilderDescriptor,
 ) -> factory_native::planning::environment::EnvironmentPlan {
@@ -14106,7 +14107,7 @@ fn blocked_environment_plan(
         },
         resources: ResourceLimits::default(),
         network: NetworkPolicy::default(),
-        license_inventory: LicenseInventory::default(),
+        license_inventory: LicenseInventory::new(license_policy.clone()),
         license_inventory_sha256: String::new(),
         builder,
         resolution: None,
@@ -14141,6 +14142,9 @@ async fn compile_environment_for_request(
         discover_project_conventions,
     };
     let repository = std::path::PathBuf::from(&config.repository);
+    let license_policy = factory_native::planning::license_policy::LicensePolicySnapshot::from(
+        &config.license_policy,
+    );
     let risk_class = risk_class.to_owned();
     let now = chrono::Utc::now();
     let conventions = match discover_project_conventions(
@@ -14157,6 +14161,7 @@ async fn compile_environment_for_request(
                 revision,
                 &risk_class,
                 &conventions,
+                &license_policy,
                 EnvironmentBlocker {
                     code: error.code,
                     message: error.message,
@@ -14176,6 +14181,7 @@ async fn compile_environment_for_request(
             revision,
             &risk_class,
             &conventions,
+            &license_policy,
             EnvironmentBlocker {
                 code: error.code,
                 message: error.message,
@@ -14205,6 +14211,7 @@ async fn compile_environment_for_request(
                         revision,
                         &risk_class,
                         &conventions,
+                        &license_policy,
                         EnvironmentBlocker {
                             code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentPlanInvalid,
                             message: format!(
@@ -14227,6 +14234,7 @@ async fn compile_environment_for_request(
                 revision,
                 &risk_class,
                 &conventions,
+                &license_policy,
                 EnvironmentBlocker {
                     code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentPlanInvalid,
                     message: format!("the stored intake submission is malformed: {error}"),
@@ -14290,6 +14298,7 @@ async fn compile_environment_for_request(
         risk_class: &risk_class,
         conventions: &conventions,
         requirements: &requirements,
+        license_policy: &license_policy,
         builder: app.environment_builder().descriptor(),
         now,
     }) {
@@ -14314,6 +14323,7 @@ async fn compile_environment_for_request(
                             revision,
                             &risk_class,
                             &conventions,
+                            &license_policy,
                             blocker,
                             app.environment_builder().descriptor(),
                         );
@@ -14340,6 +14350,7 @@ async fn compile_environment_for_request(
                 revision,
                 &risk_class,
                 &conventions,
+                &license_policy,
                 EnvironmentBlocker {
                     code: error.code,
                     message: error.message,
@@ -15115,6 +15126,7 @@ async fn freeze_reviewed_environment(
                     inventory_sha256: &plan.license_inventory_sha256,
                     evidence_bundle_sha256: &evidence_bundle_sha256,
                     base_commit: &plan.base_commit,
+                    license_policy: &plan.license_inventory.license_policy,
                     delegation_revoked,
                     identity_facts: &identity_facts,
                     now: chrono::Utc::now(),
@@ -20663,9 +20675,9 @@ async fn record_license_decision(
         }
     };
     let binding = PolicyBinding::from_plan_inventory_evidence(
-        factory_native::planning::license_policy::default_catalog_sha256(),
-        factory_native::planning::license_policy::default_profile_sha256(),
-        factory_native::planning::license_policy::default_binding_sha256(),
+        plan.plan.license_inventory.catalog_sha256.as_str(),
+        plan.plan.license_inventory.policy_sha256.as_str(),
+        plan.plan.license_inventory.binding_sha256(),
         &plan,
         &evidence_bundle,
         candidate,
@@ -20952,9 +20964,9 @@ async fn get_license_evidence_review(
         Err(_) => return stale("LICENSE_CANDIDATE_INVALID", Some(&plan.plan_sha256)),
     };
     let _binding = match PolicyBinding::from_plan_inventory_evidence(
-        factory_native::planning::license_policy::default_catalog_sha256(),
-        factory_native::planning::license_policy::default_profile_sha256(),
-        factory_native::planning::license_policy::default_binding_sha256(),
+        plan.plan.license_inventory.catalog_sha256.as_str(),
+        plan.plan.license_inventory.policy_sha256.as_str(),
+        plan.plan.license_inventory.binding_sha256(),
         &plan,
         &evidence_bundle,
         candidate,
@@ -21200,9 +21212,9 @@ async fn request_license_evidence_review(
         }
     };
     let binding = PolicyBinding::from_plan_inventory_evidence(
-        factory_native::planning::license_policy::default_catalog_sha256(),
-        factory_native::planning::license_policy::default_profile_sha256(),
-        factory_native::planning::license_policy::default_binding_sha256(),
+        plan.plan.license_inventory.catalog_sha256.as_str(),
+        plan.plan.license_inventory.policy_sha256.as_str(),
+        plan.plan.license_inventory.binding_sha256(),
         &plan,
         &evidence_bundle,
         candidate,
@@ -31813,7 +31825,10 @@ mod tests {
             existing_environment: ExistingEnvironmentKind::None,
         };
         conventions.conventions_sha256 = conventions.compute_sha256();
-        let mut inventory = LicenseInventory::default();
+        let license_policy = factory_native::planning::license_policy::LicensePolicySnapshot::from(
+            &factory_native::lead::LicensePolicy::default(),
+        );
+        let mut inventory = LicenseInventory::new(license_policy);
         inventory.refresh_hashes(&binding.plan_id);
         let builder = EnvironmentBuilderDescriptor {
             image: binding.builder_image.clone(),
@@ -31916,6 +31931,9 @@ mod tests {
             flake_lock_sha256: "a".repeat(64),
             devenv_lock_sha256: String::new(),
             license_inventory_sha256: plan.license_inventory.inventory_sha256.clone(),
+            license_policy: plan.license_inventory.license_policy.clone(),
+            license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+            license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
             sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
             builder_image: plan.builder.image.clone(),
             builder_image_digest: plan.builder.digest.clone(),
@@ -34565,6 +34583,10 @@ mod tests {
                 },
                 ..EnvironmentRequirements::default()
             };
+            let license_policy =
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &config.license_policy,
+                );
             let plan = compile_environment_plan(CompileEnvironmentInput {
                 plan_id: "prepare-frozen-plan".into(),
                 project_id: &record.project_id,
@@ -34575,6 +34597,7 @@ mod tests {
                 risk_class: "R0",
                 conventions: &conventions,
                 requirements: &requirements,
+                license_policy: &license_policy,
                 builder: app.environment_builder().descriptor(),
                 now: chrono::Utc::now(),
             })
@@ -35988,6 +36011,9 @@ mod tests {
                 1,
                 "R0",
                 &conventions,
+                &factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &config.license_policy,
+                ),
                 factory_native::planning::environment::EnvironmentBlocker {
                     code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
                     message: "the fixture builder is unavailable".into(),
@@ -36556,6 +36582,9 @@ mod tests {
                 revision,
                 "R0",
                 &conventions,
+                &factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &config.license_policy,
+                ),
                 factory_native::planning::environment::EnvironmentBlocker {
                     code: factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
                     message: "the fixture builder is unavailable".into(),
@@ -42842,7 +42871,7 @@ mod tests {
                             version: "5.2".into(),
                             version_state:
                                 factory_native::planning::environment::LicenseVersionState::Known,
-                            license: "GPL-3.0-or-later".into(),
+                            license: "MIT".into(),
                             unfree: false,
                             source_origin: None,
                         }],
@@ -43013,7 +43042,7 @@ mod tests {
                             version: "5.2".into(),
                             version_state:
                                 factory_native::planning::environment::LicenseVersionState::Known,
-                            license: "GPL-3.0-or-later".into(),
+                            license: "MIT".into(),
                             unfree: false,
                             source_origin: None,
                         }],
@@ -44296,6 +44325,10 @@ mod tests {
                 },
                 ..EnvironmentRequirements::default()
             };
+            let license_policy =
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(
+                    &fixture.config.license_policy,
+                );
             let plan = compile_environment_plan(CompileEnvironmentInput {
                 plan_id: "generated-plan".into(),
                 project_id: &fixture.project_id,
@@ -44306,6 +44339,7 @@ mod tests {
                 risk_class: "R0",
                 conventions: &conventions,
                 requirements: &requirements,
+                license_policy: &license_policy,
                 builder: fixture.app.environment_builder().descriptor(),
                 now: chrono::Utc::now(),
             })
@@ -44827,6 +44861,157 @@ mod tests {
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
             let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[tokio::test]
+        async fn environment_compile_uses_current_project_policy_and_preserves_frozen_snapshot() {
+            use factory_native::lead::LicensePolicy;
+            use factory_native::planning::environment::EnvironmentPlanStatus;
+
+            let fixture = setup().await;
+            let (status, _) = enable_policy(&fixture).await;
+            assert!(matches!(status, StatusCode::CREATED | StatusCode::OK));
+            let (repository, base) = empty_git_repository();
+            let project = fixture
+                .app
+                .db
+                .register_project(&repository, "environment-project-policy")
+                .await
+                .unwrap();
+            let quality_profile = factory_native::lead::QualityPolicy {
+                required_kinds: vec![
+                    "build".into(),
+                    "test".into(),
+                    "functional".into(),
+                    "negative".into(),
+                ],
+                required_tags: Vec::new(),
+            };
+            let policy_a = LicensePolicy {
+                allowed: vec!["MIT".into()],
+                denied: Vec::new(),
+                allow_unfree: false,
+            };
+            let config = fixture
+                .app
+                .db
+                .update_project_config(
+                    &project.id,
+                    &NewProjectConfig {
+                        expected_revision: 1,
+                        allowed_paths: vec!["src".into()],
+                        excluded_paths: Vec::new(),
+                        capabilities: vec!["repository-edit".to_string()],
+                        quality_profile: quality_profile.clone(),
+                        license_policy: policy_a.clone(),
+                        active: true,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(config.base_commit, base);
+            let (policy_status, _) = enable_policy_for_project(
+                &fixture,
+                &project.id,
+                &config.config_hash,
+                "environment-project-policy-a",
+            )
+            .await;
+            assert!(
+                matches!(policy_status, StatusCode::CREATED | StatusCode::OK),
+                "{policy_status}"
+            );
+            let (status, intake) = send(
+                &fixture.router,
+                "POST",
+                "/intake/requests",
+                Some(json!({
+                    "project_id": project.id,
+                    "objective": "Use a GPL package.",
+                    "execution_profile_id": fixture.profile.id,
+                    "idempotency_key": "environment-project-policy-request",
+                    "environment_constraints": {
+                        "packages": [{
+                            "name": "readline",
+                            "version": "8.2",
+                            "license": "GPL-3.0-or-later",
+                            "source": "nixpkgs",
+                            "attr": "readline",
+                            "sha256": "",
+                            "unfree": false,
+                            "attribution": "GNU Readline"
+                        }]
+                    }
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{intake}");
+            let intake_id = intake["id"].as_str().unwrap().to_string();
+            let record = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            let config_a = fixture
+                .app
+                .db
+                .project_config(&record.project_id)
+                .await
+                .unwrap();
+            let plan_a =
+                compile_environment_for_request(&fixture.app, &record, &config_a, 1, "R0", None)
+                    .await
+                    .unwrap();
+            assert_eq!(plan_a.status, EnvironmentPlanStatus::Blocked);
+            assert_eq!(
+                plan_a.license_inventory.license_policy,
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(&policy_a)
+            );
+            let old_plan_sha = plan_a.plan_sha256.clone();
+            let old_policy_sha = plan_a.license_inventory.policy_sha256.clone();
+
+            let policy_b = LicensePolicy {
+                allowed: vec!["GPL-3.0-or-later".into(), "MIT".into()],
+                denied: Vec::new(),
+                allow_unfree: true,
+            };
+            let config_b = fixture
+                .app
+                .db
+                .update_project_config(
+                    &project.id,
+                    &NewProjectConfig {
+                        expected_revision: config_a.revision,
+                        allowed_paths: config_a.allowed_paths.clone(),
+                        excluded_paths: config_a.excluded_paths.clone(),
+                        capabilities: config_a.capabilities.clone(),
+                        quality_profile: quality_profile.clone(),
+                        license_policy: policy_b.clone(),
+                        active: true,
+                    },
+                )
+                .await
+                .unwrap();
+            fixture
+                .app
+                .set_environment_builder(std::sync::Arc::new(FakeEnvironmentBuilder));
+            let plan_b =
+                compile_environment_for_request(&fixture.app, &record, &config_b, 2, "R0", None)
+                    .await
+                    .unwrap();
+            assert_eq!(plan_b.status, EnvironmentPlanStatus::CoreValidated);
+            assert_eq!(
+                plan_b.license_inventory.license_policy,
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(&policy_b)
+            );
+            assert_ne!(plan_b.license_inventory.policy_sha256, old_policy_sha);
+            assert_ne!(plan_b.plan_sha256, old_plan_sha);
+            assert_eq!(
+                plan_a.license_inventory.license_policy,
+                factory_native::planning::license_policy::LicensePolicySnapshot::from(&policy_a)
+            );
+            assert_eq!(plan_a.plan_sha256, old_plan_sha);
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+            let _ = std::fs::remove_dir_all(repository);
         }
 
         #[tokio::test]

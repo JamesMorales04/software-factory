@@ -5,6 +5,7 @@ import { DeliveryPolicyEditor } from "../components/office/DeliveryPolicyEditor"
 import { StatusBadge } from "../components/office/StatusBadge";
 import { Badge, type BadgeTone } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
+import { Checkbox, Input } from "../components/ui/Field";
 import {
   EmptyState,
   ErrorState,
@@ -16,6 +17,7 @@ import {
   type AutonomyCharter,
   CoreApiError,
   coreApi,
+  type ProjectConfig,
   type ProjectDiscoveryRecord,
   type ProjectSummary,
   type ProjectSyncStatus,
@@ -46,6 +48,65 @@ function healthTone(health: ProjectSummary["github"]["health"]): BadgeTone {
   return "muted";
 }
 
+type ProjectConfigSource = Pick<
+  ProjectConfig,
+  | "allowedPaths"
+  | "excludedPaths"
+  | "capabilities"
+  | "qualityProfile"
+  | "licensePolicy"
+  | "active"
+>;
+
+interface ProjectConfigForm {
+  allowedPaths: string;
+  excludedPaths: string;
+  capabilities: string;
+  qualityKinds: string;
+  qualityTags: string;
+  licenseAllowed: string;
+  licenseDenied: string;
+  allowUnfree: boolean;
+  active: boolean;
+}
+
+function listText(values: string[]): string {
+  return values.join(", ");
+}
+
+function parseList(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function formFromConfig(config: ProjectConfigSource): ProjectConfigForm {
+  return {
+    allowedPaths: listText(config.allowedPaths),
+    excludedPaths: listText(config.excludedPaths),
+    capabilities: listText(config.capabilities),
+    qualityKinds: listText(config.qualityProfile.requiredKinds),
+    qualityTags: listText(config.qualityProfile.requiredTags),
+    licenseAllowed: listText(config.licensePolicy.allowed),
+    licenseDenied: listText(config.licensePolicy.denied),
+    allowUnfree: config.licensePolicy.allowUnfree,
+    active: config.active,
+  };
+}
+
+const EMPTY_CONFIG_FORM: ProjectConfigForm = {
+  allowedPaths: "",
+  excludedPaths: "",
+  capabilities: "",
+  qualityKinds: "",
+  qualityTags: "",
+  licenseAllowed: "",
+  licenseDenied: "",
+  allowUnfree: false,
+  active: true,
+};
+
 export function ProjectDetail() {
   const { projectId = "" } = useParams();
   const { t, formatDate } = useI18n();
@@ -59,7 +120,8 @@ export function ProjectDetail() {
   const [sync, setSync] = useState<ProjectSyncStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [configuring, setConfiguring] = useState(false);
-  const [excludedInput, setExcludedInput] = useState("");
+  const [configForm, setConfigForm] =
+    useState<ProjectConfigForm>(EMPTY_CONFIG_FORM);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [charter, setCharter] = useState<AutonomyCharter | null>(null);
   const [charterError, setCharterError] = useState<string | null>(null);
@@ -97,7 +159,7 @@ export function ProjectDetail() {
         setSummary(nextSummary);
         setDiscovery(nextDiscovery.discovery);
         setSync(nextSync);
-        setExcludedInput((nextSummary.config.excluded_paths ?? []).join(", "));
+        setConfigForm(formFromConfig(nextSummary.config));
       } catch (cause) {
         if (mounted) {
           setError(errorMessage(cause, t("projects.detail.error")));
@@ -148,7 +210,7 @@ export function ProjectDetail() {
     try {
       const next = await coreApi.saveAutonomyCharter(projectId, {
         scopeSummary: summary.project.name.trim() || summary.project.id,
-        excludedPaths: summary.config.excluded_paths ?? [],
+        excludedPaths: summary.config.excludedPaths,
         budgets: {
           maxCostMicros: 100_000_000,
           maxWallClockSecs: 86_400,
@@ -200,7 +262,7 @@ export function ProjectDetail() {
       setSummary(nextSummary);
       setDiscovery(nextDiscovery.discovery);
       setSync(nextSync);
-      setExcludedInput((nextSummary.config.excluded_paths ?? []).join(", "));
+      setConfigForm(formFromConfig(nextSummary.config));
       setNotice(t("projects.detail.configured"));
     } catch (cause) {
       setError(errorMessage(cause, t("projects.detail.configureError")));
@@ -228,6 +290,7 @@ export function ProjectDetail() {
       setSummary(nextSummary);
       setDiscovery(nextDiscovery.discovery);
       setSync(nextSync ?? next);
+      setConfigForm(formFromConfig(nextSummary.config));
       if (next.state === "BEHIND") {
         setNotice(t("projects.detail.syncBehindNotice"));
       } else if (next.state === "DIVERGED") {
@@ -250,33 +313,37 @@ export function ProjectDetail() {
     setError(null);
     setNotice(null);
     try {
-      const excludedPaths = excludedInput
-        .split(",")
-        .map((path) => path.trim())
-        .filter(Boolean);
       const next = await coreApi.updateProjectConfig(projectId, {
         expectedRevision: summary.config.revision,
-        allowedPaths: ["."],
-        excludedPaths,
-        capabilities: summary.config.capabilities,
-        qualityProfile: summary.config.quality_profile,
-        active: summary.config.active,
+        allowedPaths: parseList(configForm.allowedPaths),
+        excludedPaths: parseList(configForm.excludedPaths),
+        capabilities: parseList(configForm.capabilities),
+        qualityProfile: {
+          requiredKinds: parseList(configForm.qualityKinds),
+          requiredTags: parseList(configForm.qualityTags),
+        },
+        licensePolicy: {
+          allowed: parseList(configForm.licenseAllowed),
+          denied: parseList(configForm.licenseDenied),
+          allowUnfree: configForm.allowUnfree,
+        },
+        active: configForm.active,
       });
       setSummary({
         ...summary,
         config: {
-          ...summary.config,
           revision: next.revision,
-          config_hash: next.configHash,
-          allowed_paths: next.allowedPaths,
-          excluded_paths: next.excludedPaths ?? excludedPaths,
+          configHash: next.configHash,
+          allowedPaths: next.allowedPaths,
+          excludedPaths: next.excludedPaths,
           capabilities: next.capabilities,
-          quality_profile: next.qualityProfile,
+          qualityProfile: next.qualityProfile,
+          licensePolicy: next.licensePolicy,
           active: next.active,
-          updated_at: next.updatedAt,
+          updatedAt: next.updatedAt,
         },
       });
-      setExcludedInput((next.excludedPaths ?? excludedPaths).join(", "));
+      setConfigForm(formFromConfig(next));
       setNotice(t("projects.detail.policySaved"));
     } catch (cause) {
       setError(errorMessage(cause, t("projects.detail.policyError")));
@@ -618,42 +685,213 @@ export function ProjectDetail() {
         </Panel>
 
         <Panel>
-          <h2>{t("projects.detail.capabilitiesTitle")}</h2>
-          <div className="project-capabilities">
-            {summary.config.capabilities.length === 0 ? (
-              <p className="muted">{t("projects.detail.noCapabilities")}</p>
-            ) : (
-              summary.config.capabilities.map((capability) => (
-                <Badge key={capability} tone="info">
-                  {capability}
-                </Badge>
-              ))
-            )}
-          </div>
-          <p className="muted">{t("projects.detail.capabilitiesReadOnly")}</p>
+          <h2>{t("projects.detail.configTitle")}</h2>
+          <p className="muted">{t("projects.detail.configDescription")}</p>
           <dl className="project-facts">
-            <dt>{t("projects.detail.qualityProfile")}</dt>
-            <dd>{summary.config.quality_profile}</dd>
             <dt>{t("projects.detail.configRevision")}</dt>
             <dd>{summary.config.revision}</dd>
+            <dt>{t("projects.detail.allowedPaths")}</dt>
+            <dd>
+              {summary.config.allowedPaths.length === 0 ||
+              (summary.config.allowedPaths.length === 1 &&
+                summary.config.allowedPaths[0] === ".")
+                ? t("projects.detail.allowedPathsSummaryAll")
+                : summary.config.allowedPaths.join(", ")}
+            </dd>
+            <dt>{t("projects.detail.excludedPaths")}</dt>
+            <dd>
+              {summary.config.excludedPaths.length > 0
+                ? summary.config.excludedPaths.join(", ")
+                : t("projects.detail.summaryNone")}
+            </dd>
+            <dt>{t("projects.detail.capabilities")}</dt>
+            <dd>
+              {summary.config.capabilities.length === 0 ? (
+                <span className="muted">
+                  {t("projects.detail.noCapabilities")}
+                </span>
+              ) : (
+                <div className="project-capabilities">
+                  {summary.config.capabilities.map((capability) => (
+                    <Badge key={capability} tone="info">
+                      {capability}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </dd>
+            <dt>{t("projects.detail.qualityProfile")}</dt>
+            <dd>
+              <div>
+                {t("projects.detail.summaryKinds", {
+                  value:
+                    summary.config.qualityProfile.requiredKinds.length > 0
+                      ? summary.config.qualityProfile.requiredKinds.join(", ")
+                      : t("projects.detail.summaryNone"),
+                })}
+              </div>
+              <div>
+                {t("projects.detail.summaryTags", {
+                  value:
+                    summary.config.qualityProfile.requiredTags.length > 0
+                      ? summary.config.qualityProfile.requiredTags.join(", ")
+                      : t("projects.detail.summaryNone"),
+                })}
+              </div>
+            </dd>
+            <dt>{t("projects.detail.licensePolicy")}</dt>
+            <dd>
+              <div>
+                {t("projects.detail.summaryLicenseAllowed", {
+                  value:
+                    summary.config.licensePolicy.allowed.length > 0
+                      ? summary.config.licensePolicy.allowed.join(", ")
+                      : t("projects.detail.summaryNone"),
+                })}
+              </div>
+              <div>
+                {t("projects.detail.summaryLicenseDenied", {
+                  value:
+                    summary.config.licensePolicy.denied.length > 0
+                      ? summary.config.licensePolicy.denied.join(", ")
+                      : t("projects.detail.summaryNone"),
+                })}
+              </div>
+              <div>
+                {summary.config.licensePolicy.allowUnfree
+                  ? t("projects.detail.summaryUnfreeAllowed")
+                  : t("projects.detail.summaryUnfreeDenied")}
+              </div>
+            </dd>
           </dl>
-          <p className="muted">{t("projects.detail.qualityProfileReadOnly")}</p>
-          <label className="project-apply-paths">
-            {t("projects.detail.excludedPaths")}
-            <input
-              value={excludedInput}
-              onChange={(event) => setExcludedInput(event.target.value)}
-              placeholder={t("projects.detail.excludedPathsPlaceholder")}
-            />
-          </label>
-          <p className="muted">{t("projects.detail.excludedPathsHelp")}</p>
-          <Button
-            variant="secondary"
-            disabled={savingPolicy}
-            onClick={() => void savePolicy()}
+          <form
+            className="project-config-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void savePolicy();
+            }}
           >
-            {t("projects.detail.savePolicy")}
-          </Button>
+            <Input
+              label={t("projects.detail.allowedPaths")}
+              value={configForm.allowedPaths}
+              onChange={(event) =>
+                setConfigForm((current) => ({
+                  ...current,
+                  allowedPaths: event.target.value,
+                }))
+              }
+              placeholder={t("projects.detail.allowedPathsPlaceholder")}
+              help={t("projects.detail.allowedPathsHelp")}
+            />
+            <Input
+              label={t("projects.detail.excludedPaths")}
+              value={configForm.excludedPaths}
+              onChange={(event) =>
+                setConfigForm((current) => ({
+                  ...current,
+                  excludedPaths: event.target.value,
+                }))
+              }
+              placeholder={t("projects.detail.excludedPathsPlaceholder")}
+              help={t("projects.detail.excludedPathsHelp")}
+            />
+            <Input
+              label={t("projects.detail.capabilities")}
+              value={configForm.capabilities}
+              onChange={(event) =>
+                setConfigForm((current) => ({
+                  ...current,
+                  capabilities: event.target.value,
+                }))
+              }
+              placeholder={t("projects.detail.capabilitiesPlaceholder")}
+              help={t("projects.detail.capabilitiesHelp")}
+            />
+            <fieldset className="project-config-quality">
+              <legend>{t("projects.detail.qualityProfile")}</legend>
+              <Input
+                label={t("projects.detail.qualityKinds")}
+                value={configForm.qualityKinds}
+                onChange={(event) =>
+                  setConfigForm((current) => ({
+                    ...current,
+                    qualityKinds: event.target.value,
+                  }))
+                }
+                placeholder={t("projects.detail.qualityKindsPlaceholder")}
+                help={t("projects.detail.qualityProfileHelp")}
+              />
+              <Input
+                label={t("projects.detail.qualityTags")}
+                value={configForm.qualityTags}
+                onChange={(event) =>
+                  setConfigForm((current) => ({
+                    ...current,
+                    qualityTags: event.target.value,
+                  }))
+                }
+                placeholder={t("projects.detail.qualityTagsPlaceholder")}
+                help={t("projects.detail.qualityProfileHelp")}
+              />
+            </fieldset>
+            <fieldset className="project-config-license">
+              <legend>{t("projects.detail.licensePolicy")}</legend>
+              <Input
+                label={t("projects.detail.licenseAllowed")}
+                value={configForm.licenseAllowed}
+                onChange={(event) =>
+                  setConfigForm((current) => ({
+                    ...current,
+                    licenseAllowed: event.target.value,
+                  }))
+                }
+                placeholder={t("projects.detail.licenseAllowedPlaceholder")}
+                help={t("projects.detail.licenseHelp")}
+              />
+              <Input
+                label={t("projects.detail.licenseDenied")}
+                value={configForm.licenseDenied}
+                onChange={(event) =>
+                  setConfigForm((current) => ({
+                    ...current,
+                    licenseDenied: event.target.value,
+                  }))
+                }
+                placeholder={t("projects.detail.licenseDeniedPlaceholder")}
+                help={t("projects.detail.licenseHelp")}
+              />
+              <Checkbox
+                label={t("projects.detail.licenseAllowUnfree")}
+                checked={configForm.allowUnfree}
+                onChange={(event) =>
+                  setConfigForm((current) => ({
+                    ...current,
+                    allowUnfree: event.target.checked,
+                  }))
+                }
+              />
+            </fieldset>
+            <div className="project-config-checks">
+              <Checkbox
+                label={t("projects.detail.configActive")}
+                checked={configForm.active}
+                onChange={(event) =>
+                  setConfigForm((current) => ({
+                    ...current,
+                    active: event.target.checked,
+                  }))
+                }
+              />
+              <p className="muted">{t("projects.detail.activeHelp")}</p>
+            </div>
+            <div className="project-config-actions">
+              <Button type="submit" variant="secondary" disabled={savingPolicy}>
+                {savingPolicy
+                  ? t("projects.detail.savingPolicy")
+                  : t("projects.detail.savePolicy")}
+              </Button>
+            </div>
+          </form>
         </Panel>
       </div>
 
@@ -854,7 +1092,7 @@ export function ProjectDetail() {
           </dd>
           <dt>{t("projects.detail.configHash")}</dt>
           <dd>
-            <code>{summary.config.config_hash}</code>
+            <code>{summary.config.configHash}</code>
           </dd>
         </dl>
       </details>

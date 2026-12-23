@@ -14,7 +14,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use super::license_policy::{
-    LicenseContext, LicenseDecision, default_catalog, default_profile, evaluate,
+    LicenseContext, LicenseDecision, LicensePolicySnapshot, default_catalog, evaluate,
 };
 
 /// The only decision class this contract covers.
@@ -295,12 +295,8 @@ fn policy_allows(license: &str) -> Result<(), ClassificationRefusal> {
     ) {
         return Err(ClassificationRefusal::LicenseDenied);
     }
-    match evaluate(
-        license,
-        LicenseContext::Closure,
-        default_catalog(),
-        default_profile(),
-    ) {
+    let policy = LicensePolicySnapshot::from(&crate::lead::LicensePolicy::default());
+    match evaluate(license, LicenseContext::Closure, default_catalog(), &policy) {
         LicenseDecision::Allowed => Ok(()),
         LicenseDecision::Denied => Err(ClassificationRefusal::LicenseDenied),
         _ => Err(ClassificationRefusal::LicenseUnknown),

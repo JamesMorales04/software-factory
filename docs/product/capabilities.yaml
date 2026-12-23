@@ -419,7 +419,7 @@ capabilities:
     deployment: []
     isolation: []
   limitations:
-  - Phase 4 Wave 1 adds allow-all project path exclusions enforced in Core/ActionSpec/Worker/Verifier, automatic `POST /projects/{id}/configure` capability/quality derivation, `GET/POST /projects/{id}/sync` remote status and fast-forward base update, and simplified Office Project surfaces. The configure heuristic is a placeholder for the Lead onboarding agent; live private HTTPS fetch, Lead chat/autonomy, context/oracle, Windows and full browser autonomous E2E remain pending (Waves 2–4).
+  - Phase 4 Wave 1 adds allow-all project path exclusions enforced in Core/ActionSpec/Worker/Verifier, automatic `POST /projects/{id}/configure` capability/quality derivation, `GET/POST /projects/{id}/sync` remote status and fast-forward base update, and simplified Office Project surfaces. Phase 4 W2 adds open taxonomy tokens for capabilities and check kinds/tags, the configurable `qualityProfile` object `{requiredKinds,requiredTags}`, per-project `licensePolicy` `{allowed,denied,allowUnfree}`, and allow-all scope normalized to `.` minus exclusions; ProjectDetail edits these fields and renders the camelCase summary. The configure heuristic remains advisory discovery data; live private HTTPS fetch, Lead chat/autonomy, context/oracle, Windows and full browser autonomous E2E remain pending (Waves 2–4).
   blockers: []
 - id: CAP-002
   name: Action and frozen specification
@@ -3606,9 +3606,17 @@ capabilities:
       null grant on approval, a local Owner refusal, an origin denial, offline
       reads and partial section failures are covered by
       component/MSW tests and a fixture-core Chromium journey. A new or empty
-      Project repository boundary defaults to `.` in Projects and ProjectDetail;
-      an empty field sends `["."]`, and the UI explains that this is only the
-      outer limit. The Campaign Agent runtime reads the frozen Planner work
+      ProjectDetail edits allowedPaths (empty or `.` is allow-all minus
+      exclusions; an empty field sends `[]`, which Core normalizes to `["."]`),
+      excludedPaths, open capability tokens, qualityProfile
+      `{requiredKinds,requiredTags}`, licensePolicy
+      `{allowed,denied,allowUnfree}` and active state through
+      `PUT /projects/{id}/config`, then renders the camelCase Core summary
+      (`configHash`, `allowedPaths`, `excludedPaths`, `capabilities`,
+      `qualityProfile`, `licensePolicy`, `updatedAt`); the Planner still owns
+      the exact unit paths in the outer boundary. This project-policy editor is
+      component-tested; real browser acceptance of the updated editor remains
+      NOT_TESTED. The Campaign Agent runtime reads the frozen Planner work
       graph and shows each unit's exact paths read-only, without an edit
       control. None of this is real-Core, real-Campaign, independent or Quality
       Gate evidence.

@@ -85,18 +85,21 @@ export type {
 } from "./generated/agentTools";
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
-export type CheckKind =
-  | "format"
-  | "lint"
-  | "build"
-  | "test"
-  | "functional"
-  | "negative"
-  | "browser";
+export interface QualityProfile {
+  requiredKinds: string[];
+  requiredTags: string[];
+}
+
+export interface LicensePolicy {
+  allowed: string[];
+  denied: string[];
+  allowUnfree: boolean;
+}
 
 export interface SpecCheck {
   id: string;
-  kind: CheckKind;
+  kind: string;
+  tags?: string[];
   description: string;
   command: string[];
   expectExit: number;
@@ -270,13 +273,14 @@ export interface ProjectSummary {
   };
   config: {
     revision: number;
-    config_hash: string;
-    allowed_paths: string[];
-    excluded_paths?: string[];
+    configHash: string;
+    allowedPaths: string[];
+    excludedPaths: string[];
     capabilities: string[];
-    quality_profile: string;
+    qualityProfile: QualityProfile;
+    licensePolicy: LicensePolicy;
     active: boolean;
-    updated_at: string;
+    updatedAt: string;
   };
   campaigns: {
     active: ProjectCampaignSummary[];
@@ -1702,21 +1706,25 @@ export interface ProjectConfig {
   repository: string;
   baseCommit: string;
   allowedPaths: string[];
-  excludedPaths?: string[];
+  excludedPaths: string[];
   capabilities: string[];
-  qualityProfile: string;
+  qualityProfile: QualityProfile;
+  licensePolicy: LicensePolicy;
   active: boolean;
   updatedAt: string;
 }
 
-export interface UpdateProjectConfig {
+export interface NewProjectConfig {
   expectedRevision: number;
-  allowedPaths: string[];
+  allowedPaths?: string[];
   excludedPaths?: string[];
-  capabilities: string[];
-  qualityProfile: string;
+  capabilities?: string[];
+  qualityProfile?: QualityProfile;
+  licensePolicy?: LicensePolicy;
   active: boolean;
 }
+
+export type UpdateProjectConfig = NewProjectConfig;
 
 export type ProjectSyncState =
   | "UP_TO_DATE"
@@ -2024,7 +2032,7 @@ export interface LeadPlanProposalView {
   risks: string[];
   acceptanceCriteria: SpecCheck[];
   negativeCases: SpecCheck[];
-  qualityProfile: string;
+  qualityProfile: QualityProfile;
   riskClass: string;
   budget: { maxAttempts: number; timeoutSecs: number };
   route: ProviderRoute;
@@ -2275,7 +2283,9 @@ export interface EnvironmentUnfreeOverrideView {
 export interface EnvironmentLicenseInventoryView {
   schemaVersion: number;
   policyRevision: string;
-  allowUnfree: boolean;
+  catalogSha256: string;
+  policySha256: string;
+  licensePolicy: LicensePolicy;
   entries: EnvironmentLicenseEntryView[];
   overrides: EnvironmentUnfreeOverrideView[];
   blockers: EnvironmentBlockerView[];
@@ -2394,6 +2404,9 @@ export interface EnvironmentSpecView {
   flakeLockSha256: string;
   devenvLockSha256: string;
   licenseInventorySha256: string;
+  licensePolicy: LicensePolicy;
+  licensePolicySha256: string;
+  licenseCatalogSha256: string;
   sbomSha256: string;
   builderImage: string;
   builderImageDigest: string;

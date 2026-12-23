@@ -536,8 +536,11 @@ if (!live) {
         user.match(/budget\.timeoutSecs=(\d+)/)?.[1] ?? 300,
       );
       const allChecks = checks();
-      const acceptance = allChecks.filter((check) => check.kind !== "negative");
-      const negative = allChecks.filter((check) => check.kind === "negative");
+      const isNegative = (check) =>
+        check.kind === "negative" ||
+        (Array.isArray(check.tags) && check.tags.includes("negative"));
+      const acceptance = allChecks.filter((check) => !isNegative(check));
+      const negative = allChecks.filter((check) => isNegative(check));
       const proposal = {
         projectId,
         actionId,
@@ -838,7 +841,15 @@ try {
       expectedRevision: 1,
       allowedPaths: ["src"],
       capabilities: ["repository-edit", "generic-toolchain"],
-      qualityProfile: "generic",
+      qualityProfile: {
+        requiredKinds: ["build", "test", "functional", "negative"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        denied: [],
+        allowUnfree: false,
+      },
       active: true,
     }),
   });

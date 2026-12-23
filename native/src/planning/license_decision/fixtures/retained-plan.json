@@ -78,7 +78,6 @@
  ],
  "leadReview": null,
  "licenseInventory": {
-  "allowUnfree": false,
   "blockers": [],
   "catalogSha256": "725ba589f774e2f1415534e2ee37157ae9fa1ecacfc956a462529d167297cd36",
   "entries": [
@@ -115,8 +114,17 @@
   ],
   "inventorySha256": "16b2df71a8a7996ee5b433655b0c6c1773d23113a350e4b5b8e6074375df2773",
   "overrides": [],
+  "licensePolicy": {
+    "allowed": [
+      "Apache-2.0",
+      "BSD-3-Clause",
+      "MIT"
+    ],
+    "denied": [],
+    "allowUnfree": false
+  },
   "policyRevision": "nix-devenv-license-v1",
-  "profileSha256": "233c0a4498f6b0b04dac494d596b160766b80f64d3ad0ff020e8e4796ac22aac",
+  "policySha256": "725a9208ac901a7f5b4f51e9671174be456033a296daea59a578dec2f41bac54",
   "sbomSha256": "57bfc9052d4417c2a5ce92617936e5550fc461beba3e7e741a212aef5f0fae2e",
   "schemaVersion": 1
  },

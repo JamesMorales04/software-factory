@@ -19,9 +19,11 @@ candidate lifecycle.
 | `repositoryPath` | Symlink-resolved absolute local Git working tree or bare repository |
 | `repositoryIdentity` | SHA-256 over `factory-git-identity-v2`, canonical path and sorted root commits |
 | `baseRefs` | Non-empty safe Git refs; every base revision must equal a current tip |
-| `qualityProfile` | `node-basic`, `node-browser` or `generic`; required capabilities derive from it |
+| `qualityProfile` | Object `{requiredKinds: string[], requiredTags: string[]}` of open validated check tokens; required capabilities are not derived from a closed profile |
+| `licensePolicy` | Object `{allowed: string[], denied: string[], allowUnfree: boolean}` with defaults allowed `MIT`/`Apache-2.0`/`BSD-3-Clause`, denied `[]`, allowUnfree `false`; inherited and frozen into environment plans/specs |
+| `allowedPaths` / `excludedPaths` | Scope is allow-all minus exclusions; `[]` normalizes to `["."]` while secret/credential paths stay hard-excluded |
 | `workspaceScope` | `.` or a safe repository-relative prefix; spec allowed paths must stay inside |
-| `capabilities` | Closed set: `repository-edit`, `node-toolchain`, `generic-toolchain`, `browser` |
+| `capabilities` | Optional open validated tokens (for example `repository-edit`, `node-toolchain`, `generic-toolchain`, `browser`); no closed enum |
 | `browserEndpoints` | Plain `http://` loopback endpoints; required when `browser` is granted |
 | `executionMode` | Exactly `trusted-local`; no isolated-to-local fallback |
 | `securityLabel` | `TRUSTED_LOCAL` |

@@ -21,8 +21,25 @@
           "repository-edit",
           "generic-toolchain"
         ],
-        "qualityProfile": "generic",
-        "active": true
+        "qualityProfile": {
+          "requiredKinds": [
+            "build",
+            "test",
+            "functional",
+            "negative"
+          ],
+          "requiredTags": []
+        },
+        "active": true,
+        "licensePolicy": {
+          "allowed": [
+            "MIT",
+            "Apache-2.0",
+            "BSD-3-Clause"
+          ],
+          "denied": [],
+          "allowUnfree": false
+        }
       }
     },
     {

@@ -35,6 +35,20 @@ export function RequestPlan({
     });
   }
 
+  function qualityProfileText(
+    profile: LeadPlanProposalView["qualityProfile"],
+  ): string {
+    const kinds =
+      profile.requiredKinds.length > 0
+        ? profile.requiredKinds.join(", ")
+        : t("request.values.noneRecorded");
+    const tags =
+      profile.requiredTags.length > 0
+        ? profile.requiredTags.join(", ")
+        : t("request.values.noneRecorded");
+    return t("request.plan.qualityProfileValue", { kinds, tags });
+  }
+
   const leadUnits = proposal?.workUnits ?? [];
   // The validated WorkGraph is authoritative on the current path; Lead units
   // are only a display fallback for legacy frozen proposals.
@@ -141,7 +155,7 @@ export function RequestPlan({
             </div>
             <div>
               <dt>{t("request.plan.qualityProfile")}</dt>
-              <dd>{proposal.qualityProfile}</dd>
+              <dd>{qualityProfileText(proposal.qualityProfile)}</dd>
             </div>
             <div>
               <dt>{t("request.plan.route")}</dt>

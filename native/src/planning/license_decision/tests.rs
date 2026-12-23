@@ -1250,9 +1250,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
         OUTPUT_PATH,
     ));
     let retained_binding = PolicyBinding::from_plan_inventory_evidence(
-        default_catalog_sha256(),
-        default_profile_sha256(),
-        default_binding_sha256(),
+        retained.license_inventory.catalog_sha256.as_str(),
+        retained.license_inventory.policy_sha256.as_str(),
+        retained.license_inventory.binding_sha256(),
         &stored_plan(&retained),
         &retained_evidence,
         CandidateBinding::base(retained.base_commit.clone()).expect("base"),
@@ -1267,7 +1267,7 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
 
     let mut plan = retained;
     plan.license_inventory.catalog_sha256 = default_catalog_sha256().into();
-    plan.license_inventory.profile_sha256 = default_profile_sha256().into();
+    plan.license_inventory.policy_sha256 = plan.license_inventory.license_policy.sha256();
     plan.license_inventory.inventory_sha256 = plan.license_inventory.compute_sha256(&plan.plan_id);
     plan.license_inventory_sha256 = plan.license_inventory.inventory_sha256.clone();
     plan.plan_sha256 = plan.compute_sha256();
@@ -1279,9 +1279,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
         OUTPUT_PATH,
     ));
     let binding = PolicyBinding::from_plan_inventory_evidence(
-        default_catalog_sha256(),
-        default_profile_sha256(),
-        default_binding_sha256(),
+        plan.license_inventory.catalog_sha256.as_str(),
+        plan.license_inventory.policy_sha256.as_str(),
+        plan.license_inventory.binding_sha256(),
         &stored_plan(&plan),
         &evidence,
         CandidateBinding::base(plan.base_commit.clone()).expect("base"),
@@ -1303,9 +1303,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
         &resolution_key,
     ));
     let resolution_binding = PolicyBinding::from_plan_inventory_evidence(
-        default_catalog_sha256(),
-        default_profile_sha256(),
-        default_binding_sha256(),
+        plan.license_inventory.catalog_sha256.as_str(),
+        plan.license_inventory.policy_sha256.as_str(),
+        plan.license_inventory.binding_sha256(),
         &stored_plan(&plan),
         &evidence,
         CandidateBinding::base(plan.base_commit.clone()).expect("base"),
@@ -1325,9 +1325,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
     let wrong_evidence = InventoryEvidenceBundle { entries: vec![] };
     assert_eq!(
         PolicyBinding::from_plan_inventory_evidence(
-            default_catalog_sha256(),
-            default_profile_sha256(),
-            default_binding_sha256(),
+            plan.license_inventory.catalog_sha256.as_str(),
+            plan.license_inventory.policy_sha256.as_str(),
+            plan.license_inventory.binding_sha256(),
             &stored_plan(&plan),
             &wrong_evidence,
             CandidateBinding::base(plan.base_commit.clone()).expect("base"),
@@ -1337,9 +1337,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
     );
     assert_eq!(
         PolicyBinding::from_plan_inventory_evidence(
-            default_catalog_sha256(),
-            default_profile_sha256(),
-            default_binding_sha256(),
+            plan.license_inventory.catalog_sha256.as_str(),
+            plan.license_inventory.policy_sha256.as_str(),
+            plan.license_inventory.binding_sha256(),
             &stored_plan(&plan),
             &evidence,
             CandidateBinding::base("a".repeat(40)).expect("base"),
@@ -1368,6 +1368,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
         flake_lock_sha256: String::new(),
         devenv_lock_sha256: String::new(),
         license_inventory_sha256: plan.license_inventory_sha256.clone(),
+        license_policy: plan.license_inventory.license_policy.clone(),
+        license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+        license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
         sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
         builder_image: plan.builder.image.clone(),
         builder_image_digest: plan.builder.digest.clone(),
@@ -1416,9 +1419,9 @@ fn real_plan_and_frozen_spec_build_the_typed_binding() {
         BoundIdentityFacts::bind_build_receipt(spec_verified, &build_receipt, &stored_spec.spec)
             .expect("complete build receipt binds");
     let spec_binding = PolicyBinding::from_spec_inventory_evidence(
-        default_catalog_sha256(),
-        default_profile_sha256(),
-        default_binding_sha256(),
+        plan.license_inventory.catalog_sha256.as_str(),
+        plan.license_inventory.policy_sha256.as_str(),
+        plan.license_inventory.binding_sha256(),
         &stored_plan(&plan),
         &stored_spec,
         &evidence,

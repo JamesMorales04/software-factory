@@ -210,6 +210,11 @@ def valid_prompt_identity(value):
     )
 
 
+def is_negative_check(check):
+    tags = check.get("tags") or []
+    return check.get("kind") == "negative" or "negative" in tags
+
+
 def assessment(user, ctx=None):
     project = re.search(r"Project: ([^\s.]+)", user)
     action = re.search(r"Action: ([^\s.]+)", user)
@@ -246,8 +251,8 @@ def assessment(user, ctx=None):
     request_id = request_id or request.group(1)
 
     checks = ctx["checks"]
-    acceptance = [check for check in checks if check["kind"] != "negative"]
-    negative = [check for check in checks if check["kind"] == "negative"]
+    acceptance = [check for check in checks if not is_negative_check(check)]
+    negative = [check for check in checks if is_negative_check(check)]
     proposal = {
         "projectId": ctx["projectId"],
         "actionId": action_id,

@@ -68,6 +68,104 @@ describe("Core API network boundary", () => {
   });
 });
 
+describe("Project policy API contract", () => {
+  it("sends open tokens, qualityProfile object, licensePolicy and empty allow-all allowedPaths", async () => {
+    let sent: unknown = null;
+    const config = {
+      projectId: "project-1",
+      revision: 2,
+      configHash: "c".repeat(64),
+      repository: "/projects/project-1",
+      baseCommit: "b".repeat(40),
+      allowedPaths: ["."],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit", "browser:playwright"],
+      qualityProfile: {
+        requiredKinds: ["build", "test", "negative"],
+        requiredTags: ["regression"],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0"],
+        denied: ["GPL-3.0-only"],
+        allowUnfree: true,
+      },
+      active: true,
+      updatedAt: "2026-12-22T12:00:00Z",
+    };
+    server.use(
+      http.put("*/core-api/projects/:id/config", async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json(config);
+      }),
+    );
+    const result = await coreApi.updateProjectConfig("project-1", {
+      expectedRevision: 1,
+      allowedPaths: [],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit", "browser:playwright"],
+      qualityProfile: {
+        requiredKinds: ["build", "test", "negative"],
+        requiredTags: ["regression"],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0"],
+        denied: ["GPL-3.0-only"],
+        allowUnfree: true,
+      },
+      active: true,
+    });
+    expect(sent).toEqual({
+      expectedRevision: 1,
+      allowedPaths: [],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit", "browser:playwright"],
+      qualityProfile: {
+        requiredKinds: ["build", "test", "negative"],
+        requiredTags: ["regression"],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0"],
+        denied: ["GPL-3.0-only"],
+        allowUnfree: true,
+      },
+      active: true,
+    });
+    expect(result).toEqual(config);
+  });
+
+  it("decodes a project config with object qualityProfile and licensePolicy", async () => {
+    const config = {
+      projectId: "project-1",
+      revision: 3,
+      configHash: "d".repeat(64),
+      repository: "/projects/project-1",
+      baseCommit: "b".repeat(40),
+      allowedPaths: ["src"],
+      excludedPaths: [],
+      capabilities: ["repository-edit"],
+      qualityProfile: {
+        requiredKinds: ["build", "test", "functional", "negative"],
+        requiredTags: ["e2e"],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        denied: [],
+        allowUnfree: false,
+      },
+      active: true,
+      updatedAt: "2026-12-22T12:00:00Z",
+    };
+    server.use(
+      http.get("*/core-api/projects/:id/config", () =>
+        HttpResponse.json(config),
+      ),
+    );
+    await expect(coreApi.getProjectConfig("project-1")).resolves.toEqual(
+      config,
+    );
+  });
+});
+
 /**
  * The shapes below mirror the real success and `review_recorded_error`
  * responses in `native/src/bin/core.rs` at candidate `fd04d83e`. Core records

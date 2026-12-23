@@ -251,7 +251,15 @@ try {
       expectedRevision: initialConfig.revision,
       allowedPaths: ["src"],
       capabilities: ["repository-edit", "generic-toolchain"],
-      qualityProfile: "generic",
+      qualityProfile: {
+        requiredKinds: ["build", "test", "functional", "negative"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        denied: [],
+        allowUnfree: false,
+      },
       active: true,
     },
   );
@@ -370,7 +378,10 @@ try {
     objective,
     baseRevision: projectConfig.baseCommit,
     projectConfigHash: projectConfig.configHash,
-    qualityProfile: "generic",
+    qualityProfile: {
+      requiredKinds: ["build", "test", "functional", "negative"],
+      requiredTags: [],
+    },
     allowedPaths: ["src"],
     capabilities: ["repository-edit", "generic-toolchain"],
     provider: "opencode",

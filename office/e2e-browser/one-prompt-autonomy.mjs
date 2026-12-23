@@ -380,7 +380,15 @@ async function configureProjectAndProfile(projectId) {
     expectedRevision: initial.revision,
     allowedPaths: ["src"],
     capabilities: ["repository-edit", "generic-toolchain"],
-    qualityProfile: "generic",
+    qualityProfile: {
+      requiredKinds: ["build", "test", "functional", "negative"],
+      requiredTags: [],
+    },
+    licensePolicy: {
+      allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+      denied: [],
+      allowUnfree: false,
+    },
     active: true,
   });
   if (!projectConfig.active) fail("project configuration is not active");
@@ -461,7 +469,7 @@ function writeModelContext(projectId, projectConfig) {
     objective,
     baseRevision: projectConfig.baseCommit,
     projectConfigHash: projectConfig.configHash,
-    qualityProfile: "generic",
+    qualityProfile: projectConfig.qualityProfile,
     allowedPaths: ["src"],
     capabilities: ["repository-edit", "generic-toolchain"],
     provider: "opencode",

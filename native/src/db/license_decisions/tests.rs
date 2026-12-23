@@ -680,6 +680,7 @@ async fn the_builder_overlay_is_reverified_and_carries_the_exact_source_proof() 
         .await
         .unwrap();
     let now = chrono::Utc::now();
+    let policy = crate::planning::license_decision::test_license_policy();
     let context = |now: chrono::DateTime<chrono::Utc>| LicenseDecisionOverlayContext {
         project_id: "project-1",
         plan_sha256: PLAN,
@@ -688,6 +689,7 @@ async fn the_builder_overlay_is_reverified_and_carries_the_exact_source_proof() 
         inventory_sha256: INVENTORY,
         evidence_bundle_sha256: EVIDENCE_BUNDLE,
         base_commit: BASE,
+        license_policy: &policy,
         delegation_revoked: false,
         identity_facts: &fixture.facts,
         now,

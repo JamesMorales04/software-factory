@@ -379,15 +379,16 @@ fn license_evidence_review_prompt(
             "deadline": request.delegation.deadline,
         },
         "policy": {
-            "catalogSha256": crate::planning::license_policy::default_catalog_sha256(),
-            "profileSha256": crate::planning::license_policy::default_profile_sha256(),
-            "bindingSha256": crate::planning::license_policy::default_binding_sha256(),
+            "catalogSha256": request.plan.plan.license_inventory.catalog_sha256,
+            "policySha256": request.plan.plan.license_inventory.policy_sha256,
+            "bindingSha256": request.plan.plan.license_inventory.binding_sha256(),
+            "licensePolicy": request.plan.plan.license_inventory.license_policy,
         },
     });
     let context = serde_json::to_string_pretty(&context)
         .map_err(|error| LeadError::Assessment(format!("cannot encode review context: {error}")))?;
     Ok(format!(
-        "You are the bounded Intelligent Lead reviewing the exact licence identity evidence for one environment stage. Return ONLY one JSON object that validates against the JSON Schema below; no prose, markdown, comments or unknown fields. You have no authority: Core verifies every field, the exact output/source facts, the signed source proof, the plan/inventory stage, the Owner delegation, the Lead actor and the current catalogue/profile/policy. Do not invent an identity, licence, text, digest, source path, obligation, delegation field or plan/spec hash. ACCEPT only when the reviewed expression is the exact identity licensing fact, the selected branch is a complete AST selection (AND keeps all conjuncts, OR chooses one alternative, WITH keeps base plus exception), every selected atom has an exact licence text and licensing fact, documentation has exact outputSha256 and licenseTextPath/licence/text digest, obligations are exact for software and documentation, and the commercial/no-mandatory-fee reading is supported by the authenticated text. GFDL/classified-UNKNOWN documentation needs the active delegation and must be recorded, never ignored. A prior copyleft DENY may be reconciled only by exact trusted text, exact obligations and the commercial/no-fee predicate; source-available/BUSL, NC and paid licences stay denied. Do not emit requestSha256 or responseSha256: Core fills them. Echo the exact pin/name/version/output/source fields from the context. Use softwareTexts with one exact {{path,license,sha256}} per selected atom; for a single atom softwareTextSha256 may carry the legacy digest. Documentation entries require outputSha256, licenseTextPath, licenseTextSha256 and exact obligations. The Lead is the semantic reader of the authenticated text; Core applies the deterministic limits. If evidence is incomplete, return NEEDS_EVIDENCE; if policy requires denial, return DENY.
+        "You are the bounded Intelligent Lead reviewing the exact licence identity evidence for one environment stage. Return ONLY one JSON object that validates against the JSON Schema below; no prose, markdown, comments or unknown fields. You have no authority: Core verifies every field, the exact output/source facts, the signed source proof, the plan/inventory stage, the Owner delegation, the Lead actor and the frozen catalogue/project-policy. Do not invent an identity, licence, text, digest, source path, obligation, delegation field or plan/spec hash. ACCEPT only when the reviewed expression is the exact identity licensing fact, the selected branch is a complete AST selection (AND keeps all conjuncts, OR chooses one alternative, WITH keeps base plus exception), every selected atom has an exact licence text and licensing fact, documentation has exact outputSha256 and licenseTextPath/licence/text digest, obligations are exact for software and documentation, and the commercial/no-mandatory-fee reading is supported by the authenticated text. GFDL/classified-UNKNOWN documentation needs the active delegation and must be recorded, never ignored. A prior copyleft DENY may be reconciled only by exact trusted text, exact obligations and the commercial/no-fee predicate; source-available/BUSL, NC and paid licences stay denied. Do not emit requestSha256 or responseSha256: Core fills them. Echo the exact pin/name/version/output/source fields from the context. Use softwareTexts with one exact {{path,license,sha256}} per selected atom; for a single atom softwareTextSha256 may carry the legacy digest. Documentation entries require outputSha256, licenseTextPath, licenseTextSha256 and exact obligations. The Lead is the semantic reader of the authenticated text; Core applies the deterministic limits. If evidence is incomplete, return NEEDS_EVIDENCE; if policy requires denial, return DENY.
 
 Review context:
 {}
@@ -508,10 +509,14 @@ async fn review_license_evidence_with<G: LicenseReviewDispatch>(
         crate::planning::environment::EnvironmentPlanStatus::CoreValidated
             | crate::planning::environment::EnvironmentPlanStatus::LeadApproved
             | crate::planning::environment::EnvironmentPlanStatus::Frozen
-    ) || request.plan.plan.license_inventory.catalog_sha256
-        != crate::planning::license_policy::default_catalog_sha256()
-        || request.plan.plan.license_inventory.profile_sha256
-            != crate::planning::license_policy::default_profile_sha256()
+    ) || request
+        .plan
+        .plan
+        .license_inventory
+        .validate_policy()
+        .is_err()
+        || request.plan.plan.license_inventory.catalog_sha256
+            != crate::planning::license_policy::default_catalog_sha256()
     {
         return Err(LeadError::Assessment(
             "the plan is stale or outside the current licence policy".into(),
@@ -522,6 +527,10 @@ async fn review_license_evidence_with<G: LicenseReviewDispatch>(
             || spec.spec_sha256 != spec.spec.spec_sha256
             || spec.spec.plan_sha256 != request.plan.plan_sha256
             || spec.spec.license_inventory_sha256 != request.plan.plan.license_inventory_sha256
+            || spec.spec.license_policy != request.plan.plan.license_inventory.license_policy
+            || spec.spec.license_policy_sha256 != request.plan.plan.license_inventory.policy_sha256
+            || spec.spec.license_catalog_sha256
+                != request.plan.plan.license_inventory.catalog_sha256
             || spec.spec.base_commit != request.plan.plan.base_commit)
     {
         return Err(LeadError::Assessment(
@@ -894,8 +903,7 @@ mod tests {
             .expect("the retained plan fixture is valid");
             plan.license_inventory.catalog_sha256 =
                 crate::planning::license_policy::default_catalog_sha256().into();
-            plan.license_inventory.profile_sha256 =
-                crate::planning::license_policy::default_profile_sha256().into();
+            plan.license_inventory.policy_sha256 = plan.license_inventory.license_policy.sha256();
             plan.license_inventory.inventory_sha256 =
                 plan.license_inventory.compute_sha256(&plan.plan_id);
             plan.license_inventory_sha256 = plan.license_inventory.inventory_sha256.clone();
@@ -937,6 +945,9 @@ mod tests {
                 flake_lock_sha256: String::new(),
                 devenv_lock_sha256: String::new(),
                 license_inventory_sha256: plan.license_inventory_sha256.clone(),
+                license_policy: plan.license_inventory.license_policy.clone(),
+                license_policy_sha256: plan.license_inventory.policy_sha256.clone(),
+                license_catalog_sha256: plan.license_inventory.catalog_sha256.clone(),
                 sbom_sha256: plan.license_inventory.sbom_sha256.clone(),
                 builder_image: plan.builder.image.clone(),
                 builder_image_digest: plan.builder.digest.clone(),

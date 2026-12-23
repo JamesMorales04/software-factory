@@ -29,7 +29,10 @@ function proposal(workUnits: LeadPlanProposalView["workUnits"]) {
     risks: [],
     acceptanceCriteria: [check],
     negativeCases: [],
-    qualityProfile: "generic",
+    qualityProfile: {
+      requiredKinds: ["build", "test", "functional", "negative"],
+      requiredTags: ["regression"],
+    },
     riskClass: "R0",
     budget: { maxAttempts: 2, timeoutSecs: 300 },
     route: {
@@ -77,6 +80,11 @@ describe("RequestPlan", () => {
     renderPlan([], [], "WORK_GRAPH_NOT_PLANNED");
 
     expect(screen.getByText("Planner pending.")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Kinds: build, test, functional, negative · Tags: regression",
+      ),
+    ).toBeDefined();
     expect(
       screen.getAllByText("WORK_GRAPH_NOT_PLANNED").length,
     ).toBeGreaterThan(0);

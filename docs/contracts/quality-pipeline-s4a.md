@@ -47,7 +47,8 @@ binds verifier/reviewer evidence to the exact protected oracle.
   "negativeCases": [
     {"id":"negative","kind":"negative","description":"…","command":["node","-e","…"],"expectExit":0,"timeoutSecs":30}
   ],
-  "riskClass": "R0", "qualityProfile": "node-browser",
+  "riskClass": "R0",
+  "qualityProfile": {"requiredKinds": ["format", "test", "functional", "negative", "browser"], "requiredTags": []},
   "budget": {"maxAttempts": 1, "timeoutSecs": 600},
   "executionMode": "trusted-local",
   "provider": "opencode", "model": "opencode-go/deepseek-v4.1-flash",
@@ -62,9 +63,11 @@ Rules:
   exist. The pinned provider/model/mode must be an S3 allowlisted triple.
 - Commands are argv vectors, not shell strings, execute under the acceptance
   allowlist, and are bounded (8 args, 1024 chars, 1..600s, exit 0..127).
-- Profiles add required kinds: `node-basic` = format/test/functional/negative;
-  `node-browser` additionally requires `browser`; `generic` =
-  build/test/functional/negative.
+- `qualityProfile` is an open object `{ "requiredKinds": string[],
+  "requiredTags": string[] }`; kinds and tags are validated bounded tokens, not
+  a closed preset list. Presets such as `node-basic`, `node-browser` or
+  `generic` are UI convenience values that normalize to this object. A check is
+  negative when its `kind` is `negative` or it carries the `negative` tag.
 - `browser` checks are mandatory when present. Tool absence is `NOT_TESTED`;
   it can never be treated as PASS.
 - Unknown fields, duplicate check IDs, unsafe paths and non-frozen specs are

@@ -1,22 +1,23 @@
-//! Declarative licence catalog and context policy shared with the builder.
+//! Declarative licence catalog and project-policy evaluator shared with the
+//! builder.
 //!
 //! `license_catalog.json` classifies known identifiers (family, state,
-//! obligations, provenance, aliases). `license_profile.json` is the versioned
-//! context policy. Classification is not acceptance; the profile decides.
-//! The transitional `legacy-current` profile reproduces the pre-existing
-//! selected/closure verdicts. The evaluator is deterministic and never consumes
-//! model output.
+//! obligations, provenance, aliases). Classification is not acceptance: the
+//! project's frozen [`LicensePolicySnapshot`] decides selected/closure verdicts.
+//! The evaluator is deterministic and never consumes model output.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const CATALOG_JSON: &str =
     include_str!("../../../deploy/environment-builder/policy/license_catalog.json");
-const PROFILE_JSON: &str =
-    include_str!("../../../deploy/environment-builder/policy/license_profile.json");
+
+pub const MAX_LICENSE_POLICY_ITEMS: usize = 256;
+pub const MAX_LICENSE_POLICY_ID_CHARS: usize = 100;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -55,45 +56,90 @@ pub struct LicenseCatalog {
     pub alias_index: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// Frozen project licence policy carried by a plan, inventory and spec.
+///
+/// `allowed` is an allowlist of normalized SPDX identifiers; `denied` always
+/// prevails over `allowed`. Every identifier in either list must be a bounded,
+/// whitespace-free token accepted by the project configuration contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ProfileDocument {
-    schema: u32,
-    revision: String,
-    mode: String,
-    families_configured: bool,
-    signed_by: String,
-    signed_at: String,
-    sha256: String,
-    denied_ids: Vec<String>,
-    contexts: BTreeMap<String, ContextPolicy>,
+pub struct LicensePolicySnapshot {
+    pub allowed: Vec<String>,
+    pub denied: Vec<String>,
+    pub allow_unfree: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ContextPolicy {
-    #[serde(default)]
-    pub allowed_ids: Vec<String>,
-    #[serde(default)]
-    pub accepted_families: Vec<String>,
-    #[serde(default)]
-    pub obligations: Vec<String>,
-    #[serde(default)]
-    pub inherits: Option<String>,
-    #[serde(default)]
-    pub evaluated: Option<bool>,
+fn normalize_entries(values: &[String]) -> Vec<String> {
+    let mut normalized = values.to_vec();
+    normalized.sort();
+    normalized.dedup();
+    normalized
 }
 
-#[derive(Debug, Clone)]
-pub struct LicenseProfile {
-    pub revision: String,
-    pub mode: String,
-    pub families_configured: bool,
-    pub signed_by: String,
-    pub signed_at: String,
-    pub sha256: String,
-    pub denied_ids: BTreeSet<String>,
-    pub contexts: BTreeMap<String, ContextPolicy>,
+fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_LICENSE_POLICY_ID_CHARS
+        && !value.chars().any(char::is_whitespace)
+        && !value.chars().any(char::is_control)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'+' | b'_'))
+}
+
+fn validate_entries(name: &str, values: &[String]) -> Result<(), String> {
+    if values.len() > MAX_LICENSE_POLICY_ITEMS {
+        return Err(format!(
+            "{name} holds more than {MAX_LICENSE_POLICY_ITEMS} licences"
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for value in values {
+        if !valid_identifier(value) {
+            return Err(format!(
+                "{name} contains invalid licence identifier {value:?}"
+            ));
+        }
+        if !seen.insert(value.as_str()) {
+            return Err(format!(
+                "{name} contains duplicate licence identifier {value:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl LicensePolicySnapshot {
+    pub fn from_project(policy: &crate::lead::LicensePolicy) -> Self {
+        Self {
+            allowed: normalize_entries(&policy.allowed),
+            denied: normalize_entries(&policy.denied),
+            allow_unfree: policy.allow_unfree,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        validate_entries("licensePolicy.allowed", &self.allowed)?;
+        validate_entries("licensePolicy.denied", &self.denied)
+    }
+
+    pub fn normalized(&self) -> Result<Self, String> {
+        self.validate()?;
+        Ok(Self {
+            allowed: normalize_entries(&self.allowed),
+            denied: normalize_entries(&self.denied),
+            allow_unfree: self.allow_unfree,
+        })
+    }
+
+    pub fn sha256(&self) -> String {
+        policy_sha256(self)
+    }
+}
+
+impl From<&crate::lead::LicensePolicy> for LicensePolicySnapshot {
+    fn from(policy: &crate::lead::LicensePolicy) -> Self {
+        Self::from_project(policy)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,73 +255,6 @@ impl LicenseCatalog {
     }
 }
 
-impl LicenseProfile {
-    pub fn from_json(raw: &str) -> Result<Self, String> {
-        let document: ProfileDocument = serde_json::from_str(raw)
-            .map_err(|error| format!("invalid licence profile JSON: {error}"))?;
-        if document.schema != 1 {
-            return Err("unsupported licence profile schema".into());
-        }
-        let value: serde_json::Value = serde_json::from_str(raw)
-            .map_err(|error| format!("invalid licence profile JSON: {error}"))?;
-        let denied = value
-            .get("deniedIds")
-            .cloned()
-            .ok_or_else(|| "licence profile deniedIds are missing".to_owned())?;
-        let contexts = value
-            .get("contexts")
-            .cloned()
-            .ok_or_else(|| "licence profile contexts are missing".to_owned())?;
-        if document.mode != "legacy-current" && document.mode != "personal" {
-            return Err("invalid licence profile mode".into());
-        }
-        for (name, config) in &document.contexts {
-            if !matches!(
-                name.as_str(),
-                "selected" | "closure" | "build" | "devTest" | "runtimeDistributed"
-            ) {
-                return Err(format!("invalid licence profile context {name:?}"));
-            }
-            for family in &config.accepted_families {
-                if !is_known_family(family) {
-                    return Err(format!("unknown licence family {family:?}"));
-                }
-            }
-            if let Some(parent) = &config.inherits
-                && !matches!(
-                    parent.as_str(),
-                    "selected" | "closure" | "build" | "devTest" | "runtimeDistributed"
-                )
-            {
-                return Err(format!("invalid licence profile inheritance in {name:?}"));
-            }
-        }
-        let payload = serde_json::json!({
-            "mode": document.mode.clone(),
-            "familiesConfigured": document.families_configured,
-            "deniedIds": denied,
-            "contexts": contexts,
-        });
-        if sha256_hex(canonical(&payload).as_bytes()) != document.sha256 {
-            return Err("licence profile hash is inconsistent".into());
-        }
-        Ok(Self {
-            revision: document.revision,
-            mode: document.mode,
-            families_configured: document.families_configured,
-            signed_by: document.signed_by,
-            signed_at: document.signed_at,
-            sha256: document.sha256,
-            denied_ids: document.denied_ids.into_iter().collect(),
-            contexts: document.contexts,
-        })
-    }
-
-    pub fn b_active(&self) -> bool {
-        self.mode != "legacy-current" && self.families_configured
-    }
-}
-
 pub fn default_catalog() -> &'static LicenseCatalog {
     static CATALOG: OnceLock<LicenseCatalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -284,51 +263,28 @@ pub fn default_catalog() -> &'static LicenseCatalog {
     })
 }
 
-pub fn default_profile() -> &'static LicenseProfile {
-    static PROFILE: OnceLock<LicenseProfile> = OnceLock::new();
-    PROFILE.get_or_init(|| {
-        LicenseProfile::from_json(PROFILE_JSON)
-            .expect("the shared licence profile is valid and hash-bound")
-    })
-}
-
 pub fn default_catalog_sha256() -> &'static str {
     &default_catalog().sha256
 }
 
-pub fn default_profile_sha256() -> &'static str {
-    &default_profile().sha256
+/// Deterministic digest of the normalized project licence policy.
+pub fn policy_sha256(policy: &LicensePolicySnapshot) -> String {
+    let normalized = LicensePolicySnapshot {
+        allowed: normalize_entries(&policy.allowed),
+        denied: normalize_entries(&policy.denied),
+        allow_unfree: policy.allow_unfree,
+    };
+    let value = serde_json::to_value(&normalized).expect("licence policy is serializable");
+    sha256_hex(canonical(&value).as_bytes())
 }
 
-pub fn binding_sha256(catalog: &LicenseCatalog, profile: &LicenseProfile) -> String {
+/// Digest binding the versioned catalogue to the frozen project policy.
+pub fn binding_sha256(catalog: &LicenseCatalog, policy: &LicensePolicySnapshot) -> String {
     let payload = serde_json::json!({
         "catalogSha256": catalog.sha256,
-        "profileSha256": profile.sha256,
+        "policySha256": policy_sha256(policy),
     });
     sha256_hex(canonical(&payload).as_bytes())
-}
-
-pub fn default_binding_sha256() -> String {
-    binding_sha256(default_catalog(), default_profile())
-}
-
-fn resolve_context(
-    profile: &LicenseProfile,
-    context: LicenseContext,
-) -> Result<&ContextPolicy, String> {
-    let mut current = context.as_str();
-    for _ in 0..8 {
-        let policy = profile
-            .contexts
-            .get(current)
-            .ok_or_else(|| format!("licence profile has no context {current:?}"))?;
-        if let Some(parent) = &policy.inherits {
-            current = parent.as_str();
-            continue;
-        }
-        return Ok(policy);
-    }
-    Err("licence profile context inheritance cycle".into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,11 +424,29 @@ impl ExpressionParser {
     }
 }
 
+fn normalized_identifier<'a>(value: &'a str, catalog: &'a LicenseCatalog) -> &'a str {
+    catalog
+        .alias_index
+        .get(value)
+        .map(String::as_str)
+        .unwrap_or(value)
+}
+
+fn policy_contains(
+    policy: &LicensePolicySnapshot,
+    identifier: &str,
+    catalog: &LicenseCatalog,
+    field: fn(&LicensePolicySnapshot) -> &[String],
+) -> bool {
+    field(policy)
+        .iter()
+        .any(|value| normalized_identifier(value, catalog) == identifier)
+}
+
 fn atom_decision(
     atom: &str,
     catalog: &LicenseCatalog,
-    profile: &LicenseProfile,
-    policy: &ContextPolicy,
+    policy: &LicensePolicySnapshot,
 ) -> LicenseDecision {
     if atom == "LLVM-exception" || atom.ends_with("-exception") || atom.ends_with("-exception-2.0")
     {
@@ -480,20 +454,9 @@ fn atom_decision(
         // ignored; only the postfix WITH form can consume a recognised one.
         return LicenseDecision::Unknown;
     }
-    let identifier = catalog
-        .alias_index
-        .get(atom)
-        .map(String::as_str)
-        .unwrap_or(atom);
-    if profile.denied_ids.contains(identifier) {
+    let identifier = normalized_identifier(atom, catalog);
+    if policy_contains(policy, identifier, catalog, |policy| &policy.denied) {
         return LicenseDecision::Denied;
-    }
-    if policy
-        .allowed_ids
-        .iter()
-        .any(|id| id.as_str() == identifier)
-    {
-        return LicenseDecision::Allowed;
     }
     let Some(entry) = catalog.entries.get(identifier) else {
         return LicenseDecision::Unknown;
@@ -501,29 +464,25 @@ fn atom_decision(
     if entry.state != "active" {
         return LicenseDecision::Unknown;
     }
-    if policy
-        .accepted_families
-        .iter()
-        .any(|family| family == &entry.family)
-    {
-        return LicenseDecision::Allowed;
+    if policy_contains(policy, identifier, catalog, |policy| &policy.allowed) {
+        LicenseDecision::Allowed
+    } else {
+        LicenseDecision::Unknown
     }
-    LicenseDecision::Unknown
 }
 
 fn evaluate_expression(
     expression: &Expr,
     catalog: &LicenseCatalog,
-    profile: &LicenseProfile,
-    policy: &ContextPolicy,
+    policy: &LicensePolicySnapshot,
 ) -> LicenseDecision {
     match expression {
-        Expr::Atom(atom) => atom_decision(atom, catalog, profile, policy),
+        Expr::Atom(atom) => atom_decision(atom, catalog, policy),
         Expr::And(factors) => {
             let mut unknown = false;
             let mut not_evaluated = false;
             for factor in factors {
-                match evaluate_expression(factor, catalog, profile, policy) {
+                match evaluate_expression(factor, catalog, policy) {
                     LicenseDecision::Denied => return LicenseDecision::Denied,
                     LicenseDecision::Unknown => unknown = true,
                     LicenseDecision::NotEvaluated => not_evaluated = true,
@@ -543,7 +502,7 @@ fn evaluate_expression(
             let mut unknown = false;
             let mut not_evaluated = false;
             for branch in branches {
-                match evaluate_expression(branch, catalog, profile, policy) {
+                match evaluate_expression(branch, catalog, policy) {
                     LicenseDecision::Allowed => return LicenseDecision::Allowed,
                     LicenseDecision::Denied => denied = true,
                     LicenseDecision::Unknown => unknown = true,
@@ -568,7 +527,7 @@ fn evaluate_expression(
             }
             match base.as_ref() {
                 Expr::Atom(atom) if !atom.ends_with("-exception") => {
-                    atom_decision(atom, catalog, profile, policy)
+                    atom_decision(atom, catalog, policy)
                 }
                 _ => LicenseDecision::Unknown,
             }
@@ -576,32 +535,32 @@ fn evaluate_expression(
     }
 }
 
-/// Deterministic verdict for one context. No model input is accepted.
+/// Deterministic verdict for one context under the frozen project policy.
+/// `denied` always prevails over `allowed`; an unknown or disallowed licence
+/// blocks. No model input is accepted.
 pub fn evaluate(
     value: &str,
     context: LicenseContext,
     catalog: &LicenseCatalog,
-    profile: &LicenseProfile,
+    policy: &LicensePolicySnapshot,
 ) -> LicenseDecision {
     let value = value.trim();
     if value.is_empty() || matches!(value, "NONE" | "NOASSERTION" | "UNLICENSED" | "UNKNOWN") {
         return LicenseDecision::Unknown;
     }
-    let policy = match resolve_context(profile, context) {
-        Ok(policy) => policy,
-        Err(_) => return LicenseDecision::Unknown,
-    };
-    if policy.evaluated == Some(false) {
+    if context == LicenseContext::RuntimeDistributed {
+        // Runtime-distribution review is a separate explicit context; it is
+        // never silently treated as evaluated by the build/selected policy.
         return LicenseDecision::NotEvaluated;
     }
     if let Some(identifier) = catalog.alias_index.get(value) {
-        return atom_decision(identifier, catalog, profile, policy);
+        return atom_decision(identifier, catalog, policy);
     }
     let expression = match ExpressionParser::new(value).parse() {
         Ok(expression) => expression,
         Err(_) => return LicenseDecision::Unknown,
     };
-    evaluate_expression(&expression, catalog, profile, policy)
+    evaluate_expression(&expression, catalog, policy)
 }
 
 #[cfg(test)]
@@ -652,136 +611,145 @@ mod tests {
     const UTIL_LINUX: &str = "GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later \
         AND LGPL-2.1-or-later AND BSD-3-Clause AND BSD-4-Clause-UC AND publicDomain";
 
+    fn policy(allowed: &[&str], denied: &[&str], allow_unfree: bool) -> LicensePolicySnapshot {
+        LicensePolicySnapshot {
+            allowed: allowed.iter().map(|value| (*value).to_owned()).collect(),
+            denied: denied.iter().map(|value| (*value).to_owned()).collect(),
+            allow_unfree,
+        }
+    }
+
+    fn closure_policy() -> LicensePolicySnapshot {
+        let mut allowed = ALLOWED_IDS.to_vec();
+        allowed.extend_from_slice(CLOSURE_ONLY_IDS);
+        policy(&allowed, DENIED_IDS, false)
+    }
+
     #[test]
-    fn shared_catalog_and_profile_are_hash_bound() {
+    fn shared_catalog_is_hash_bound_and_policy_hash_is_deterministic() {
         let catalog = default_catalog();
-        let profile = default_profile();
         assert_eq!(catalog.entries.len(), 36);
         assert_eq!(
             catalog.sha256,
             "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49"
         );
         assert_eq!(
-            profile.sha256,
-            "233c0a4498f6b0b04dac494d596b160766b80f64d3ad0ff020e8e4796ac22aac"
-        );
-        assert_eq!(
-            default_binding_sha256(),
-            "157242c0f25a05412364dab23449c674418d1e21f6568c454521d187fa225afd"
-        );
-        assert_eq!(profile.mode, "legacy-current");
-        assert!(!profile.b_active());
-        assert_eq!(
             catalog.alias_index.get("Public Domain"),
             Some(&"publicDomain".to_owned())
         );
-    }
-
-    #[test]
-    fn missing_context_and_personal_profile_fail_closed_or_activate() {
-        let mut profile = default_profile().clone();
-        profile.contexts.remove("closure");
-        assert_eq!(
-            evaluate("MIT", LicenseContext::Closure, default_catalog(), &profile),
-            LicenseDecision::Unknown
+        let first = policy(&["MIT", "Apache-2.0"], &[], false);
+        let reordered = policy(&["Apache-2.0", "MIT"], &[], false);
+        assert_eq!(first.sha256(), reordered.sha256());
+        assert_ne!(
+            first.sha256(),
+            policy(&["MIT", "Apache-2.0"], &[], true).sha256()
         );
-        profile.mode = "personal".into();
-        profile.families_configured = true;
-        assert!(profile.b_active());
+        assert_eq!(
+            binding_sha256(catalog, &first),
+            binding_sha256(catalog, &reordered)
+        );
     }
 
     #[test]
-    fn legacy_matrix_preserves_selected_closure_and_unmodelled_contexts() {
+    fn project_policy_allows_configured_ids_and_blocks_others() {
         let catalog = default_catalog();
-        let profile = default_profile();
-        for identifier in ALLOWED_IDS {
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Selected, catalog, profile),
-                LicenseDecision::Allowed
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Closure, catalog, profile),
-                LicenseDecision::Allowed
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Build, catalog, profile),
-                LicenseDecision::Allowed
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::DevTest, catalog, profile),
-                LicenseDecision::Allowed
-            );
-        }
-        for identifier in CLOSURE_ONLY_IDS {
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Selected, catalog, profile),
-                LicenseDecision::Unknown
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Closure, catalog, profile),
-                LicenseDecision::Allowed
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Build, catalog, profile),
-                LicenseDecision::Allowed
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::DevTest, catalog, profile),
-                LicenseDecision::Allowed
-            );
-        }
-        for identifier in DENIED_IDS {
-            for context in [
-                LicenseContext::Selected,
-                LicenseContext::Closure,
-                LicenseContext::Build,
-                LicenseContext::DevTest,
-            ] {
+        let policy = policy(&["MIT", "Apache-2.0", "BSD-3-Clause"], &[], false);
+        for identifier in ["MIT", "Apache-2.0", "BSD-3-Clause"] {
+            for context in [LicenseContext::Selected, LicenseContext::Closure] {
                 assert_eq!(
-                    evaluate(identifier, context, catalog, profile),
-                    LicenseDecision::Denied
+                    evaluate(identifier, context, catalog, &policy),
+                    LicenseDecision::Allowed
                 );
             }
         }
+        for identifier in ["GPL-3.0-or-later", "AGPL-3.0-only", "LGPL-2.1-only"] {
+            assert_eq!(
+                evaluate(identifier, LicenseContext::Selected, catalog, &policy),
+                LicenseDecision::Unknown
+            );
+            assert_eq!(
+                evaluate(identifier, LicenseContext::Closure, catalog, &policy),
+                LicenseDecision::Unknown
+            );
+        }
+        for identifier in ["Not-A-License", "LicenseRef-Custom", "NOASSERTION", ""] {
+            assert_eq!(
+                evaluate(identifier, LicenseContext::Closure, catalog, &policy),
+                LicenseDecision::Unknown
+            );
+        }
+        assert_eq!(
+            evaluate(
+                "MIT OR GPL-3.0-or-later",
+                LicenseContext::Closure,
+                catalog,
+                &policy
+            ),
+            LicenseDecision::Allowed
+        );
+        assert_eq!(
+            evaluate(
+                "MIT AND GPL-3.0-or-later",
+                LicenseContext::Closure,
+                catalog,
+                &policy
+            ),
+            LicenseDecision::Unknown
+        );
+    }
+
+    #[test]
+    fn denied_prevails_over_allowed_and_unknown() {
+        let catalog = default_catalog();
+        let denied_policy = policy(&["MIT", "BUSL-1.1"], &["BUSL-1.1", "MIT"], false);
+        assert_eq!(
+            evaluate("MIT", LicenseContext::Selected, catalog, &denied_policy),
+            LicenseDecision::Denied
+        );
+        assert_eq!(
+            evaluate("BUSL-1.1", LicenseContext::Closure, catalog, &denied_policy),
+            LicenseDecision::Denied
+        );
+        assert_eq!(
+            evaluate(
+                "MIT AND BUSL-1.1",
+                LicenseContext::Closure,
+                catalog,
+                &denied_policy
+            ),
+            LicenseDecision::Denied
+        );
+        let gpl_policy = policy(&["MIT"], &[], false);
+        assert_eq!(
+            evaluate(
+                "GPL-3.0-or-later",
+                LicenseContext::Selected,
+                catalog,
+                &gpl_policy
+            ),
+            LicenseDecision::Unknown
+        );
+    }
+
+    #[test]
+    fn runtime_distribution_remains_not_evaluated() {
+        let catalog = default_catalog();
+        let policy = policy(&["MIT"], &[], false);
         for identifier in catalog.entries.keys() {
             assert_eq!(
                 evaluate(
                     identifier,
                     LicenseContext::RuntimeDistributed,
                     catalog,
-                    profile
+                    &policy
                 ),
                 LicenseDecision::NotEvaluated
             );
         }
-        assert_eq!(
-            evaluate(UTIL_LINUX, LicenseContext::Closure, catalog, profile),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(UTIL_LINUX, LicenseContext::Selected, catalog, profile),
-            LicenseDecision::Unknown
-        );
-        assert_eq!(
-            evaluate("Python-2.0", LicenseContext::Closure, catalog, profile),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate("Python-2.0", LicenseContext::Selected, catalog, profile),
-            LicenseDecision::Unknown
-        );
-        assert_eq!(
-            evaluate("Public Domain", LicenseContext::Closure, catalog, profile),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate("Public Domain", LicenseContext::Selected, catalog, profile),
-            LicenseDecision::Unknown
-        );
     }
 
     #[test]
-    fn real_33_entry_inventory_passes_the_closure_context() {
+    fn closure_policy_accepts_the_real_33_entry_inventory() {
         #[derive(Deserialize)]
         struct Fixture {
             count: usize,
@@ -796,183 +764,52 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(fixture.count, 33);
+        let catalog = default_catalog();
+        let policy = closure_policy();
         for entry in &fixture.entries {
             assert_eq!(
-                evaluate(
-                    &entry.license,
-                    LicenseContext::Closure,
-                    default_catalog(),
-                    default_profile()
-                ),
+                evaluate(&entry.license, LicenseContext::Closure, catalog, &policy),
                 LicenseDecision::Allowed,
                 "{}",
                 entry.license
             );
         }
+        assert_eq!(
+            evaluate(UTIL_LINUX, LicenseContext::Closure, catalog, &policy),
+            LicenseDecision::Allowed
+        );
     }
 
     #[test]
-    fn cross_language_matrix_fixture_matches_the_shared_data() {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Fixture {
-            catalog_sha256: String,
-            profile_sha256: String,
-            contexts: BTreeMap<String, BTreeMap<String, String>>,
-        }
-        let fixture: Fixture = serde_json::from_str(include_str!(
-            "../../../deploy/environment-builder/tests/fixtures/license-context-matrix.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture.catalog_sha256, default_catalog().sha256);
-        assert_eq!(fixture.profile_sha256, default_profile().sha256);
-        for (context_name, row) in &fixture.contexts {
-            let context = match context_name.as_str() {
-                "selected" => LicenseContext::Selected,
-                "closure" => LicenseContext::Closure,
-                "build" => LicenseContext::Build,
-                "devTest" => LicenseContext::DevTest,
-                "runtimeDistributed" => LicenseContext::RuntimeDistributed,
-                other => panic!("unknown context {other}"),
-            };
-            for (identifier, expected) in row {
-                assert_eq!(
-                    evaluate(identifier, context, default_catalog(), default_profile()).as_str(),
-                    expected,
-                    "{context_name}/{identifier}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn or_expression_resolves_a_valid_branch_without_implicit_and() {
+    fn expressions_and_with_postfix_fail_closed() {
         let catalog = default_catalog();
-        let profile = default_profile();
-        assert_eq!(
-            evaluate("MIT OR BUSL-1.1", LicenseContext::Closure, catalog, profile),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(
-                "AGPL-3.0-only OR MIT",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(
-                "AGPL-3.0-only AND MIT",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Denied
-        );
-        assert_eq!(
-            evaluate(
-                "AGPL-3.0-only OR BUSL-1.1",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Denied
-        );
-        assert_eq!(
-            evaluate(
-                "(MIT OR Apache-2.0) AND BSD-3-Clause",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(
-                "MIT AND (Apache-2.0 OR BUSL-1.1)",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(
-                "MIT OR LicenseRef-Unknown",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(
-                "MIT AND LicenseRef-Unknown",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Unknown
-        );
-        assert_eq!(
-            evaluate(
-                "GFDL-1.3-or-later",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Unknown
-        );
-        assert_eq!(
-            evaluate(
-                "MIT WITH LLVM-exception",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Allowed
-        );
-        assert_eq!(
-            evaluate(
-                "MIT WITH Classpath-exception-2.0",
-                LicenseContext::Closure,
-                catalog,
-                profile
-            ),
-            LicenseDecision::Unknown
-        );
-        assert_eq!(
-            evaluate("MIT WITH", LicenseContext::Closure, catalog, profile),
-            LicenseDecision::Unknown
-        );
-    }
-
-    #[test]
-    fn with_exception_is_postfix_and_exception_only_is_never_a_license() {
-        let catalog = default_catalog();
-        let profile = default_profile();
+        let policy = closure_policy();
         for (expression, expected) in [
-            ("MIT WITH LLVM-exception", LicenseDecision::Allowed),
-            ("LLVM-exception", LicenseDecision::Unknown),
-            ("BUSL-1.1 OR LLVM-exception", LicenseDecision::Unknown),
-            ("AGPL-3.0-only OR LLVM-exception", LicenseDecision::Unknown),
-            ("BUSL-1.1 WITH LLVM-exception", LicenseDecision::Denied),
-            ("MIT WITH Classpath-exception-2.0", LicenseDecision::Unknown),
-            ("MIT WITH", LicenseDecision::Unknown),
-            ("WITH MIT", LicenseDecision::Unknown),
+            ("MIT OR BUSL-1.1", LicenseDecision::Allowed),
+            ("AGPL-3.0-only OR MIT", LicenseDecision::Allowed),
+            ("AGPL-3.0-only AND MIT", LicenseDecision::Denied),
+            ("AGPL-3.0-only OR BUSL-1.1", LicenseDecision::Denied),
             (
-                "(MIT OR Apache-2.0) WITH LLVM-exception",
-                LicenseDecision::Unknown,
+                "(MIT OR Apache-2.0) AND BSD-3-Clause",
+                LicenseDecision::Allowed,
             ),
+            ("MIT AND (Apache-2.0 OR BUSL-1.1)", LicenseDecision::Allowed),
+            ("MIT OR LicenseRef-Unknown", LicenseDecision::Allowed),
+            ("MIT AND LicenseRef-Unknown", LicenseDecision::Unknown),
+            ("MIT WITH LLVM-exception", LicenseDecision::Allowed),
+            ("MIT WITH Classpath-exception-2.0", LicenseDecision::Unknown),
+            ("LLVM-exception", LicenseDecision::Unknown),
+            ("MIT WITH", LicenseDecision::Unknown),
+            ("BUSL-1.1 WITH LLVM-exception", LicenseDecision::Denied),
+            ("MIT AND AGPL-3.0-only", LicenseDecision::Denied),
+            ("AGPL-3.0-only AND MIT", LicenseDecision::Denied),
             (
-                "MIT WITH LLVM-exception WITH LLVM-exception",
-                LicenseDecision::Unknown,
+                "Unknown-Proprietary AND AGPL-3.0-only",
+                LicenseDecision::Denied,
             ),
         ] {
             assert_eq!(
-                evaluate(expression, LicenseContext::Closure, catalog, profile),
+                evaluate(expression, LicenseContext::Closure, catalog, &policy),
                 expected,
                 "{expression}"
             );
@@ -980,115 +817,36 @@ mod tests {
     }
 
     #[test]
-    fn denied_atom_precedes_unknown_in_compound_expressions() {
-        let catalog = default_catalog();
-        let profile = default_profile();
-        for expression in [
-            "AGPL-3.0-only AND MIT",
-            "MIT AND AGPL-3.0-only",
-            "Unknown-Proprietary AND AGPL-3.0-only",
-            "BUSL-1.1 AND MIT",
-        ] {
-            assert_eq!(
-                evaluate(expression, LicenseContext::Selected, catalog, profile),
-                LicenseDecision::Denied,
-                "{expression}"
-            );
-            assert_eq!(
-                evaluate(expression, LicenseContext::Closure, catalog, profile),
-                LicenseDecision::Denied,
-                "{expression}"
-            );
+    fn policy_validation_rejects_malformed_and_duplicate_identifiers() {
+        let invalid = [
+            policy(&["MIT OR Apache-2.0"], &[], false),
+            policy(&[""], &[], false),
+            policy(&["MIT"], &["MIT", "MIT"], false),
+            policy(&["MIT"], &["bad id"], false),
+        ];
+        for value in invalid {
+            assert!(value.validate().is_err(), "{value:?}");
         }
-    }
-
-    #[test]
-    fn legacy_oracle_4dcd_matches_current_interpreters() {
-        #[derive(Deserialize)]
-        struct Oracle {
-            selected: Vec<String>,
-            closure: Vec<String>,
-            denied: Vec<String>,
-            compounds: BTreeMap<String, serde_json::Value>,
+        let valid = policy(&["MIT"], &[], true);
+        assert!(valid.validate().is_ok());
+        let duplicate = LicensePolicySnapshot {
+            allowed: vec!["Zlib".into(), "MIT".into(), "Zlib".into()],
+            denied: vec![],
+            allow_unfree: true,
+        };
+        assert!(duplicate.normalized().is_err());
+        let normalized = LicensePolicySnapshot {
+            allowed: vec!["Zlib".into(), "MIT".into()],
+            denied: vec![],
+            allow_unfree: true,
         }
-        let oracle: Oracle = serde_json::from_str(include_str!(
-            "../../../deploy/environment-builder/tests/fixtures/legacy-policy-oracle-4dcd.json"
-        ))
+        .normalized()
         .unwrap();
-        let catalog = default_catalog();
-        let profile = default_profile();
-        for identifier in &oracle.selected {
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Selected, catalog, profile),
-                LicenseDecision::Allowed,
-                "{identifier}"
-            );
-        }
-        for identifier in &oracle.closure {
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Closure, catalog, profile),
-                LicenseDecision::Allowed,
-                "{identifier}"
-            );
-        }
-        for identifier in &oracle.denied {
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Selected, catalog, profile),
-                LicenseDecision::Denied,
-                "{identifier}"
-            );
-            assert_eq!(
-                evaluate(identifier, LicenseContext::Closure, catalog, profile),
-                LicenseDecision::Denied,
-                "{identifier}"
-            );
-        }
-        for (expression, expected) in &oracle.compounds {
-            if let Some(value) = expected.get("selected").and_then(serde_json::Value::as_str) {
-                assert_eq!(
-                    evaluate(expression, LicenseContext::Selected, catalog, profile).as_str(),
-                    value,
-                    "{expression}/selected"
-                );
-                let closure = expected
-                    .get("closure")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap();
-                assert_eq!(
-                    evaluate(expression, LicenseContext::Closure, catalog, profile).as_str(),
-                    closure,
-                    "{expression}/closure"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn authorized_f5_denied_atom_matches_the_oracle() {
-        #[derive(Deserialize)]
-        struct Oracle {
-            compounds: BTreeMap<String, serde_json::Value>,
-        }
-        let oracle: Oracle = serde_json::from_str(include_str!(
-            "../../../deploy/environment-builder/tests/fixtures/legacy-policy-oracle-4dcd.json"
-        ))
-        .unwrap();
-        let catalog = default_catalog();
-        let profile = default_profile();
-        for (expression, expected) in &oracle.compounds {
-            if let Some(value) = expected
-                .get("authorizedF5")
-                .and_then(serde_json::Value::as_str)
-            {
-                for context in [LicenseContext::Selected, LicenseContext::Closure] {
-                    assert_eq!(
-                        evaluate(expression, context, catalog, profile).as_str(),
-                        value,
-                        "{expression}/{context:?}"
-                    );
-                }
-            }
-        }
+        assert_eq!(
+            normalized.allowed,
+            vec!["MIT".to_owned(), "Zlib".to_owned()]
+        );
+        assert!(normalized.allow_unfree);
     }
 
     #[test]

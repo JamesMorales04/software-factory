@@ -637,6 +637,7 @@ pub fn closure_license_entries(
             "the plan has no pinned nixpkgs for closure verification",
         ));
     }
+    let license_policy = policy::validate_plan_license_policy(plan)?;
     let conflicts = approved_identity_deriver_conflicts(pin, manifest, exclude);
     if let Some(first) = conflicts.first() {
         return Err(builder_error(
@@ -690,7 +691,10 @@ pub fn closure_license_entries(
         ));
     }
     if paths.is_empty() {
-        return policy::validate_closure_licenses(&Value::Array(substrate_entries));
+        return policy::validate_closure_licenses(
+            &Value::Array(substrate_entries),
+            &license_policy,
+        );
     }
     let wanted_paths: BTreeSet<String> = paths.iter().cloned().collect();
     let mut observed_entries: Vec<Value> = Vec::new();
@@ -843,7 +847,7 @@ pub fn closure_license_entries(
         ));
     }
     substrate_entries.extend(resolved);
-    policy::validate_closure_licenses(&Value::Array(substrate_entries))
+    policy::validate_closure_licenses(&Value::Array(substrate_entries), &license_policy)
 }
 
 pub fn environment_profile(workspace: &Path, run_dir: &Path) -> Option<String> {

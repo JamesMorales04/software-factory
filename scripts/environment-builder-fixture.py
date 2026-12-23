@@ -187,10 +187,19 @@ def main() -> int:
         )
     inventory_sha = sha256_json(entries)
     sbom_sha = core_entries_sha256(entries)
+    license_policy = {
+        "allowed": ["Apache-2.0", "BSD-3-Clause", "MIT"],
+        "denied": [],
+        "allowUnfree": False,
+    }
+    license_policy_sha = sha256_bytes((canonical(license_policy) + "\n").encode("utf-8"))
+    catalog_sha = "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49"
     inventory = {
         "schemaVersion": 1,
         "policyRevision": LICENSE_POLICY,
-        "allowUnfree": False,
+        "catalogSha256": catalog_sha,
+        "policySha256": license_policy_sha,
+        "licensePolicy": license_policy,
         "entries": entries,
         "overrides": [],
         "blockers": [],
@@ -317,6 +326,9 @@ def main() -> int:
         "devenvLockSha256": next((entry["sha256"] for entry in files if entry["path"] == "devenv.lock"), ""),
         "licenseInventorySha256": inventory_sha,
         "sbomSha256": sbom_sha,
+        "licensePolicy": license_policy,
+        "licensePolicySha256": license_policy_sha,
+        "licenseCatalogSha256": catalog_sha,
         "builderImage": args.image,
         "builderImageDigest": args.digest,
         "resourcePolicy": resources,

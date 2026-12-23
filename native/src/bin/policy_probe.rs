@@ -2,7 +2,7 @@
 //!
 //! It exercises the compiled licence evaluator and the real
 //! `EnvironmentPlan::validate` with a valid inventory and with stale/forged
-//! catalogue/profile hashes on throw-away state. It is not the production
+//! catalogue/policy hashes on throw-away state. It is not the production
 //! `factory-core` binary and is never built into the production Core image.
 
 #[cfg(not(feature = "test-support"))]
@@ -15,14 +15,13 @@ fn main() {
 fn main() {
     use factory_native::planning::environment::{EnvironmentBlockerCode, policy_probe_plan};
     use factory_native::planning::license_policy::{
-        LicenseContext, binding_sha256, default_catalog, default_profile, evaluate,
+        LicenseContext, LicensePolicySnapshot, binding_sha256, default_catalog, evaluate,
+        policy_sha256,
     };
 
     let catalog = default_catalog();
-    let profile = default_profile();
-    let expected_catalog = "725ba589f774e2f1415534e2ee37157ae9fa1ecacfc956a462529d167297cd36";
-    let expected_profile = "233c0a4498f6b0b04dac494d596b160766b80f64d3ad0ff020e8e4796ac22aac";
-    let expected_binding = "a020b9b854a4bc63cabdc61c236499f1166cd3f4fc1abed9445a0c0a15c20e65";
+    let policy = LicensePolicySnapshot::from(&factory_native::lead::LicensePolicy::default());
+    let expected_catalog = "edef68e16ad7c465eb8a263d5a74e23c361b8aa7a7eb9186197699265c1e9a49";
 
     let mut failures = Vec::new();
     if catalog.sha256 != expected_catalog {
@@ -31,14 +30,8 @@ fn main() {
             catalog.sha256
         ));
     }
-    if profile.sha256 != expected_profile {
-        failures.push(format!(
-            "profile hash {} != {expected_profile}",
-            profile.sha256
-        ));
-    }
-    if binding_sha256(catalog, profile) != expected_binding {
-        failures.push("binding hash mismatch".to_owned());
+    if let Err(error) = policy.validate() {
+        failures.push(format!("default project policy is invalid: {error}"));
     }
 
     let mut matrix = serde_json::Map::new();
@@ -53,7 +46,7 @@ fn main() {
         for identifier in catalog.entries.keys() {
             row.insert(
                 identifier.clone(),
-                serde_json::json!(evaluate(identifier, context, catalog, profile).as_str()),
+                serde_json::json!(evaluate(identifier, context, catalog, &policy).as_str()),
             );
         }
         matrix.insert(context.as_str().to_owned(), serde_json::Value::Object(row));
@@ -76,13 +69,13 @@ fn main() {
     };
 
     let mut stale_catalog_rejected = false;
-    let mut stale_profile_rejected = false;
-    for field in ["catalog", "profile"] {
+    let mut stale_policy_rejected = false;
+    for field in ["catalog", "policy"] {
         let mut tampered = valid_plan.clone();
         if field == "catalog" {
             tampered.license_inventory.catalog_sha256 = "0".repeat(64);
         } else {
-            tampered.license_inventory.profile_sha256 = "0".repeat(64);
+            tampered.license_inventory.policy_sha256 = "0".repeat(64);
         }
         tampered.license_inventory.refresh_hashes(&tampered.plan_id);
         tampered.license_inventory_sha256 = tampered.license_inventory.inventory_sha256.clone();
@@ -92,7 +85,7 @@ fn main() {
                 if field == "catalog" {
                     stale_catalog_rejected = true;
                 } else {
-                    stale_profile_rejected = true;
+                    stale_policy_rejected = true;
                 }
             }
             other => failures.push(format!(
@@ -106,12 +99,13 @@ fn main() {
         "probe": "factory-policy-probe",
         "features": ["test-support"],
         "catalogSha256": catalog.sha256,
-        "profileSha256": profile.sha256,
-        "bindingSha256": binding_sha256(catalog, profile),
+        "policySha256": policy_sha256(&policy),
+        "bindingSha256": binding_sha256(catalog, &policy),
+        "licensePolicy": policy,
         "matrix": serde_json::Value::Object(matrix),
         "validPlan": valid_plan_ok,
         "staleCatalogRejected": stale_catalog_rejected,
-        "staleProfileRejected": stale_profile_rejected,
+        "stalePolicyRejected": stale_policy_rejected,
         "failures": failures,
     });
     println!(

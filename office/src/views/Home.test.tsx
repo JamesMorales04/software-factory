@@ -835,7 +835,15 @@ describe("Home", () => {
               baseCommit: "0123456789abcdef0123456789abcdef01234567",
               allowedPaths: ["src"],
               capabilities: ["repository-edit"],
-              qualityProfile: "generic",
+              qualityProfile: {
+                requiredKinds: ["build", "test", "functional", "negative"],
+                requiredTags: [],
+              },
+              licensePolicy: {
+                allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+                denied: [],
+                allowUnfree: false,
+              },
             },
             profile: {
               id: "profile-1",

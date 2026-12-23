@@ -64,6 +64,17 @@ class Context:
         return self.api
 
 
+PROJECT_QUALITY_PROFILE = {
+    "requiredKinds": ["build", "test", "functional", "negative"],
+    "requiredTags": [],
+}
+PROJECT_LICENSE_POLICY = {
+    "allowed": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+    "denied": [],
+    "allowUnfree": False,
+}
+
+
 STAGES: list[tuple[str, Callable[[Context], None], str]] = []
 
 
@@ -242,7 +253,8 @@ def import_project(context: Context) -> None:
             "expectedRevision": config["revision"],
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
-            "qualityProfile": "generic",
+            "qualityProfile": PROJECT_QUALITY_PROFILE,
+            "licensePolicy": PROJECT_LICENSE_POLICY,
             "active": True,
         },
     )
@@ -407,7 +419,7 @@ def intake(context: Context) -> None:
             "objective": objective,
             "baseRevision": context.state.get("project_base_commit"),
             "projectConfigHash": context.state.get("project_config_hash"),
-            "qualityProfile": "generic",
+            "qualityProfile": PROJECT_QUALITY_PROFILE,
             "allowedPaths": ["src"],
             "capabilities": ["repository-edit", "generic-toolchain"],
             "provider": "opencode",
@@ -949,7 +961,7 @@ def _autonomous_model_context(
         "objective": objective,
         "baseRevision": context.state.get("project_base_commit"),
         "projectConfigHash": context.state.get("project_config_hash"),
-        "qualityProfile": "generic",
+        "qualityProfile": PROJECT_QUALITY_PROFILE,
         "allowedPaths": ["src"],
         "capabilities": ["repository-edit", "generic-toolchain"],
         "provider": "opencode",
