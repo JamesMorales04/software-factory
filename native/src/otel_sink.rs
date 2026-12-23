@@ -28,8 +28,11 @@ use opentelemetry_sdk::{
 };
 
 use crate::{
+    fixture_eval::FixtureMatrixReport,
     otel_metrics::{self, ObservedMetrics},
-    otel_signals::{self, MetricSample, SPAN_PARENT, SPAN_STAGE},
+    otel_signals::{
+        self, MetricSample, SPAN_EVAL_FIXTURE_ARM, SPAN_EVAL_MATRIX, SPAN_PARENT, SPAN_STAGE,
+    },
     stage_telemetry::CampaignStageTelemetry,
 };
 
@@ -45,6 +48,60 @@ struct StageInstruments {
     observed_campaigns: Gauge<u64>,
     evicted_campaigns: Gauge<u64>,
     reads: Counter<u64>,
+}
+
+struct EvalInstruments {
+    accepted_delivery: Gauge<u64>,
+    repair_cycles: Gauge<u64>,
+    interventions: Gauge<u64>,
+    wall_time_ms: Gauge<u64>,
+    input_tokens: Gauge<u64>,
+    output_tokens: Gauge<u64>,
+    cost_micros: Gauge<u64>,
+}
+
+impl EvalInstruments {
+    fn new(meter: &opentelemetry::metrics::Meter) -> Self {
+        Self {
+            accepted_delivery: meter.u64_gauge(otel_signals::METRIC_EVAL_ACCEPTED).build(),
+            repair_cycles: meter
+                .u64_gauge(otel_signals::METRIC_EVAL_REPAIR_CYCLES)
+                .build(),
+            interventions: meter
+                .u64_gauge(otel_signals::METRIC_EVAL_INTERVENTIONS)
+                .build(),
+            wall_time_ms: meter
+                .u64_gauge(otel_signals::METRIC_EVAL_WALL_TIME_MS)
+                .build(),
+            input_tokens: meter
+                .u64_gauge(otel_signals::METRIC_EVAL_INPUT_TOKENS)
+                .build(),
+            output_tokens: meter
+                .u64_gauge(otel_signals::METRIC_EVAL_OUTPUT_TOKENS)
+                .build(),
+            cost_micros: meter
+                .u64_gauge(otel_signals::METRIC_EVAL_COST_MICROS)
+                .build(),
+        }
+    }
+
+    fn record(&self, fixture: &str, arm: &str, metrics: &crate::fixture_eval::EvalMetrics) {
+        let attributes = vec![
+            KeyValue::new("factory.eval.stack", fixture.to_owned()),
+            KeyValue::new("factory.eval.arm", arm.to_owned()),
+        ];
+        self.accepted_delivery
+            .record(u64::from(metrics.accepted_delivery), &attributes);
+        self.repair_cycles
+            .record(metrics.repair_cycles, &attributes);
+        self.interventions
+            .record(metrics.interventions, &attributes);
+        self.wall_time_ms.record(metrics.wall_time_ms, &attributes);
+        self.input_tokens.record(metrics.input_tokens, &attributes);
+        self.output_tokens
+            .record(metrics.output_tokens, &attributes);
+        self.cost_micros.record(metrics.cost_micros, &attributes);
+    }
 }
 
 impl StageInstruments {
@@ -113,6 +170,7 @@ pub struct StageSignalSink {
     meter_provider: SdkMeterProvider,
     tracer_provider: SdkTracerProvider,
     instruments: StageInstruments,
+    eval_instruments: EvalInstruments,
     tracer: SdkTracer,
     seen_spans: Mutex<SpanDedup>,
     observed: Mutex<ObservedMetrics>,
@@ -202,6 +260,7 @@ impl StageSignalSink {
             meter_provider,
             tracer_provider,
             instruments,
+            eval_instruments: EvalInstruments::new(&meter),
             tracer,
             seen_spans: Mutex::new(SpanDedup::default()),
             observed: Mutex::new(ObservedMetrics::default()),
@@ -315,6 +374,90 @@ impl StageSignalSink {
                 span.set_attribute(KeyValue::new("factory.candidate.id", candidate_id.clone()));
             }
             span.end();
+        }
+        parent_context.span().end();
+    }
+
+    /// Emit one bounded, sanitized evaluation projection: a parent matrix
+    /// span with one child per fixture arm, correlated by run/fixture/arm
+    /// attributes, plus low-cardinality stack/arm metrics. No prompt, source
+    /// body, secret or arbitrary text is recorded.
+    pub fn record_evaluation(&self, report: &FixtureMatrixReport) {
+        if report.validate().is_err() {
+            return;
+        }
+        let mut matrix_span = self.tracer.start(SPAN_EVAL_MATRIX);
+        matrix_span.set_attribute(KeyValue::new("factory.eval.run_id", report.run_id.clone()));
+        matrix_span.set_attribute(KeyValue::new(
+            "factory.eval.corpus_id",
+            report.corpus_id.clone(),
+        ));
+        matrix_span.set_attribute(KeyValue::new(
+            "factory.eval.corpus_sha256",
+            report.corpus_sha256.clone(),
+        ));
+        matrix_span.set_attribute(KeyValue::new(
+            "factory.eval.fixture_count",
+            i64::from(report.totals.fixtures),
+        ));
+        matrix_span.set_attribute(KeyValue::new("factory.eval.fixture_only", true));
+        matrix_span.set_attribute(KeyValue::new(
+            "factory.eval.live_provider",
+            report.live_provider.clone(),
+        ));
+        matrix_span.set_attribute(KeyValue::new(
+            "factory.eval.productivity_caps_applied",
+            report.productivity_caps_applied,
+        ));
+        let parent_context = Context::current_with_span(matrix_span);
+        for fixture in &report.fixtures {
+            for (arm, metrics) in [
+                ("BASELINE", &fixture.baseline),
+                ("SCAFFOLD", &fixture.scaffold),
+            ] {
+                let correlation_id = format!("eval:{}:{}:{arm}", report.run_id, fixture.fixture_id);
+                let mut span = self
+                    .tracer
+                    .start_with_context(SPAN_EVAL_FIXTURE_ARM, &parent_context);
+                span.set_attribute(KeyValue::new("factory.eval.run_id", report.run_id.clone()));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.fixture_id",
+                    fixture.fixture_id.clone(),
+                ));
+                span.set_attribute(KeyValue::new("factory.eval.stack", fixture.stack.clone()));
+                span.set_attribute(KeyValue::new("factory.eval.arm", arm));
+                span.set_attribute(KeyValue::new("factory.eval.correlation_id", correlation_id));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.accepted_delivery",
+                    metrics.accepted_delivery,
+                ));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.repair_cycles",
+                    metrics.repair_cycles as i64,
+                ));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.interventions",
+                    metrics.interventions as i64,
+                ));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.wall_time_ms",
+                    metrics.wall_time_ms as i64,
+                ));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.input_tokens",
+                    metrics.input_tokens as i64,
+                ));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.output_tokens",
+                    metrics.output_tokens as i64,
+                ));
+                span.set_attribute(KeyValue::new(
+                    "factory.eval.cost_micros",
+                    metrics.cost_micros as i64,
+                ));
+                span.end();
+                self.eval_instruments.record(&fixture.stack, arm, metrics);
+            }
         }
         parent_context.span().end();
     }
@@ -754,5 +897,137 @@ mod tests {
             signal_endpoint("http://collector.invalid/custom/otlp", "traces").unwrap(),
             "http://collector.invalid/custom/otlp/traces"
         );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evaluation_projection_exports_correlated_bounded_spans_and_metrics() {
+        use axum::{Router, body::Bytes, extract::State, http::StatusCode, routing::post};
+        use serde_json::Value;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct Capture {
+            metrics: Arc<Mutex<Vec<Value>>>,
+            traces: Arc<Mutex<Vec<Value>>>,
+        }
+        async fn metrics(State(capture): State<Capture>, body: Bytes) -> StatusCode {
+            if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                capture.metrics.lock().await.push(value);
+            }
+            StatusCode::OK
+        }
+        async fn traces(State(capture): State<Capture>, body: Bytes) -> StatusCode {
+            if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                capture.traces.lock().await.push(value);
+            }
+            StatusCode::OK
+        }
+        let capture = Capture::default();
+        let app = Router::new()
+            .route("/v1/metrics", post(metrics))
+            .route("/v1/traces", post(traces))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let endpoint = format!("http://{address}/v1/logs");
+        let sink = Arc::new(StageSignalSink::new(&endpoint, Duration::from_secs(2)).unwrap());
+        let report =
+            crate::fixture_eval::run_fixture_matrix("otel-eval-run-1", "2026-12-23T00:00:00Z")
+                .unwrap();
+        sink.record_evaluation(&report);
+        let flush_sink = Arc::clone(&sink);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || flush_sink.force_flush()),
+        )
+        .await
+        .expect("flush timeout")
+        .expect("flush join")
+        .expect("flush");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !capture.traces.lock().await.is_empty()
+                    && !capture.metrics.lock().await.is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("collector timeout");
+
+        let traces = capture.traces.lock().await;
+        let exported = serde_json::to_string(&*traces).unwrap();
+        assert!(!exported.contains("objective"));
+        assert!(!exported.contains("fixture-only data authored"));
+        let spans = traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .expect("spans");
+        let parent = spans
+            .iter()
+            .find(|span| span["name"] == otel_signals::SPAN_EVAL_MATRIX)
+            .expect("matrix parent span");
+        let parent_id = parent["spanId"].as_str().unwrap();
+        let trace_id = parent["traceId"].as_str().unwrap();
+        let children = spans
+            .iter()
+            .filter(|span| span["name"] == otel_signals::SPAN_EVAL_FIXTURE_ARM)
+            .collect::<Vec<_>>();
+        assert_eq!(children.len(), report.fixtures.len() * 2);
+        for child in children {
+            assert_eq!(child["parentSpanId"].as_str(), Some(parent_id));
+            assert_eq!(child["traceId"].as_str(), Some(trace_id));
+            let attributes = child["attributes"].as_array().unwrap();
+            assert!(attributes.iter().any(|attribute| {
+                attribute["key"] == "factory.eval.run_id"
+                    && attribute["value"]["stringValue"] == "otel-eval-run-1"
+            }));
+            assert!(attributes.iter().any(|attribute| {
+                attribute["key"] == "factory.eval.correlation_id"
+                    && attribute["value"]["stringValue"]
+                        .as_str()
+                        .is_some_and(|value| value.starts_with("eval:otel-eval-run-1:"))
+            }));
+        }
+        let metrics_bodies = capture.metrics.lock().await;
+        let metric_text = serde_json::to_string(&*metrics_bodies).unwrap();
+        assert!(!metric_text.contains("objective"));
+        let metric_names = metrics_bodies
+            .iter()
+            .flat_map(|body| {
+                body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter_map(|metric| metric["name"].as_str().map(str::to_owned))
+            .collect::<std::collections::BTreeSet<_>>();
+        for name in [
+            otel_signals::METRIC_EVAL_ACCEPTED,
+            otel_signals::METRIC_EVAL_REPAIR_CYCLES,
+            otel_signals::METRIC_EVAL_INTERVENTIONS,
+            otel_signals::METRIC_EVAL_WALL_TIME_MS,
+            otel_signals::METRIC_EVAL_INPUT_TOKENS,
+            otel_signals::METRIC_EVAL_OUTPUT_TOKENS,
+            otel_signals::METRIC_EVAL_COST_MICROS,
+        ] {
+            assert!(metric_names.contains(name), "missing metric {name}");
+        }
+        assert_eq!(
+            metric_value(
+                metrics_bodies.last().unwrap(),
+                otel_signals::METRIC_EVAL_ACCEPTED,
+                &[
+                    ("factory.eval.arm", "SCAFFOLD"),
+                    ("factory.eval.stack", "cargo")
+                ],
+            ),
+            Some(1.0)
+        );
+        sink.shutdown().await;
+        drop(sink);
+        server.abort();
     }
 }

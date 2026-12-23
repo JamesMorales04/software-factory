@@ -744,6 +744,23 @@ impl Database {
         Ok(rows)
     }
 
+    /// Count distinct rejected candidates of a Campaign that already link a
+    /// repair request. Used by the optional charter repair-cycle budget.
+    pub async fn repair_request_count_for_campaign(&self, campaign_id: &str) -> Result<u32, Error> {
+        let count: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(DISTINCT rr.candidate_id)
+             FROM repair_requests rr
+             JOIN candidates cd ON cd.id=rr.candidate_id
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             WHERE r.campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_one(&self.pool)
+        .await?;
+        u32::try_from(count).map_err(|_| Error::Invalid("repair request count"))
+    }
+
     pub async fn repair_request_for_candidate(
         &self,
         candidate_id: &str,

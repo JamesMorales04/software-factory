@@ -14,6 +14,13 @@ Reviewer reuses the Semantic Reviewer route; Explorer/Librarian do not have thei
 own route. The `factory-supervisor` executable is the sandbox Supervisor process
 (runtime infrastructure), not the `supervisor` role in this contract.
 
+**W8 update (ADR-0051):** the existing `planner` agent-role route is now wired
+for the bounded objective ↔ `PlanSummary`/`PLAN` consistency review on intake
+requests (`POST/GET /agentic/requests/{id}/plan-consistency-review`). The review
+is advisory structured evidence; no `PlanCritic` role or new model-backed role
+was added. See [plan consistency review](plan-consistency-review.md). This does
+not claim the full S2–S7 role topology is wired into Production Campaigns.
+
 An **internal-only S2 runtime foundation** now exists in
 `native/src/agent_handoff.rs`, `native/src/agent_runtime/` and
 `native/src/db/agent_runtime.rs`: the full `factory.handoff.v1` envelope and

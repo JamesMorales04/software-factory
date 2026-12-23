@@ -2302,7 +2302,7 @@ async fn load_intake_messages(
     let rows = sqlx::query::query(
         "SELECT m.id,m.request_id,m.role,m.body,m.body_sha256,m.idempotency_key,m.created_at,
                 (SELECT r.id FROM intake_requests r WHERE r.source_message_id=m.id) AS follow_up_request_id
-         FROM intake_messages m WHERE m.request_id=?1 ORDER BY m.created_at,m.id",
+         FROM intake_messages m WHERE m.request_id=?1 ORDER BY m.rowid",
     )
     .bind(request_id)
     .fetch_all(&mut *connection)

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::lead::SpecCheck;
 
 pub mod architecture;
+pub mod consistency;
 pub mod docs;
 pub mod dod;
 pub mod environment;

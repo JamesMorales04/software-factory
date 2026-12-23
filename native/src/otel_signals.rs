@@ -27,6 +27,19 @@ pub const METRIC_READS: &str = "factory.campaign.stage_telemetry.reads";
 pub const METRIC_OBSERVED_CAMPAIGNS: &str = "factory.campaign.observed_campaigns";
 pub const METRIC_EVICTED_CAMPAIGNS: &str = "factory.campaign.evicted_campaigns";
 
+/// Deterministic fixture evaluation signals. Labels are bounded stack/arm
+/// codes only; run/fixture identity is carried on spans and durable events,
+/// never as high-cardinality metric labels.
+pub const SPAN_EVAL_MATRIX: &str = "factory.eval.fixture_matrix";
+pub const SPAN_EVAL_FIXTURE_ARM: &str = "factory.eval.fixture_arm";
+pub const METRIC_EVAL_ACCEPTED: &str = "factory.eval.accepted_delivery";
+pub const METRIC_EVAL_REPAIR_CYCLES: &str = "factory.eval.repair_cycles";
+pub const METRIC_EVAL_INTERVENTIONS: &str = "factory.eval.interventions";
+pub const METRIC_EVAL_WALL_TIME_MS: &str = "factory.eval.wall_time_ms";
+pub const METRIC_EVAL_INPUT_TOKENS: &str = "factory.eval.input_tokens";
+pub const METRIC_EVAL_OUTPUT_TOKENS: &str = "factory.eval.output_tokens";
+pub const METRIC_EVAL_COST_MICROS: &str = "factory.eval.cost_micros";
+
 /// One bounded metric sample. Labels are static enum codes, never IDs or text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricSample {

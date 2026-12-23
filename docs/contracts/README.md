@@ -21,6 +21,10 @@
 | Agent roles, handoffs and operation supervision | `agent-roles.md` | F1-S10 (proposed) | canonical roles and authority, per-role identity/session/context/tool pack/model route, `factory.handoff.v1`, `supervisor_policy`, `agent_runtime_policy`, persistence, API/Office and cutover evidence |
 | Tool capabilities and read sandbox | `tool-capabilities.md` | ADR-0051 W3 | data-driven tool registry/packs, read-only pack without mandatory `write_file`, workspace read/list/grep/patch/delete/rename safety and bounds |
 | Dependencies and knowledge inventory | `dependencies-knowledge.md` | ADR-0051 W4 | shared manifest adapters, Nix-first/generic dependency plan, multi-ecosystem broker/evidence and committed-tree knowledge inventory |
+| Lead conversation context and PlanSummary questions | `lead-conversation.md` | ADR-0051 W8 | bounded/redacted operator messages, answered questions and PlanSummary context; follow-up lineage projections; UI conversation/PlanSummary/question flow |
+| Planner plan-consistency review | `plan-consistency-review.md` | ADR-0051 W8 | existing planner role/route structured objective↔PlanSummary/plan review, digest/findings persistence, deterministic auto-approval gating and Office states |
+| Owner autonomy exceptions | `autonomy-exceptions.md` | ADR-0051 W8 | exact digest-bound one-way Owner exception routes/UI, expiry/idempotency/forbidden effects and enforcement on reserved/merge/budget flows |
+| Multi-stack fixture evaluations and traces | `fixture-evals.md` | ADR-0051 W8 | deterministic fixture-only scaffolding-vs-baseline metrics across stacks, immutable report persistence and correlated sanitized events/OTLP spans/metrics |
 
 The WP0 program contracts are interfaces for the
 [delivery and environment program](../implementation/delivery-environment-program.md)

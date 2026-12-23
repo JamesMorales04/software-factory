@@ -8,6 +8,8 @@ import { DecisionInbox } from "./DecisionInbox";
 const mocks = vi.hoisted(() => ({
   getDecisions: vi.fn(),
   listProjects: vi.fn(),
+  listAutonomyExceptions: vi.fn(),
+  decideAutonomyException: vi.fn(),
   resolveModelCall: vi.fn(),
   approveIntakeRequest: vi.fn(),
   cancelIntakeRequest: vi.fn(),
@@ -158,6 +160,10 @@ describe("Decision Inbox", () => {
     }
     document.documentElement.lang = "en";
     mocks.listProjects.mockReset().mockResolvedValue([]);
+    mocks.listAutonomyExceptions
+      .mockReset()
+      .mockResolvedValue({ exceptions: [] });
+    mocks.decideAutonomyException.mockReset();
     mocks.getDecisions.mockReset().mockResolvedValue({
       items: [intakeDecision()],
       as_of: "2026-10-28T10:00:01Z",
@@ -597,5 +603,171 @@ describe("Decision Inbox", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText("Needs action")).toBeNull();
+  });
+
+  it("approves a pending autonomy exception with the exact digest and reason", async () => {
+    const user = userEvent.setup();
+    const exception = {
+      id: "exception-1",
+      projectId: "project-1",
+      requestId: "lead-1",
+      kind: "RESERVED_ACTION" as const,
+      status: "PENDING" as const,
+      effect: "merge_protected_branch",
+      parameters: { candidateId: "candidate-1" },
+      external: true,
+      riskClass: "R0" as const,
+      estimatedCostMicros: null,
+      budgetUsedMicros: null,
+      draftDigest: "d".repeat(64),
+      rationale: "Reserve the exact merge for this candidate.",
+      createdBy: "core:autonomy-gate",
+      createdAt: "2026-12-23T00:00:00Z",
+      decidedBy: null,
+      decidedAt: null,
+      decisionReason: null,
+      expiresAt: null,
+      expired: false,
+      forbiddenEffect: false,
+    };
+    mocks.listAutonomyExceptions
+      .mockResolvedValueOnce({ exceptions: [exception] })
+      .mockResolvedValue({ exceptions: [] });
+    mocks.decideAutonomyException.mockResolvedValue({
+      exception: {
+        ...exception,
+        status: "APPROVED",
+        decidedBy: "local-owner",
+        decidedAt: "2026-12-23T00:01:00Z",
+        decisionReason: "Reviewed the exact merge.",
+      },
+    });
+    renderInbox();
+    await screen.findByRole("heading", { name: "Autonomy exceptions" });
+    expect(
+      await screen.findByTestId("autonomy-exception-exception-1"),
+    ).toBeDefined();
+    const panel = screen.getByTestId("autonomy-exceptions-panel");
+    expect(
+      within(panel).getAllByText(/merge_protected_branch/).length,
+    ).toBeGreaterThan(0);
+    expect(within(panel).getByText("candidateId=candidate-1")).toBeDefined();
+    await user.click(
+      within(panel).getByRole("button", { name: "Approve exact exception" }),
+    );
+    expect(within(panel).getByText("Enter a decision reason.")).toBeDefined();
+    expect(mocks.decideAutonomyException).not.toHaveBeenCalled();
+    await user.type(
+      within(panel).getByLabelText("Decision reason"),
+      "Reviewed the exact merge.",
+    );
+    await user.click(
+      within(panel).getByRole("button", { name: "Approve exact exception" }),
+    );
+    await waitFor(() =>
+      expect(mocks.decideAutonomyException).toHaveBeenCalledWith(
+        "exception-1",
+        {
+          expectedDigest: "d".repeat(64),
+          decision: "APPROVE",
+          reason: "Reviewed the exact merge.",
+        },
+      ),
+    );
+  });
+
+  it("reloads and signs a stale or expired autonomy exception decision", async () => {
+    const user = userEvent.setup();
+    const exception = {
+      id: "exception-2",
+      projectId: "project-1",
+      requestId: null,
+      kind: "OVER_BUDGET" as const,
+      status: "PENDING" as const,
+      effect: "repair",
+      parameters: {},
+      external: false,
+      riskClass: "R1" as const,
+      estimatedCostMicros: null,
+      budgetUsedMicros: null,
+      draftDigest: "e".repeat(64),
+      rationale: "Budget reached.",
+      createdBy: "core:autonomy-gate",
+      createdAt: "2026-12-23T00:00:00Z",
+      decidedBy: null,
+      decidedAt: null,
+      decisionReason: null,
+      expiresAt: "2026-12-23T01:00:00Z",
+      expired: false,
+      forbiddenEffect: false,
+    };
+    mocks.listAutonomyExceptions
+      .mockResolvedValueOnce({ exceptions: [exception] })
+      .mockResolvedValue({ exceptions: [] });
+    mocks.decideAutonomyException.mockRejectedValue(
+      new CoreApiError(409, "expired", { code: "AUTONOMY_EXCEPTION_EXPIRED" }),
+    );
+    renderInbox();
+    const panel = await screen.findByTestId("autonomy-exceptions-panel");
+    await user.type(
+      within(panel).getByLabelText("Decision reason"),
+      "Attempt decision.",
+    );
+    await user.click(
+      within(panel).getByRole("button", { name: "Deny exception" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(panel).getByText(/changed, expired or was already decided/),
+      ).toBeDefined(),
+    );
+    expect(mocks.listAutonomyExceptions).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not allow a never-delegable effect to be approved", async () => {
+    mocks.listAutonomyExceptions.mockResolvedValue({
+      exceptions: [
+        {
+          id: "exception-forbidden",
+          projectId: "project-1",
+          requestId: null,
+          kind: "RESERVED_ACTION",
+          status: "PENDING",
+          effect: "credentials",
+          parameters: {},
+          external: false,
+          riskClass: "R0",
+          estimatedCostMicros: null,
+          budgetUsedMicros: null,
+          draftDigest: "f".repeat(64),
+          rationale: "Should never be approved.",
+          createdBy: "core:autonomy-gate",
+          createdAt: "2026-12-23T00:00:00Z",
+          decidedBy: null,
+          decidedAt: null,
+          decisionReason: null,
+          expiresAt: null,
+          expired: false,
+          forbiddenEffect: true,
+        },
+      ],
+    });
+    renderInbox();
+    const panel = await screen.findByTestId("autonomy-exceptions-panel");
+    expect(
+      within(panel).getByText(
+        "This effect is never delegable and cannot be approved as an exception.",
+      ),
+    ).toBeDefined();
+    expect(
+      within(panel)
+        .getByRole("button", { name: "Approve exact exception" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(panel)
+        .getByRole("button", { name: "Deny exception" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 });

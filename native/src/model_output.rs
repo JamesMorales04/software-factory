@@ -186,6 +186,42 @@ pub fn decode_stack_selection(raw: &[u8]) -> Result<StackSelectionModel, ModelOu
     serde_json::from_value(value).map_err(ModelOutputError::Json)
 }
 
+pub fn plan_consistency_schema() -> Value {
+    serde_json::to_value(schema_for!(
+        crate::planning::consistency::PlanConsistencyModel
+    ))
+    .expect("generated plan consistency review schema is serializable")
+}
+
+pub fn plan_consistency_schema_sha256() -> String {
+    let bytes = serde_json::to_vec(&plan_consistency_schema())
+        .expect("generated plan consistency review schema is serializable");
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Validate against the closed Planner consistency schema, then deserialize
+/// and apply the domain invariants (no blocking finding in a consistent
+/// verdict, bounded unique findings, no authority fields). Malformed output
+/// is rejected; it is never converted into a consistent review.
+pub fn decode_plan_consistency(
+    raw: &[u8],
+) -> Result<crate::planning::consistency::PlanConsistencyModel, ModelOutputError> {
+    let value: Value = serde_json::from_slice(raw)?;
+    let schema = plan_consistency_schema();
+    let validator = jsonschema::validator_for(&schema)
+        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
+    validator
+        .validate(&value)
+        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
+    let model: crate::planning::consistency::PlanConsistencyModel =
+        serde_json::from_value(value).map_err(ModelOutputError::Json)?;
+    model.validate().map_err(ModelOutputError::Domain)?;
+    Ok(model)
+}
+
 pub fn work_graph_schema() -> Value {
     serde_json::to_value(schema_for!(crate::agentic::WorkGraphModel))
         .expect("generated work graph schema is serializable")

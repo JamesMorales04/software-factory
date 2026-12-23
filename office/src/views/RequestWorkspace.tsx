@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { RequestAutonomyExceptions } from "../components/office/AutonomyExceptions";
 import { LinkedIssues } from "../components/office/LinkedIssues";
+import { PlanConsistencyPanel } from "../components/office/PlanConsistencyPanel";
 import { StatusBadge } from "../components/office/StatusBadge";
 import { Badge } from "../components/ui/Badge";
 import { Button, buttonClass } from "../components/ui/Button";
@@ -91,6 +93,8 @@ export function RequestWorkspace() {
   >({});
   const [leadError, setLeadError] = useState<string | null>(null);
   const [leadNotice, setLeadNotice] = useState<string | null>(null);
+  const [consistencyBusy, setConsistencyBusy] = useState(false);
+  const [consistencyError, setConsistencyError] = useState<string | null>(null);
   const messageKey = useRef(newIdempotencyKey());
   const pollFailureCount = useRef(0);
   const pollResumeAt = useRef(0);
@@ -207,6 +211,8 @@ export function RequestWorkspace() {
     setAnswerErrors({});
     setLeadError(null);
     setLeadNotice(null);
+    setConsistencyBusy(false);
+    setConsistencyError(null);
     pollFailureCount.current = 0;
     setPollStalled(false);
     messageKey.current = newIdempotencyKey();
@@ -463,6 +469,24 @@ export function RequestWorkspace() {
       setLeadError(errorMessage(cause, t("request.lead.prepareError")));
     } finally {
       setPreparingSummary(false);
+    }
+  }
+
+  async function runConsistencyReview() {
+    if (!data) return;
+    setConsistencyBusy(true);
+    setConsistencyError(null);
+    setLeadError(null);
+    setLeadNotice(null);
+    try {
+      await coreApi.runPlanConsistencyReview(data.id);
+      await load(true);
+      setLeadNotice(t("request.consistency.recorded"));
+    } catch (cause) {
+      await load(true);
+      setConsistencyError(errorMessage(cause, t("request.consistency.error")));
+    } finally {
+      setConsistencyBusy(false);
     }
   }
 
@@ -1102,6 +1126,24 @@ export function RequestWorkspace() {
             plan={data.plan}
             specifications={data.specifications}
             participantState={data.planning?.participantPlan.workGraphState}
+          />
+          <PlanConsistencyPanel
+            review={planning?.consistencyReview ?? null}
+            current={planning?.consistencyReviewCurrent === true}
+            requiresOwner={planning?.consistencyRequiresOwner === true}
+            busy={consistencyBusy}
+            error={consistencyError}
+            canRun={
+              data.plan !== null ||
+              planning?.artifacts.some(
+                (artifact) => artifact.kind === "PLAN",
+              ) === true
+            }
+            offline={offline}
+            onRun={() => void runConsistencyReview()}
+          />
+          <RequestAutonomyExceptions
+            exceptions={data.autonomyExceptions ?? []}
           />
           <EnvironmentPanel
             environment={data.environment ?? null}

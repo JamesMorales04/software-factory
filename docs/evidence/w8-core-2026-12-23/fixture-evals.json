@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "corpusId": "W8-MULTI-STACK-FIXTURE-1",
+  "corpusSha256": "bca120d88e90c31b1c45da34d00cf7f09ef387a7c7db3f074cf1259af11dd506",
+  "runId": "w8-fixture-matrix-2026-12-23",
+  "createdAt": "2026-12-23T11:28:57.093967762+00:00",
+  "fixtureOnly": true,
+  "liveProvider": "NOT_TESTED",
+  "productivityCapsApplied": false,
+  "fixtures": [
+    {
+      "fixtureId": "cargo-library",
+      "stack": "cargo",
+      "baseline": {
+        "acceptedDelivery": false,
+        "repairCycles": 2,
+        "interventions": 1,
+        "wallTimeMs": 182000,
+        "inputTokens": 5200,
+        "outputTokens": 900,
+        "costMicros": 1300
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 1,
+        "interventions": 0,
+        "wallTimeMs": 141000,
+        "inputTokens": 7400,
+        "outputTokens": 1200,
+        "costMicros": 1830
+      },
+      "deltas": {
+        "acceptedDeliveryDifference": 1,
+        "repairCyclesDelta": -1,
+        "interventionsDelta": -1,
+        "wallTimeMsDelta": -41000,
+        "totalTokensDelta": 2500,
+        "costMicrosDelta": 530
+      },
+      "fixtureOnly": true
+    },
+    {
+      "fixtureId": "node-http-api",
+      "stack": "node",
+      "baseline": {
+        "acceptedDelivery": true,
+        "repairCycles": 1,
+        "interventions": 1,
+        "wallTimeMs": 155000,
+        "inputTokens": 4300,
+        "outputTokens": 800,
+        "costMicros": 1120
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 118000,
+        "inputTokens": 6100,
+        "outputTokens": 1050,
+        "costMicros": 1540
+      },
+      "deltas": {
+        "acceptedDeliveryDifference": 0,
+        "repairCyclesDelta": -1,
+        "interventionsDelta": -1,
+        "wallTimeMsDelta": -37000,
+        "totalTokensDelta": 2050,
+        "costMicrosDelta": 420
+      },
+      "fixtureOnly": true
+    },
+    {
+      "fixtureId": "python-cli",
+      "stack": "python",
+      "baseline": {
+        "acceptedDelivery": false,
+        "repairCycles": 2,
+        "interventions": 2,
+        "wallTimeMs": 210000,
+        "inputTokens": 4800,
+        "outputTokens": 850,
+        "costMicros": 1180
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 132000,
+        "inputTokens": 6900,
+        "outputTokens": 1100,
+        "costMicros": 1660
+      },
+      "deltas": {
+        "acceptedDeliveryDifference": 1,
+        "repairCyclesDelta": -2,
+        "interventionsDelta": -2,
+        "wallTimeMsDelta": -78000,
+        "totalTokensDelta": 2350,
+        "costMicrosDelta": 480
+      },
+      "fixtureOnly": true
+    },
+    {
+      "fixtureId": "go-service",
+      "stack": "go",
+      "baseline": {
+        "acceptedDelivery": true,
+        "repairCycles": 1,
+        "interventions": 0,
+        "wallTimeMs": 164000,
+        "inputTokens": 3900,
+        "outputTokens": 760,
+        "costMicros": 1040
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 129000,
+        "inputTokens": 5600,
+        "outputTokens": 980,
+        "costMicros": 1420
+      },
+      "deltas": {
+        "acceptedDeliveryDifference": 0,
+        "repairCyclesDelta": -1,
+        "interventionsDelta": 0,
+        "wallTimeMsDelta": -35000,
+        "totalTokensDelta": 1920,
+        "costMicrosDelta": 380
+      },
+      "fixtureOnly": true
+    },
+    {
+      "fixtureId": "generic-manifest",
+      "stack": "generic",
+      "baseline": {
+        "acceptedDelivery": false,
+        "repairCycles": 1,
+        "interventions": 1,
+        "wallTimeMs": 148000,
+        "inputTokens": 3600,
+        "outputTokens": 700,
+        "costMicros": 940
+      },
+      "scaffold": {
+        "acceptedDelivery": true,
+        "repairCycles": 0,
+        "interventions": 0,
+        "wallTimeMs": 111000,
+        "inputTokens": 5200,
+        "outputTokens": 930,
+        "costMicros": 1330
+      },
+      "deltas": {
+        "acceptedDeliveryDifference": 1,
+        "repairCyclesDelta": -1,
+        "interventionsDelta": -1,
+        "wallTimeMsDelta": -37000,
+        "totalTokensDelta": 1830,
+        "costMicrosDelta": 390
+      },
+      "fixtureOnly": true
+    }
+  ],
+  "totals": {
+    "fixtures": 5,
+    "baselineAcceptedDelivery": 2,
+    "scaffoldAcceptedDelivery": 5,
+    "baselineRepairCycles": 7,
+    "scaffoldRepairCycles": 1,
+    "baselineInterventions": 5,
+    "scaffoldInterventions": 0,
+    "baselineWallTimeMs": 859000,
+    "scaffoldWallTimeMs": 631000,
+    "baselineTotalTokens": 25810,
+    "scaffoldTotalTokens": 36460,
+    "baselineCostMicros": 5580,
+    "scaffoldCostMicros": 7780
+  },
+  "summary": "5 deterministic fixture stacks compared: scaffold accepted 5/5 vs baseline 2/5; fixture-only data (live provider NOT_TESTED); no productivity caps applied",
+  "digest": "f7863c7facf87b38ff5a81aa2c5fbc13a48549d807fed0e70562e52ee613b569"
+}

@@ -344,6 +344,14 @@ impl ExporterHandle {
         }
     }
 
+    /// Record one bounded deterministic fixture-evaluation projection as
+    /// best-effort metrics/spans. It never changes business state.
+    pub fn record_evaluation_report(&self, report: &crate::fixture_eval::FixtureMatrixReport) {
+        if let Some(signals) = &self.signals {
+            signals.record_evaluation(report);
+        }
+    }
+
     pub async fn shutdown(&self) {
         if let Some(signals) = &self.signals {
             signals.shutdown().await;
