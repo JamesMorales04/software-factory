@@ -12,7 +12,6 @@ use crate::output_contracts::{self, OutputContract, OutputContractError};
 use crate::planning::environment::EnvironmentLeadReviewModel;
 use crate::planning::license_decision::LicenseDecisionReview;
 use crate::planning::stack::StackSelectionModel;
-use crate::semantic_review::{SemanticReview, SemanticReviewError, SemanticReviewInput};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelOutputError {
@@ -223,37 +222,6 @@ pub fn decode_spec_draft(raw: &[u8]) -> Result<crate::agentic::SpecDraftModel, M
         .validate(&value)
         .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
     serde_json::from_value(value).map_err(ModelOutputError::Json)
-}
-
-pub fn semantic_review_schema() -> Value {
-    serde_json::to_value(schema_for!(SemanticReview))
-        .expect("generated semantic review schema is serializable")
-}
-
-pub fn semantic_review_schema_sha256() -> String {
-    schema_sha256(&semantic_review_schema())
-}
-
-/// Schema-validate then apply the strict semantic-review domain invariants.
-/// Malformed, off-identity or internally inconsistent output is rejected; it is
-/// never converted into an approval.
-pub fn decode_semantic_review(
-    raw: &[u8],
-    input: &SemanticReviewInput,
-) -> Result<SemanticReview, ModelOutputError> {
-    validate_semantic_review_schema(raw)?;
-    SemanticReview::from_json(raw, input)
-        .map_err(|error: SemanticReviewError| ModelOutputError::Domain(error.to_string()))
-}
-
-pub fn validate_semantic_review_schema(raw: &[u8]) -> Result<(), ModelOutputError> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let schema = semantic_review_schema();
-    let validator = jsonschema::validator_for(&schema)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
-    validator
-        .validate(&value)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))
 }
 
 /// Validate the raw value against the generated schema, then deserialize and
@@ -590,82 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_semantic_schema_is_closed_and_provider_compatible() {
-        let schema = semantic_review_schema();
-        assert_eq!(schema["type"], "object");
-        assert_eq!(schema["additionalProperties"], false);
-        validate_provider_schema(&schema).unwrap();
-        assert_eq!(semantic_review_schema_sha256().len(), 64);
-        let required = schema["required"].as_array().unwrap();
-        for field in [
-            "schemaRevision",
-            "candidateCommitSha",
-            "candidateTreeSha",
-            "actionSpecSha256",
-            "verdict",
-            "summary",
-            "confidence",
-            "findings",
-        ] {
-            assert!(required.iter().any(|value| value == field), "{field}");
-        }
-    }
-
-    #[test]
-    fn semantic_decode_rejects_unknown_fields_wrong_candidate_and_blocking_approval() {
-        use crate::review::{FindingCategory, FindingSeverity, ReviewFinding};
-        use crate::semantic_review::{SemanticReview, SemanticReviewInput, SemanticVerdict};
-
-        let input = SemanticReviewInput {
-            candidate_commit_sha: "a".repeat(40),
-            candidate_tree_sha: "b".repeat(40),
-            action_spec_sha256: "c".repeat(64),
-        };
-        let review = SemanticReview {
-            schema_revision: 1,
-            candidate_commit_sha: "a".repeat(40),
-            candidate_tree_sha: "b".repeat(40),
-            action_spec_sha256: "c".repeat(64),
-            verdict: SemanticVerdict::Approve,
-            summary: "plausible".into(),
-            confidence: 90,
-            findings: Vec::new(),
-        };
-        let raw = serde_json::to_vec(&review).unwrap();
-        decode_semantic_review(&raw, &input).unwrap();
-
-        let mut medical: Value = serde_json::from_slice(&raw).unwrap();
-        medical["unexpected"] = serde_json::json!(true);
-        assert!(matches!(
-            decode_semantic_review(&serde_json::to_vec(&medical).unwrap(), &input),
-            Err(ModelOutputError::Schema(_))
-        ));
-
-        let mut wrong: Value = serde_json::from_slice(&raw).unwrap();
-        wrong["candidateCommitSha"] = serde_json::json!("d".repeat(40));
-        assert!(matches!(
-            decode_semantic_review(&serde_json::to_vec(&wrong).unwrap(), &input),
-            Err(ModelOutputError::Domain(_))
-        ));
-
-        let mut blocking: Value = serde_json::from_slice(&raw).unwrap();
-        blocking["findings"] = serde_json::to_value(vec![ReviewFinding {
-            id: "f1".into(),
-            severity: FindingSeverity::Blocking,
-            category: FindingCategory::Security,
-            message: "credential path".into(),
-            points: 5,
-            rationale: "The diff touches a credential path.".into(),
-            evidence_refs: vec!["src/credential.rs".into()],
-        }])
-        .unwrap();
-        assert!(matches!(
-            decode_semantic_review(&serde_json::to_vec(&blocking).unwrap(), &input),
-            Err(ModelOutputError::Domain(_))
-        ));
-    }
-
-    #[test]
     fn unsupported_provider_keyword_fails_closed() {
         let schema = serde_json::json!({"type":"object","dependentSchemas":{}});
         assert!(matches!(
@@ -787,19 +679,6 @@ mod tests {
         assert!(decode_registered_output("planner", "unknown", raw).is_err());
     }
 
-    #[test]
-    fn fixture_semantic_review_payload_passes_schema_and_domain() {
-        let raw = include_bytes!("../fixtures/model-phases/semantic.json");
-        let input = SemanticReviewInput {
-            candidate_commit_sha: "d".repeat(40),
-            candidate_tree_sha: "e".repeat(40),
-            action_spec_sha256: "f".repeat(64),
-        };
-        decode_semantic_review(raw, &input).unwrap();
-        let mut wrong: serde_json::Value = serde_json::from_slice(raw).unwrap();
-        wrong["candidateCommitSha"] = serde_json::json!("0".repeat(40));
-        assert!(decode_semantic_review(&serde_json::to_vec(&wrong).unwrap(), &input).is_err());
-    }
 }
 
 #[cfg(test)]

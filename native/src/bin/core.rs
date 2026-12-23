@@ -16903,20 +16903,18 @@ async fn compile_skill_plan(
     record: &factory_native::db::IntakeRequestRecord,
     stack: &factory_native::agentic::StackProfile,
 ) -> Result<factory_native::planning::SkillPlan, PlanningCompileFailure> {
-    let persisted = app.db.skill_packs().await?;
-    let mut persisted_packs = Vec::with_capacity(persisted.len());
-    for record in &persisted {
-        let pack = factory_native::planning::SkillPack::from_persisted_json(&record.content_json)
-            .map_err(|_| {
-            PlanningCompileFailure::Internal(Error::Invalid(
-                "stored skill pack is not a valid planning artifact",
-            ))
-        })?;
-        persisted_packs.push(pack);
-    }
+    // Legacy planning skill packs were migrated by 0124 into immutable
+    // `skill_revisions`. Domain skills are authored only through the Librarian
+    // `skill-author` flow; this deterministic planning artifact uses only the
+    // frozen builtin catalog and never persists a builtin pack as a revision.
+    let _revisions = app
+        .db
+        .skill_revisions(Some(&record.project_id))
+        .await
+        .map_err(PlanningCompileFailure::Internal)?;
     let now = chrono::Utc::now().to_rfc3339();
     let skill_plan =
-        match factory_native::planning::skills::build_skill_plan(stack, &persisted_packs, &now) {
+        match factory_native::planning::skills::build_skill_plan(stack, &[], &now) {
             Ok(plan) => plan,
             Err(error) => {
                 let _ = app
@@ -16934,9 +16932,6 @@ async fn compile_skill_plan(
                 }));
             }
         };
-    for pack in &skill_plan.proposed {
-        app.db.save_skill_pack(pack).await?;
-    }
     Ok(skill_plan)
 }
 
@@ -21084,19 +21079,40 @@ async fn get_agentic_knowledge(
         Err(error) => return api_error(error),
     };
     let pack = app.db.agentic_knowledge_pack(&record.id).await.ok();
-    let skills = app
+    let revisions = app
         .db
-        .agentic_skills(Some(&record.project_id))
+        .skill_revisions(Some(&record.project_id))
+        .await
+        .unwrap_or_default();
+    let skill_gaps = app
+        .db
+        .skill_gaps(Some(&record.project_id))
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|skill| skill.request_id.as_deref() == Some(record.id.as_str()))
+        .filter(|gap| gap.request_id.as_deref() == Some(record.id.as_str()))
         .collect::<Vec<_>>();
-    let adoptions = app
+    let knowledge_gaps = app
         .db
-        .agentic_skill_adoptions(&record.id)
+        .knowledge_gaps(Some(&record.project_id))
         .await
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|gap| gap.request_id.as_deref() == Some(record.id.as_str()))
+        .collect::<Vec<_>>();
+    let now = chrono::Utc::now().to_rfc3339();
+    let revision_views = revisions
+        .iter()
+        .filter(|revision| revision.request_id.as_deref() == Some(record.id.as_str()))
+        .map(|revision| {
+            json!({
+                "revision": revision,
+                "stale": revision.is_stale(&now),
+                "expired": revision.is_expired(&now),
+                "licenseReviewed": revision.license_reviewed(),
+            })
+        })
+        .collect::<Vec<_>>();
     let project = app.db.project(&record.project_id).await.ok();
     let inventory = match project.as_ref() {
         Some(project) => explorer_inventory(&app, project).await.ok(),
@@ -21104,8 +21120,9 @@ async fn get_agentic_knowledge(
     };
     Json(json!({
         "pack": pack,
-        "skills": skills,
-        "adoptions": adoptions,
+        "revisions": revision_views,
+        "skillGaps": skill_gaps,
+        "knowledgeGaps": knowledge_gaps,
         "inventory": inventory,
     }))
     .into_response()
@@ -21216,64 +21233,9 @@ async fn research_agentic_knowledge(
         Ok(pack) => pack,
         Err(error) => return api_error(error),
     };
-    let created_at = chrono::Utc::now();
-    let expires_at = (created_at + chrono::Duration::days(7)).to_rfc3339();
-    let created_at = created_at.to_rfc3339();
-    let manifest = match factory_native::knowledge::derive_skill_manifest(
-        &pack,
-        &context.stack.languages,
-        &created_at,
-        &expires_at,
-    ) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": error, "code": "SKILL_MANIFEST_INVALID"})),
-            )
-                .into_response();
-        }
-    };
-    if let Err(error) = factory_native::knowledge::trust_gate(
-        &manifest,
-        &["context-read".into(), "repository-read".into()],
-        &created_at,
-    ) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": error, "code": "SKILL_TRUST_GATE_REJECTED"})),
-        )
-            .into_response();
-    }
-    let manifest_sha256 = factory_native::knowledge::skill_manifest_sha256(&manifest);
-    let skill = match app
-        .db
-        .create_agentic_skill(&factory_native::db::NewAgenticSkill {
-            project_id: &record.project_id,
-            request_id: &record.id,
-            manifest: &manifest,
-            manifest_sha256: &manifest_sha256,
-            status: "ACTIVE",
-        })
-        .await
-    {
-        Ok(skill) => skill,
-        Err(error) => return api_error(error),
-    };
-    if skill.manifest_sha256 != manifest_sha256 && skill.scope == "RUN" {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "a temporary skill for this library already exists with different knowledge",
-                "code": "SKILL_ALREADY_EXISTS",
-            })),
-        )
-            .into_response();
-    }
     Json(json!({
         "gap": gap,
         "pack": saved_pack,
-        "skill": skill,
         "inventory": inventory,
     }))
     .into_response()
@@ -21289,22 +21251,29 @@ async fn agentic_skills(
     }
     let project_id = query.get("project_id").map(String::as_str);
     let now = chrono::Utc::now().to_rfc3339();
-    match app.db.agentic_skills(project_id).await {
-        Ok(skills) => {
-            let values = skills
-                .into_iter()
-                .map(|skill| {
-                    let review_due = skill
-                        .next_review_at
-                        .as_deref()
-                        .is_some_and(|value| value <= now.as_str());
-                    json!({
-                        "skill": skill,
-                        "reviewDue": review_due,
-                    })
-                })
-                .collect::<Vec<_>>();
-            Json(json!({"skills": values})).into_response()
+    match app.db.skill_revisions(project_id).await {
+        Ok(revisions) => {
+            let skill_gaps = app.db.skill_gaps(project_id).await.unwrap_or_default();
+            let knowledge_gaps = app.db.knowledge_gaps(project_id).await.unwrap_or_default();
+            let pending_refresh = app.db.skill_refresh_requests().await.unwrap_or_default();
+            let mut views = Vec::with_capacity(revisions.len());
+            for revision in &revisions {
+                let uses = app.db.skill_uses(&revision.revision_id).await.unwrap_or_default();
+                views.push(json!({
+                    "revision": revision,
+                    "stale": revision.is_stale(&now),
+                    "expired": revision.is_expired(&now),
+                    "licenseReviewed": revision.license_reviewed(),
+                    "uses": uses,
+                }));
+            }
+            Json(json!({
+                "revisions": views,
+                "skillGaps": skill_gaps,
+                "knowledgeGaps": knowledge_gaps,
+                "refreshRequests": pending_refresh,
+            }))
+            .into_response()
         }
         Err(error) => api_error(error),
     }
@@ -21344,21 +21313,29 @@ async fn adopt_agentic_skill(
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
-    let skill = match app.db.agentic_skill(&skill_id).await {
-        Ok(skill) => skill,
+    let revision = match app.db.skill_revision(&skill_id).await {
+        Ok(revision) => revision,
         Err(error) => return api_error(error),
     };
-    if skill.project_id != record.project_id {
+    if let Some(project_id) = revision.project_id.as_deref()
+        && project_id != record.project_id
+    {
         return api_error(Error::Forbidden(
-            "skill belongs to a different project".into(),
+            "skill revision belongs to a different project".into(),
         ));
     }
     match app
         .db
-        .adopt_agentic_skill(&record.id, &skill_id, "implementer")
+        .pin_skill_revision(&factory_native::db::NewSkillSessionPin {
+            session_id: &record.id,
+            revision_id: &skill_id,
+            project_id: &record.project_id,
+            request_id: Some(&record.id),
+            role: "implementer",
+        })
         .await
     {
-        Ok(adoption) => Json(adoption).into_response(),
+        Ok(pin) => Json(pin).into_response(),
         Err(error) => api_error(error),
     }
 }
@@ -21372,25 +21349,36 @@ async fn record_agentic_skill_use(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let skill = match app.db.agentic_skill(&id).await {
-        Ok(skill) => skill,
+    let revision = match app.db.skill_revision(&id).await {
+        Ok(revision) => revision,
         Err(error) => return api_error(error),
     };
     let request = match app.db.intake_request(&input.request_id).await {
         Ok(request) => request,
         Err(error) => return api_error(error),
     };
-    if request.project_id != skill.project_id {
+    if let Some(project_id) = revision.project_id.as_deref()
+        && project_id != request.project_id
+    {
         return api_error(Error::Forbidden(
             "skill use request belongs to a different project".into(),
         ));
     }
+    let verified = input.outcome == "SUCCESS" && !input.evidence.trim().is_empty();
     match app
         .db
-        .record_agentic_skill_use(&id, &request.id, &input.outcome, &input.evidence)
+        .record_skill_use(&factory_native::db::NewSkillUse {
+            revision_id: &id,
+            request_id: &request.id,
+            session_id: None,
+            role: "implementer",
+            outcome: &input.outcome,
+            verified,
+            evidence: &input.evidence,
+        })
         .await
     {
-        Ok(skill) => Json(skill).into_response(),
+        Ok(revision) => Json(revision).into_response(),
         Err(error) => api_error(error),
     }
 }
@@ -21414,7 +21402,7 @@ async fn review_agentic_skill_license(
     let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
     match app
         .db
-        .review_agentic_skill_license(&id, &principal, &input.license)
+        .review_skill_license(&id, &principal, &input.license)
         .await
     {
         Ok(skill) => Json(skill).into_response(),
@@ -21445,7 +21433,7 @@ async fn promote_agentic_skill(
     let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
     match app
         .db
-        .promote_agentic_skill(&id, &input.scope, &principal, input.confirm)
+        .promote_skill_revision(&id, &input.scope, &principal, input.confirm)
         .await
     {
         Ok(skill) => Json(skill).into_response(),
@@ -21463,7 +21451,7 @@ async fn review_agentic_skill(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
-    match app.db.review_agentic_skill(&id, &principal).await {
+    match app.db.review_skill_revision(&id, &principal).await {
         Ok(skill) => Json(skill).into_response(),
         Err(error) => api_error(error),
     }
@@ -21478,7 +21466,7 @@ async fn revoke_agentic_skill(
     if !authorized(&headers, &app.operator_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    match app.db.revoke_agentic_skill(&id, &input.reason).await {
+    match app.db.revoke_skill_revision(&id, &input.reason).await {
         Ok(skill) => Json(skill).into_response(),
         Err(error) => api_error(error),
     }
@@ -30302,7 +30290,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("PUT")
-                    .uri("/agent-roles/reviewer_functional")
+                    .uri("/agent-roles/reviewer")
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
                     .header("cookie", &cookie)
@@ -30321,7 +30309,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("PUT")
-                    .uri("/agent-roles/reviewer_functional")
+                    .uri("/agent-roles/reviewer")
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
                     .header("cookie", &cookie)
@@ -32743,92 +32731,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn semantic_review_toggle_controls_model_gateway_routes() {
+    async fn model_calls_reject_free_role_prompts_and_runtime_review_setting_stays_on() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
-            "factory-core-semantic-toggle-{}.sqlite",
+            "factory-core-model-calls-restricted-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let app = Arc::new(App {
-            db: Database::open(&path).await.unwrap(),
-            operator_token: "operator-token".into(),
-            worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
-            verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
-            verifier_principal: "verifier-process".into(),
-            reviewer_identities: test_reviewer_identities(),
-            lead_fixture_assessor: false,
-            lead_autonomous_start: false,
-            model_gateway: None,
-            tool_gateway: None,
-            master_key: None,
-            github: factory_native::github::GitHubClient::production().unwrap(),
-            github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
-            projects_root: None,
-            allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
-            attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
-            observability: factory_native::observability::ExporterHandle::disabled(),
-            environment_builder: std::sync::RwLock::new(
-                factory_native::planning::environment::unavailable_environment_builder(),
-            ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
-        });
+        let app = test_app(&path).await;
         let router = build_router(Arc::clone(&app));
-        // Semantic review is always enabled. With no reviewer route configured
-        // it fails closed explicitly instead of being operator-disabled.
-        let unconfigured_model_call = axum::http::Request::builder()
-            .method("POST")
-            .uri("/model/calls")
-            .header(
-                "authorization",
-                "Bearer reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
-            )
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::json!({
-                    "role": "semantic_reviewer",
-                    "principalId": "reviewer",
-                    "projectId": "project-1",
-                    "objectiveId": "candidate-1",
-                    "scopeId": "candidate-1",
-                    "purpose": "semantic_review",
-                    "systemPrompt": "system",
-                    "userPrompt": "user",
-                    "maxOutputTokens": 128
-                })
-                .to_string(),
-            ))
-            .unwrap();
-        assert_eq!(
-            router
-                .clone()
-                .oneshot(unconfigured_model_call)
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-
-        let config = axum::http::Request::builder()
-            .uri("/quality/candidates/candidate-1/review-config")
-            .header(
-                "authorization",
-                "Bearer reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
-            )
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = router.clone().oneshot(config).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        assert!(!String::from_utf8_lossy(&body).contains("DETERMINISTIC"));
-
-        let disable = axum::http::Request::builder()
+        let disabled = axum::http::Request::builder()
             .method("PUT")
             .uri("/settings/runtime")
             .header("authorization", "Bearer operator-token")
@@ -32836,66 +32747,40 @@ mod tests {
             .body(axum::body::Body::from(r#"{"semanticReviewEnabled":false}"#))
             .unwrap();
         assert_eq!(
-            router.clone().oneshot(disable).await.unwrap().status(),
+            router.clone().oneshot(disabled).await.unwrap().status(),
             StatusCode::CONFLICT
         );
-        let settings = axum::http::Request::builder()
-            .uri("/settings/runtime")
-            .header("authorization", "Bearer operator-token")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = router.clone().oneshot(settings).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let settings: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(settings["semanticReviewEnabled"], true);
-
-        let enable = axum::http::Request::builder()
-            .method("PUT")
-            .uri("/settings/runtime")
-            .header("authorization", "Bearer operator-token")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(r#"{"semanticReviewEnabled":true}"#))
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(enable).await.unwrap().status(),
-            StatusCode::OK
-        );
-        let enabled_model_call = axum::http::Request::builder()
-            .method("POST")
-            .uri("/model/calls")
-            .header(
-                "authorization",
-                "Bearer reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
+        for role in ["SEMANTIC_REVIEWER", "LEAD", "AGENT"] {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/model/calls")
+                .header("authorization", "Bearer operator-token")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "role": role,
+                        "principalId": "reviewer",
+                        "projectId": "project-1",
+                        "objectiveId": "candidate-1",
+                        "scopeId": "candidate-1",
+                        "purpose": "free_prompt",
+                        "systemPrompt": "system",
+                        "userPrompt": "user",
+                        "maxOutputTokens": 128
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{role}");
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap(),
             )
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::json!({
-                    "role": "semantic_reviewer",
-                    "principalId": "reviewer",
-                    "projectId": "project-1",
-                    "objectiveId": "candidate-1",
-                    "scopeId": "candidate-1",
-                    "purpose": "semantic_review",
-                    "systemPrompt": "system",
-                    "userPrompt": "user",
-                    "maxOutputTokens": 128
-                })
-                .to_string(),
-            ))
             .unwrap();
-        assert_eq!(
-            router
-                .clone()
-                .oneshot(enabled_model_call)
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-
+            assert_eq!(body["code"], "MODEL_CALL_ROLE_FORBIDDEN", "{role}");
+        }
         drop(app);
         let _ = std::fs::remove_file(path);
     }
@@ -33543,13 +33428,8 @@ mod tests {
         fn profile_body(name: &str) -> Value {
             json!({
                 "name": name,
-                "description": "Default supported routes",
+                "description": "Policy-only test profile",
                 "category": "BALANCED",
-                "roles": {
-                    "lead": role("opencode-go", "deepseek-v4.1-flash"),
-                    "implementer": role("opencode-go", "deepseek-v4.1-flash"),
-                    "semanticReviewer": role("opencode-go", "deepseek-v4.1-flash")
-                },
                 "operations": {
                     "modelRequestTimeoutSecs": 300,
                     "toolCallTimeoutSecs": 600,
@@ -33563,7 +33443,8 @@ mod tests {
                     "escalateAfterUnsuccessfulReplans": 1,
                     "observationTimeoutSecs": 300
                 },
-                "auto_start": {"enabled": false, "risk_classes": []}
+                "auto_start": {"enabled": false, "risk_classes": []},
+                "review_policy": {"minimum_mode": "COMBINED", "required_specializations": []}
             })
         }
 
@@ -33663,7 +33544,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list["profiles"].as_array().map(Vec::len), Some(0));
-        assert_eq!(list["supportedRoutes"].as_array().map(Vec::len), Some(3));
+        assert!(list.get("supportedRoutes").is_none());
 
         let (status, created) = send(
             &router,
@@ -33679,10 +33560,7 @@ mod tests {
         assert_eq!(created["warnings"].as_array().map(Vec::len), Some(0));
         assert_eq!(created["contentHash"].as_str().map(str::len), Some(64));
         assert_eq!(created["autoStart"]["enabled"], false);
-        assert_eq!(
-            created["roles"]["semanticReviewer"]["provider"],
-            "opencode-go"
-        );
+        assert_eq!(created["reviewPolicy"]["minimumMode"], "COMBINED");
         let profile_id = created["id"].as_str().unwrap().to_owned();
 
         let (status, detail) = send(
@@ -33830,7 +33708,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         let mut unsupported = profile_body("Unsupported");
-        unsupported["roles"]["lead"] = role("other-provider", "deepseek-v4.1-flash");
+        unsupported["roles"] = json!({"lead": role("other-provider", "deepseek-v4.1-flash")});
         let (status, error) = send(
             &router,
             "POST",
@@ -33843,75 +33721,8 @@ mod tests {
         assert!(
             error["error"]
                 .as_str()
-                .is_some_and(|message| message.contains("unsupported"))
+                .is_some_and(|message| message.contains("unknown field"))
         );
-
-        let mut draft = profile_body("Draft");
-        draft["roles"]["lead"] = role("opencode", "deepseek-v4.1-flash");
-        draft["roles"]["implementer"] = role("opencode", "deepseek-v4.1-flash");
-        let (status, draft) = send(
-            &router,
-            "POST",
-            "/execution-profiles",
-            Some("operator-token"),
-            Some(draft),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "{draft}");
-        assert_eq!(draft["executable"], false);
-        assert!(
-            draft["warnings"]
-                .as_array()
-                .is_some_and(|warnings| warnings.len() >= 2)
-        );
-        assert!(
-            draft["warnings"]
-                .as_array()
-                .is_some_and(|warnings| warnings.iter().any(|warning| warning
-                    .as_str()
-                    .is_some_and(|warning| warning.contains("not configured"))))
-        );
-        let draft_id = draft["id"].as_str().unwrap().to_owned();
-        let (status, _) = send(
-            &router,
-            "POST",
-            &format!("/execution-profiles/{draft_id}/default"),
-            Some("operator-token"),
-            Some(json!({"scope": "global"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-
-        let mut cross = profile_body("Cross provider");
-        cross["roles"]["semanticReviewer"] = role("codex", "gpt-6-luna");
-        let (status, cross) = send(
-            &router,
-            "POST",
-            "/execution-profiles",
-            Some("operator-token"),
-            Some(cross),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "{cross}");
-        assert_eq!(cross["executable"], true);
-        assert!(
-            cross["warnings"]
-                .as_array()
-                .is_some_and(|warnings| warnings.iter().all(|warning| warning
-                    .as_str()
-                    .is_some_and(|warning| !warning.contains("cannot execute"))))
-        );
-        let cross_id = cross["id"].as_str().unwrap().to_owned();
-        let (status, _) = send(
-            &router,
-            "POST",
-            &format!("/execution-profiles/{cross_id}/default"),
-            Some("operator-token"),
-            Some(json!({"scope": "global"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(repository);
     }
@@ -34845,8 +34656,7 @@ mod tests {
         use factory_native::db::{NewProjectConfig, ProviderSettingsWrite};
         use factory_native::execution_policy::{OperationLimits, ProgressPolicy};
         use factory_native::execution_profile::{
-            AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
-            ReasoningEffort,
+            AutoStartPolicy, ExecutionProfileCategory, ReviewPolicy,
         };
         use factory_native::lead::{
             ActionBinding, AssessmentInput, Capability, CheckKind, QualityProfile, SpecCheck,
@@ -34873,30 +34683,18 @@ mod tests {
             }
         }
 
-        fn route() -> ExecutionRoleRoute {
-            ExecutionRoleRoute {
-                provider: "opencode-go".into(),
-                model: "deepseek-v4.1-flash".into(),
-                reasoning: Some(ReasoningEffort::Medium),
-            }
-        }
-
         fn profile_content() -> factory_native::execution_profile::ExecutionProfileContent {
             factory_native::execution_profile::ExecutionProfileContent {
                 name: "Balanced".into(),
                 description: "test profile".into(),
                 category: ExecutionProfileCategory::Balanced,
-                roles: ExecutionProfileRoles {
-                    lead: route(),
-                    implementer: route(),
-                    semantic_reviewer: route(),
-                },
                 operations: operations(),
                 progress: progress(),
                 auto_start: AutoStartPolicy {
                     enabled: false,
                     risk_classes: Vec::new(),
                 },
+                review_policy: ReviewPolicy::default(),
             }
         }
 
@@ -35142,6 +34940,12 @@ mod tests {
                 .create_execution_profile(&profile_content, "owner")
                 .await
                 .unwrap();
+            for role in factory_native::agent_roles::SEEDED_ROLES {
+                app.db
+                    .seed_agent_role_route_fixture(role, "opencode-go", "deepseek-v4.1-flash")
+                    .await
+                    .unwrap();
+            }
             let router = build_router(Arc::clone(&app));
             Fixture {
                 path,
@@ -35883,7 +35687,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let content = profile.content.v2().expect("V2 profile").clone();
+            let content = profile.content.clone();
             seed_core_test_environment(
                 &fixture.app.db,
                 &fixture.path,
@@ -36692,7 +36496,18 @@ mod tests {
                     .execution_profile_revision(&request.profile_id, &request.profile_revision_id)
                     .await
                     .unwrap();
-                let content = profile.content.v2().unwrap();
+                let implementer_view = fixture
+                    .app
+                    .db
+                    .agent_role_view("implementer")
+                    .await
+                    .unwrap();
+                let reviewer_view = fixture
+                    .app
+                    .db
+                    .agent_role_view("reviewer")
+                    .await
+                    .unwrap();
                 let seeded_reviewers = if participant == ParticipantSeed::Partial {
                     factory_native::planning::ReviewerPlan {
                         roles: vec![factory_native::planning::ReviewerRole::Functional],
@@ -36707,8 +36522,8 @@ mod tests {
                     .reviewer_identities
                     .assignments_for_plan(
                         &seeded_reviewers,
-                        &content.roles.semantic_reviewer.provider,
-                        &content.roles.semantic_reviewer.model,
+                        &reviewer_view.effective_route.provider,
+                        &reviewer_view.effective_route.model,
                     )
                     .unwrap();
                 let participant_route =
@@ -36722,8 +36537,8 @@ mod tests {
                     assurance,
                     &graph,
                     &factory_native::agentic::StackProfile::default(),
-                    &content.roles.implementer.provider,
-                    &content.roles.implementer.model,
+                    &implementer_view.effective_route.provider,
+                    &implementer_view.effective_route.model,
                     "",
                 )
                 .expect("validated work graph units");
@@ -40750,29 +40565,6 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
-        async fn chat_upstream() -> (String, Arc<Mutex<usize>>) {
-            use axum::{Router, routing::post};
-            let hits = Arc::new(Mutex::new(0));
-            let state = hits.clone();
-            async fn chat(
-                axum::extract::State(hits): axum::extract::State<Arc<Mutex<usize>>>,
-            ) -> axum::Json<Value> {
-                *hits.lock().unwrap() += 1;
-                axum::Json(json!({
-                    "choices": [{"message": {"content": "{\"verdict\":\"approve\"}"}}],
-                    "usage": {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}
-                }))
-            }
-            let app = Router::new()
-                .route("/chat/completions", post(chat))
-                .with_state(state);
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            (url, hits)
-        }
-
-        #[cfg(feature = "test-support")]
         async fn chat_upstream_with_content(
             content: Arc<Mutex<String>>,
         ) -> (String, Arc<Mutex<usize>>) {
@@ -40805,237 +40597,6 @@ mod tests {
             let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             (url, hits)
-        }
-
-        #[cfg(feature = "test-support")]
-        #[tokio::test]
-        async fn semantic_review_uses_the_frozen_reviewer_route() {
-            // Only relaxes the HTTPS rule for loopback test upstreams; every
-            // payload and credential assertion below still runs.
-            unsafe { std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1") };
-            let key = master_key();
-            let (lead_url, lead_hits) = chat_upstream().await;
-            let (review_url, review_hits) = chat_upstream().await;
-            let mut content = profile_content();
-            content.roles.semantic_reviewer = ExecutionRoleRoute {
-                provider: "opencode".into(),
-                model: "reviewer-model".into(),
-                reasoning: Some(ReasoningEffort::Medium),
-            };
-            let fixture = setup_with(Some(&key), &lead_url, &review_url, content).await;
-            fixture
-                .app
-                .db
-                .enable_test_subscription_fixture_mode()
-                .await
-                .unwrap();
-            let opencode_settings = fixture.app.db.provider_settings("opencode").await.unwrap();
-            fixture
-                .app
-                .db
-                .save_provider_settings(
-                    &ProviderSettingsWrite {
-                        provider: "opencode".into(),
-                        kind: "opencode".into(),
-                        model: "reviewer-model".into(),
-                        base_url: review_url.clone(),
-                        auth_mode: opencode_settings.auth_mode,
-                        credential_ciphertext: opencode_settings.credential_ciphertext,
-                        credential_nonce: opencode_settings.credential_nonce,
-                        credential_fingerprint: opencode_settings.credential_fingerprint,
-                        enabled: true,
-                        is_default: false,
-                        max_turns: opencode_settings.max_turns,
-                        max_input_tokens: opencode_settings.max_input_tokens,
-                        max_output_tokens: opencode_settings.max_output_tokens,
-                        max_cost_micros: opencode_settings.max_cost_micros,
-                        input_micros_per_million: opencode_settings.input_micros_per_million,
-                        output_micros_per_million: opencode_settings.output_micros_per_million,
-                    },
-                    "test-operator",
-                )
-                .await
-                .unwrap();
-            fixture.app.db.record_provider_model_discovery(
-                factory_native::provider_catalog::ProviderModelCatalogEntry {
-                    provider: "opencode".into(),
-                    status: factory_native::provider_catalog::ProviderDiscoveryStatus::Available,
-                    source: factory_native::provider_catalog::ProviderCatalogSource::OpenAiModelsEndpoint,
-                    catalog_url: Some(format!("{review_url}/models")),
-                    models: vec!["reviewer-model".into()],
-                    detail: "test discovery".into(),
-                    discovered_at: chrono::Utc::now().to_rfc3339(),
-                    credential_signal: factory_native::provider_catalog::ProviderCredentialSignal::NotObserved,
-                    last_known: None,
-                },
-            );
-
-            let enable = send(
-                &fixture.router,
-                "PUT",
-                "/settings/runtime",
-                Some(json!({
-                    "semanticReviewEnabled": true,
-                })),
-            )
-            .await;
-            assert_eq!(enable.0, StatusCode::OK, "{}", enable.1);
-
-            let (status, _) = enable_policy(&fixture).await;
-            assert_eq!(status, StatusCode::CREATED);
-            let (status, created) =
-                create_intake_with_amount(&fixture, "reviewer-route-request", Some(5_000_000))
-                    .await;
-            assert_eq!(status, StatusCode::CREATED, "{created}");
-            let intake_id = created["id"].as_str().unwrap().to_owned();
-            let intake_request = fixture.app.db.intake_request(&intake_id).await.unwrap();
-            for scope in [&intake_id, &intake_request.lead_request_id] {
-                fixture
-                    .app
-                    .db
-                    .admit_test_subscription_dispatch(scope)
-                    .await
-                    .unwrap();
-            }
-            let context = fixture_plan(&fixture, &intake_id, "MODEL").await;
-            seed_complete_planning(&fixture, &intake_id, ParticipantSeed::Matching).await;
-            let (status, approved) = send(
-                &fixture.router,
-                "POST",
-                &format!("/intake/requests/{intake_id}/approve"),
-                Some(json!({
-                    "expected_plan_hash": context.plan.plan_hash,
-                    "rationale": "route test",
-                    "idempotency_key": "reviewer-route-approve",
-                    "authorized_micros": 5_000_000,
-                })),
-            )
-            .await;
-            assert_eq!(status, StatusCode::CREATED, "{approved}");
-            let campaign_id = approved["campaignId"].as_str().unwrap().to_owned();
-            fixture
-                .app
-                .db
-                .admit_test_subscription_dispatch(&campaign_id)
-                .await
-                .unwrap();
-            assert_eq!(
-                approved["spending"]["envelope"]["envelopeId"],
-                approved["spending"]["status"]["envelopeId"],
-                "the request projection exposes one ledger envelope"
-            );
-            let bound = fixture
-                .app
-                .db
-                .inference_envelope_for_campaign(&campaign_id)
-                .await
-                .unwrap()
-                .expect("V2 campaign envelope binding");
-            assert_eq!(bound.request_id, intake_id);
-            assert_eq!(bound.authorized_micros.get(), 5_000_000);
-
-            let runs = fixture.app.db.runs().await.unwrap();
-            let run = runs
-                .iter()
-                .find(|run| run.campaign_id == campaign_id)
-                .unwrap();
-            let attempts = fixture.app.db.attempts().await.unwrap();
-            let attempt = attempts
-                .iter()
-                .find(|attempt| attempt.run_id == run.id)
-                .unwrap();
-            let pool = sqlx_sqlite::SqlitePool::connect_with(
-                sqlx_sqlite::SqliteConnectOptions::new()
-                    .filename(&fixture.path)
-                    .create_if_missing(false),
-            )
-            .await
-            .unwrap();
-            let now = chrono::Utc::now().to_rfc3339();
-            sqlx::query::query(
-                "INSERT INTO candidates
-                 (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
-                  integration,lineage_json)
-                 VALUES ('candidate-route',?1,?2,?3,?4,'worker-1',?5,0,'[]')",
-            )
-            .bind(attempt.id.clone())
-            .bind("a".repeat(64))
-            .bind("b".repeat(40))
-            .bind("c".repeat(40))
-            .bind(&now)
-            .execute(&pool)
-            .await
-            .unwrap();
-
-            let (status, call) = send_as(
-                &fixture.router,
-                "POST",
-                "/model/calls",
-                "reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
-                Some(json!({
-                    "role": "semantic_reviewer",
-                    "principalId": "reviewer-1",
-                    "projectId": fixture.project_id,
-                    "objectiveId": "candidate-route",
-                    "scopeId": "candidate-route",
-                    "purpose": "semantic_review",
-                    "systemPrompt": "Return strict JSON only.",
-                    "userPrompt": "Review the candidate.",
-                    "maxOutputTokens": 2_000,
-                })),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{call}");
-            assert_eq!(call["provider"], "opencode");
-            assert_eq!(call["model"], "reviewer-model");
-            assert_eq!(*review_hits.lock().unwrap(), 1);
-            assert_eq!(*lead_hits.lock().unwrap(), 0);
-            let spending = fixture
-                .app
-                .db
-                .inference_spending_status(&bound.envelope_id)
-                .await
-                .unwrap();
-            assert_eq!(spending.unresolved_count, 0);
-            assert_eq!(spending.envelope_id, bound.envelope_id);
-            assert!(spending.settled_micros.get() <= spending.authorized_micros.get());
-            let review_reservations = fixture
-                .app
-                .db
-                .inference_reservations(&bound.envelope_id)
-                .await
-                .unwrap();
-            assert!(
-                review_reservations
-                    .iter()
-                    .any(|reservation| reservation.model == "reviewer-model"
-                        && reservation.state
-                            == factory_native::execution_policy::ReservationState::Settled),
-                "the reviewer call is the one charged operation: {review_reservations:?}"
-            );
-
-            let frozen = fixture
-                .app
-                .db
-                .frozen_profile_for_campaign(&campaign_id)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                frozen
-                    .content
-                    .v2()
-                    .expect("V2 frozen profile")
-                    .roles
-                    .semantic_reviewer
-                    .model,
-                "reviewer-model"
-            );
-
-            pool.close().await;
-            fixture.app.db.close().await;
-            let _ = std::fs::remove_file(fixture.path);
-            let _ = std::fs::remove_dir_all(fixture.repository);
         }
 
         #[cfg(feature = "test-support")]
@@ -41273,26 +40834,6 @@ mod tests {
             .await
             .unwrap();
             pool.close().await;
-            *model_content.lock().unwrap() = "{\"findings\":[],\"verdict\":\"approve\"}".into();
-            let (status, call) = send_as(
-                &fixture.router,
-                "POST",
-                "/model/calls",
-                "reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
-                Some(json!({
-                    "role": "semantic_reviewer",
-                    "principalId": "reviewer-1",
-                    "projectId": fixture.project_id,
-                    "objectiveId": "candidate-assessment-envelope",
-                    "scopeId": "candidate-assessment-envelope",
-                    "purpose": "semantic_review",
-                    "systemPrompt": "Return strict JSON only.",
-                    "userPrompt": "Review the candidate.",
-                    "maxOutputTokens": 2_000,
-                })),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{call}");
             let spending = fixture
                 .app
                 .db
@@ -41306,19 +40847,15 @@ mod tests {
                 .inference_reservations(&envelope.envelope_id)
                 .await
                 .unwrap();
-            for role in [
-                factory_native::execution_policy::InferenceRole::Lead,
-                factory_native::execution_policy::InferenceRole::SemanticReviewer,
-            ] {
-                assert!(
-                    reservations.iter().any(|reservation| {
-                        reservation.role == role
-                            && reservation.state
-                                == factory_native::execution_policy::ReservationState::Settled
-                    }),
-                    "missing settled {role:?} under one envelope: {reservations:?}"
-                );
-            }
+            assert!(
+                reservations.iter().any(|reservation| {
+                    reservation.role
+                        == factory_native::execution_policy::InferenceRole::Lead
+                        && reservation.state
+                            == factory_native::execution_policy::ReservationState::Settled
+                }),
+                "missing settled Lead assessment under the request envelope: {reservations:?}"
+            );
 
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
@@ -41390,8 +40927,6 @@ mod tests {
                 fixture
                     .profile
                     .content
-                    .v2()
-                    .unwrap()
                     .operations
                     .tool_call_timeout_secs
                     .get()
@@ -41401,8 +40936,6 @@ mod tests {
                 fixture
                     .profile
                     .content
-                    .v2()
-                    .unwrap()
                     .operations
                     .max_generation_tokens
                     .get()
@@ -41412,8 +40945,6 @@ mod tests {
                 fixture
                     .profile
                     .content
-                    .v2()
-                    .unwrap()
                     .progress
                     .diagnose_after_stagnant_checkpoints
                     .get()
@@ -43654,7 +43185,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 roles,
-                ["lead", "implementer", "semanticReviewer"]
+                ["lead", "implementer", "reviewer"]
                     .into_iter()
                     .map(str::to_owned)
                     .collect(),
@@ -47974,7 +47505,7 @@ mod tests {
             .await
             .unwrap();
             let action = fixture.app.db.action(&action.id).await.unwrap();
-            let content = fixture.profile.content.v2().expect("V2 profile").clone();
+            let content = fixture.profile.content.clone();
             let campaign = fixture
                 .app
                 .db
@@ -49211,7 +48742,6 @@ mod tests {
         app.db
             .seed_agent_supervisor_policy_fixture(
                 &factory_native::agent_roles::AgentSupervisorPolicy {
-                    enabled: true,
                     triggers: factory_native::agent_roles::AgentSupervisorTriggers {
                         stage_transition: true,
                         failed_attempts_threshold: Some(2),
@@ -49410,7 +48940,7 @@ mod tests {
         let put_role = |revision: u32| {
             axum::http::Request::builder()
                 .method("PUT")
-                .uri("/agent-roles/reviewer_functional")
+                .uri("/agent-roles/reviewer")
                 .header("content-type", "application/json")
                 .header("authorization", "Bearer operator-token")
                 .body(axum::body::Body::from(
@@ -49451,7 +48981,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("PUT")
-                    .uri("/agent-roles/reviewer_functional")
+                    .uri("/agent-roles/reviewer")
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::from(
@@ -49487,7 +49017,7 @@ mod tests {
             .clone()
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/agent-roles/reviewer_functional")
+                    .uri("/agent-roles/reviewer")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -49509,7 +49039,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("PUT")
-                    .uri("/agent-roles/reviewer_functional/default")
+                    .uri("/agent-roles/reviewer/default")
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::from(
@@ -49551,7 +49081,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
-                    .uri("/agent-roles/reviewer_functional/reset")
+                    .uri("/agent-roles/reviewer/reset")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -49572,7 +49102,7 @@ mod tests {
             .clone()
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/agent-roles/reviewer_functional/audit")
+                    .uri("/agent-roles/reviewer/audit")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),

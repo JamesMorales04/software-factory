@@ -447,7 +447,16 @@ async fn prepare_with_facts<P: AgentProvider>(
                 serde_json::json!({
                     "objective": config.objective,
                     "route": snapshot.route,
+                    "planningLane": match snapshot.route {
+                        Some(ChangeRoute::FormalSpec) => "FORMAL_SPEC",
+                        Some(ChangeRoute::Repair) => "REPAIR",
+                        Some(ChangeRoute::Delegated) | None => "DELEGATED",
+                        Some(ChangeRoute::Direct) | Some(ChangeRoute::NoAgent) => "DIRECT",
+                    },
                     "assurance": snapshot.assurance,
+                    "publicContract": config.triage_signals.public_contract,
+                    "dataOrSchema": config.triage_signals.data_or_schema,
+                    "securityBoundary": config.triage_signals.security_boundary,
                 }),
                 Vec::new(),
                 None,
@@ -1011,7 +1020,7 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
     if !super::supervisor::trigger_fires(policy, &event) {
         return Ok(None);
     }
-    let route = frozen_route_for(database, &facts, "supervisor").await?;
+    let route = frozen_route_for(database, &facts, "operation_manager").await?;
     let runtime = AgentRuntime::new(database.clone());
     let mut snapshot = RoutingSnapshot::new(&facts.campaign_id, &facts.operation_id);
     snapshot.triage_present = true;
@@ -1019,7 +1028,7 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
     snapshot.stage = RoutingStage::Supervision;
     let decision = RoutingDecision::route(
         &snapshot,
-        "supervisor",
+        "operation_manager",
         HandoffTask::Supervise,
         "a supervisor trigger fired and only the supervisor may diagnose it",
         100,
@@ -1104,7 +1113,7 @@ pub async fn supervise_campaign_event<P: AgentProvider>(
     record_valid_verdict(
         database,
         &handoff_id,
-        "supervisor",
+        "operation_manager",
         supervisor_session,
         "factory.supervision_finding.v1",
         &run.output,
@@ -1218,7 +1227,7 @@ mod tests {
     }
 
     fn graph_json() -> String {
-        serde_json::to_string(&WorkGraphModel {
+        let mut value = serde_json::to_value(WorkGraphModel {
             units: vec![PlannedWorkUnit {
                 id: "unit-1".into(),
                 title: "bounded change".into(),
@@ -1230,7 +1239,19 @@ mod tests {
             assumptions: Vec::new(),
             risks: Vec::new(),
         })
-        .unwrap()
+        .unwrap();
+        value["reviewPlan"] = serde_json::json!({
+            "requiredSpecializations": [
+                {"specialization":"functional","rationale":"behavior","evidenceRefs":["spec:1"]},
+                {"specialization":"architecture","rationale":"boundaries","evidenceRefs":["spec:1"]},
+                {"specialization":"code_quality","rationale":"maintainability","evidenceRefs":["spec:1"]},
+                {"specialization":"security","rationale":"security","evidenceRefs":["spec:1"]},
+                {"specialization":"testing","rationale":"tests","evidenceRefs":["spec:1"]},
+                {"specialization":"operability","rationale":"runtime","evidenceRefs":["spec:1"]}
+            ],
+            "requestedMode":"INDEPENDENT"
+        });
+        serde_json::to_string(&value).unwrap()
     }
 
     fn spec_json() -> String {
@@ -1939,7 +1960,7 @@ mod tests {
         enable_supervisor_policy(&db, 3).await;
         let policy = db.agent_supervisor_policy_view().await.unwrap();
         let roles = preparation_roles(&policy.effective_policy);
-        assert!(roles.contains(&"supervisor"));
+        assert!(roles.contains(&"operation_manager"));
         db.freeze_agent_campaign_topology(FreezeAgentCampaign {
             campaign_id: "campaign-1",
             operation_id: "campaign-1",
@@ -1955,7 +1976,7 @@ mod tests {
                 .await
                 .unwrap()
                 .iter()
-                .any(|session| session.role == "supervisor" && session.state == "ACTIVE")
+                .any(|session| session.role == "operation_manager" && session.state == "ACTIVE")
         );
         let _ = std::fs::remove_file(path);
     }
@@ -1981,7 +2002,7 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .find(|session| session.role == "supervisor")
+            .find(|session| session.role == "operation_manager")
             .unwrap();
         let mut first_event = SupervisorEvent::new(SupervisionTrigger::StageTransition);
         first_event.campaign_id = "campaign-1".into();
@@ -2167,7 +2188,7 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .find(|session| session.role == "supervisor")
+            .find(|session| session.role == "operation_manager")
             .unwrap();
         let provider = provider().respond(
             "fake-supervisor",
@@ -2265,7 +2286,7 @@ mod tests {
         db.freeze_agent_campaign_topology(FreezeAgentCampaign {
             campaign_id: "campaign-1",
             operation_id: "campaign-1",
-            required_roles: &["lead", "triage", "planner", "spec_manager", "supervisor"],
+            required_roles: &["lead", "triage", "planner", "spec_manager", "operation_manager"],
             strict: true,
             actor: "owner",
             max_output_bytes: 65_536,
@@ -2298,7 +2319,7 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .find(|session| session.role == "supervisor")
+            .find(|session| session.role == "operation_manager")
             .unwrap();
         let evidence = vec![EvidenceRef {
             r#ref: "runtime-event-1".into(),

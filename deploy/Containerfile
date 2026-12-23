@@ -132,20 +132,15 @@ COPY --from=workspace /build/target/release/factory-egress-bridge /usr/local/bin
 USER 10001:10001
 STOPSIGNAL SIGTERM
 
-FROM node:${NODE_VERSION}-bookworm-slim AS reviewer
-
-ARG REVIEWER_CODEX_VERSION=0.165.0
+FROM debian:bookworm-slim AS reviewer
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install --global --no-audit --no-fund \
-        "@openai/codex@${REVIEWER_CODEX_VERSION}" \
-    && command -v codex \
     && groupadd --gid 10001 factory \
     && useradd --uid 10001 --gid factory --no-create-home \
         --home-dir /nonexistent --shell /usr/sbin/nologin factory \
-    && install -d -o factory -g factory -m 0700 /state /codex-home
+    && install -d -o factory -g factory -m 0700 /state /projects
 
 COPY --from=workspace /build/target/release/factory-reviewer /usr/local/bin/factory-reviewer
 ENV HOME=/tmp \
@@ -162,10 +157,9 @@ RUN apt-get update \
     && groupadd --gid 10001 factory \
     && useradd --uid 10001 --gid factory --no-create-home \
         --home-dir /nonexistent --shell /usr/sbin/nologin factory \
-    && install -d -o factory -g factory -m 0700 /state /verifier /reviewer /projects
+    && install -d -o factory -g factory -m 0700 /state /verifier /projects
 
 COPY --from=workspace /build/target/release/factory-verifier /usr/local/bin/factory-verifier
-COPY --from=workspace /build/target/release/factory-reviewer /usr/local/bin/factory-reviewer
 USER 10001:10001
 STOPSIGNAL SIGTERM
 

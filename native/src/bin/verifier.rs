@@ -2090,7 +2090,7 @@ mod tests {
         assert!(text.chars().count() <= 2_000);
         let parsed: factory_native::review::ReviewFinding =
             serde_json::from_value(finding).unwrap();
-        factory_native::semantic_review::validate_findings(&[parsed]).unwrap();
+        factory_native::review_roles::validate_findings(&[parsed]).unwrap();
     }
 
     #[tokio::test]

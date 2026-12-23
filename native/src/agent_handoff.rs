@@ -1621,7 +1621,8 @@ mod tests {
         repair.constraints.repair_packet_id = Some("packet-1".into());
         admit_handoff(&repair, None, &repair_facts, now()).unwrap();
 
-        let mut review = envelope(HandoffTask::Review, "reviewer_functional");
+        let mut review = envelope(HandoffTask::Review, "reviewer");
+        review.constraints.reviewer_role = Some("FUNCTIONAL".into());
         review.constraints.work_graph_revision = Some(1);
         assert_eq!(
             admit_handoff(&review, None, &facts(), now()),
@@ -1636,35 +1637,29 @@ mod tests {
     }
 
     #[test]
-    fn reviewer_execution_role_must_match_the_frozen_reviewer_role() {
-        let mut review = envelope(HandoffTask::Review, "reviewer_security");
+    fn reviewer_execution_role_must_match_the_frozen_specialization() {
+        let mut review = envelope(HandoffTask::Review, "reviewer");
         review.constraints.reviewer_role = Some("SECURITY".into());
         review.constraints.candidate_sha = Some("a".repeat(40));
         review.constraints.work_graph_revision = Some(1);
-        review.to_session_id = Some("session-reviewer_security".into());
+        review.to_session_id = Some("session-reviewer".into());
         let mut facts = self::facts();
-        facts.to_session = Some(session("reviewer_security", "principal-reviewer"));
+        facts.to_session = Some(session("reviewer", "principal-reviewer"));
         admit_handoff(&review, None, &facts, now()).unwrap();
 
-        // The same reviewer role on another execution role is a remap, not an
-        // alias. It must fail closed instead of silently changing the fleet.
-        let mut remapped = review.clone();
-        remapped.to_role = "reviewer_code_quality".into();
-        remapped.to_session_id = Some("session-reviewer_code_quality".into());
-        facts.to_session = Some(session(
-            "reviewer_code_quality",
-            "principal-reviewer-code-quality",
-        ));
+        // A removed per-specialization role is not an alias.
+        let mut removed = review.clone();
+        removed.to_role = "removed_reviewer_specialization".into();
+        removed.to_session_id = Some("session-removed".into());
+        facts.to_session = Some(session("removed_reviewer_specialization", "principal-removed"));
         assert_eq!(
-            admit_handoff(&remapped, None, &facts, now()),
-            Err(HandoffError::ScopeViolation)
+            admit_handoff(&removed, None, &facts, now()),
+            Err(HandoffError::RoleUnknown("removed_reviewer_specialization".into()))
         );
 
-        // The canonical `reviewer` role still requires an explicit role.
+        // The canonical `reviewer` role requires an explicit specialization.
         let mut canonical = review.clone();
-        canonical.to_role = "reviewer".into();
         canonical.constraints.reviewer_role = None;
-        canonical.to_session_id = Some("session-reviewer".into());
         facts.to_session = Some(session("reviewer", "principal-reviewer-canonical"));
         assert_eq!(
             admit_handoff(&canonical, None, &facts, now()),
@@ -1765,7 +1760,7 @@ mod tests {
                 HandoffTask::Implement => "implementer",
                 HandoffTask::Repair => "repairer",
                 HandoffTask::Review => "reviewer",
-                HandoffTask::Supervise => "supervisor",
+                HandoffTask::Supervise => "operation_manager",
             };
             assert!(allowed_edge("lead", target, task), "{task:?}");
             assert!(task.expected_schema(target).is_some(), "{task:?}");
@@ -1773,6 +1768,6 @@ mod tests {
         }
         assert!(!allowed_edge("lead", "lead", HandoffTask::Route));
         assert!(!role_can_emit("planner"));
-        assert!(!role_can_emit("supervisor"));
+        assert!(!role_can_emit("operation_manager"));
     }
 }

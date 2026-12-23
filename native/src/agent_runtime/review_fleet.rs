@@ -41,7 +41,7 @@ use crate::agent_runtime::{
 };
 use crate::db::{AgentHandoffRecord, AgentSession, Database, RoleVerdict};
 use crate::agent_roles::ReviewerSpecialization;
-use crate::execution_profile::{ReviewMode, ReviewPolicy};
+use crate::execution_profile::ReviewMode;
 use crate::output_contracts::{self, CombinedReviewReceipt};
 use crate::planning::route::{ReviewFloorInput, required_reviewers, validate_planner_review_plan};
 use crate::planning::{FindingStatus, PlanningLane, ReviewPlan, ReviewerPlan, ReviewerRole};
@@ -2618,26 +2618,38 @@ mod tests {
         let path = temp_path(prefix);
         let db = Database::open(&path).await.unwrap();
         db.seed_agent_campaign_fixture().await.unwrap();
-        for role in [
-            "reviewer_functional",
-            "reviewer_architecture",
-            "reviewer_code_quality",
-            "reviewer_security",
-            "reviewer_testing",
-            "reviewer_operability",
-        ] {
-            if role != "reviewer_functional" {
-                db.seed_agent_role_route_fixture(role, "fake-reviewer", "reviewer-model")
-                    .await
-                    .unwrap();
-            }
-        }
+        // The canonical reviewer route is seeded by the campaign fixture.
         (path, db)
     }
 
     async fn session(db: &Database, role: &str) -> AgentSession {
         let identity = format!("identity-{role}");
         let principal = format!("principal-{role}");
+        db.provision_agent_principal(role, &identity, &principal, "owner")
+            .await
+            .unwrap();
+        let view = db.agent_role_view(role).await.unwrap();
+        db.open_agent_session(NewAgentSession {
+            campaign_id: "campaign-1",
+            operation_id: "operation-1",
+            role,
+            identity_id: &identity,
+            principal_id: &principal,
+            role_definition_revision: 1,
+            route_revision: view.revision,
+            tool_pack: view.effective_route.tool_pack.as_str(),
+            provider: &view.effective_route.provider,
+            model: &view.effective_route.model,
+            state: "ACTIVE",
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn reviewer_session(db: &Database, suffix: &str) -> AgentSession {
+        let role = "reviewer";
+        let identity = format!("identity-reviewer-{suffix}");
+        let principal = format!("principal-reviewer-{suffix}");
         db.provision_agent_principal(role, &identity, &principal, "owner")
             .await
             .unwrap();
@@ -2832,7 +2844,7 @@ mod tests {
     async fn fleet(db: &Database) -> (ReviewFleet, AgentHandoffRecord, ReviewFleetMember) {
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
-            let session = session(db, "reviewer").await;
+            let session = reviewer_session(db, role.as_str()).await;
             reviewers.insert(role, session.session_id);
         }
         let implementer = session(db, "implementer").await;
@@ -2984,7 +2996,7 @@ mod tests {
         let (path, db) = temp_db("factory-review-fleet-missing").await;
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
-            reviewers.insert(role, session(&db, "reviewer").await.session_id);
+            reviewers.insert(role, reviewer_session(&db, role.as_str()).await.session_id);
         }
         let implementer = session(&db, "implementer").await;
         let planner = session(&db, "planner").await;
@@ -3187,7 +3199,7 @@ mod tests {
             .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         assert_eq!(
             db.agent_handoff(&handoff.envelope.handoff_id)
@@ -3208,7 +3220,7 @@ mod tests {
             .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         let _ = std::fs::remove_file(path);
     }
@@ -3240,7 +3252,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run.receipt.reviewer_role, ReviewerRole::Security);
-        let prompt = &provider.calls()[0].user_prompt;
+        let prompt = &provider.calls()[0].system_prompt;
         for expected in [
             "diff --git a/native/src/lib.rs",
             "The module exposes the review-fleet operation.",
@@ -3261,7 +3273,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(verdict.validation, "VALID");
-        assert_eq!(verdict.role, "reviewer_security");
+        assert_eq!(verdict.role, "reviewer");
         assert_eq!(verdict.schema, REVIEW_RECEIPT_SCHEMA);
         assert_eq!(
             db.agent_handoff(&handoff.envelope.handoff_id)
@@ -3392,18 +3404,18 @@ mod tests {
     async fn failed_or_unverified_reviewer_capability_performs_no_provider_call() {
         let (_path, db) = temp_db("factory-review-fleet-capability").await;
         let provider = FakeAgentProvider::new();
-        let mut failed = db.agent_role_view("reviewer_security").await.unwrap();
+        let mut failed = db.agent_role_view("reviewer").await.unwrap();
         failed.capabilities.as_mut().unwrap().verification_state =
             crate::agent_roles::AgentCapabilityVerificationState::Failed;
-        let error = executable_reviewer_route(&failed, "reviewer_security").unwrap_err();
+        let error = executable_reviewer_route(&failed, "reviewer").unwrap_err();
         assert_eq!(error.code(), "ROLE_CAPABILITY_UNSUPPORTED");
         assert!(provider.calls().is_empty());
 
-        let mut unverified = db.agent_role_view("reviewer_security").await.unwrap();
+        let mut unverified = db.agent_role_view("reviewer").await.unwrap();
         let capabilities = unverified.capabilities.as_mut().unwrap();
         capabilities.verified_at.clear();
         capabilities.verified_supports_structured_output = false;
-        let error = executable_reviewer_route(&unverified, "reviewer_security").unwrap_err();
+        let error = executable_reviewer_route(&unverified, "reviewer").unwrap_err();
         assert_eq!(error.code(), "ROLE_CAPABILITY_UNVERIFIED");
         assert!(provider.calls().is_empty());
         let _ = std::fs::remove_file(_path);
@@ -3456,7 +3468,7 @@ mod tests {
             .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         let _ = std::fs::remove_file(path);
     }
@@ -3987,7 +3999,7 @@ mod tests {
         value["accepted"] = serde_json::json!(true);
         let error =
             decode_review_receipt(serde_json::to_string(&value).unwrap().as_bytes()).unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
 
         let mut value: Value = serde_json::from_str(&valid).unwrap();
         value["findings"] = serde_json::json!([{

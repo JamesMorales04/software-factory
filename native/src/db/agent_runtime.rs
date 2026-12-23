@@ -468,7 +468,7 @@ impl Database {
             ("triage", "fake-triage", "triage-model"),
             ("planner", "fake-planner", "planner-model"),
             ("spec_manager", "fake-spec", "spec-model"),
-            ("supervisor", "fake-supervisor", "supervisor-model"),
+            ("operation_manager", "fake-supervisor", "supervisor-model"),
         ] {
             self.seed_agent_role_route_fixture(role, provider, model)
                 .await?;
@@ -2489,11 +2489,7 @@ impl Database {
             .await?;
         self.seed_agent_role_route_fixture("repairer", "fake-repairer", "repairer-model")
             .await?;
-        self.seed_agent_role_route_fixture(
-            "reviewer_functional",
-            "fake-reviewer",
-            "reviewer-model",
-        )
+        self.seed_agent_role_route_fixture("reviewer", "fake-reviewer", "reviewer-model")
         .await?;
         let signals = crate::agentic::TriageSignals {
             objective: "change one bounded module".into(),
@@ -4335,7 +4331,7 @@ impl Database {
         let policy = &policy_view.effective_policy;
         let policy_revision = policy_view.revision;
         let session = self.agent_session(&event.supervisor_session_id).await?;
-        if session.role != "supervisor"
+        if session.role != "operation_manager"
             || session.campaign_id != event.campaign_id
             || session.operation_id != event.operation_id
             || session.state != "ACTIVE"
@@ -5353,6 +5349,34 @@ impl Database {
             .into_iter()
             .map(|view| (view.role.clone(), view))
             .collect();
+        // Preflight: the mandatory Lead and Operation Manager routes must be
+        // present and executable in every deployment. There is no fallback.
+        for mandatory in crate::agent_roles::MANDATORY_ROLES {
+            let Some(view) = view_map.get(mandatory) else {
+                let code = if mandatory == "lead" {
+                    "LEAD_ROUTE_REQUIRED"
+                } else {
+                    "ROLE_ROUTE_MISSING"
+                };
+                return Err(Error::Forbidden(format!(
+                    "{code}: mandatory role {mandatory} has no configured route"
+                )));
+            };
+            if !view.executable || !view.blockers.is_empty() {
+                let code = if mandatory == "lead" {
+                    "LEAD_ROUTE_REQUIRED"
+                } else {
+                    "ROLE_ROUTE_MISSING"
+                };
+                return Err(Error::Forbidden(format!(
+                    "{code}: mandatory role {mandatory} route is not executable: {}",
+                    view.blockers
+                        .first()
+                        .map(|blocker| blocker.message.clone())
+                        .unwrap_or_else(|| "route blocked".into())
+                )));
+            }
+        }
         let mut missing_roles = Vec::new();
         for role in input.required_roles {
             let Some(view) = view_map.get(*role) else {
@@ -6873,10 +6897,10 @@ mod tests {
         db.seed_agent_role_route_fixture("implementer", "fake-implementer", "implementer-model")
             .await
             .unwrap();
-        db.seed_agent_role_route_fixture("reviewer_functional", "fake-reviewer", "reviewer-model")
+        db.seed_agent_role_route_fixture("reviewer", "fake-reviewer", "reviewer-model")
             .await
             .unwrap();
-        db.seed_agent_role_route_fixture("supervisor", "fake-supervisor", "supervisor-model")
+        db.seed_agent_role_route_fixture("operation_manager", "fake-supervisor", "supervisor-model")
             .await
             .unwrap();
         db.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
@@ -7379,7 +7403,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-runtime-supervision").await;
         let lead = lead_session(&db).await;
         db.provision_agent_principal(
-            "supervisor",
+            "operation_manager",
             "identity-supervisor",
             "principal-supervisor",
             "owner",
@@ -7390,7 +7414,7 @@ mod tests {
             .open_agent_session(NewAgentSession {
                 campaign_id: &lead.campaign_id,
                 operation_id: &lead.operation_id,
-                role: "supervisor",
+                role: "operation_manager",
                 identity_id: "identity-supervisor",
                 principal_id: "principal-supervisor",
                 role_definition_revision: 1,
@@ -7974,6 +7998,7 @@ mod tests {
             latency_ms: 1,
             usage_known: true,
             outcome: "COMPLETED",
+            metadata: &crate::agent_runtime::RoleExecutionMetadata::default(),
         })
         .await
         .unwrap();
@@ -8020,7 +8045,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-runtime-supervisor-durable").await;
         let lead = lead_session(&db).await;
         db.provision_agent_principal(
-            "supervisor",
+            "operation_manager",
             "identity-supervisor",
             "principal-supervisor",
             "owner",
@@ -8031,7 +8056,7 @@ mod tests {
             .open_agent_session(NewAgentSession {
                 campaign_id: "campaign-1",
                 operation_id: "operation-1",
-                role: "supervisor",
+                role: "operation_manager",
                 identity_id: "identity-supervisor",
                 principal_id: "principal-supervisor",
                 role_definition_revision: 1,
@@ -8323,13 +8348,13 @@ mod tests {
             &lead,
             "key-review",
             HandoffTask::Review,
-            "reviewer_functional",
+            "reviewer",
         );
         review.constraints.candidate_sha = Some("a".repeat(40));
         review.constraints.work_graph_revision = Some(1);
         review.constraints.reviewer_role = Some("FUNCTIONAL".into());
         review.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
-            "reviewer_functional",
+            "reviewer",
             crate::agent_roles::ToolPack::Review,
             1,
         );
@@ -8611,7 +8636,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-runtime-supervisor-verdict").await;
         let lead = lead_session(&db).await;
         db.provision_agent_principal(
-            "supervisor",
+            "operation_manager",
             "identity-supervisor",
             "principal-supervisor",
             "owner",
@@ -8622,7 +8647,7 @@ mod tests {
             .open_agent_session(NewAgentSession {
                 campaign_id: "campaign-1",
                 operation_id: "operation-1",
-                role: "supervisor",
+                role: "operation_manager",
                 identity_id: "identity-supervisor",
                 principal_id: "principal-supervisor",
                 role_definition_revision: 1,
@@ -8634,9 +8659,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut handoff = envelope(&lead, "key-supervise", HandoffTask::Supervise, "supervisor");
+        let mut handoff = envelope(&lead, "key-supervise", HandoffTask::Supervise, "operation_manager");
         handoff.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
-            "supervisor",
+            "operation_manager",
             crate::agent_roles::ToolPack::Supervision,
             1,
         );
@@ -8718,7 +8743,7 @@ mod tests {
         let error = db
             .record_role_verdict(
                 &handoff.handoff_id,
-                "supervisor",
+                "operation_manager",
                 &supervisor.session_id,
                 "factory.supervision_finding.v1",
                 &wrong,
@@ -8733,7 +8758,7 @@ mod tests {
         let right = output(crate::agent_runtime::supervisor::SupervisionTrigger::RepeatedRepair);
         db.record_role_verdict(
             &handoff.handoff_id,
-            "supervisor",
+            "operation_manager",
             &supervisor.session_id,
             "factory.supervision_finding.v1",
             &right,

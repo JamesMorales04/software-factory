@@ -57,7 +57,7 @@ pub const ROLE_DEFINITION_REVISION: u32 = 1;
 
 /// Exact execution metadata frozen for one role session/call and echoed into
 /// verdicts, `role_usage` and the inference ledger.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleExecutionMetadata {
     pub role_definition_revision: u32,
@@ -70,6 +70,23 @@ pub struct RoleExecutionMetadata {
     pub schema_sha256: String,
     pub reviewer_mode: Option<crate::execution_profile::ReviewMode>,
     pub reviewer_specialization: Option<crate::agent_roles::ReviewerSpecialization>,
+}
+
+impl Default for RoleExecutionMetadata {
+    fn default() -> Self {
+        Self {
+            role_definition_revision: ROLE_DEFINITION_REVISION,
+            route_revision: 1,
+            prompt_bundle_revision: String::new(),
+            prompt_bundle_sha256: String::new(),
+            skill_revisions: Vec::new(),
+            skill_hashes: Vec::new(),
+            schema_id: String::new(),
+            schema_sha256: String::new(),
+            reviewer_mode: None,
+            reviewer_specialization: None,
+        }
+    }
 }
 
 impl RoleExecutionMetadata {
@@ -1815,7 +1832,7 @@ mod tests {
                 false,
                 false,
             ),
-            "supervisor" => (
+            "operation_manager" => (
                 AgentRoleClass::Supervision,
                 ToolPack::Supervision,
                 true,
@@ -2119,12 +2136,36 @@ mod tests {
                 acceptance: vec!["the frozen checks pass".into()],
             }]
         };
-        serde_json::to_string(&WorkGraphModel {
+        let mut value = serde_json::to_value(WorkGraphModel {
             units,
             assumptions: Vec::new(),
             risks: Vec::new(),
         })
-        .unwrap()
+        .unwrap();
+        value["reviewPlan"] = review_plan_json();
+        serde_json::to_string(&value).unwrap()
+    }
+
+    fn review_plan_json() -> serde_json::Value {
+        let specializations = [
+            ("functional", "functional behavior"),
+            ("architecture", "architecture boundaries"),
+            ("code_quality", "maintainability"),
+            ("security", "security boundary"),
+            ("testing", "test coverage"),
+            ("operability", "runtime operability"),
+        ];
+        serde_json::json!({
+            "requiredSpecializations": specializations
+                .into_iter()
+                .map(|(specialization, rationale)| serde_json::json!({
+                    "specialization": specialization,
+                    "rationale": format!("review {rationale}"),
+                    "evidenceRefs": ["frozen:spec:1"],
+                }))
+                .collect::<Vec<_>>(),
+            "requestedMode": "INDEPENDENT",
+        })
     }
 
     fn spec_json(work_unit_id: &str) -> String {
@@ -2192,14 +2233,14 @@ mod tests {
         let planner_view = role_view("planner", "fake-planner", "planner-model");
         let spec_view = role_view("spec_manager", "fake-spec", "spec-model");
         let lead_view = role_view("lead", "fake-lead", "lead-model");
-        let supervisor_view = role_view("supervisor", "fake-supervisor", "supervisor-model");
+        let supervisor_view = role_view("operation_manager", "fake-supervisor", "supervisor-model");
 
         let triage_session = session(&db, "triage", "fake-triage", "triage-model").await;
         let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
         let spec_session = session(&db, "spec_manager", "fake-spec", "spec-model").await;
         let lead_session = session(&db, "lead", "fake-lead", "lead-model").await;
         let supervisor_session =
-            session(&db, "supervisor", "fake-supervisor", "supervisor-model").await;
+            session(&db, "operation_manager", "fake-supervisor", "supervisor-model").await;
 
         let provider = FakeAgentProvider::new()
             .respond("fake-triage", "triage-model", triage_json())
@@ -2305,7 +2346,7 @@ mod tests {
         assert_eq!(lead.decision.next_role, "triage");
 
         let supervisor_route =
-            ExecutableAgentRoute::from_view(&supervisor_view, "supervisor").unwrap();
+            ExecutableAgentRoute::from_view(&supervisor_view, "operation_manager").unwrap();
         let _policy = crate::agent_roles::AgentSupervisorPolicy {
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
@@ -2371,7 +2412,7 @@ mod tests {
             ("planner", "planner-model"),
             ("spec_manager", "spec-model"),
             ("lead", "lead-model"),
-            ("supervisor", "supervisor-model"),
+            ("operation_manager", "supervisor-model"),
         ] {
             assert!(
                 usage
@@ -2515,8 +2556,11 @@ mod tests {
         let usage = db.role_usage("campaign-1").await.unwrap();
         assert_eq!(usage[0].outcome, "OUTPUT_INVALID");
 
+        let mut graph_value: serde_json::Value =
+            serde_json::from_str(&work_graph_json(false)).unwrap();
+        graph_value.as_object_mut().unwrap().remove("reviewPlan");
         let graph = validate_work_graph(
-            &serde_json::from_str::<WorkGraphModel>(&work_graph_json(false)).unwrap(),
+            &serde_json::from_value::<WorkGraphModel>(graph_value).unwrap(),
             &["native/src".into()],
         )
         .unwrap();

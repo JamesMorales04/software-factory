@@ -1,18 +1,16 @@
-//! Reviewer role definitions, prompts and evidence validation.
+//! Reviewer specialization identity and evidence validation helpers.
 //!
-//! Reviewer roles are separate read-only sessions and principals. A role
-//! prompt is context, never authority; Core validates identities and findings.
+//! There is one canonical read-only `reviewer` role. Specializations are
+//! skills, not separate roles or processes; each independent review still gets
+//! a distinct Core session, principal and receipt.
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::planning::{FindingStatus, ReviewerPlan, ReviewerRole};
 
-pub const MAX_PROMPT_CHARS: usize = 4_000;
-
-/// A concrete role-to-identity assignment compiled by Core from trusted
+/// A concrete reviewer-to-identity assignment compiled by Core from trusted
 /// deployment configuration. It carries no prompt and no authority.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReviewerIdentityAssignment {
     pub role: ReviewerRole,
@@ -21,122 +19,68 @@ pub struct ReviewerIdentityAssignment {
     pub model: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ReviewerAssignment {
-    pub role: ReviewerRole,
-    pub principal_id: String,
-    pub provider: String,
-    pub model: String,
-    pub prompt: String,
+pub fn reviewer_role_evidence_valid(status: FindingStatus, result: &str, evidence: &str) -> bool {
+    matches!(result, "PASS" | "CHANGES_REQUESTED" | "NOT_TESTED")
+        && matches!(evidence, "EXECUTED" | "MOCKED" | "UNKNOWN")
+        && !(result == "PASS" && status == FindingStatus::Open)
 }
 
-impl ReviewerAssignment {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.principal_id.trim().is_empty()
-            || self.provider.trim().is_empty()
-            || self.model.trim().is_empty()
-        {
-            return Err("reviewer principal, provider and model are required".into());
-        }
-        if self.prompt.trim().is_empty() || self.prompt.chars().count() > MAX_PROMPT_CHARS {
-            return Err("reviewer prompt is required and bounded".into());
-        }
-        Ok(())
+/// Validate one finding against the canonical review contract.
+pub fn validate_review_finding(finding: &crate::review::ReviewFinding) -> Result<(), String> {
+    let text_ok = |value: &str, max: usize| {
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(|character| {
+                character.is_control()
+                    && character != '\n'
+                    && character != '\t'
+                    && character != '\r'
+            })
+    };
+    if !text_ok(&finding.id, 64)
+        || !text_ok(&finding.message, 2_000)
+        || !text_ok(&finding.rationale, 2_000)
+    {
+        return Err("review finding identity, message and rationale are invalid".into());
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ReviewerEvidence {
-    pub role: ReviewerRole,
-    pub principal_id: String,
-    pub result: String,
-    pub evidence: String,
-    pub findings: Vec<ReviewerFinding>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ReviewerFinding {
-    pub id: String,
-    pub severity: String,
-    pub status: FindingStatus,
-    pub message: String,
-    pub evidence_refs: Vec<String>,
-}
-
-impl ReviewerEvidence {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.principal_id.trim().is_empty()
-            || !matches!(
-                self.result.as_str(),
-                "PASS" | "CHANGES_REQUESTED" | "NOT_TESTED"
-            )
-            || !matches!(self.evidence.as_str(), "EXECUTED" | "MOCKED" | "UNKNOWN")
-        {
-            return Err("reviewer evidence identity/result is invalid".into());
-        }
-        let mut ids = std::collections::BTreeSet::new();
-        for finding in &self.findings {
-            if finding.id.trim().is_empty() || finding.message.trim().is_empty() {
-                return Err("reviewer finding id and message are required".into());
-            }
-            if !ids.insert(finding.id.as_str()) {
-                return Err("reviewer finding ids must be unique".into());
-            }
-            if !matches!(
-                finding.severity.as_str(),
-                "critical" | "blocking" | "warning" | "info"
-            ) {
-                return Err("reviewer finding severity is not canonical".into());
-            }
-            if finding.evidence_refs.is_empty() {
-                return Err("every reviewer finding requires evidence references".into());
-            }
-        }
-        if self.result == "PASS"
-            && self
-                .findings
-                .iter()
-                .any(|f| f.status == FindingStatus::Open)
-        {
-            return Err("a passing review cannot carry an open finding".into());
-        }
-        Ok(())
+    if finding.points != finding.severity.canonical_points() {
+        return Err("finding points do not match the canonical severity weight".into());
     }
+    if finding.evidence_refs.is_empty() || finding.evidence_refs.len() > 16 {
+        return Err("finding must cite 1..=16 evidence references".into());
+    }
+    let mut refs = std::collections::BTreeSet::new();
+    for reference in &finding.evidence_refs {
+        if !text_ok(reference, 512) || !refs.insert(reference.as_str()) {
+            return Err("finding evidence reference is invalid or duplicated".into());
+        }
+    }
+    Ok(())
 }
 
-pub fn assignments(
-    plan: &ReviewerPlan,
-    provider: &str,
-    model: &str,
-) -> Result<Vec<ReviewerAssignment>, String> {
-    plan.validate()?;
-    let mut assignments = Vec::new();
-    for role in &plan.required {
-        assignments.push(ReviewerAssignment {
-            role: *role,
-            principal_id: format!("reviewer-{}", role_slug(*role)),
-            provider: provider.to_owned(),
-            model: model.to_owned(),
-            prompt: role_prompt(*role),
-        });
+/// Validate a bounded finding list with unique ids.
+pub fn validate_findings(findings: &[crate::review::ReviewFinding]) -> Result<(), String> {
+    if findings.len() > 20 {
+        return Err("too many review findings".into());
     }
-    for assignment in &assignments {
-        assignment.validate()?;
+    let mut ids = std::collections::BTreeSet::new();
+    for finding in findings {
+        validate_review_finding(finding)?;
+        if !ids.insert(finding.id.as_str()) {
+            return Err("duplicate review finding id".into());
+        }
     }
-    Ok(assignments)
+    Ok(())
 }
 
 /// Validate reviewer independence from authenticated identity, not from
 /// provider/model choice.
 ///
-/// The required reviewer count and the required role set both come from the
-/// frozen [`ReviewerPlan`]. Every required role needs exactly one assignment,
-/// every assignment needs a unique non-empty principal, and no reviewer may
-/// share a principal with the implementer, the verifier or another reviewer.
-/// Provider and model may be identical across assignments.
+/// The required specialization set comes from the frozen [`ReviewerPlan`].
+/// Every required role needs exactly one assignment, every assignment needs a
+/// unique non-empty principal, and no reviewer may share a principal with the
+/// implementer, the verifier or another reviewer. Provider and model may be
+/// identical across assignments.
 pub fn validate_reviewer_independence(
     plan: &ReviewerPlan,
     assignments: &[ReviewerIdentityAssignment],
@@ -161,13 +105,13 @@ pub fn validate_reviewer_independence(
         }
         if !plan.required.contains(&assignment.role) {
             return Err(format!(
-                "reviewer role {:?} is not required by the frozen plan",
+                "reviewer specialization {:?} is not required by the frozen plan",
                 assignment.role
             ));
         }
         if !roles.insert(assignment.role) {
             return Err(format!(
-                "reviewer role {:?} has more than one assignment",
+                "reviewer specialization {:?} has more than one assignment",
                 assignment.role
             ));
         }
@@ -175,15 +119,17 @@ pub fn validate_reviewer_independence(
             return Err("reviewer principals must be independent and unique".into());
         }
         if assignment.principal_id == implementer_principal {
-            return Err("the implementer cannot be assigned a reviewer role".into());
+            return Err("the implementer cannot be assigned a reviewer specialization".into());
         }
         if assignment.principal_id == verifier_principal {
-            return Err("the verifier cannot be assigned a reviewer role".into());
+            return Err("the verifier cannot be assigned a reviewer specialization".into());
         }
     }
     for role in &plan.required {
         if !roles.contains(role) {
-            return Err(format!("required reviewer role {role:?} has no assignment"));
+            return Err(format!(
+                "required reviewer specialization {role:?} has no assignment"
+            ));
         }
     }
     Ok(())
@@ -200,8 +146,8 @@ pub fn model_diversity_observation(assignments: &[ReviewerIdentityAssignment]) -
         > 1
 }
 
-/// Compile one identity assignment per required role from a trusted
-/// role-to-principal map. Missing roles fail closed.
+/// Compile one identity assignment per required specialization from a trusted
+/// specialization-to-principal map. Missing specializations fail closed.
 pub fn identity_assignments(
     plan: &ReviewerPlan,
     provider: &str,
@@ -214,7 +160,7 @@ pub fn identity_assignments(
         let principal = principals
             .get(role)
             .filter(|principal| !principal.trim().is_empty())
-            .ok_or_else(|| format!("required reviewer role {role:?} has no identity"))?;
+            .ok_or_else(|| format!("required reviewer specialization {role:?} has no identity"))?;
         assignments.push(ReviewerIdentityAssignment {
             role: *role,
             principal_id: principal.clone(),
@@ -229,109 +175,17 @@ pub fn role_slug(role: ReviewerRole) -> &'static str {
     match role {
         ReviewerRole::Functional => "functional",
         ReviewerRole::Architecture => "architecture",
-        ReviewerRole::CodeQuality => "code-quality",
+        ReviewerRole::CodeQuality => "code_quality",
         ReviewerRole::Security => "security",
         ReviewerRole::Testing => "testing",
         ReviewerRole::Operability => "operability",
     }
 }
 
-pub fn role_prompt(role: ReviewerRole) -> String {
-    let focus = match role {
-        ReviewerRole::Functional => {
-            "Verify observable behavior against the frozen spec, including edge cases, negative cases, empty states and recovery."
-        }
-        ReviewerRole::Architecture => {
-            "Verify component boundaries, interfaces, data ownership, stack/ADR fidelity, coupling, service placement and container-native constraints."
-        }
-        ReviewerRole::CodeQuality => {
-            "Verify readability, naming, error handling, duplication, cohesion, unsafe/global state, dead code, warnings and maintainability."
-        }
-        ReviewerRole::Security => {
-            "Verify secrets, authorization, input validation, path traversal, injection, dependency supply chain, unsafe effects and trust boundaries."
-        }
-        ReviewerRole::Testing => {
-            "Verify requirement-to-check-to-test-to-evidence traceability, coverage gaps, deterministic tests and honest failure behavior."
-        }
-        ReviewerRole::Operability => {
-            "Verify runtime, observability, resource limits, failure recovery, deployment and non-functional requirements."
-        }
-    };
-    format!(
-        "You are the independent {role:?} reviewer. You are read-only: never edit code, never accept work, never grant authority. {focus} \
-Review the exact frozen candidate, spec/OpenSpec, stack decision, architecture, documentation plan, Definition of Done, traceability, diff and verifier evidence. \
-Every finding must have a unique id, canonical severity, concrete evidence references and an actionable message. Any open finding blocks acceptance. \
-Do not approve from the candidate description alone; check the exact source. Do not invent files, symbols or requirements. If evidence is insufficient, return NOT_TESTED with a concrete finding. \
-Return only the typed reviewer JSON contract."
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::planning::{PlanningLane, ReviewerPlan};
-
-    #[test]
-    fn assignments_are_separate_per_required_role() {
-        let plan = ReviewerPlan::for_lane(PlanningLane::FormalSpec, true);
-        let list = assignments(&plan, "codex", "gpt-6-luna").unwrap();
-        assert_eq!(list.len(), plan.required.len());
-        let principals: std::collections::BTreeSet<_> =
-            list.iter().map(|a| a.principal_id.as_str()).collect();
-        assert_eq!(principals.len(), list.len());
-        assert!(
-            list.iter()
-                .all(|a| a.prompt.chars().count() <= MAX_PROMPT_CHARS)
-        );
-    }
-
-    #[test]
-    fn passing_review_rejects_open_findings() {
-        let evidence = ReviewerEvidence {
-            role: ReviewerRole::Architecture,
-            principal_id: "reviewer-architecture".into(),
-            result: "PASS".into(),
-            evidence: "EXECUTED".into(),
-            findings: vec![ReviewerFinding {
-                id: "f1".into(),
-                severity: "warning".into(),
-                status: FindingStatus::Open,
-                message: "missing ADR".into(),
-                evidence_refs: vec!["src/lib.rs".into()],
-            }],
-        };
-        assert!(evidence.validate().is_err());
-    }
-
-    #[test]
-    fn duplicate_ids_and_noncanonical_severity_are_rejected() {
-        let mut evidence = ReviewerEvidence {
-            role: ReviewerRole::Testing,
-            principal_id: "reviewer-testing".into(),
-            result: "CHANGES_REQUESTED".into(),
-            evidence: "EXECUTED".into(),
-            findings: vec![
-                ReviewerFinding {
-                    id: "f1".into(),
-                    severity: "warning".into(),
-                    status: FindingStatus::Open,
-                    message: "one".into(),
-                    evidence_refs: vec!["evidence-1".into()],
-                },
-                ReviewerFinding {
-                    id: "f1".into(),
-                    severity: "warning".into(),
-                    status: FindingStatus::Open,
-                    message: "two".into(),
-                    evidence_refs: vec!["evidence-2".into()],
-                },
-            ],
-        };
-        assert!(evidence.validate().is_err());
-        evidence.findings[1].id = "f2".into();
-        evidence.findings[0].severity = "severe".into();
-        assert!(evidence.validate().is_err());
-    }
 
     fn identities(plan: &ReviewerPlan) -> Vec<ReviewerIdentityAssignment> {
         plan.required
@@ -364,9 +218,8 @@ mod tests {
     }
 
     #[test]
-    fn one_reviewer_for_critical_or_elevated_is_rejected() {
+    fn one_assignment_for_critical_or_elevated_is_rejected() {
         let plan = ReviewerPlan::for_lane(PlanningLane::FormalSpec, true);
-        assert!(plan.required_count() >= 2);
         let assignments = identities(&plan);
         let error =
             validate_reviewer_independence(&plan, &assignments[..1], "implementer", "verifier")
@@ -395,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_assignments_fail_closed_when_a_role_is_missing() {
+    fn identity_assignments_fail_closed_when_a_specialization_is_missing() {
         let plan = ReviewerPlan::for_lane(PlanningLane::FormalSpec, true);
         let mut principals = std::collections::BTreeMap::new();
         principals.insert(ReviewerRole::Functional, "reviewer-functional".into());
@@ -403,22 +256,34 @@ mod tests {
     }
 
     #[test]
-    fn closed_finding_requires_evidence() {
-        let mut evidence = ReviewerEvidence {
-            role: ReviewerRole::Security,
-            principal_id: "reviewer-security".into(),
-            result: "CHANGES_REQUESTED".into(),
-            evidence: "EXECUTED".into(),
-            findings: vec![ReviewerFinding {
-                id: "f1".into(),
-                severity: "blocking".into(),
-                status: FindingStatus::Resolved,
-                message: "fixed".into(),
-                evidence_refs: vec!["receipt".into()],
-            }],
+    fn passing_evidence_cannot_review_open_findings() {
+        assert!(!reviewer_role_evidence_valid(
+            FindingStatus::Open,
+            "PASS",
+            "EXECUTED"
+        ));
+        assert!(reviewer_role_evidence_valid(
+            FindingStatus::Resolved,
+            "PASS",
+            "EXECUTED"
+        ));
+    }
+
+    #[test]
+    fn finding_validation_rejects_unknown_points_and_duplicate_ids() {
+        let mut finding = crate::review::ReviewFinding {
+            id: "f1".into(),
+            severity: crate::review::FindingSeverity::Blocking,
+            category: crate::review::FindingCategory::Security,
+            message: "credential path exposed".into(),
+            points: 5,
+            rationale: "The diff touches a credential path.".into(),
+            evidence_refs: vec!["src/lib.rs".into()],
         };
-        assert!(evidence.validate().is_ok());
-        evidence.findings[0].evidence_refs.clear();
-        assert!(evidence.validate().is_err());
+        validate_review_finding(&finding).unwrap();
+        finding.points = 1;
+        assert!(validate_review_finding(&finding).is_err());
+        finding.points = 5;
+        assert!(validate_findings(&[finding.clone(), finding]).is_err());
     }
 }

@@ -2,7 +2,14 @@ use super::*;
 
 use crate::autonomy::{self, RepairDecision, RepairRequest};
 use crate::execution_policy::AutonomyPolicy;
-use crate::semantic_review::ReviewerSelection;
+
+/// Frozen reviewer transport selection resolved from `agents.routes.reviewer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewerSelection {
+    Deterministic,
+    Chat { provider: String, model: String },
+    Native { provider: String, model: String },
+}
 
 use chrono::Utc;
 use sqlx::row::Row;
@@ -1243,7 +1250,7 @@ fn validate_receipt_input(role: QualityRole, input: &QualityReceiptInput) -> Res
             "a verifier receipt cannot claim a reviewer role",
         ));
     }
-    crate::semantic_review::validate_findings(&input.findings)
+    crate::review_roles::validate_findings(&input.findings)
         .map_err(|_| Error::Invalid("quality receipt findings"))?;
     if input.result == ReceiptResult::Pass
         && input.findings.iter().any(|finding| {
