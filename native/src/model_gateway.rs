@@ -83,6 +83,148 @@ pub struct ModelCallRequest<'a> {
     pub max_output_tokens: u64,
 }
 
+/// Requested provider response format for a structured model call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuredResponseMode {
+    /// Portable `response_format: {"type":"json_object"}`.
+    JsonObject,
+    /// Opt-in native `response_format: {"type":"json_schema", ...}`. Only
+    /// allowed when the adapter/capability explicitly supports it.
+    NativeJsonSchema,
+}
+
+impl StructuredResponseMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::JsonObject => "json_object",
+            Self::NativeJsonSchema => "json_schema",
+        }
+    }
+}
+
+/// Explicit structured-output capability supplied by the verified adapter or
+/// model capability record. Native JSON Schema is never assumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StructuredOutputCapability {
+    pub supports_json_object: bool,
+    pub supports_native_json_schema: bool,
+}
+
+impl StructuredOutputCapability {
+    pub const JSON_OBJECT: Self = Self {
+        supports_json_object: true,
+        supports_native_json_schema: false,
+    };
+    pub const NATIVE_JSON_SCHEMA: Self = Self {
+        supports_json_object: true,
+        supports_native_json_schema: true,
+    };
+    pub const UNSUPPORTED: Self = Self {
+        supports_json_object: false,
+        supports_native_json_schema: false,
+    };
+
+    pub const fn supports(self, mode: StructuredResponseMode) -> bool {
+        match mode {
+            StructuredResponseMode::JsonObject => self.supports_json_object,
+            StructuredResponseMode::NativeJsonSchema => {
+                self.supports_json_object && self.supports_native_json_schema
+            }
+        }
+    }
+}
+
+impl Default for StructuredOutputCapability {
+    fn default() -> Self {
+        Self::JSON_OBJECT
+    }
+}
+
+/// New structured-call request. It wraps the existing `ModelCallRequest`
+/// without changing that public struct's literal shape used by existing
+/// callers, and binds the call to a registered output contract, schema digest,
+/// requested mode and verified capability.
+pub struct StructuredModelCallRequest<'a> {
+    pub call: ModelCallRequest<'a>,
+    pub role: &'a str,
+    pub action: &'a str,
+    pub schema_sha256: &'a str,
+    pub mode: StructuredResponseMode,
+    pub capability: StructuredOutputCapability,
+}
+
+impl<'a> StructuredModelCallRequest<'a> {
+    pub fn for_contract(
+        call: ModelCallRequest<'a>,
+        contract: &'static crate::output_contracts::OutputContract,
+        mode: StructuredResponseMode,
+        capability: StructuredOutputCapability,
+    ) -> Self {
+        Self {
+            call,
+            role: contract.role,
+            action: contract.action,
+            schema_sha256: &contract.schema_sha256,
+            mode,
+            capability,
+        }
+    }
+}
+
+/// Structured model call result with the Core-revalidated output and contract
+/// metadata suitable for session/verdict/usage/ledger persistence.
+#[derive(Debug)]
+pub struct StructuredModelCallResult {
+    pub call: ModelCallResult,
+    pub schema_id: &'static str,
+    pub schema_sha256: String,
+    pub output: serde_json::Value,
+}
+
+impl StructuredModelCallResult {
+    pub fn decode_typed<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<T, StructuredModelCallError> {
+        serde_json::from_value(self.output.clone()).map_err(|error| {
+            StructuredModelCallError::OutputInvalid(format!(
+                "{}: decoded output is invalid: {error}",
+                self.schema_id
+            ))
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StructuredModelCallError {
+    #[error(transparent)]
+    Gateway(#[from] ModelGatewayError),
+    #[error("structured output contract is invalid: {0}")]
+    Contract(String),
+    #[error("structured output capability is unsupported: {0}")]
+    CapabilityUnsupported(String),
+    #[error("structured model output is invalid: {0}")]
+    OutputInvalid(String),
+}
+
+impl StructuredModelCallError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Contract(_) | Self::OutputInvalid(_) => {
+                crate::output_contracts::AGENT_OUTPUT_INVALID
+            }
+            Self::CapabilityUnsupported(_) => "AGENT_MODEL_CAPABILITY_UNSUPPORTED",
+            Self::Gateway(error) => match error {
+                ModelGatewayError::Invalid(_) => "AGENT_MODEL_REQUEST_INVALID",
+                ModelGatewayError::Database(_) => "AGENT_MODEL_DATABASE_ERROR",
+                ModelGatewayError::Upstream(_) => "AGENT_MODEL_UPSTREAM_FAILED",
+                ModelGatewayError::Ambiguous(_) => "AGENT_MODEL_UPSTREAM_AMBIGUOUS",
+                ModelGatewayError::Usage(_) => "AGENT_MODEL_USAGE_UNKNOWN",
+                ModelGatewayError::Truncated(_) => "AGENT_MODEL_OUTPUT_TRUNCATED",
+            },
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ModelGatewayError {
     #[error("model gateway configuration is invalid: {0}")]
@@ -154,7 +296,63 @@ impl ModelGateway {
         database: &Database,
         request: ModelCallRequest<'_>,
     ) -> Result<ModelCallResult, ModelGatewayError> {
-        validate_request(&request)?;
+        let request_sha256 = request_digest(&self.config, &request);
+        self.call_internal(
+            database,
+            &request,
+            request_sha256,
+            json!({"type": "json_object"}),
+        )
+        .await
+    }
+
+    /// Execute one bounded structured call against a registered `(role, action)`
+    /// contract. The schema digest and mode are bound into the durable request
+    /// digest; the output is always revalidated by Core after the upstream
+    /// response (including replay) and invalid output returns
+    /// `AGENT_OUTPUT_INVALID`.
+    pub async fn call_structured(
+        &self,
+        database: &Database,
+        request: StructuredModelCallRequest<'_>,
+    ) -> Result<StructuredModelCallResult, StructuredModelCallError> {
+        let contract = resolve_structured_contract(&request)?;
+        let request_sha256 = self.structured_request_sha256(&request);
+        let response_format = structured_response_format(contract, request.mode);
+        let call = self
+            .call_internal(database, &request.call, request_sha256, response_format)
+            .await?;
+        let output = crate::output_contracts::decode_output(
+            contract.role,
+            contract.action,
+            call.content.as_bytes(),
+        )
+        .map_err(|error| {
+            StructuredModelCallError::OutputInvalid(format!("{}: {error}", error.code()))
+        })?;
+        Ok(StructuredModelCallResult {
+            call,
+            schema_id: contract.schema_id,
+            schema_sha256: contract.schema_sha256.clone(),
+            output,
+        })
+    }
+
+    /// Exact request identity for a structured call. Includes the resolved
+    /// contract, schema digest, requested mode and capability so a replay can
+    /// never satisfy a different contract or mode.
+    pub fn structured_request_sha256(&self, request: &StructuredModelCallRequest<'_>) -> String {
+        structured_request_digest(&self.config, request)
+    }
+
+    async fn call_internal(
+        &self,
+        database: &Database,
+        request: &ModelCallRequest<'_>,
+        request_sha256: String,
+        response_format: serde_json::Value,
+    ) -> Result<ModelCallResult, ModelGatewayError> {
+        validate_request(request)?;
         if let Some(bound) = self.config.bound_role
             && bound != request.role
         {
@@ -164,7 +362,6 @@ impl ModelGateway {
                 request.role.as_str()
             )));
         }
-        let request_sha256 = request_digest(&self.config, &request);
         let estimated_input_tokens = estimate_tokens(request.system_prompt, request.user_prompt);
         let estimated_cost_micros = estimate_cost(
             &self.config,
@@ -209,7 +406,7 @@ impl ModelGateway {
         let mut body = json!({
             "model": self.config.model,
             "temperature": 0,
-            "response_format": {"type": "json_object"},
+            "response_format": response_format,
             "messages": [
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_prompt}
@@ -496,10 +693,116 @@ fn request_digest(config: &ModelGatewayConfig, request: &ModelCallRequest<'_>) -
         "user": request.user_prompt
     }))
     .expect("model call digest is serializable");
-    Sha256::digest(canonical)
+    sha256_hex(&canonical)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn resolve_structured_contract(
+    request: &StructuredModelCallRequest<'_>,
+) -> Result<&'static crate::output_contracts::OutputContract, StructuredModelCallError> {
+    let contract =
+        crate::output_contracts::contract(request.role, request.action).ok_or_else(|| {
+            StructuredModelCallError::Contract(format!(
+                "unknown output contract for role {:?} and action {:?}",
+                request.role, request.action
+            ))
+        })?;
+    if request.schema_sha256 != contract.schema_sha256 {
+        return Err(StructuredModelCallError::Contract(format!(
+            "schema digest mismatch for {}: request {} does not match contract {}",
+            contract.schema_id, request.schema_sha256, contract.schema_sha256
+        )));
+    }
+    if crate::output_contracts::schema_sha256(&contract.schema) != contract.schema_sha256 {
+        return Err(StructuredModelCallError::Contract(format!(
+            "registry schema digest is inconsistent for {}",
+            contract.schema_id
+        )));
+    }
+    if !request.capability.supports(request.mode) {
+        return Err(StructuredModelCallError::CapabilityUnsupported(format!(
+            "the verified adapter capability does not support {}",
+            request.mode.as_str()
+        )));
+    }
+    if request.mode == StructuredResponseMode::NativeJsonSchema {
+        crate::output_contracts::validate_schema_for_provider(&contract.schema).map_err(
+            |error| {
+                StructuredModelCallError::Contract(format!(
+                    "schema {} is not provider compatible: {error}",
+                    contract.schema_id
+                ))
+            },
+        )?;
+    }
+    Ok(contract)
+}
+
+fn structured_request_digest(
+    config: &ModelGatewayConfig,
+    request: &StructuredModelCallRequest<'_>,
+) -> String {
+    let contract = crate::output_contracts::contract(request.role, request.action);
+    let canonical = serde_json::to_vec(&json!({
+        "kind": "factory.structured_model_call.v1",
+        "baseRequestSha256": request_digest(config, &request.call),
+        "role": request.role,
+        "action": request.action,
+        "schemaId": contract.map(|contract| contract.schema_id),
+        "schemaSha256": request.schema_sha256,
+        "contractSchemaSha256": contract.map(|contract| contract.schema_sha256.as_str()),
+        "mode": request.mode.as_str(),
+        "capability": {
+            "jsonObject": request.capability.supports_json_object,
+            "nativeJsonSchema": request.capability.supports_native_json_schema,
+        },
+    }))
+    .expect("structured model call digest is serializable");
+    sha256_hex(&canonical)
+}
+
+fn structured_response_format(
+    contract: &crate::output_contracts::OutputContract,
+    mode: StructuredResponseMode,
+) -> serde_json::Value {
+    match mode {
+        StructuredResponseMode::JsonObject => json!({"type": "json_object"}),
+        StructuredResponseMode::NativeJsonSchema => json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": native_schema_name(contract.schema_id),
+                "strict": true,
+                "schema": contract.schema,
+            }
+        }),
+    }
+}
+
+fn native_schema_name(schema_id: &str) -> String {
+    let mut name = String::with_capacity(schema_id.len().min(64));
+    for character in schema_id.chars() {
+        if name.len() >= 64 {
+            break;
+        }
+        name.push(
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-') {
+                character
+            } else {
+                '_'
+            },
+        );
+    }
+    if name.is_empty() {
+        "factory_output".into()
+    } else {
+        name
+    }
 }
 
 fn estimate_tokens(system_prompt: &str, user_prompt: &str) -> u64 {
@@ -690,11 +993,117 @@ mod tests {
         assert_eq!(estimate_cost(&gateway.config, 0, 1_000_000), 600_000);
         assert_eq!(estimate_cost(&gateway.config, 1, 1), 2);
     }
+
+    fn structured_request<'a>(
+        scope: &'a str,
+        role: &'a str,
+        action: &'a str,
+        schema_sha256: &'a str,
+        mode: StructuredResponseMode,
+        capability: StructuredOutputCapability,
+    ) -> StructuredModelCallRequest<'a> {
+        StructuredModelCallRequest {
+            call: ModelCallRequest {
+                role: ModelCallRole::Evaluation,
+                principal_id: "evaluator",
+                project_id: "evaluation",
+                objective_id: scope,
+                scope_id: scope,
+                purpose: "evaluation",
+                system_prompt: "Return JSON.",
+                user_prompt: "prompt",
+                max_output_tokens: 100,
+            },
+            role,
+            action,
+            schema_sha256,
+            mode,
+            capability,
+        }
+    }
+
+    #[test]
+    fn structured_capabilities_require_explicit_native_json_schema_support() {
+        assert!(
+            StructuredOutputCapability::JSON_OBJECT.supports(StructuredResponseMode::JsonObject)
+        );
+        assert!(
+            !StructuredOutputCapability::JSON_OBJECT
+                .supports(StructuredResponseMode::NativeJsonSchema)
+        );
+        assert!(
+            StructuredOutputCapability::NATIVE_JSON_SCHEMA
+                .supports(StructuredResponseMode::NativeJsonSchema)
+        );
+        assert!(
+            !StructuredOutputCapability::UNSUPPORTED.supports(StructuredResponseMode::JsonObject)
+        );
+        let contract = crate::output_contracts::contract("lead", "route").unwrap();
+        assert_eq!(
+            structured_response_format(&contract, StructuredResponseMode::JsonObject),
+            json!({"type": "json_object"})
+        );
+        let native =
+            structured_response_format(&contract, StructuredResponseMode::NativeJsonSchema);
+        assert_eq!(native["type"], "json_schema");
+        assert_eq!(native["json_schema"]["name"], "factory_routing_decision_v1");
+        assert_eq!(native["json_schema"]["strict"], true);
+        assert_eq!(native["json_schema"]["schema"], contract.schema);
+    }
+
+    #[test]
+    fn structured_request_digest_is_stable_and_bound_to_schema_and_mode() {
+        let gateway = ModelGateway::new(config("http://127.0.0.1:9000/v1")).unwrap();
+        let contract = crate::output_contracts::contract("lead", "route").unwrap();
+        let first = structured_request(
+            "digest-scope",
+            contract.role,
+            contract.action,
+            &contract.schema_sha256,
+            StructuredResponseMode::JsonObject,
+            StructuredOutputCapability::JSON_OBJECT,
+        );
+        let second = structured_request(
+            "digest-scope",
+            contract.role,
+            contract.action,
+            &contract.schema_sha256,
+            StructuredResponseMode::JsonObject,
+            StructuredOutputCapability::JSON_OBJECT,
+        );
+        let digest = gateway.structured_request_sha256(&first);
+        assert_eq!(digest.len(), 64);
+        assert_eq!(digest, gateway.structured_request_sha256(&second));
+
+        let native = structured_request(
+            "digest-scope",
+            contract.role,
+            contract.action,
+            &contract.schema_sha256,
+            StructuredResponseMode::NativeJsonSchema,
+            StructuredOutputCapability::NATIVE_JSON_SCHEMA,
+        );
+        assert_ne!(digest, gateway.structured_request_sha256(&native));
+
+        let other_contract = crate::output_contracts::contract("triage", "assess").unwrap();
+        let other = structured_request(
+            "digest-scope",
+            other_contract.role,
+            other_contract.action,
+            &other_contract.schema_sha256,
+            StructuredResponseMode::JsonObject,
+            StructuredOutputCapability::JSON_OBJECT,
+        );
+        assert_ne!(digest, gateway.structured_request_sha256(&other));
+        assert!(!gateway.request_sha256(&first.call).is_empty());
+        assert_ne!(gateway.request_sha256(&first.call), digest);
+    }
 }
 
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+    use serde_json::Value;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
@@ -1088,6 +1497,316 @@ mod integration_tests {
             .unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state, "AMBIGUOUS");
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+        server.abort();
+    }
+
+    #[derive(Clone)]
+    struct StructuredUpstream {
+        content: Arc<String>,
+        calls: Arc<Mutex<usize>>,
+        bodies: Arc<Mutex<Vec<Value>>>,
+    }
+
+    async fn structured_upstream(
+        content: &str,
+    ) -> (
+        String,
+        Arc<Mutex<usize>>,
+        Arc<Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, extract::State, routing::post};
+        async fn chat(
+            State(state): State<StructuredUpstream>,
+            axum::Json(body): axum::Json<Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            *state.calls.lock().await += 1;
+            state.bodies.lock().await.push(body);
+            axum::Json(json!({
+                "choices": [{"message": {"content": state.content.as_str()}}],
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 7,
+                    "total_tokens": 19,
+                    "cost_micros": 11
+                }
+            }))
+            .into_response()
+        }
+        let calls = Arc::new(Mutex::new(0));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/chat/completions", post(chat))
+            .with_state(StructuredUpstream {
+                content: Arc::new(content.to_owned()),
+                calls: calls.clone(),
+                bodies: bodies.clone(),
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (url, calls, bodies, server)
+    }
+
+    fn routing_output() -> String {
+        json!({
+            "schema": crate::output_contracts::SCHEMA_ROUTING_DECISION,
+            "campaignId": "campaign-1",
+            "operationId": "operation-1",
+            "nextRole": "triage",
+            "task": "triage",
+            "reason": "classification is not yet recorded",
+            "escalateToOwner": false,
+            "confidence": 100
+        })
+        .to_string()
+    }
+
+    fn routing_contract() -> &'static crate::output_contracts::OutputContract {
+        crate::output_contracts::contract("lead", "route").unwrap()
+    }
+
+    fn structured_request<'a>(
+        scope: &'a str,
+        contract: &'static crate::output_contracts::OutputContract,
+        mode: StructuredResponseMode,
+        capability: StructuredOutputCapability,
+    ) -> StructuredModelCallRequest<'a> {
+        StructuredModelCallRequest::for_contract(
+            request(scope, "prompt"),
+            contract,
+            mode,
+            capability,
+        )
+    }
+
+    #[tokio::test]
+    async fn structured_json_object_call_uses_portable_format_and_revalidates() {
+        let (path, database) = database().await;
+        database
+            .admit_test_subscription_dispatch("structured-json-object")
+            .await
+            .unwrap();
+        let (url, calls, bodies, server) = structured_upstream(&routing_output()).await;
+        let gateway = gateway(&url, 5_000);
+        let contract = routing_contract();
+        let result = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-json-object",
+                    contract,
+                    StructuredResponseMode::JsonObject,
+                    StructuredOutputCapability::JSON_OBJECT,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.schema_id, contract.schema_id);
+        assert_eq!(result.schema_sha256, contract.schema_sha256);
+        assert_eq!(result.output["nextRole"], "triage");
+        assert_eq!(*calls.lock().await, 1);
+        let captured = bodies.lock().await.clone();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            captured[0]["response_format"],
+            json!({"type": "json_object"})
+        );
+
+        let replayed = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-json-object",
+                    contract,
+                    StructuredResponseMode::JsonObject,
+                    StructuredOutputCapability::JSON_OBJECT,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replayed.call.reservation_id, result.call.reservation_id);
+        assert_eq!(replayed.output, result.output);
+        assert_eq!(
+            *calls.lock().await,
+            1,
+            "replay must not call upstream again"
+        );
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn structured_native_json_schema_is_used_only_with_verified_capability() {
+        let (path, database) = database().await;
+        database
+            .admit_test_subscription_dispatch("structured-native")
+            .await
+            .unwrap();
+        let (url, calls, bodies, server) = structured_upstream(&routing_output()).await;
+        let gateway = gateway(&url, 5_000);
+        let contract = routing_contract();
+        let result = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-native",
+                    contract,
+                    StructuredResponseMode::NativeJsonSchema,
+                    StructuredOutputCapability::NATIVE_JSON_SCHEMA,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.output["schema"], contract.schema_id);
+        assert_eq!(*calls.lock().await, 1);
+        let captured = bodies.lock().await.clone();
+        assert_eq!(captured[0]["response_format"]["type"], "json_schema");
+        assert_eq!(
+            captured[0]["response_format"]["json_schema"]["schema"],
+            contract.schema
+        );
+        assert_eq!(
+            captured[0]["response_format"]["json_schema"]["strict"],
+            true
+        );
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn structured_native_json_schema_is_rejected_without_capability() {
+        let (path, database) = database().await;
+        database
+            .admit_test_subscription_dispatch("structured-native-rejected")
+            .await
+            .unwrap();
+        let (url, calls, _bodies, server) = structured_upstream(&routing_output()).await;
+        let gateway = gateway(&url, 5_000);
+        let contract = routing_contract();
+        let error = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-native-rejected",
+                    contract,
+                    StructuredResponseMode::NativeJsonSchema,
+                    StructuredOutputCapability::JSON_OBJECT,
+                ),
+            )
+            .await
+            .expect_err("native json_schema requires explicit verified capability");
+        assert_eq!(error.code(), "AGENT_MODEL_CAPABILITY_UNSUPPORTED");
+        assert_eq!(*calls.lock().await, 0);
+        assert!(
+            database
+                .model_calls_for_scope("structured-native-rejected")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn structured_rejects_mismatched_schema_and_unknown_contract_before_dispatch() {
+        let (path, database) = database().await;
+        database
+            .admit_test_subscription_dispatch("structured-digest")
+            .await
+            .unwrap();
+        let (url, calls, _bodies, server) = structured_upstream(&routing_output()).await;
+        let gateway = gateway(&url, 5_000);
+        let contract = routing_contract();
+        let bad_digest = "0".repeat(64);
+        let error = gateway
+            .call_structured(
+                &database,
+                StructuredModelCallRequest {
+                    call: request("structured-digest", "prompt"),
+                    role: contract.role,
+                    action: contract.action,
+                    schema_sha256: &bad_digest,
+                    mode: StructuredResponseMode::JsonObject,
+                    capability: StructuredOutputCapability::JSON_OBJECT,
+                },
+            )
+            .await
+            .expect_err("schema digest mismatch fails closed");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        let error = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-digest",
+                    contract,
+                    StructuredResponseMode::JsonObject,
+                    StructuredOutputCapability::UNSUPPORTED,
+                ),
+            )
+            .await
+            .expect_err("unsupported capability fails closed");
+        assert_eq!(error.code(), "AGENT_MODEL_CAPABILITY_UNSUPPORTED");
+        assert_eq!(*calls.lock().await, 0);
+        assert!(
+            database
+                .model_calls_for_scope("structured-digest")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        database.close().await;
+        let _ = std::fs::remove_file(path);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn structured_invalid_output_fails_closed_even_on_replay() {
+        let (path, database) = database().await;
+        database
+            .admit_test_subscription_dispatch("structured-invalid")
+            .await
+            .unwrap();
+        let (url, calls, _bodies, server) = structured_upstream("{\"unexpected\":true}").await;
+        let gateway = gateway(&url, 5_000);
+        let contract = routing_contract();
+        let error = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-invalid",
+                    contract,
+                    StructuredResponseMode::JsonObject,
+                    StructuredOutputCapability::JSON_OBJECT,
+                ),
+            )
+            .await
+            .expect_err("schema-invalid model output fails closed");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        assert!(matches!(error, StructuredModelCallError::OutputInvalid(_)));
+        let error = gateway
+            .call_structured(
+                &database,
+                structured_request(
+                    "structured-invalid",
+                    contract,
+                    StructuredResponseMode::JsonObject,
+                    StructuredOutputCapability::JSON_OBJECT,
+                ),
+            )
+            .await
+            .expect_err("replayed invalid output must still fail closed");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        assert_eq!(*calls.lock().await, 1);
         database.close().await;
         let _ = std::fs::remove_file(path);
         server.abort();
