@@ -17,6 +17,7 @@ import {
   type AutonomyCharter,
   CoreApiError,
   coreApi,
+  type DocumentationBaseline,
   type ProjectConfig,
   type ProjectDiscoveryRecord,
   type ProjectSummary,
@@ -26,7 +27,9 @@ import { shortId } from "../format";
 import { useI18n } from "../i18n";
 
 function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
+  if (cause instanceof CoreApiError) return cause.message;
+  if (cause instanceof Error && cause.message !== "") return cause.message;
+  return fallback;
 }
 
 function isNotFound(cause: unknown): boolean {
@@ -55,6 +58,8 @@ type ProjectConfigSource = Pick<
   | "capabilities"
   | "qualityProfile"
   | "licensePolicy"
+  | "documentationBaseline"
+  | "platforms"
   | "active"
 >;
 
@@ -67,7 +72,32 @@ interface ProjectConfigForm {
   licenseAllowed: string;
   licenseDenied: string;
   allowUnfree: boolean;
+  documentationBaseline: string;
+  platforms: string;
   active: boolean;
+}
+
+function baselineText(value: DocumentationBaseline | undefined): string {
+  if (value === undefined) return "none";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+function parseBaseline(value: string): DocumentationBaseline {
+  const trimmed = value.trim();
+  if (
+    trimmed === "" ||
+    trimmed === "none" ||
+    trimmed === "minimal" ||
+    trimmed === "standard"
+  ) {
+    return trimmed === "" ? "none" : trimmed;
+  }
+  try {
+    return JSON.parse(trimmed) as DocumentationBaseline;
+  } catch {
+    return "none";
+  }
 }
 
 function listText(values: string[]): string {
@@ -91,6 +121,8 @@ function formFromConfig(config: ProjectConfigSource): ProjectConfigForm {
     licenseAllowed: listText(config.licensePolicy.allowed),
     licenseDenied: listText(config.licensePolicy.denied),
     allowUnfree: config.licensePolicy.allowUnfree,
+    documentationBaseline: baselineText(config.documentationBaseline),
+    platforms: listText(config.platforms ?? []),
     active: config.active,
   };
 }
@@ -104,6 +136,8 @@ const EMPTY_CONFIG_FORM: ProjectConfigForm = {
   licenseAllowed: "",
   licenseDenied: "",
   allowUnfree: false,
+  documentationBaseline: "none",
+  platforms: "",
   active: true,
 };
 
@@ -211,11 +245,11 @@ export function ProjectDetail() {
       const next = await coreApi.saveAutonomyCharter(projectId, {
         scopeSummary: summary.project.name.trim() || summary.project.id,
         excludedPaths: summary.config.excludedPaths,
-        budgets: {
-          maxCostMicros: 100_000_000,
-          maxWallClockSecs: 86_400,
-          maxRepairCycles: 3,
-          maxToolInstalls: 10,
+        budgets: charter?.budgets ?? {
+          maxCostMicros: null,
+          maxWallClockSecs: null,
+          maxRepairCycles: null,
+          maxToolInstalls: null,
         },
         allowedExternalEffects: ["open_pr"],
         reservedActions: [
@@ -327,6 +361,9 @@ export function ProjectDetail() {
           denied: parseList(configForm.licenseDenied),
           allowUnfree: configForm.allowUnfree,
         },
+        documentationBaseline: parseBaseline(configForm.documentationBaseline),
+        platforms: parseList(configForm.platforms),
+        planning: summary.config.planning ?? {},
         active: configForm.active,
       });
       setSummary({
@@ -339,6 +376,9 @@ export function ProjectDetail() {
           capabilities: next.capabilities,
           qualityProfile: next.qualityProfile,
           licensePolicy: next.licensePolicy,
+          documentationBaseline: next.documentationBaseline,
+          platforms: next.platforms,
+          planning: next.planning,
           active: next.active,
           updatedAt: next.updatedAt,
         },
@@ -739,6 +779,14 @@ export function ProjectDetail() {
                 })}
               </div>
             </dd>
+            <dt>{t("projects.detail.documentationBaseline")}</dt>
+            <dd>{baselineText(summary.config.documentationBaseline)}</dd>
+            <dt>{t("projects.detail.platforms")}</dt>
+            <dd>
+              {summary.config.platforms && summary.config.platforms.length > 0
+                ? summary.config.platforms.join(", ")
+                : t("projects.detail.unlimited")}
+            </dd>
             <dt>{t("projects.detail.licensePolicy")}</dt>
             <dd>
               <div>
@@ -806,6 +854,29 @@ export function ProjectDetail() {
               }
               placeholder={t("projects.detail.capabilitiesPlaceholder")}
               help={t("projects.detail.capabilitiesHelp")}
+            />
+            <Input
+              label={t("projects.detail.documentationBaseline")}
+              value={configForm.documentationBaseline}
+              onChange={(event) =>
+                setConfigForm((current) => ({
+                  ...current,
+                  documentationBaseline: event.target.value,
+                }))
+              }
+              help={t("projects.detail.documentationBaselineHelp")}
+            />
+            <Input
+              label={t("projects.detail.platforms")}
+              value={configForm.platforms}
+              onChange={(event) =>
+                setConfigForm((current) => ({
+                  ...current,
+                  platforms: event.target.value,
+                }))
+              }
+              placeholder={t("projects.detail.platformsPlaceholder")}
+              help={t("projects.detail.platformsHelp")}
             />
             <fieldset className="project-config-quality">
               <legend>{t("projects.detail.qualityProfile")}</legend>
@@ -930,13 +1001,29 @@ export function ProjectDetail() {
               <dd>
                 <dl className="project-facts">
                   <dt>{t("projects.detail.charterMaxCost")}</dt>
-                  <dd>{charter.budgets.maxCostMicros}</dd>
+                  <dd>
+                    {charter.budgets.maxCostMicros === null
+                      ? t("projects.detail.unlimited")
+                      : charter.budgets.maxCostMicros}
+                  </dd>
                   <dt>{t("projects.detail.charterMaxWallClock")}</dt>
-                  <dd>{charter.budgets.maxWallClockSecs}</dd>
+                  <dd>
+                    {charter.budgets.maxWallClockSecs === null
+                      ? t("projects.detail.unlimited")
+                      : charter.budgets.maxWallClockSecs}
+                  </dd>
                   <dt>{t("projects.detail.charterMaxRepair")}</dt>
-                  <dd>{charter.budgets.maxRepairCycles}</dd>
+                  <dd>
+                    {charter.budgets.maxRepairCycles === null
+                      ? t("projects.detail.unlimited")
+                      : charter.budgets.maxRepairCycles}
+                  </dd>
                   <dt>{t("projects.detail.charterMaxToolInstalls")}</dt>
-                  <dd>{charter.budgets.maxToolInstalls}</dd>
+                  <dd>
+                    {charter.budgets.maxToolInstalls === null
+                      ? t("projects.detail.unlimited")
+                      : charter.budgets.maxToolInstalls}
+                  </dd>
                 </dl>
               </dd>
               <dt>{t("projects.detail.charterAllowedEffects")}</dt>

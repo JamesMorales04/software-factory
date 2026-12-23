@@ -113,9 +113,10 @@ const v2Authorization: CampaignAuthorization = {
       maxInFlightOperations: 4,
     },
     progress: {
-      diagnoseAfterStagnantCheckpoints: 2,
-      escalateAfterUnsuccessfulReplans: 1,
-      observationTimeoutSecs: 300,
+      enabled: true,
+      identicalFailureThreshold: 3,
+      noDeltaThreshold: 2,
+      action: "DIAGNOSE",
     },
   },
   legacy: null,
@@ -506,9 +507,7 @@ describe("CampaignDetail", () => {
     expect(screen.queryByText("Technical operation limits (V2)")).toBeNull();
     expect(screen.queryByText("Max generation tokens")).toBeNull();
     expect(screen.getByText("Progress supervision")).toBeDefined();
-    expect(
-      screen.getByText("Diagnose after stagnant checkpoints"),
-    ).toBeDefined();
+    expect(screen.getByText("Identical failure threshold")).toBeDefined();
     expect(screen.queryByText("Historical V1 cap evidence")).toBeNull();
     expect(screen.getAllByText("none").length).toBeGreaterThanOrEqual(2);
   });

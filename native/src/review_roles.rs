@@ -242,7 +242,7 @@ pub fn role_prompt(role: ReviewerRole) -> String {
             "Verify observable behavior against the frozen spec, including edge cases, negative cases, empty states and recovery."
         }
         ReviewerRole::Architecture => {
-            "Verify component boundaries, interfaces, data ownership, stack/ADR fidelity, coupling, service placement and container-native constraints."
+            "Verify component boundaries, interfaces, data ownership, stack and configured architecture-reference fidelity, coupling, service placement and container-native constraints."
         }
         ReviewerRole::CodeQuality => {
             "Verify readability, naming, error handling, duplication, cohesion, unsafe/global state, dead code, warnings and maintainability."
@@ -259,7 +259,7 @@ pub fn role_prompt(role: ReviewerRole) -> String {
     };
     format!(
         "You are the independent {role:?} reviewer. You are read-only: never edit code, never accept work, never grant authority. {focus} \
-Review the exact frozen candidate, spec/OpenSpec, stack decision, architecture, documentation plan, Definition of Done, traceability, diff and verifier evidence. \
+Review the exact frozen candidate, specification and planning artifacts, stack decision, architecture, configured documentation plan, Definition of Done, traceability, diff and verifier evidence. \
 Every finding must have a unique id, canonical severity, concrete evidence references and an actionable message. Any open finding blocks acceptance. \
 Do not approve from the candidate description alone; check the exact source. Do not invent files, symbols or requirements. If evidence is insufficient, return NOT_TESTED with a concrete finding. \
 Return only the typed reviewer JSON contract."

@@ -187,10 +187,10 @@ const charter: AutonomyCharter = {
   scopeSummary: "Widgets project",
   excludedPaths: ["generated"],
   budgets: {
-    maxCostMicros: 100_000_000,
-    maxWallClockSecs: 86_400,
-    maxRepairCycles: 3,
-    maxToolInstalls: 10,
+    maxCostMicros: null,
+    maxWallClockSecs: null,
+    maxRepairCycles: null,
+    maxToolInstalls: null,
   },
   allowedExternalEffects: ["open_pr"],
   reservedActions: [
@@ -416,6 +416,9 @@ describe("ProjectDetail", () => {
           denied: [],
           allowUnfree: false,
         },
+        documentationBaseline: "none",
+        platforms: [],
+        planning: {},
         active: true,
       }),
     );
@@ -510,6 +513,9 @@ describe("ProjectDetail", () => {
           denied: ["GPL-3.0-only"],
           allowUnfree: true,
         },
+        documentationBaseline: "none",
+        platforms: [],
+        planning: {},
         active: false,
       }),
     );
@@ -548,10 +554,10 @@ describe("ProjectDetail", () => {
         scopeSummary: "Widgets",
         excludedPaths: ["generated"],
         budgets: {
-          maxCostMicros: 100_000_000,
-          maxWallClockSecs: 86_400,
-          maxRepairCycles: 3,
-          maxToolInstalls: 10,
+          maxCostMicros: null,
+          maxWallClockSecs: null,
+          maxRepairCycles: null,
+          maxToolInstalls: null,
         },
         allowedExternalEffects: ["open_pr"],
         reservedActions: [
@@ -566,7 +572,7 @@ describe("ProjectDetail", () => {
     expect(await screen.findByText("Autonomy charter saved.")).toBeTruthy();
     expect(await screen.findByText("Widgets project")).toBeTruthy();
     expect(screen.getByText(/Revision 1/)).toBeTruthy();
-    expect(screen.getByText("100000000")).toBeTruthy();
+    expect(screen.getAllByText("Unlimited").length).toBeGreaterThan(0);
     expect(screen.getAllByText(/open_pr/).length).toBeGreaterThan(0);
     expect(screen.getByText(/merge_protected_branch/)).toBeTruthy();
     expect(
@@ -582,7 +588,7 @@ describe("ProjectDetail", () => {
     await screen.findByRole("heading", { name: "Widgets" });
     expect(await screen.findByText("Widgets project")).toBeTruthy();
     expect(screen.getByText(/Revision 1/)).toBeTruthy();
-    expect(screen.getByText("86400")).toBeTruthy();
+    expect(screen.getAllByText("Unlimited").length).toBeGreaterThan(0);
     expect(screen.getByText(/spend_over_budget/)).toBeTruthy();
   });
 });

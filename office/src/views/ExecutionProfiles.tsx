@@ -296,16 +296,16 @@ function validateDraft(
   }
   const progressChecks: Array<[MessageKey, number, number, number]> = [
     [
-      "execProfiles.progress.diagnoseAfter",
-      draft.progress.diagnoseAfterStagnantCheckpoints,
+      "execProfiles.progress.identicalFailure",
+      draft.progress.identicalFailureThreshold,
       1,
-      100,
+      1_000_000,
     ],
     [
-      "execProfiles.progress.escalateAfter",
-      draft.progress.escalateAfterUnsuccessfulReplans,
+      "execProfiles.progress.noDelta",
+      draft.progress.noDeltaThreshold,
       1,
-      100,
+      1_000_000,
     ],
   ];
   for (const [label, value, min, max] of progressChecks) {
@@ -324,12 +324,8 @@ function validateDraft(
     if (
       !Number.isFinite(points[0]) ||
       points[0] < 1 ||
-      points[0] > 40 ||
       !Number.isFinite(cycles[0]) ||
       cycles[0] < 1 ||
-      cycles[0] > 10 ||
-      points[1] > 5 ||
-      cycles[1] > 1 ||
       points[2] !== 0 ||
       cycles[2] !== 0 ||
       points[3] !== 0 ||
@@ -1362,35 +1358,58 @@ export function ExecutionProfiles() {
               <p className="muted">{t("execProfiles.advanced.hint")}</p>
               <h4>{t("execProfiles.progress.title")}</h4>
               <p className="muted">{t("execProfiles.progress.hint")}</p>
+              <Checkbox
+                label={t("execProfiles.progress.enabled")}
+                checked={draft.progress.enabled}
+                onChange={(event) =>
+                  updateProgress({ enabled: event.target.checked })
+                }
+              />
               <div className="grid-2">
                 <Input
-                  label={t("execProfiles.progress.diagnoseAfter")}
+                  label={t("execProfiles.progress.identicalFailure")}
                   type="number"
                   min={1}
-                  max={100}
-                  value={draft.progress.diagnoseAfterStagnantCheckpoints}
+                  max={1000000}
+                  value={draft.progress.identicalFailureThreshold}
                   onChange={(event) =>
                     updateProgress({
-                      diagnoseAfterStagnantCheckpoints: Number(
-                        event.target.value,
-                      ),
+                      identicalFailureThreshold: Number(event.target.value),
                     })
                   }
                 />
                 <Input
-                  label={t("execProfiles.progress.escalateAfter")}
+                  label={t("execProfiles.progress.noDelta")}
                   type="number"
                   min={1}
-                  max={100}
-                  value={draft.progress.escalateAfterUnsuccessfulReplans}
+                  max={1000000}
+                  value={draft.progress.noDeltaThreshold}
                   onChange={(event) =>
                     updateProgress({
-                      escalateAfterUnsuccessfulReplans: Number(
-                        event.target.value,
-                      ),
+                      noDeltaThreshold: Number(event.target.value),
                     })
                   }
                 />
+                <Select
+                  label={t("execProfiles.progress.action")}
+                  value={draft.progress.action}
+                  onChange={(event) =>
+                    updateProgress({
+                      action: event.target
+                        .value as ExecutionProgressPolicy["action"],
+                    })
+                  }
+                >
+                  <option value="DIAGNOSE">
+                    {t("execProfiles.progress.actionDiagnose")}
+                  </option>
+                  <option value="ESCALATE">
+                    {t("execProfiles.progress.actionEscalate")}
+                  </option>
+                  <option value="PAUSE">
+                    {t("execProfiles.progress.actionPause")}
+                  </option>
+                </Select>
               </div>
               <Checkbox
                 label={t("execProfiles.progress.autonomyEnabled")}
@@ -1416,10 +1435,10 @@ export function ExecutionProfiles() {
                 <div className="grid-2">
                   {(
                     [
-                      ["r0Points", "repairPointBudgets", 0, 40],
-                      ["r0Cycles", "repairCycleBudgets", 1, 10],
-                      ["r1Points", "repairPointBudgets", 0, 5],
-                      ["r1Cycles", "repairCycleBudgets", 0, 1],
+                      ["r0Points", "repairPointBudgets", 0, 65535],
+                      ["r0Cycles", "repairCycleBudgets", 1, 1000000],
+                      ["r1Points", "repairPointBudgets", 0, 65535],
+                      ["r1Cycles", "repairCycleBudgets", 0, 1000000],
                     ] as const
                   ).map(([key, field, min, max]) => {
                     const index =

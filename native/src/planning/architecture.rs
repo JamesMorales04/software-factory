@@ -337,8 +337,8 @@ mod tests {
 
     #[test]
     fn long_acceptance_and_path_use_a_deterministic_reference_instead_of_a_truncation() {
-        let acceptance = "A".repeat(800);
-        let path = format!("src/{}", "a".repeat(800));
+        let acceptance = "A".repeat(crate::planning::MAX_SHORT_CHARS + 100);
+        let path = format!("src/{}", "a".repeat(crate::planning::MAX_SHORT_CHARS + 100));
         let graph = ValidatedWorkGraph {
             units: vec![PlannedWorkUnit {
                 id: "long-text".into(),

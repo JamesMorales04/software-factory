@@ -997,9 +997,10 @@ mod tests {
 
     fn progress() -> ProgressPolicy {
         ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }

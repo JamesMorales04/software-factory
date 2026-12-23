@@ -2155,6 +2155,14 @@ export const es: Catalog = {
   "projects.detail.charterMaxCost": "Coste máximo (micros)",
   "projects.detail.charterMaxWallClock": "Tiempo máximo (segundos)",
   "projects.detail.charterMaxRepair": "Ciclos de reparación máximos",
+  "projects.detail.unlimited": "Ilimitado",
+  "projects.detail.documentationBaseline": "Base de documentación",
+  "projects.detail.documentationBaselineHelp":
+    "none, minimal, standard o documentos personalizados en JSON.",
+  "projects.detail.platforms": "Plataformas Nix objetivo",
+  "projects.detail.platformsPlaceholder": "x86_64-linux, aarch64-linux",
+  "projects.detail.platformsHelp":
+    "Sistemas Nix objetivo validados; vacío hereda los valores de runtime.",
   "projects.detail.charterMaxToolInstalls":
     "Instalaciones de herramientas máximas",
   "projects.detail.charterAllowedEffects": "Efectos externos permitidos",
@@ -2550,6 +2558,16 @@ export const es: Catalog = {
   "runtime.policy.semanticReview": "Revisión semántica",
   "runtime.policy.modelReceipts": "Recibos MODEL autorizados",
   "runtime.policy.deterministicReceipts": "Solo recibos DETERMINISTIC",
+  "runtime.policy.storage": "Política de almacenamiento",
+  "runtime.policy.storageSummary":
+    "Página de eventos {pageSize}; payload máximo {payloadBytes} bytes; retención {retention}.",
+  "runtime.policy.unlimited": "ilimitada",
+  "runtime.policy.retentionDays": "{days} días",
+  "runtime.policy.progress": "Política de no progreso",
+  "runtime.policy.progressDisabled": "Desactivada",
+  "runtime.policy.progressSummary":
+    "Fallo idéntico {identical}; sin delta {noDelta}; acción {action}.",
+  "runtime.policy.platforms": "Plataformas Nix objetivo",
   "runtime.policy.updated": "Actualizado",
   "runtime.policy.empty":
     "No se devolvió la configuración del entorno de ejecución.",
@@ -2908,16 +2926,15 @@ export const es: Catalog = {
   "campaignDetail.budget.maxGenerationTokens": "Tokens máximos de generación",
   "campaignDetail.budget.maxInFlight": "Operaciones simultáneas máximas",
   "campaignDetail.budget.progressTitle": "Supervisión del progreso",
-  "campaignDetail.budget.diagnoseAfter":
-    "Diagnosticar tras puntos de control estancados",
-  "campaignDetail.budget.escalateAfter":
-    "Escalar tras replanteamientos fallidos",
+  "campaignDetail.budget.progressEnabled": "Corte activado",
+  "campaignDetail.budget.identicalFailure": "Umbral de fallo idéntico",
+  "campaignDetail.budget.noDelta": "Umbral sin delta",
+  "campaignDetail.budget.progressAction": "Acción sin progreso",
   "campaignDetail.budget.autonomyTitle": "Reparación autónoma",
   "campaignDetail.budget.autonomyEnabled": "Activada",
   "campaignDetail.budget.autonomyDisabled": "Desactivada",
   "campaignDetail.budget.autonomyR0": "R0: {points} puntos / {cycles} ciclos",
   "campaignDetail.budget.autonomyR1": "R1: {points} puntos / {cycles} ciclos",
-  "campaignDetail.budget.observationTimeout": "Tiempo máximo de observación",
   "campaignDetail.budget.seconds": "{count} s",
   "campaignDetail.budget.bytes": "{count} bytes",
   "campaignDetail.budget.legacyAria": "Evidencia histórica de topes V1",
@@ -3372,6 +3389,8 @@ export const es: Catalog = {
   "projectFiles.tree.loading": "Leyendo directorio…",
   "projectFiles.tree.errorTitle": "Directorio no disponible",
   "projectFiles.tree.count": "Mostrando {shown} de {total} entradas{filter}.",
+  "projectFiles.tree.loadMore": "Cargar más entradas",
+  "projectFiles.tree.loadingMore": "Cargando más entradas…",
   "projectFiles.tree.truncated":
     "Este directorio tiene más entradas de las que Core devuelve en una página acotada. Abre un directorio más específico.",
   "projectFiles.tree.skipped":
@@ -3703,8 +3722,8 @@ export const es: Catalog = {
     "Core valida de forma determinista los puntos del revisor, el cero crítico y los presupuestos de riesgo. R2/R3 siempre requieren una persona.",
   "execProfiles.progress.r0Points": "Presupuesto de puntos R0",
   "execProfiles.progress.r0Cycles": "Ciclos de reparación R0",
-  "execProfiles.progress.r1Points": "Presupuesto de puntos R1 (máx. 5)",
-  "execProfiles.progress.r1Cycles": "Ciclos de reparación R1 (máx. 1)",
+  "execProfiles.progress.r1Points": "Presupuesto de puntos R1",
+  "execProfiles.progress.r1Cycles": "Ciclos de reparación R1",
   "execProfiles.validation.autonomyBudget":
     "La reparación autónoma requiere un presupuesto R0 positivo, como máximo 5 puntos/1 ciclo para R1 y presupuestos R2/R3 en cero.",
   "execProfiles.warning.unadvertisedModel":
@@ -3794,12 +3813,15 @@ export const es: Catalog = {
   "execProfiles.progress.title": "Supervisión del progreso",
   "execProfiles.progress.hint":
     "Estos umbrales activan diagnóstico o escalado. No detienen trabajo legítimo por sí solos.",
-  "execProfiles.progress.diagnoseAfter":
-    "Diagnosticar tras puntos de control estancados",
-  "execProfiles.progress.escalateAfter":
-    "Escalar tras replanteamientos fallidos",
-  "execProfiles.progress.observationTimeout":
-    "Tiempo máximo de observación (s)",
+  "execProfiles.progress.enabled":
+    "Activar corte por falta de delta de evidencia",
+  "execProfiles.progress.identicalFailure":
+    "Umbral de fallo idéntico (checkpoints)",
+  "execProfiles.progress.noDelta": "Umbral sin delta (checkpoints)",
+  "execProfiles.progress.action": "Acción sin progreso",
+  "execProfiles.progress.actionDiagnose": "Diagnosticar",
+  "execProfiles.progress.actionEscalate": "Escalar",
+  "execProfiles.progress.actionPause": "Pausar",
   "execProfiles.autoStart.aria": "Política de inicio autónomo",
   "execProfiles.autoStart.title": "Política de inicio autónomo",
   "execProfiles.autoStart.hint":
@@ -5436,18 +5458,20 @@ export const es: Catalog = {
   "toolGrants.policy.sourceGateNote":
     "La confianza del catálogo es unidireccional. Quitar una fuente aquí revoca su uso efectivo; no desconfía de la entrada del catálogo.",
   "toolGrants.policy.maxGrantsPerAttempt": "Máximo de permisos por intento",
+  "toolGrants.policy.unlimited": "Ilimitado",
+  "toolGrants.policy.unlimitedPlaceholder": "Ilimitado (vacío)",
   "toolGrants.policy.maxGrantsPerAttemptHelp":
-    "Tope duro entre 1 y {max} para un intento.",
+    "Vacío = ilimitado; si se indica, entre 1 y {max} para un intento.",
   "toolGrants.policy.grantTtlSecs": "TTL predeterminado del permiso (segundos)",
   "toolGrants.policy.grantTtlSecsHelp":
     "Vida útil de un permiso nuevo. Comienza cuando Core emite el permiso.",
   "toolGrants.policy.maxTtlSecs": "TTL máximo del permiso (segundos)",
   "toolGrants.policy.maxTtlSecsHelp":
-    "Techo duro de hasta {max}; debe ser al menos el TTL predeterminado.",
+    "Techo técnico de hasta {max}; debe ser al menos el TTL predeterminado.",
   "toolGrants.policy.maxReplansBeforeEscalation":
     "Replanificaciones antes de escalar",
   "toolGrants.policy.maxReplansBeforeEscalationHelp":
-    "Replanificaciones acotadas entre 0 y {max} antes de que Core registre ESCALATED.",
+    "Vacío = ilimitado; si se indica, entre 0 y {max} replanificaciones antes de que Core registre ESCALATED.",
   "toolGrants.policy.onMissingTool": "Herramienta faltante",
   "toolGrants.policy.onMissingToolHelp":
     "Comportamiento determinista de Core cuando el plan congelado necesita una herramienta que no está en el paquete ni en el catálogo.",

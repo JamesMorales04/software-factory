@@ -37,8 +37,19 @@ Payloads: `ActionCreated {projectId, title, description, status}`,
 
 ## 3. Replay transport
 
-- `GET /api/v1/events?after=<globalSeq>&limit=<n>` returns ledger order
-  with `nextAfter` cursor. Default limit 100, max 500.
+- `GET /events?after=<globalSeq>&limit=<n>` returns a bounded page
+  `{ events, nextCursor, hasMore, limit }` in ledger order. Default limit is the
+  runtime storage `eventPageSize` (200); callers may request another page size up
+  to the configured hard technical ceiling. `nextCursor` is the last returned
+  sequence when more rows exist.
+- Event `detail` payloads are deterministically bounded by the runtime
+  `maxPayloadBytes` policy: oversized text keeps a bounded prefix plus
+  `sha256` and original byte length (large logical outputs are artifacts, not
+  unbounded event rows). Provider tool events and agent runtime events apply
+  the same bound (JSON runtime events become a bounded summary with hash).
+- Retention is `runtime.storage.retentionDays`; `null` (default) is unlimited
+  and performs no cleanup. When set, cleanup only prunes safe rebuildable
+  ephemeral caches and never immutable evidence, configuration or audit rows.
 - `GET /api/v1/events/:id/events` (`/api/v1/actions/:id/events`) returns
   one aggregate in `sequence` order.
 - `GET /api/v1/events/stream?after=<globalSeq>` (SSE, `event: factory`):

@@ -1,32 +1,18 @@
 //! Deterministic documentation baseline planning.
 //!
 //! The plan records which baseline documents already exist and which the
-//! delivery must create. Every required document carries a deterministic check
-//! command so "documented" is an observable fact, not a prose claim.
+//! delivery must create. The baseline is project configuration
+//! (`none`/preset/custom); there is no global AGENTS.md or OpenSpec mandate.
+//! Every required document carries a deterministic structural check command so
+//! "documented" is an observable fact, not a prose claim.
 
 use std::path::Path;
 
+use crate::lead::{
+    DocumentationBaseline, DocumentationBaselineCustom, DocumentationBaselineDocument,
+    DocumentationBaselinePreset,
+};
 use crate::planning::{DocumentationItem, DocumentationPlan, PlanningLane};
-
-const BASELINE: &[(&str, &str)] = &[
-    ("README.md", "Project purpose, setup and run instructions."),
-    (
-        "AGENTS.md",
-        "Repository-specific engineering rules for coding agents.",
-    ),
-    (
-        "docs/architecture/README.md",
-        "C4/arc42 architecture overview and component boundaries.",
-    ),
-    (
-        "docs/architecture/decisions/README.md",
-        "Architecture decision record index and status.",
-    ),
-    (
-        "docs/quality/definition-of-done.md",
-        "Definition of Done, test strategy and evidence requirements.",
-    ),
-];
 
 fn check_command(path: &str) -> Vec<String> {
     // A baseline document must be a regular, non-empty file with a Markdown
@@ -40,24 +26,80 @@ fn check_command(path: &str) -> Vec<String> {
     ]
 }
 
-/// Build the documentation plan for the lane. `Direct` still requires the
-/// README and AGENTS baseline; deeper lanes add architecture and quality docs.
-pub fn build_documentation_plan(repository: &Path, lane: PlanningLane) -> DocumentationPlan {
+fn baseline_documents(baseline: &DocumentationBaseline) -> Vec<DocumentationBaselineDocument> {
+    let preset = |items: &[(&str, &str)]| -> Vec<DocumentationBaselineDocument> {
+        items
+            .iter()
+            .map(|(path, purpose)| DocumentationBaselineDocument {
+                path: (*path).to_owned(),
+                purpose: (*purpose).to_owned(),
+            })
+            .collect()
+    };
+    match baseline {
+        DocumentationBaseline::Preset(DocumentationBaselinePreset::None) => Vec::new(),
+        DocumentationBaseline::Preset(DocumentationBaselinePreset::Minimal) => {
+            preset(&[("README.md", "Project purpose, setup and run instructions.")])
+        }
+        DocumentationBaseline::Preset(DocumentationBaselinePreset::Standard) => preset(&[
+            ("README.md", "Project purpose, setup and run instructions."),
+            (
+                "docs/architecture/README.md",
+                "Architecture overview and component boundaries.",
+            ),
+            (
+                "docs/architecture/decisions/README.md",
+                "Architecture decision record index and status.",
+            ),
+            (
+                "docs/quality/definition-of-done.md",
+                "Definition of Done, test strategy and evidence requirements.",
+            ),
+        ]),
+        DocumentationBaseline::Custom(DocumentationBaselineCustom { documents }) => documents
+            .iter()
+            .map(|document| DocumentationBaselineDocument {
+                path: document.path.clone(),
+                purpose: if document.purpose.trim().is_empty() {
+                    "Project documentation baseline document.".into()
+                } else {
+                    document.purpose.clone()
+                },
+            })
+            .collect(),
+    }
+}
+
+/// True when the configured documentation baseline is satisfied by the current
+/// repository tree. `none` is always satisfied; it never produces a false
+/// missing-docs planning signal.
+pub fn documentation_baseline_satisfied(
+    repository: &Path,
+    baseline: &DocumentationBaseline,
+) -> bool {
+    baseline_documents(baseline)
+        .iter()
+        .all(|document| repository.join(&document.path).is_file())
+}
+
+/// Build the documentation plan from the project's configured baseline. The
+/// lane no longer hardcodes which documents are mandatory.
+pub fn build_documentation_plan(
+    repository: &Path,
+    _lane: PlanningLane,
+    baseline: &DocumentationBaseline,
+) -> DocumentationPlan {
     let mut existing = Vec::new();
     let mut required = Vec::new();
-    let baseline = match lane {
-        PlanningLane::Direct | PlanningLane::Repair => &BASELINE[..2],
-        PlanningLane::Delegated | PlanningLane::FormalSpec => BASELINE,
-    };
-    for (path, purpose) in baseline {
-        if repository.join(path).is_file() {
-            existing.push((*path).to_string());
+    for document in baseline_documents(baseline) {
+        if repository.join(&document.path).is_file() {
+            existing.push(document.path);
         } else {
             required.push(DocumentationItem {
-                path: (*path).to_string(),
-                purpose: (*purpose).to_string(),
+                check_command: check_command(&document.path),
+                path: document.path,
+                purpose: document.purpose,
                 required: true,
-                check_command: check_command(path),
             });
         }
     }
@@ -72,32 +114,85 @@ pub fn build_documentation_plan(repository: &Path, lane: PlanningLane) -> Docume
 mod tests {
     use super::*;
     use crate::planning::PlanningLane;
+    use std::path::PathBuf;
 
-    #[test]
-    fn direct_requires_readme_and_agents_but_not_architecture_docs() {
+    fn temp_repo() -> PathBuf {
         let root = std::env::temp_dir().join(format!("factory-docs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("README.md"), "# Project\n").unwrap();
-        std::fs::write(root.join("AGENTS.md"), "# Rules\n").unwrap();
-        let plan = build_documentation_plan(&root, PlanningLane::Direct);
+        root
+    }
+
+    #[test]
+    fn baseline_none_requires_no_documents() {
+        let root = temp_repo();
+        let plan = build_documentation_plan(
+            &root,
+            PlanningLane::FormalSpec,
+            &DocumentationBaseline::default(),
+        );
         assert!(plan.required.is_empty());
-        assert_eq!(plan.existing.len(), 2);
+        assert!(plan.existing.is_empty());
+        assert!(documentation_baseline_satisfied(
+            &root,
+            &DocumentationBaseline::default()
+        ));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn delegated_requires_architecture_and_quality_docs() {
-        let root = std::env::temp_dir().join(format!("factory-docs-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+    fn minimal_requires_only_readme_and_standard_has_no_agents_mandate() {
+        let root = temp_repo();
+        let minimal = DocumentationBaseline::Preset(DocumentationBaselinePreset::Minimal);
+        let plan = build_documentation_plan(&root, PlanningLane::Direct, &minimal);
+        assert_eq!(plan.required.len(), 1);
+        assert_eq!(plan.required[0].path, "README.md");
+        assert!(!documentation_baseline_satisfied(&root, &minimal));
+
         std::fs::write(root.join("README.md"), "# Project\n").unwrap();
-        std::fs::write(root.join("AGENTS.md"), "# Rules\n").unwrap();
-        let plan = build_documentation_plan(&root, PlanningLane::Delegated);
+        assert!(documentation_baseline_satisfied(&root, &minimal));
+        let plan = build_documentation_plan(
+            &root,
+            PlanningLane::Delegated,
+            &DocumentationBaseline::Preset(DocumentationBaselinePreset::Standard),
+        );
+        assert_eq!(plan.existing, vec!["README.md"]);
         assert_eq!(plan.required.len(), 3);
         assert!(
             plan.required
                 .iter()
-                .all(|item| !item.check_command.is_empty())
+                .all(|item| !item.path.contains("AGENTS") && !item.check_command.is_empty())
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn custom_baseline_requires_exact_configured_documents() {
+        let root = temp_repo();
+        let baseline = DocumentationBaseline::Custom(DocumentationBaselineCustom {
+            documents: vec![
+                DocumentationBaselineDocument {
+                    path: "docs/guide.md".into(),
+                    purpose: "Guide".into(),
+                },
+                DocumentationBaselineDocument {
+                    path: "CHANGELOG.md".into(),
+                    purpose: String::new(),
+                },
+            ],
+        });
+        baseline.validate().unwrap();
+        let plan = build_documentation_plan(&root, PlanningLane::FormalSpec, &baseline);
+        assert_eq!(
+            plan.required
+                .iter()
+                .map(|item| item.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["docs/guide.md", "CHANGELOG.md"]
+        );
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
+        std::fs::write(root.join("CHANGELOG.md"), "# Changes\n").unwrap();
+        assert!(documentation_baseline_satisfied(&root, &baseline));
         let _ = std::fs::remove_dir_all(root);
     }
 }

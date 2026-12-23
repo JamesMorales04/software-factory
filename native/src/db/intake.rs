@@ -1812,7 +1812,7 @@ fn delegation_matches_policy_scope(
         && grant.allowed_paths == config.allowed_paths
         && grant.capabilities == config.capabilities
         && grant.max_timeout_secs <= profile.content.operations.tool_call_timeout_secs.get()
-        && grant.max_parallel == 1
+        && grant.max_parallel == execution_policy_terms(&profile.content).max_parallel
         && grant.progress == profile.content.progress
 }
 
@@ -2116,7 +2116,7 @@ fn delegation_matches_frozen_profile(
         && grant.route.model == profile.roles.implementer.model
         && grant.route.mode == "build"
         && grant.max_timeout_secs <= profile.operations.tool_call_timeout_secs.get()
-        && grant.max_parallel == 1
+        && grant.max_parallel == execution_policy_terms(profile).max_parallel
         && grant.progress == profile.progress
 }
 
@@ -2458,9 +2458,10 @@ mod tests {
 
     fn progress() -> ProgressPolicy {
         ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }
@@ -2555,6 +2556,9 @@ mod tests {
                     dependencies: None,
 
                     environment: None,
+                    documentation_baseline: Default::default(),
+                    platforms: Vec::new(),
+                    planning: Default::default(),
                 },
             )
             .await
@@ -3564,7 +3568,7 @@ mod tests {
                 mode: "build".into(),
             },
             max_timeout_secs: content.operations.tool_call_timeout_secs.get(),
-            max_parallel: 1,
+            max_parallel: content.operations.max_in_flight_operations.get(),
             operations: content.operations,
             progress: content.progress,
             expires_at: Utc::now() + chrono::Duration::days(1),
@@ -3602,6 +3606,9 @@ mod tests {
             dependencies: Default::default(),
 
             environment: Default::default(),
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         };
         assert!(delegation_matches_policy_scope(
             &grant,
@@ -4443,6 +4450,9 @@ mod tests {
                 dependencies: None,
 
                 environment: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
             },
         )
         .await

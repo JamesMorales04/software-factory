@@ -1470,9 +1470,10 @@ async function assess(client, gate) {
         maxInFlightOperations: 2,
       },
       progress: {
-        diagnoseAfterStagnantCheckpoints: 2,
-        escalateAfterUnsuccessfulReplans: 1,
-        observationTimeoutSecs: 300,
+        enabled: true,
+        identicalFailureThreshold: 2,
+        noDeltaThreshold: 2,
+        action: "DIAGNOSE",
       },
       auto_start: { enabled: true, risk_classes: ["R0"] },
     });

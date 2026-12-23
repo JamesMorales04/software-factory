@@ -279,6 +279,9 @@ export interface ProjectSummary {
     capabilities: string[];
     qualityProfile: QualityProfile;
     licensePolicy: LicensePolicy;
+    documentationBaseline?: DocumentationBaseline;
+    platforms?: string[];
+    planning?: PlanningWorkflowPolicy;
     active: boolean;
     updatedAt: string;
   };
@@ -320,6 +323,7 @@ export interface ProjectTreeProjection {
   entries: ProjectTreeEntry[];
   truncated: boolean;
   skippedEntries: number;
+  nextCursor?: string | null;
   provenance: string;
 }
 
@@ -352,6 +356,7 @@ export interface ProjectRefsProjection {
   head: string | null;
   refs: ProjectRef[];
   truncated: boolean;
+  nextCursor?: string | null;
   provenance: string;
 }
 
@@ -1737,8 +1742,44 @@ export interface ProjectConfig {
   licensePolicy: LicensePolicy;
   dependencies?: DependencyPolicy;
   environment?: ProjectEnvironmentConfig;
+  documentationBaseline?: DocumentationBaseline;
+  platforms?: string[];
+  planning?: PlanningWorkflowPolicy;
   active: boolean;
   updatedAt: string;
+}
+
+export type DocumentationBaseline =
+  | "none"
+  | "minimal"
+  | "standard"
+  | {
+      documents: { path: string; purpose?: string }[];
+    };
+
+export type PlanningArtifactKind =
+  | "SPEC"
+  | "STACK"
+  | "ARCHITECTURE"
+  | "DOCUMENTATION"
+  | "SKILLS"
+  | "WORK_GRAPH"
+  | "DOD"
+  | "OPEN_SPEC";
+
+export type ReviewerRole =
+  | "FUNCTIONAL"
+  | "ARCHITECTURE"
+  | "CODE_QUALITY"
+  | "SECURITY"
+  | "TESTING"
+  | "OPERABILITY";
+
+export interface PlanningWorkflowPolicy {
+  openspecRequired?: boolean;
+  requiredArtifacts?: PlanningArtifactKind[];
+  requiredReviewers?: ReviewerRole[];
+  maxPlanRepairAttempts?: number | null;
 }
 
 export interface NewProjectConfig {
@@ -1750,6 +1791,9 @@ export interface NewProjectConfig {
   licensePolicy?: LicensePolicy;
   dependencies?: DependencyPolicy;
   environment?: ProjectEnvironmentConfig;
+  documentationBaseline?: DocumentationBaseline;
+  platforms?: string[];
+  planning?: PlanningWorkflowPolicy;
   active: boolean;
 }
 
@@ -1782,10 +1826,10 @@ export interface ProjectConfigureResult {
 }
 
 export interface AutonomyBudgets {
-  maxCostMicros: number;
-  maxWallClockSecs: number;
-  maxRepairCycles: number;
-  maxToolInstalls: number;
+  maxCostMicros: number | null;
+  maxWallClockSecs: number | null;
+  maxRepairCycles: number | null;
+  maxToolInstalls: number | null;
 }
 
 export interface AutonomyCharter {
@@ -2063,7 +2107,7 @@ export interface LeadPlanProposalView {
   negativeCases: SpecCheck[];
   qualityProfile: QualityProfile;
   riskClass: string;
-  budget: { maxAttempts: number; timeoutSecs: number };
+  budget?: { maxAttempts?: number; timeoutSecs?: number };
   route: ProviderRoute;
   maxRepairCycles: number;
   maxWallClockSecs: number;
@@ -3855,13 +3899,35 @@ export interface ProviderTestResult extends ProviderModelCatalogEntry {
   inference: ProviderInferenceObservation;
 }
 
+export interface StoragePolicy {
+  eventPageSize: number;
+  projectTreePageSize: number;
+  projectRefPageSize: number;
+  traceEventLimit: number;
+  stageTelemetryLimit: number;
+  maxPayloadBytes: number;
+  retentionDays: number | null;
+}
+
+export interface EnvironmentBuilderSettings {
+  defaultPlatform: string;
+  platforms: string[];
+  defaultNixpkgs?: string;
+}
+
 export interface FactorySettings {
   semanticReviewEnabled: boolean;
+  storage: StoragePolicy;
+  progress: ExecutionProgressPolicy;
+  environmentBuilder: EnvironmentBuilderSettings;
   updatedAt: string;
 }
 
 export interface UpdateFactorySettings {
   semanticReviewEnabled: boolean;
+  storage?: StoragePolicy;
+  progress?: ExecutionProgressPolicy;
+  environmentBuilder?: EnvironmentBuilderSettings;
 }
 
 export interface ProviderAudit {
@@ -3918,10 +3984,13 @@ export interface ExecutionAutonomyPolicy {
   repairCycleBudgets: [number, number, number, number];
 }
 
+export type ExecutionProgressAction = "DIAGNOSE" | "ESCALATE" | "PAUSE";
+
 export interface ExecutionProgressPolicy {
-  diagnoseAfterStagnantCheckpoints: number;
-  escalateAfterUnsuccessfulReplans: number;
-  observationTimeoutSecs: number;
+  enabled: boolean;
+  identicalFailureThreshold: number;
+  noDeltaThreshold: number;
+  action: ExecutionProgressAction;
   autonomy?: ExecutionAutonomyPolicy;
 }
 
@@ -4841,17 +4910,32 @@ export const coreApi = {
         }),
       },
     ),
-  listProjectRefs: (projectId: string) =>
-    request<ProjectRefsProjection>(
-      `/projects/${encodeURIComponent(projectId)}/refs`,
-    ),
+  listProjectRefs: (
+    projectId: string,
+    options: { cursor?: string; limit?: number } = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (options.cursor) params.set("cursor", options.cursor);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    const query = params.toString();
+    return request<ProjectRefsProjection>(
+      `/projects/${encodeURIComponent(projectId)}/refs${query ? `?${query}` : ""}`,
+    );
+  },
   listProjectFiles: (
     projectId: string,
-    options: { ref?: string; path?: string } = {},
+    options: {
+      ref?: string;
+      path?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
   ) => {
     const params = new URLSearchParams();
     if (options.ref) params.set("ref", options.ref);
     if (options.path) params.set("path", options.path);
+    if (options.cursor) params.set("cursor", options.cursor);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
     const query = params.toString();
     return request<ProjectTreeProjection>(
       `/projects/${encodeURIComponent(projectId)}/files${query ? `?${query}` : ""}`,

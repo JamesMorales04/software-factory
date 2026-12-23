@@ -9,8 +9,6 @@ use crate::execution_policy::AutonomyPolicy;
 use crate::quality::ReceiptResult;
 use crate::review::{FindingSeverity, ReviewFinding};
 
-pub const MAX_REPAIR_POINTS: u16 = 40;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FindingScore {
     pub total_points: u16,
@@ -71,11 +69,6 @@ pub fn score_findings(findings: &[ReviewFinding]) -> Result<FindingScore, Autono
             FindingSeverity::Warning => score.warning_count += 1,
             FindingSeverity::Info => score.info_count += 1,
         }
-    }
-    if score.total_points > MAX_REPAIR_POINTS {
-        return Err(AutonomyError::Invalid(
-            "finding point total exceeds the bounded maximum".into(),
-        ));
     }
     Ok(score)
 }

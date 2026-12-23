@@ -423,9 +423,10 @@ fn v2_operations() -> factory_native::execution_policy::OperationLimits {
 
 fn v2_progress() -> factory_native::execution_policy::ProgressPolicy {
     factory_native::execution_policy::ProgressPolicy {
-        diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-        escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-        observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+        enabled: true,
+        identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+        no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+        action: factory_native::execution_policy::ProgressAction::Diagnose,
         autonomy: Default::default(),
     }
 }
@@ -445,9 +446,10 @@ fn v2_operations_json() -> Value {
 fn v2_progress_json() -> Value {
     let progress = v2_progress();
     json!({
-        "diagnoseAfterStagnantCheckpoints": progress.diagnose_after_stagnant_checkpoints.get(),
-        "escalateAfterUnsuccessfulReplans": progress.escalate_after_unsuccessful_replans.get(),
-        "observationTimeoutSecs": progress.observation_timeout_secs.get(),
+        "enabled": progress.enabled,
+        "identicalFailureThreshold": progress.identical_failure_threshold.get(),
+        "noDeltaThreshold": progress.no_delta_threshold.get(),
+        "action": progress.action.as_str(),
     })
 }
 
@@ -6241,9 +6243,10 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
                 "maxInFlightOperations": 4
             },
             "progress": {
-                "diagnoseAfterStagnantCheckpoints": 2,
-                "escalateAfterUnsuccessfulReplans": 1,
-                "observationTimeoutSecs": 300
+                "enabled": true,
+                "identicalFailureThreshold": 3,
+                "noDeltaThreshold": 2,
+                "action": "DIAGNOSE"
             },
             "auto_start": {
                 "enabled": true,

@@ -54,10 +54,10 @@ export const TOOL_MISSING_ACTIONS: MissingToolAction[] = [
 ];
 
 export const TOOL_GRANT_LIMITS = {
-  maxGrantsPerAttempt: 64,
+  maxGrantsPerAttempt: 65_535,
   grantTtlSecs: 86_400,
   maxTtlSecs: 86_400,
-  maxReplansBeforeEscalation: 10,
+  maxReplansBeforeEscalation: 1_000_000,
 } as const;
 
 export type ToolClassDisposition = "AUTO" | "OWNER";
@@ -100,10 +100,16 @@ export function toolGrantPolicyDraftFromPolicy(
     enabled: policy.enabled,
     trustedSources: [...policy.trustedSources],
     dispositions,
-    maxGrantsPerAttempt: String(policy.maxGrantsPerAttempt),
+    maxGrantsPerAttempt:
+      policy.maxGrantsPerAttempt === null
+        ? ""
+        : String(policy.maxGrantsPerAttempt),
     grantTtlSecs: String(policy.grantTtlSecs),
     maxTtlSecs: String(policy.maxTtlSecs),
-    maxReplansBeforeEscalation: String(policy.maxReplansBeforeEscalation),
+    maxReplansBeforeEscalation:
+      policy.maxReplansBeforeEscalation === null
+        ? ""
+        : String(policy.maxReplansBeforeEscalation),
     onMissingTool: policy.onMissingTool,
   };
 }
@@ -125,10 +131,16 @@ export function toolGrantPolicyFromDraft(
     trustedSources: [...draft.trustedSources],
     autoGrantClasses,
     ownerGrantClasses,
-    maxGrantsPerAttempt: Number(draft.maxGrantsPerAttempt),
+    maxGrantsPerAttempt:
+      draft.maxGrantsPerAttempt.trim() === ""
+        ? null
+        : Number(draft.maxGrantsPerAttempt),
     grantTtlSecs: Number(draft.grantTtlSecs),
     maxTtlSecs: Number(draft.maxTtlSecs),
-    maxReplansBeforeEscalation: Number(draft.maxReplansBeforeEscalation),
+    maxReplansBeforeEscalation:
+      draft.maxReplansBeforeEscalation.trim() === ""
+        ? null
+        : Number(draft.maxReplansBeforeEscalation),
     onMissingTool: draft.onMissingTool,
   };
 }
@@ -173,12 +185,6 @@ export function validateToolGrantDraft(
     max: number;
   }> = [
     {
-      field: "maxGrantsPerAttempt",
-      label: t("toolGrants.policy.maxGrantsPerAttempt"),
-      min: 1,
-      max: TOOL_GRANT_LIMITS.maxGrantsPerAttempt,
-    },
-    {
       field: "grantTtlSecs",
       label: t("toolGrants.policy.grantTtlSecs"),
       min: 1,
@@ -190,12 +196,6 @@ export function validateToolGrantDraft(
       min: 1,
       max: TOOL_GRANT_LIMITS.maxTtlSecs,
     },
-    {
-      field: "maxReplansBeforeEscalation",
-      label: t("toolGrants.policy.maxReplansBeforeEscalation"),
-      min: 0,
-      max: TOOL_GRANT_LIMITS.maxReplansBeforeEscalation,
-    },
   ];
   for (const check of numericChecks) {
     if (parseIntegerField(draft[check.field], check.min, check.max) === null) {
@@ -203,6 +203,32 @@ export function validateToolGrantDraft(
         field: check.label,
         min: check.min,
         max: check.max,
+      });
+    }
+  }
+  // Optional visible budgets: empty string means null (unlimited).
+  for (const [field, label, min, max] of [
+    [
+      "maxGrantsPerAttempt",
+      t("toolGrants.policy.maxGrantsPerAttempt"),
+      1,
+      TOOL_GRANT_LIMITS.maxGrantsPerAttempt,
+    ],
+    [
+      "maxReplansBeforeEscalation",
+      t("toolGrants.policy.maxReplansBeforeEscalation"),
+      0,
+      TOOL_GRANT_LIMITS.maxReplansBeforeEscalation,
+    ],
+  ] as const) {
+    if (
+      draft[field].trim() !== "" &&
+      parseIntegerField(draft[field], min, max) === null
+    ) {
+      errors[field] = t("toolGrants.policy.validation.range", {
+        field: label,
+        min,
+        max,
       });
     }
   }

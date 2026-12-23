@@ -114,6 +114,10 @@ struct ProjectBrowseQuery {
     reference: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -858,6 +862,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let container_mode = env::var("FACTORY_CONTAINER_MODE").as_deref() == Ok("1");
     let control_addrs = resolve_binds(&bind, container_mode).await?;
     let db = Database::open(Path::new(&database)).await?;
+    let runtime_environment_builder = db
+        .runtime_config()
+        .await
+        .ok()
+        .map(|config| config.environment_builder);
     // Reconcile the per-role runtime before serving: expire ambiguous dispatches
     // and leases, fail unconfirmed STARTING sessions and release idle ones. A
     // paid dispatch is never retried blindly after a restart.
@@ -940,8 +949,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         app.set_environment_builder(builder);
     } else {
-        match factory_native::planning::environment::RuntimeBrokerEnvironmentBuilder::from_env()
-            .await
+        match factory_native::planning::environment::RuntimeBrokerEnvironmentBuilder::from_env_with_settings(
+            runtime_environment_builder.as_ref(),
+        )
+        .await
         {
             Ok(Some(builder)) => app.set_environment_builder(builder),
             Ok(None) => {}
@@ -2766,6 +2777,12 @@ struct ProviderSettingsInput {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RuntimeSettingsInput {
     semantic_review_enabled: bool,
+    #[serde(default)]
+    storage: Option<factory_native::runtime_config::StoragePolicy>,
+    #[serde(default)]
+    progress: Option<factory_native::execution_policy::ProgressPolicy>,
+    #[serde(default)]
+    environment_builder: Option<factory_native::runtime_config::EnvironmentBuilderSettings>,
 }
 
 #[derive(Deserialize)]
@@ -2791,7 +2808,15 @@ async fn update_runtime_settings(
 ) -> Response {
     match app
         .db
-        .update_factory_settings(input.semantic_review_enabled, "office-operator")
+        .update_factory_settings_with_config(
+            input.semantic_review_enabled,
+            Some(factory_native::db::RuntimeConfigUpdate {
+                storage: input.storage,
+                progress: input.progress,
+                environment_builder: input.environment_builder,
+            }),
+            "office-operator",
+        )
         .await
     {
         Ok(settings) => Json(settings).into_response(),
@@ -4755,6 +4780,9 @@ async fn configure_project(
                 active: true,
                 dependencies: None,
                 environment: None,
+                documentation_baseline: config.documentation_baseline.clone(),
+                platforms: config.platforms.clone(),
+                planning: config.planning.clone(),
             },
         )
         .await
@@ -4809,20 +4837,35 @@ async fn project_files(
         Ok(project) => project,
         Err(error) => return api_error(error),
     };
-    let ProjectBrowseQuery { reference, path } = query;
+    let ProjectBrowseQuery {
+        reference,
+        path,
+        cursor,
+        limit,
+    } = query;
+    let storage = match app.db.runtime_config().await {
+        Ok(config) => config.storage,
+        Err(error) => return api_error(error),
+    };
+    let limit = limit.unwrap_or_else(|| storage.project_tree_page_size());
+    if limit == 0 || limit > factory_native::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX {
+        return api_error(Error::Invalid("project tree page size"));
+    }
     let project_id = project.id;
     let repository = PathBuf::from(project.repository);
     let identity = project.identity;
     let base_commit = project.base_commit;
     let path = path.unwrap_or_default();
     project_browse_projection(move || {
-        factory_native::project_files::list_project_files(
+        factory_native::project_files::list_project_files_page(
             &project_id,
             &repository,
             &identity,
             &base_commit,
             reference.as_deref(),
             &path,
+            limit,
+            cursor.as_deref(),
         )
     })
     .await
@@ -4837,7 +4880,9 @@ async fn project_file(
         Ok(project) => project,
         Err(error) => return api_error(error),
     };
-    let ProjectBrowseQuery { reference, path } = query;
+    let ProjectBrowseQuery {
+        reference, path, ..
+    } = query;
     let project_id = project.id;
     let repository = PathBuf::from(project.repository);
     let identity = project.identity;
@@ -4856,21 +4901,38 @@ async fn project_file(
     .await
 }
 
-async fn project_refs(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
+async fn project_refs(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ProjectBrowseQuery>,
+) -> Response {
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
     };
+    let storage = match app.db.runtime_config().await {
+        Ok(config) => config.storage,
+        Err(error) => return api_error(error),
+    };
+    let limit = query
+        .limit
+        .unwrap_or_else(|| storage.project_ref_page_size());
+    if limit == 0 || limit > factory_native::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX {
+        return api_error(Error::Invalid("project ref page size"));
+    }
     let project_id = project.id;
     let repository = PathBuf::from(project.repository);
     let identity = project.identity;
     let base_commit = project.base_commit;
+    let cursor = query.cursor;
     project_browse_projection(move || {
-        factory_native::project_files::list_project_refs(
+        factory_native::project_files::list_project_refs_page(
             &project_id,
             &repository,
             &identity,
             &base_commit,
+            limit,
+            cursor.as_deref(),
         )
     })
     .await
@@ -5783,6 +5845,9 @@ async fn project_summary(State(app): State<Arc<App>>, AxumPath(id): AxumPath<Str
             "capabilities": config.capabilities,
             "qualityProfile": config.quality_profile,
             "licensePolicy": config.license_policy,
+            "documentationBaseline": config.documentation_baseline,
+            "platforms": config.platforms,
+            "planning": config.planning,
             "active": config.active,
             "updatedAt": config.updated_at,
         },
@@ -10291,18 +10356,25 @@ struct EventsQuery {
 }
 
 async fn events(State(app): State<Arc<App>>, Query(query): Query<EventsQuery>) -> Response {
-    if query.after.is_none() && query.limit.is_none() {
-        return result_list(app.db.events().await);
-    }
+    let storage = match app.db.runtime_config().await {
+        Ok(config) => config.storage,
+        Err(error) => return api_error(error),
+    };
     let after = query.after.unwrap_or(0);
     if after < 0 {
         return api_error(Error::Invalid("event cursor"));
     }
     let limit = query
         .limit
-        .unwrap_or(100)
-        .clamp(1, factory_native::db::EVENTS_PAGE_MAX);
-    result_list(app.db.events_after(after, limit).await)
+        .unwrap_or_else(|| storage.event_page_size())
+        .clamp(
+            1,
+            factory_native::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX,
+        );
+    match app.db.events_page(after, limit).await {
+        Ok(page) => Json(page).into_response(),
+        Err(error) => api_error(error),
+    }
 }
 
 async fn observability_status(State(app): State<Arc<App>>) -> Response {
@@ -13164,14 +13236,14 @@ fn assurance_for_risk(risk: factory_native::lead::RiskClass) -> factory_native::
 
 /// Deterministic documentation-baseline signal for planning. This only raises
 /// the planning lane; it never grants, denies or bypasses execution authority.
-fn project_has_engineering_docs(repository: &str) -> bool {
-    let root = std::path::Path::new(repository);
-    let has_readme = ["README.md", "README.rst", "README.txt", "README"]
-        .iter()
-        .any(|name| root.join(name).is_file());
-    let has_agents = root.join("AGENTS.md").is_file();
-    let has_docs = root.join("docs").is_dir();
-    has_readme && (has_agents || has_docs)
+fn project_has_engineering_docs(
+    repository: &str,
+    baseline: &factory_native::lead::DocumentationBaseline,
+) -> bool {
+    factory_native::planning::docs::documentation_baseline_satisfied(
+        std::path::Path::new(repository),
+        baseline,
+    )
 }
 
 async fn agentic_stack_for_project(
@@ -13321,9 +13393,14 @@ async fn agentic_triage_context(
         explicit_repair: false,
     };
     let deterministic_stack = agentic_stack_for_project(app, &record.project_id).await;
-    let missing_docs = match app.db.project(&record.project_id).await {
-        Ok(project) => !project_has_engineering_docs(&project.repository),
-        Err(_) => true,
+    let missing_docs = match (
+        app.db.project(&record.project_id).await,
+        app.db.project_config(&record.project_id).await,
+    ) {
+        (Ok(project), Ok(config)) => {
+            !project_has_engineering_docs(&project.repository, &config.documentation_baseline)
+        }
+        _ => false,
     };
     let planning_signals = factory_native::planning::PlanningSignals {
         objective: record.objective.clone(),
@@ -13482,8 +13559,17 @@ async fn agentic_projection_for_request(
     let participant_record = app.db.agentic_participant_plan(&record.id).await.ok();
     let effective_lane =
         effective_planning_lane_for_request(app, &record.id, context.planning_lane).await?;
-    let reviewer_plan =
-        factory_native::planning::route::required_reviewers(effective_lane, context.assurance());
+    let planning_policy = app
+        .db
+        .project_config(&record.project_id)
+        .await
+        .map(|config| config.planning)
+        .unwrap_or_default();
+    let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+        effective_lane,
+        context.assurance(),
+        &planning_policy,
+    );
     let participant_source = participant_record
         .as_ref()
         .map(|record| ParticipantPlanSource {
@@ -14533,6 +14619,29 @@ async fn compile_environment_for_request(
             requirements.explicit_constraints.nixpkgs = Some(descriptor.default_nixpkgs);
         }
     }
+    let mut builder = app.environment_builder().descriptor();
+    match builder.select_platform(&config.platforms) {
+        Ok(platform) => builder.platform = platform,
+        Err(error) => {
+            let plan = blocked_environment_plan(
+                record,
+                revision,
+                &risk_class,
+                &conventions,
+                &license_policy,
+                EnvironmentBlocker {
+                    code: error.code,
+                    message: error.message,
+                },
+                builder,
+            );
+            app.db
+                .save_environment_plan(&plan)
+                .await
+                .map_err(api_error)?;
+            return Ok(plan);
+        }
+    }
     match compile_environment_plan(CompileEnvironmentInput {
         plan_id: uuid::Uuid::new_v4().simple().to_string(),
         project_id: &record.project_id,
@@ -14544,7 +14653,7 @@ async fn compile_environment_for_request(
         conventions: &conventions,
         requirements: &requirements,
         license_policy: &license_policy,
-        builder: app.environment_builder().descriptor(),
+        builder: builder.clone(),
         now,
     }) {
         Ok(mut plan) => {
@@ -14570,7 +14679,7 @@ async fn compile_environment_for_request(
                             &conventions,
                             &license_policy,
                             blocker,
-                            app.environment_builder().descriptor(),
+                            builder,
                         );
                         app.db
                             .save_environment_plan(&blocked)
@@ -14600,7 +14709,7 @@ async fn compile_environment_for_request(
                     code: error.code,
                     message: error.message,
                 },
-                app.environment_builder().descriptor(),
+                builder,
             );
             app.db
                 .save_environment_plan(&plan)
@@ -14633,7 +14742,17 @@ async fn resolve_generated_environment(
             message: error.message,
         });
     }
-    let descriptor = builder.descriptor();
+    let mut descriptor = builder.descriptor();
+    descriptor.platform = plan.builder.platform.clone();
+    if descriptor.platforms.is_empty() {
+        descriptor.platforms = vec![descriptor.platform.clone()];
+    }
+    if !descriptor.supports_platform(&plan.builder.platform) {
+        return Err(factory_native::planning::environment::EnvironmentBlocker {
+            code: EnvironmentBlockerCode::EnvironmentUnsupported,
+            message: "the environment builder does not support the plan target platform".into(),
+        });
+    }
     if !descriptor.is_available() || descriptor.status == EnvironmentBuilderStatus::Unavailable {
         return Err(factory_native::planning::environment::EnvironmentBlocker {
             code: EnvironmentBlockerCode::EnvironmentBuilderUnavailable,
@@ -14770,7 +14889,21 @@ async fn build_environment_before_freeze(
     // deciding to skip the receipt, otherwise a ready builder silently yields no
     // pre-freeze build evidence.
     builder.refresh().await;
-    let descriptor = builder.descriptor();
+    let mut descriptor = builder.descriptor();
+    descriptor.platform = plan.builder.platform.clone();
+    if descriptor.platforms.is_empty() {
+        descriptor.platforms = vec![descriptor.platform.clone()];
+    }
+    if !descriptor.supports_platform(&plan.builder.platform) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "the environment builder does not support the plan target platform",
+                "code": "ENVIRONMENT_UNSUPPORTED",
+            })),
+        )
+            .into_response());
+    }
     if !descriptor.is_available() || descriptor.status == EnvironmentBuilderStatus::Unavailable {
         return Err((
             StatusCode::CONFLICT,
@@ -16171,7 +16304,7 @@ async fn repair_planning_artifacts(
     revision: u32,
     missing: &[&'static str],
 ) -> Result<(), Response> {
-    use factory_native::planning::route::required_reviewers;
+    use factory_native::planning::route::required_reviewers_for;
     use factory_native::planning::{DocumentationPlan, StackDecision};
 
     let config = app
@@ -16213,45 +16346,41 @@ async fn repair_planning_artifacts(
             Err(PlanningCompileFailure::Internal(error)) => return Err(api_error(error)),
         }
     } else {
-        let artifact = match app
+        match app
             .db
             .planning_artifact(&record.id, "STACK", revision)
             .await
         {
-            Ok(artifact) => artifact,
-            Err(Error::NotFound) => {
-                return Err(planning_compile_conflict_response(
-                    PlanningCompileConflict {
-                        code: "PLAN_ARTIFACTS_REQUIRED",
-                        message: "STACK is missing from the existing PLAN revision".into(),
-                        options: None,
-                    },
-                    missing,
-                ));
+            Ok(artifact) => {
+                let stack = match serde_json::from_str::<StackDecision>(&artifact.content_json) {
+                    Ok(stack) => stack,
+                    Err(_) => {
+                        return Err(planning_compile_conflict_response(
+                            PlanningCompileConflict {
+                                code: "PLAN_ARTIFACTS_REQUIRED",
+                                message: "the stored STACK artifact is not decodable".into(),
+                                options: None,
+                            },
+                            missing,
+                        ));
+                    }
+                };
+                match attach_dependency_plan(app, record, &stack, &repository, &config.base_commit)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(PlanningCompileFailure::Conflict(conflict)) => {
+                        return Err(planning_compile_conflict_response(conflict, missing));
+                    }
+                    Err(PlanningCompileFailure::Internal(error)) => return Err(api_error(error)),
+                }
+                Some(stack)
             }
+            // STACK is not required by this lane or planning policy; other
+            // artifact repairs use the validated live stack context instead.
+            Err(Error::NotFound) => None,
             Err(error) => return Err(api_error(error)),
-        };
-        let stack = match serde_json::from_str::<StackDecision>(&artifact.content_json) {
-            Ok(stack) => stack,
-            Err(_) => {
-                return Err(planning_compile_conflict_response(
-                    PlanningCompileConflict {
-                        code: "PLAN_ARTIFACTS_REQUIRED",
-                        message: "the stored STACK artifact is not decodable".into(),
-                        options: None,
-                    },
-                    missing,
-                ));
-            }
-        };
-        match attach_dependency_plan(app, record, &stack, &repository, &config.base_commit).await {
-            Ok(()) => {}
-            Err(PlanningCompileFailure::Conflict(conflict)) => {
-                return Err(planning_compile_conflict_response(conflict, missing));
-            }
-            Err(PlanningCompileFailure::Internal(error)) => return Err(api_error(error)),
         }
-        Some(stack)
     };
     let artifact_stack = stack_decision
         .as_ref()
@@ -16269,8 +16398,11 @@ async fn repair_planning_artifacts(
     };
 
     let documentation = if missing_set.contains("DOCUMENTATION") {
-        let documentation =
-            factory_native::planning::docs::build_documentation_plan(&repository, lane);
+        let documentation = factory_native::planning::docs::build_documentation_plan(
+            &repository,
+            lane,
+            &config.documentation_baseline,
+        );
         documentation
             .validate()
             .map_err(|error| api_error(Error::Validation(error)))?;
@@ -16353,7 +16485,7 @@ async fn repair_planning_artifacts(
                 missing,
             )
         })?;
-        let reviewer_plan = required_reviewers(lane, context.assurance());
+        let reviewer_plan = required_reviewers_for(lane, context.assurance(), &config.planning);
         reviewer_plan
             .validate()
             .map_err(|error| api_error(Error::Validation(error)))?;
@@ -16366,6 +16498,7 @@ async fn repair_planning_artifacts(
                     reviewer_plan,
                     &proposal.commands,
                     &[],
+                    &config.quality_profile,
                 )
                 .map_err(|error| api_error(Error::Validation(error)))?
             }
@@ -16374,6 +16507,7 @@ async fn repair_planning_artifacts(
                 &artifact_stack,
                 documentation.clone(),
                 reviewer_plan,
+                &config.quality_profile,
             ),
         };
         definition
@@ -16421,7 +16555,9 @@ async fn persist_planning_plan(
     environment_revision: Option<u32>,
     precompiled_stack: Option<CompiledStackDecision>,
 ) -> Result<Value, Response> {
-    use factory_native::planning::route::{required_artifacts, required_reviewers};
+    use factory_native::planning::route::{
+        openspec_required_for, required_artifacts_for, required_reviewers_for,
+    };
 
     let lane = context.planning_lane;
     let config = app
@@ -16468,7 +16604,11 @@ async fn persist_planning_plan(
     architecture
         .validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
-    let documentation = factory_native::planning::docs::build_documentation_plan(&repository, lane);
+    let documentation = factory_native::planning::docs::build_documentation_plan(
+        &repository,
+        lane,
+        &config.documentation_baseline,
+    );
     documentation
         .validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
@@ -16479,7 +16619,7 @@ async fn persist_planning_plan(
         }
         Err(PlanningCompileFailure::Internal(error)) => return Err(api_error(error)),
     };
-    let reviewer_plan = required_reviewers(lane, context.assurance());
+    let reviewer_plan = required_reviewers_for(lane, context.assurance(), &config.planning);
     reviewer_plan
         .validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
@@ -16491,6 +16631,7 @@ async fn persist_planning_plan(
             reviewer_plan.clone(),
             &proposal.commands,
             &[],
+            &config.quality_profile,
         )
         .map_err(|error| api_error(Error::Validation(error)))?,
         None => factory_native::planning::dod::build_definition_of_done(
@@ -16498,12 +16639,13 @@ async fn persist_planning_plan(
             &stack.stack_profile,
             documentation.clone(),
             reviewer_plan.clone(),
+            &config.quality_profile,
         ),
     };
     dod.validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
 
-    let required = required_artifacts(lane);
+    let required = required_artifacts_for(lane, &config.planning);
     let revision = match app.db.latest_planning_artifact(&record.id, "PLAN").await {
         Ok(plan) => plan.revision.saturating_add(1),
         Err(Error::NotFound) => 1,
@@ -16529,7 +16671,7 @@ async fn persist_planning_plan(
         "graphSha256": graph.graph_sha256,
         "requiredArtifacts": required.iter().map(|kind| planning_artifact_code(*kind)).collect::<Vec<_>>(),
         "reviewerPlan": reviewer_plan,
-        "openspecRequired": factory_native::planning::route::openspec_required(lane),
+        "openspecRequired": openspec_required_for(lane, &config.planning),
         "planReviewRequired": factory_native::planning::route::plan_review_required(lane),
         "signals": context.planning_signals,
         "assurance": context.assurance(),
@@ -16685,11 +16827,6 @@ async fn persist_planning_plan(
     }))
 }
 
-/// One initial Planner attempt plus at most two bounded repairs. A repair is a
-/// fresh model call with its own request digest, reservation and budget hold;
-/// no graph is persisted until one attempt decodes and validates.
-const AGENTIC_PLAN_MAX_ATTEMPTS: usize = 3;
-
 #[derive(Debug)]
 enum PlannerWorkGraphFailure {
     OutputInvalid(String),
@@ -16736,7 +16873,7 @@ impl PlannerWorkGraphFailure {
 
 fn planner_repair_instruction(attempt: usize, error: &str) -> String {
     format!(
-        "The previous WorkGraph was rejected by Core: {error}. Return a corrected WorkGraph. If independent units share a write path, add a dependency between them or merge them into one unit. Do not change the objective, allowed paths or scope. This is Planner repair attempt {attempt} of {AGENTIC_PLAN_MAX_ATTEMPTS}."
+        "The previous WorkGraph was rejected by Core: {error}. Return a corrected WorkGraph. If independent units share a write path, add a dependency between them or merge them into one unit. Do not change the objective, allowed paths or scope. This is Planner repair attempt {attempt}."
     )
 }
 
@@ -16968,9 +17105,14 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         }))
         .into_response();
     }
-    let reviewer_plan = factory_native::planning::route::required_reviewers(
+    let planning_config = match app.db.project_config(&record.project_id).await {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    let reviewer_plan = factory_native::planning::route::required_reviewers_for(
         context.planning_lane,
         context.assurance(),
+        &planning_config.planning,
     );
     if let Err(message) = app.reviewer_identities.validate_plan(&reviewer_plan) {
         return agentic_conflict("REVIEWER_INDEPENDENCE_REQUIRED", &message);
@@ -16992,7 +17134,7 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
     let schema = factory_native::model_output::work_graph_schema();
     let schema_sha256 = factory_native::model_output::work_graph_schema_sha256();
     let system_prompt = format!(
-        "You are the bounded Software Factory Planner. Return ONLY one JSON object that validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. You are read-only: you cannot use tools, write files, grant authority, approve work or change a frozen specification. Decompose the objective into 1-24 work units. Use lowercase slug ids. Each unit must have one responsibility, explicit dependsOn ids, 1-32 project-relative paths inside the project allowedPaths, and at least one observable acceptance statement. Independent units must not share a write path. Never invent a file, dependency or technology. Keep the graph acyclic and within the stated budget.
+        "You are the bounded Software Factory Planner. Return ONLY one JSON object that validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. You are read-only: you cannot use tools, write files, grant authority, approve work or change a frozen specification. Decompose the objective into exactly the work units it needs; there is no fixed unit or check count. Use lowercase slug ids. Each unit must have one responsibility, explicit dependsOn ids, project-relative paths inside the project allowedPaths, and observable acceptance statements. Independent units must not share a write path. Never invent a file, dependency or technology. Keep the graph acyclic.
 
 JSON Schema:
 {schema}"
@@ -17019,13 +17161,14 @@ JSON Schema:
             "assumptions": proposal.assumptions,
             "risks": proposal.risks,
         })),
-        "limits": {
-            "maxUnits": factory_native::agentic::MAX_WORK_UNITS,
-            "maxPathsPerUnit": factory_native::agentic::MAX_UNIT_PATHS,
-            "independentUnitsMayNotSharePaths": true,
-        }
+        "planningPolicy": config.planning,
+        "independentUnitsMayNotSharePaths": true,
     })
     .to_string();
+    let max_plan_attempts = config
+        .planning
+        .max_plan_repair_attempts
+        .map(|value| value as usize);
     let mut repair_error: Option<String> = None;
     let mut attempt = 1usize;
     let (graph, result) = loop {
@@ -17062,16 +17205,16 @@ JSON Schema:
                 }
                 Err(error) => PlannerWorkGraphFailure::output_invalid(error),
             };
-        if attempt == AGENTIC_PLAN_MAX_ATTEMPTS {
+        if max_plan_attempts.is_some_and(|max| attempt > max) {
             return failure.response();
         }
         tracing::warn!(
             purpose = "agentic_planner",
             attempt,
-            max_attempts = AGENTIC_PLAN_MAX_ATTEMPTS,
+            max_attempts = ?max_plan_attempts,
             code = failure.code(),
             diagnostic = failure.detail(),
-            "Planner WorkGraph was rejected by Core; retrying with a bounded repair instruction"
+            "Planner WorkGraph was rejected by Core; retrying with a repair instruction"
         );
         repair_error = Some(failure.detail().to_owned());
         attempt += 1;
@@ -17842,10 +17985,23 @@ async fn planning_readiness(
 ) -> Result<PlanningReadiness, Error> {
     use factory_native::agentic::ChangeRoute;
     use factory_native::planning::PlanningLane;
+    use factory_native::planning::route::PlanningArtifactKind;
     let assurance = context.assurance();
+    let planning_policy = match app.db.intake_request(request_id).await {
+        Ok(record) => app
+            .db
+            .project_config(&record.project_id)
+            .await
+            .map(|config| config.planning)
+            .unwrap_or_default(),
+        Err(_) => factory_native::planning::route::PlanningWorkflowPolicy::default(),
+    };
     if context.triage.route == ChangeRoute::NoAgent {
-        let reviewer_plan =
-            factory_native::planning::route::required_reviewers(context.planning_lane, assurance);
+        let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+            context.planning_lane,
+            assurance,
+            &planning_policy,
+        );
         return Ok(PlanningReadiness {
             lane: planning_lane_code(context.planning_lane),
             missing_artifacts: Vec::new(),
@@ -17879,32 +18035,48 @@ async fn planning_readiness(
         plan_artifact.as_ref().and_then(frozen_planning_lane),
         context.planning_lane,
     );
-    let reviewer_plan = factory_native::planning::route::required_reviewers(lane, assurance);
+    let reviewer_plan =
+        factory_native::planning::route::required_reviewers_for(lane, assurance, &planning_policy);
     let lane_code = planning_lane_code(lane);
-    for kind in ["STACK", "ARCHITECTURE", "DOCUMENTATION", "SKILL", "DOD"] {
-        match app.db.planning_artifact(request_id, kind, revision).await {
+    let required_artifacts =
+        factory_native::planning::route::required_artifacts_for(lane, &planning_policy);
+    for kind in [
+        (PlanningArtifactKind::Stack, "STACK"),
+        (PlanningArtifactKind::Architecture, "ARCHITECTURE"),
+        (PlanningArtifactKind::Documentation, "DOCUMENTATION"),
+        (PlanningArtifactKind::Skills, "SKILL"),
+        (PlanningArtifactKind::DoD, "DOD"),
+    ] {
+        if !required_artifacts.contains(&kind.0) {
+            continue;
+        }
+        match app.db.planning_artifact(request_id, kind.1, revision).await {
             Ok(_) => {}
-            Err(Error::NotFound) => missing.push(kind),
+            Err(Error::NotFound) => missing.push(kind.1),
             Err(error) => return Err(error),
         }
     }
     let work_graph_sha256 = match app.db.agentic_work_graph(request_id).await {
         Ok(graph) => Some(graph.graph_sha256),
         Err(Error::NotFound) => {
-            missing.push("WORKGRAPH");
+            if required_artifacts.contains(&PlanningArtifactKind::WorkGraph) {
+                missing.push("WORKGRAPH");
+            }
             None
         }
         Err(error) => return Err(error),
     };
-    if lane == PlanningLane::FormalSpec {
+    if required_artifacts.contains(&PlanningArtifactKind::Spec) {
         let has_spec = match app.db.agentic_spec(request_id).await {
             Ok(spec) => spec.state == "FROZEN",
             Err(Error::NotFound) => false,
             Err(error) => return Err(error),
         };
-        if !has_spec {
+        if !has_spec && lane == PlanningLane::FormalSpec {
             missing.push("SPEC");
         }
+    }
+    if required_artifacts.contains(&PlanningArtifactKind::OpenSpec) {
         match app.db.latest_openspec_projection(request_id).await {
             Ok(_) => {}
             Err(Error::NotFound) => missing.push("OPENSPEC"),
@@ -19274,8 +19446,19 @@ async fn deterministic_participant_plan(
             code: "PLANNING_LANE_UNAVAILABLE",
             message: "the effective planning lane is unavailable".into(),
         })?;
-    let reviewer_plan =
-        factory_native::planning::route::required_reviewers(lane, context.assurance());
+    let planning_config = app
+        .db
+        .project_config(&record.project_id)
+        .await
+        .map_err(|_| ParticipantPlanFailure {
+            code: "PROJECT_CONFIG_UNAVAILABLE",
+            message: "the Project configuration is unavailable".into(),
+        })?;
+    let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+        lane,
+        context.assurance(),
+        &planning_config.planning,
+    );
     let reviewer_assignments = app
         .reviewer_identities
         .assignments_for_plan(
@@ -19582,10 +19765,7 @@ JSON Schema:
             "assumptions": proposal.assumptions,
             "risks": proposal.risks,
         })),
-        "limits": {
-            "maxRequirements": factory_native::agentic::MAX_SPEC_REQUIREMENTS,
-            "maxCasesPerRequirement": factory_native::agentic::MAX_SPEC_CASES,
-        }
+        "planningPolicy": config.as_ref().map(|config| &config.planning),
     })
     .to_string();
     let result = match call_agentic_lead_model(
@@ -22190,7 +22370,17 @@ async fn agentic_portfolio(State(app): State<Arc<App>>) -> Response {
             Ok(lane) => lane,
             Err(error) => return api_error(error),
         };
-        let reviewer_plan = factory_native::planning::route::required_reviewers(lane, assurance);
+        let planning_policy = app
+            .db
+            .project_config(&record.project_id)
+            .await
+            .map(|config| config.planning)
+            .unwrap_or_default();
+        let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+            lane,
+            assurance,
+            &planning_policy,
+        );
         let participant_source = participant_record
             .as_ref()
             .map(|record| ParticipantPlanSource {
@@ -22306,9 +22496,13 @@ async fn agentic_request_trace(
     if let Err(error) = app.db.intake_request(&id).await {
         return api_error(error);
     }
-    let limit = query
-        .limit
+    let storage_limit = app
+        .db
+        .runtime_config()
+        .await
+        .map(|config| config.storage.trace_event_limit())
         .unwrap_or(factory_native::trace::TRACE_EVENT_DEFAULT);
+    let limit = query.limit.unwrap_or(storage_limit);
     match app.db.workflow_trace(&id, limit).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => api_error(error),
@@ -22787,11 +22981,10 @@ fn plan_review_owner_required(
     assurance: factory_native::agentic::Assurance,
     stack: &factory_native::planning::StackDecision,
 ) -> bool {
-    use factory_native::planning::{PlanningLane, R0_AUTONOMY_POINTS};
+    use factory_native::planning::PlanningLane;
     assurance >= factory_native::agentic::Assurance::Elevated
         || signals.large
         || stack.stack_change
-        || stack.autonomy_points > R0_AUTONOMY_POINTS
         || (lane == PlanningLane::FormalSpec
             && (signals.public_contract || signals.data_or_schema || signals.security_boundary))
 }
@@ -22873,21 +23066,29 @@ async fn ensure_plan_review_for_current_plan(
         .planning_artifact(&record.id, "PLAN", plan_revision)
         .await?;
     let policy = frozen_plan_policy(&plan_artifact)?;
-    let stack = match app
+    let stack_artifact = match app
         .db
         .planning_artifact(&record.id, "STACK", plan_revision)
         .await
     {
-        Ok(artifact) => {
-            serde_json::from_str::<factory_native::planning::StackDecision>(&artifact.content_json)
-                .map_err(|_| Error::IntakeConflict {
-                    code: "PLAN_ARTIFACTS_REQUIRED",
-                    message: "the stored STACK artifact is not decodable".into(),
-                })?
-        }
-        Err(Error::NotFound) => return Ok(()),
+        Ok(artifact) => Some(artifact),
+        Err(Error::NotFound) => match app.db.latest_planning_artifact(&record.id, "STACK").await {
+            Ok(artifact) => Some(artifact),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        },
         Err(error) => return Err(error),
     };
+    let Some(stack_artifact) = stack_artifact else {
+        return Ok(());
+    };
+    let stack = serde_json::from_str::<factory_native::planning::StackDecision>(
+        &stack_artifact.content_json,
+    )
+    .map_err(|_| Error::IntakeConflict {
+        code: "PLAN_ARTIFACTS_REQUIRED",
+        message: "the stored STACK artifact is not decodable".into(),
+    })?;
     let owner_required =
         plan_review_owner_required(policy.lane, &policy.signals, policy.assurance, &stack);
     let (status, principal, rationale) = if owner_required {
@@ -26747,8 +26948,7 @@ mod tests {
     }
 
     #[test]
-    fn planner_repair_is_bounded_and_each_attempt_prompt_is_distinct() {
-        assert_eq!(AGENTIC_PLAN_MAX_ATTEMPTS, 3);
+    fn planner_repair_prompts_are_distinct_and_have_no_fixed_cap() {
         let second = planner_repair_instruction(2, "a Core graph error");
         let third = planner_repair_instruction(3, "a Core graph error");
         assert_ne!(second, third);
@@ -30989,9 +31189,10 @@ mod tests {
                     "maxInFlightOperations": 4
                 },
                 "progress": {
-                    "diagnoseAfterStagnantCheckpoints": 2,
-                    "escalateAfterUnsuccessfulReplans": 1,
-                    "observationTimeoutSecs": 300
+                    "enabled": true,
+                    "identicalFailureThreshold": 3,
+                    "noDeltaThreshold": 2,
+                    "action": "DIAGNOSE"
                 },
                 "auto_start": {"enabled": false, "risk_classes": []}
             })
@@ -31414,9 +31615,10 @@ mod tests {
 
     fn approval_progress() -> factory_native::execution_policy::ProgressPolicy {
         factory_native::execution_policy::ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+            action: factory_native::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }
@@ -31598,6 +31800,9 @@ mod tests {
                     dependencies: None,
 
                     environment: None,
+                    documentation_baseline: Default::default(),
+                    platforms: Vec::new(),
+                    planning: Default::default(),
                 },
             )
             .await
@@ -32104,6 +32309,7 @@ mod tests {
             image: binding.builder_image.clone(),
             digest: binding.builder_image_digest.clone(),
             platform: "x86_64-linux".into(),
+            platforms: Vec::new(),
             policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
             default_nixpkgs: "github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into(),
             status: EnvironmentBuilderStatus::Ready,
@@ -32272,9 +32478,10 @@ mod tests {
 
         fn progress() -> ProgressPolicy {
             ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-                observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+                enabled: true,
+                identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+                action: factory_native::execution_policy::ProgressAction::Diagnose,
                 autonomy: Default::default(),
             }
         }
@@ -32491,6 +32698,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -32713,6 +32923,59 @@ mod tests {
                 body["authorized_micros"] = json!(authorized_micros);
             }
             send(&fixture.router, "POST", "/intake/requests", Some(body)).await
+        }
+
+        async fn configure_project_test_policy(
+            fixture: &mut Fixture,
+            baseline: factory_native::lead::DocumentationBaseline,
+            planning: factory_native::planning::route::PlanningWorkflowPolicy,
+        ) {
+            let config = fixture
+                .app
+                .db
+                .project_config(&fixture.project_id)
+                .await
+                .unwrap();
+            let updated = fixture
+                .app
+                .db
+                .update_project_config(
+                    &fixture.project_id,
+                    &NewProjectConfig {
+                        expected_revision: config.revision,
+                        allowed_paths: config.allowed_paths,
+                        excluded_paths: config.excluded_paths,
+                        capabilities: config.capabilities,
+                        quality_profile: config.quality_profile,
+                        license_policy: config.license_policy,
+                        active: config.active,
+                        dependencies: Some(config.dependencies),
+                        environment: None,
+                        documentation_baseline: baseline,
+                        platforms: config.platforms,
+                        planning,
+                    },
+                )
+                .await
+                .unwrap();
+            fixture.config = updated;
+        }
+
+        fn requires_readme_and_docs_baseline() -> factory_native::lead::DocumentationBaseline {
+            factory_native::lead::DocumentationBaseline::Custom(
+                factory_native::lead::DocumentationBaselineCustom {
+                    documents: vec![
+                        factory_native::lead::DocumentationBaselineDocument {
+                            path: "README.md".into(),
+                            purpose: "Readme".into(),
+                        },
+                        factory_native::lead::DocumentationBaselineDocument {
+                            path: "docs/README.md".into(),
+                            purpose: "Docs".into(),
+                        },
+                    ],
+                },
+            )
         }
 
         async fn fixture_plan(
@@ -33901,7 +34164,7 @@ mod tests {
             let reviewers = factory_native::planning::route::required_reviewers(lane, assurance);
             let plan_bundle = json!({
                 "schemaVersion": factory_native::planning::SCHEMA_VERSION,
-                "lane": format!("{lane:?}").to_uppercase(),
+                "lane": planning_lane_code(lane),
                 "planRevision": 1,
                 "graphSha256": graph.graph_sha256,
                 "requiredArtifacts": ["SPEC", "STACK", "ARCHITECTURE", "DOCUMENTATION", "SKILL", "PLAN", "DOD", "OPENSPEC"],
@@ -34617,18 +34880,36 @@ mod tests {
         async fn autonomous_autopilot_fixture(
             key: &str,
         ) -> (Fixture, Arc<App>, Arc<Mutex<Vec<Value>>>, String) {
+            autonomous_autopilot_fixture_with_baseline(
+                key,
+                factory_native::lead::DocumentationBaseline::default(),
+            )
+            .await
+        }
+
+        #[cfg(feature = "test-support")]
+        async fn autonomous_autopilot_fixture_with_baseline(
+            key: &str,
+            baseline: factory_native::lead::DocumentationBaseline,
+        ) -> (Fixture, Arc<App>, Arc<Mutex<Vec<Value>>>, String) {
             unsafe {
                 std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1");
                 std::env::set_var("FACTORY_ENVIRONMENT_TEST_BUILDER", "1");
             }
             let master_key = structured_lead_master_key();
             let (url, calls) = autopilot_upstream().await;
-            let fixture = setup_with_projects_root(
+            let mut fixture = setup_with_projects_root(
                 Some(&master_key),
                 &url,
                 &url,
                 profile_content(),
                 Some(std::env::temp_dir()),
+            )
+            .await;
+            configure_project_test_policy(
+                &mut fixture,
+                baseline,
+                factory_native::planning::route::PlanningWorkflowPolicy::default(),
             )
             .await;
             fixture
@@ -35449,8 +35730,11 @@ mod tests {
         #[cfg(feature = "test-support")]
         #[tokio::test]
         async fn autopilot_rebuilds_a_missing_openspec_projection_without_reauthoring() {
-            let (fixture, app, calls, intake_id) =
-                autonomous_autopilot_fixture("autopilot-openspec-recovery").await;
+            let (fixture, app, calls, intake_id) = autonomous_autopilot_fixture_with_baseline(
+                "autopilot-openspec-recovery",
+                requires_readme_and_docs_baseline(),
+            )
+            .await;
             // Removing the committed documentation raises the lane to
             // FORMAL_SPEC, which requires a frozen SPEC and OpenSpec.
             std::fs::remove_file(fixture.repository.join("README.md")).unwrap();
@@ -36092,8 +36376,11 @@ mod tests {
         #[cfg(feature = "test-support")]
         #[tokio::test]
         async fn a_deeper_triage_floor_stops_reuse_of_a_weaker_frozen_plan() {
-            let (fixture, app, calls, intake_id) =
-                autonomous_autopilot_fixture("autopilot-lane-elevated").await;
+            let (fixture, app, calls, intake_id) = autonomous_autopilot_fixture_with_baseline(
+                "autopilot-lane-elevated",
+                requires_readme_and_docs_baseline(),
+            )
+            .await;
             let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
             prepare_autonomous_request(&app, &request)
                 .await
@@ -37315,7 +37602,7 @@ mod tests {
             let (url, calls) = structured_lead_upstream(behavior).await;
             // Projects root makes deterministic stack detection read the
             // fixture repository instead of treating it as greenfield.
-            let fixture = setup_with_projects_root(
+            let mut fixture = setup_with_projects_root(
                 Some(&master_key),
                 &url,
                 &url,
@@ -37374,6 +37661,15 @@ mod tests {
                 "pub fn structured_lead_fixture() {}\n",
             )
             .unwrap();
+            configure_project_test_policy(
+                &mut fixture,
+                factory_native::lead::DocumentationBaseline::default(),
+                factory_native::planning::route::PlanningWorkflowPolicy {
+                    max_plan_repair_attempts: Some(2),
+                    ..Default::default()
+                },
+            )
+            .await;
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
             let (status, created) = create_intake_with_amount(&fixture, key, Some(5_000_000)).await;
@@ -38983,7 +39279,18 @@ mod tests {
                 body["scope"]["project"]["configHash"],
                 fixture.config.config_hash
             );
-            assert_eq!(body["scope"]["profile"]["grantTerms"]["maxParallel"], 1);
+            assert_eq!(
+                body["scope"]["profile"]["grantTerms"]["maxParallel"],
+                fixture
+                    .profile
+                    .content
+                    .v2()
+                    .unwrap()
+                    .operations
+                    .max_in_flight_operations
+                    .get()
+                    .min(factory_native::lead::MAX_TECHNICAL_PARALLEL)
+            );
             assert_eq!(
                 body["scope"]["profile"]["grantTerms"]["objectiveClasses"],
                 json!(["feature", "maintenance", "refactor"])
@@ -39020,14 +39327,14 @@ mod tests {
                     .get()
             );
             assert_eq!(
-                body["scope"]["profile"]["progress"]["diagnoseAfterStagnantCheckpoints"],
+                body["scope"]["profile"]["progress"]["noDeltaThreshold"],
                 fixture
                     .profile
                     .content
                     .v2()
                     .unwrap()
                     .progress
-                    .diagnose_after_stagnant_checkpoints
+                    .no_delta_threshold
                     .get()
             );
 
@@ -39586,9 +39893,13 @@ mod tests {
                 .iter()
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>();
-            for artifact in ["PLAN", "WORKGRAPH", "SPEC", "OPENSPEC"] {
+            for artifact in ["PLAN", "WORKGRAPH", "SPEC"] {
                 assert!(missing.contains(&artifact), "{artifact}: {missing:?}");
             }
+            assert!(
+                !missing.contains(&"OPENSPEC"),
+                "OpenSpec is optional unless planning policy requires it: {missing:?}"
+            );
             assert_eq!(detail["planning"]["participantPlan"]["required"], true);
             assert_eq!(detail["planning"]["participantPlan"]["present"], false);
 
@@ -40733,7 +41044,18 @@ mod tests {
 
         #[tokio::test]
         async fn compile_plan_repairs_a_partial_artifact_set() {
-            let fixture = setup().await;
+            let mut fixture = setup().await;
+            configure_project_test_policy(
+                &mut fixture,
+                requires_readme_and_docs_baseline(),
+                factory_native::planning::route::PlanningWorkflowPolicy {
+                    required_artifacts: vec![
+                        factory_native::planning::route::PlanningArtifactKind::Stack,
+                    ],
+                    ..Default::default()
+                },
+            )
+            .await;
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
             let (status, created) = create_intake(&fixture, "request-api-repair-plan").await;
@@ -40811,8 +41133,8 @@ mod tests {
             assert_eq!(repaired["alreadyPlanned"], true);
             assert!(repaired["graph"].is_object());
             assert_eq!(repaired["missingArtifacts"], json!([]));
-            assert_eq!(repaired["reviewStatus"], "AUTO_APPROVED");
-            assert_eq!(repaired["ready"], true);
+            assert_eq!(repaired["reviewStatus"], "AUTO_APPROVED", "{repaired}");
+            assert_eq!(repaired["ready"], true, "{repaired}");
             let plan_after = fixture
                 .app
                 .db
@@ -42589,6 +42911,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -42707,6 +43032,10 @@ mod tests {
                 reviewer_plan,
                 &proposal.commands,
                 &[],
+                &factory_native::lead::QualityPolicy {
+                    required_kinds: vec!["build".into(), "test".into()],
+                    required_tags: Vec::new(),
+                },
             )
             .unwrap();
             dod.validate().unwrap();
@@ -43174,6 +43503,7 @@ mod tests {
                     image: "factory/environment-builder".into(),
                     digest: format!("sha256:{}", "a".repeat(64)),
                     platform: "x86_64-linux".into(),
+                    platforms: Vec::new(),
                     policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                     default_nixpkgs:
                         "github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into(),
@@ -43345,6 +43675,7 @@ mod tests {
                     image: "factory/environment-builder".into(),
                     digest: format!("sha256:{}", "a".repeat(64)),
                     platform: "x86_64-linux".into(),
+                    platforms: Vec::new(),
                     policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                     default_nixpkgs:
                         "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d".into(),
@@ -43538,6 +43869,7 @@ mod tests {
                     image: "factory/environment-builder".into(),
                     digest: format!("sha256:{}", "a".repeat(64)),
                     platform: "x86_64-linux".into(),
+                    platforms: Vec::new(),
                     policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                     default_nixpkgs:
                         "github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into(),
@@ -43607,6 +43939,7 @@ mod tests {
                     image: "factory/environment-builder".into(),
                     digest: format!("sha256:{}", "a".repeat(64)),
                     platform: "x86_64-linux".into(),
+                    platforms: Vec::new(),
                     policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                     default_nixpkgs:
                         "github:NixOS/nixpkgs/2222222222222222222222222222222222222222".into(),
@@ -43856,6 +44189,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -44021,6 +44357,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -44161,6 +44500,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -44425,6 +44767,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -45308,6 +45653,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await
@@ -45390,6 +45738,9 @@ mod tests {
                         dependencies: None,
 
                         environment: None,
+                        documentation_baseline: Default::default(),
+                        platforms: Vec::new(),
+                        planning: Default::default(),
                     },
                 )
                 .await

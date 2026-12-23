@@ -81,6 +81,9 @@ pub struct ProjectTreeProjection {
     pub entries: Vec<ProjectTreeEntry>,
     pub truncated: bool,
     pub skipped_entries: usize,
+    /// Opaque cursor for the next page; absent when the listing is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub provenance: &'static str,
 }
 
@@ -132,6 +135,9 @@ pub struct ProjectRefsProjection {
     pub head: Option<String>,
     pub refs: Vec<ProjectRef>,
     pub truncated: bool,
+    /// Opaque cursor for the next page; absent when the listing is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub provenance: &'static str,
 }
 
@@ -152,11 +158,47 @@ pub fn list_project_files(
     requested_ref: Option<&str>,
     requested_path: &str,
 ) -> Result<ProjectTreeProjection, ProjectFilesError> {
+    list_project_files_page(
+        project_id,
+        repository,
+        expected_identity,
+        base_commit,
+        requested_ref,
+        requested_path,
+        MAX_TREE_ENTRIES,
+        None,
+    )
+}
+
+/// List one bounded page of a directory at an exact commit. `cursor` is the
+/// opaque cursor returned by the previous page (`None` for the first page) and
+/// `limit` is clamped to the configured technical maximum by the caller.
+#[allow(clippy::too_many_arguments)]
+pub fn list_project_files_page(
+    project_id: &str,
+    repository: &Path,
+    expected_identity: &str,
+    base_commit: &str,
+    requested_ref: Option<&str>,
+    requested_path: &str,
+    limit: usize,
+    cursor: Option<&str>,
+) -> Result<ProjectTreeProjection, ProjectFilesError> {
     validate_tree_path(requested_path, true)?;
+    if limit == 0 || limit > crate::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX {
+        return Err(ProjectFilesError::Invalid(
+            "directory page size is outside the supported bounds".into(),
+        ));
+    }
+    let offset = parse_cursor(cursor)?;
+    let read_limit = offset
+        .saturating_add(limit)
+        .saturating_add(1)
+        .min(crate::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX.saturating_mul(4));
     let (repository, revision) =
         resolve_revision(repository, expected_identity, base_commit, requested_ref)?;
-    let (raw_entries, truncated) = if requested_path.is_empty() {
-        list_tree_records(&repository, &revision.tree)?
+    let (raw_entries, raw_truncated) = if requested_path.is_empty() {
+        list_tree_records(&repository, &revision.tree, read_limit)?
     } else {
         let entry = exact_entry(&repository, &revision.commit, requested_path)?;
         if entry.kind != TreeEntryKind::Directory {
@@ -164,10 +206,12 @@ pub fn list_project_files(
                 "path is not a repository directory".into(),
             ));
         }
-        list_tree_records(&repository, &entry.object_id)?
+        list_tree_records(&repository, &entry.object_id, read_limit)?
     };
-    let mut entries = Vec::with_capacity(raw_entries.len());
+    let mut entries = Vec::with_capacity(limit.min(raw_entries.len()));
     let mut skipped_entries = 0usize;
+    let mut safe_index = 0usize;
+    let mut has_more = false;
     for entry in raw_entries {
         if !is_safe_entry_name(&entry.name) {
             skipped_entries += 1;
@@ -182,6 +226,14 @@ pub fn list_project_files(
             skipped_entries += 1;
             continue;
         }
+        if safe_index < offset {
+            safe_index += 1;
+            continue;
+        }
+        if entries.len() == limit {
+            has_more = true;
+            break;
+        }
         entries.push(ProjectTreeEntry {
             name: entry.name,
             path,
@@ -190,14 +242,17 @@ pub fn list_project_files(
             object_id: entry.object_id,
             size: entry.size,
         });
+        safe_index += 1;
     }
+    let next_cursor = has_more.then(|| (offset + entries.len()).to_string());
     Ok(ProjectTreeProjection {
         project_id: project_id.to_owned(),
         revision,
         path: requested_path.to_owned(),
         entries,
-        truncated,
+        truncated: has_more || raw_truncated,
         skipped_entries,
+        next_cursor,
         provenance: PROVENANCE,
     })
 }
@@ -283,27 +338,54 @@ pub fn list_project_refs(
     expected_identity: &str,
     base_commit: &str,
 ) -> Result<ProjectRefsProjection, ProjectFilesError> {
+    list_project_refs_page(
+        project_id,
+        repository,
+        expected_identity,
+        base_commit,
+        MAX_REFS,
+        None,
+    )
+}
+
+/// List one bounded page of branch refs for the revision selector.
+pub fn list_project_refs_page(
+    project_id: &str,
+    repository: &Path,
+    expected_identity: &str,
+    base_commit: &str,
+    limit: usize,
+    cursor: Option<&str>,
+) -> Result<ProjectRefsProjection, ProjectFilesError> {
     validate_commit_id(base_commit)?;
+    if limit == 0 || limit > crate::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX {
+        return Err(ProjectFilesError::Invalid(
+            "ref page size is outside the supported bounds".into(),
+        ));
+    }
+    let offset = parse_cursor(cursor)?;
+    let read_limit = offset
+        .saturating_add(limit)
+        .saturating_add(1)
+        .min(crate::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX.saturating_mul(4));
     let repository = bind_repository(repository, expected_identity)?;
     ensure_commit(&repository, base_commit)?;
+    let count_arg = format!("--count={}", read_limit.max(1));
     let output = run_git(
         &repository,
         &[
             "for-each-ref",
-            "--count=201",
+            &count_arg,
             "--format=%(refname:short)%00%(objectname)%00%(objecttype)",
             "refs/heads",
         ],
     )?;
     let mut refs = Vec::new();
+    let mut safe_index = 0usize;
     let mut truncated = false;
     for line in output.stdout.split(|byte| *byte == b'\n') {
         if line.is_empty() {
             continue;
-        }
-        if refs.len() == MAX_REFS {
-            truncated = true;
-            break;
         }
         let fields: Vec<&[u8]> = line.split(|byte| *byte == 0).collect();
         if fields.len() != 3 {
@@ -320,12 +402,22 @@ pub fn list_project_refs(
         if !is_safe_ref_name(name) || !is_object_id(commit) || object_type != "commit" {
             continue;
         }
+        if safe_index < offset {
+            safe_index += 1;
+            continue;
+        }
+        if refs.len() == limit {
+            truncated = true;
+            break;
+        }
         refs.push(ProjectRef {
             name: name.to_owned(),
             kind: ProjectRefKind::Branch,
             commit: commit.to_ascii_lowercase(),
         });
+        safe_index += 1;
     }
+    let next_cursor = truncated.then(|| (offset + refs.len()).to_string());
     let head = run_git(&repository, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()
         .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -337,8 +429,24 @@ pub fn list_project_refs(
         head,
         refs,
         truncated,
+        next_cursor,
         provenance: PROVENANCE,
     })
+}
+
+fn parse_cursor(cursor: Option<&str>) -> Result<usize, ProjectFilesError> {
+    let Some(cursor) = cursor.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(0);
+    };
+    let offset = cursor
+        .parse::<usize>()
+        .map_err(|_| ProjectFilesError::Invalid("listing cursor is invalid".into()))?;
+    if offset > 1_000_000 {
+        return Err(ProjectFilesError::Invalid(
+            "listing cursor is outside the supported bounds".into(),
+        ));
+    }
+    Ok(offset)
 }
 
 fn bind_repository(
@@ -421,6 +529,7 @@ fn ensure_commit(repository: &Path, commit: &str) -> Result<(), ProjectFilesErro
 fn list_tree_records(
     repository: &Path,
     tree: &str,
+    limit: usize,
 ) -> Result<(Vec<RawTreeEntry>, bool), ProjectFilesError> {
     if !is_object_id(tree) {
         return Err(ProjectFilesError::Invalid(
@@ -455,7 +564,7 @@ fn list_tree_records(
         if record.is_empty() {
             continue;
         }
-        if entries.len() == MAX_TREE_ENTRIES {
+        if entries.len() >= limit {
             truncated = true;
             break;
         }
@@ -1056,6 +1165,81 @@ mod tests {
         .unwrap();
         assert!(listing.truncated);
         assert_eq!(listing.entries.len(), MAX_TREE_ENTRIES);
+    }
+
+    #[test]
+    fn tree_pages_return_next_cursor_without_duplicates_or_gaps() {
+        let fixture = TempRepo::new();
+        fs::create_dir_all(fixture.path.join("many")).unwrap();
+        for index in 0..25 {
+            fs::write(
+                fixture.path.join(format!("many/file-{index:03}.txt")),
+                format!("{index}\n"),
+            )
+            .unwrap();
+        }
+        git(&fixture.path, &["add", "--all"]);
+        git(&fixture.path, &["commit", "-qm", "many"]);
+        let commit = git(&fixture.path, &["rev-parse", "HEAD"]);
+        let first = list_project_files_page(
+            "project-1",
+            &fixture.path,
+            &fixture.identity,
+            &commit,
+            Some(&commit),
+            "many",
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(first.entries.len(), 10);
+        assert!(first.truncated);
+        let cursor = first.next_cursor.clone().expect("next cursor");
+        let second = list_project_files_page(
+            "project-1",
+            &fixture.path,
+            &fixture.identity,
+            &commit,
+            Some(&commit),
+            "many",
+            10,
+            Some(&cursor),
+        )
+        .unwrap();
+        assert_eq!(second.entries.len(), 10);
+        assert!(
+            second
+                .entries
+                .iter()
+                .all(|entry| !first.entries.iter().any(|first| first.path == entry.path))
+        );
+        let third = list_project_files_page(
+            "project-1",
+            &fixture.path,
+            &fixture.identity,
+            &commit,
+            Some(&commit),
+            "many",
+            10,
+            second.next_cursor.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(third.entries.len(), 5);
+        assert!(!third.truncated);
+        assert!(third.next_cursor.is_none());
+        assert!(
+            list_project_files_page(
+                "project-1",
+                &fixture.path,
+                &fixture.identity,
+                &commit,
+                Some(&commit),
+                "many",
+                10,
+                Some("not-a-cursor"),
+            )
+            .is_err()
+        );
     }
 
     #[test]

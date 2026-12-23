@@ -938,6 +938,37 @@ export function Runtime() {
                     ? t("runtime.policy.modelReceipts")
                     : t("runtime.policy.deterministicReceipts")}
                 </dd>
+                <dt>{t("runtime.policy.storage")}</dt>
+                <dd>
+                  {t("runtime.policy.storageSummary", {
+                    pageSize: settings.storage?.eventPageSize ?? 200,
+                    payloadBytes: settings.storage?.maxPayloadBytes ?? 1048576,
+                    retention:
+                      settings.storage?.retentionDays === null ||
+                      settings.storage?.retentionDays === undefined
+                        ? t("runtime.policy.unlimited")
+                        : t("runtime.policy.retentionDays", {
+                            days: settings.storage.retentionDays,
+                          }),
+                  })}
+                </dd>
+                <dt>{t("runtime.policy.progress")}</dt>
+                <dd>
+                  {settings.progress?.enabled === false
+                    ? t("runtime.policy.progressDisabled")
+                    : t("runtime.policy.progressSummary", {
+                        identical:
+                          settings.progress?.identicalFailureThreshold ?? 3,
+                        noDelta: settings.progress?.noDeltaThreshold ?? 4,
+                        action: settings.progress?.action ?? "DIAGNOSE",
+                      })}
+                </dd>
+                <dt>{t("runtime.policy.platforms")}</dt>
+                <dd>
+                  {(
+                    settings.environmentBuilder?.platforms ?? ["x86_64-linux"]
+                  ).join(", ")}
+                </dd>
                 <dt>{t("runtime.policy.updated")}</dt>
                 <dd>{formatDate(settings.updatedAt)}</dd>
               </dl>

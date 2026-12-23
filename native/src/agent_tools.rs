@@ -30,13 +30,11 @@ pub const MAX_SCOPE_PATH_CHARS: usize = 512;
 pub const MAX_SCOPE_URL_CHARS: usize = 2_048;
 pub const MAX_SCOPE_LEASE_CHARS: usize = 256;
 pub const MAX_TOOL_SCHEMA_BYTES: usize = 64 * 1024;
-pub const MAX_GRANTS_PER_ATTEMPT_HARD: u32 = 64;
+pub const MAX_GRANTS_PER_ATTEMPT_HARD: u32 = 65_535;
 pub const MAX_GRANT_TTL_SECS_HARD: u32 = 86_400;
-pub const MAX_REPLANS_HARD: u32 = 10;
-pub const DEFAULT_MAX_GRANTS_PER_ATTEMPT: u32 = 32;
+pub const MAX_REPLANS_HARD: u32 = 1_000_000;
 pub const DEFAULT_GRANT_TTL_SECS: u32 = 900;
 pub const DEFAULT_MAX_TTL_SECS: u32 = 3_600;
-pub const DEFAULT_MAX_REPLANS_BEFORE_ESCALATION: u32 = 2;
 pub const DEFAULT_SOURCE_MANIFEST_VALUE: &str = "SEEDED_DEFAULT";
 pub const OWNER_SOURCE_MANIFEST_VALUE: &str = "OWNER";
 
@@ -192,10 +190,15 @@ pub struct AgentToolAcquisitionPolicy {
     pub trusted_sources: Vec<String>,
     pub auto_grant_classes: Vec<ToolCapabilityClass>,
     pub owner_grant_classes: Vec<ToolCapabilityClass>,
-    pub max_grants_per_attempt: u32,
+    /// `None`/`null` means unlimited. Optional visible budget.
+    #[serde(default)]
+    pub max_grants_per_attempt: Option<u32>,
+    /// Technical grant TTL; always bounded and required.
     pub grant_ttl_secs: u32,
     pub max_ttl_secs: u32,
-    pub max_replans_before_escalation: u32,
+    /// `None`/`null` means unlimited. Optional visible budget.
+    #[serde(default)]
+    pub max_replans_before_escalation: Option<u32>,
     pub on_missing_tool: MissingToolAction,
 }
 
@@ -230,10 +233,10 @@ impl AgentToolAcquisitionPolicy {
                 ToolCapabilityClass::Secrets,
                 ToolCapabilityClass::ExecuteArbitrary,
             ],
-            max_grants_per_attempt: DEFAULT_MAX_GRANTS_PER_ATTEMPT,
+            max_grants_per_attempt: None,
             grant_ttl_secs: DEFAULT_GRANT_TTL_SECS,
             max_ttl_secs: DEFAULT_MAX_TTL_SECS,
-            max_replans_before_escalation: DEFAULT_MAX_REPLANS_BEFORE_ESCALATION,
+            max_replans_before_escalation: None,
             on_missing_tool: MissingToolAction::AutoGrantThenReplan,
         }
     }
@@ -293,7 +296,10 @@ impl AgentToolAcquisitionPolicy {
                 ));
             }
         }
-        if !(1..=MAX_GRANTS_PER_ATTEMPT_HARD).contains(&self.max_grants_per_attempt) {
+        if self
+            .max_grants_per_attempt
+            .is_some_and(|value| !(1..=MAX_GRANTS_PER_ATTEMPT_HARD).contains(&value))
+        {
             return Err(AgentToolError::Invalid(
                 "maxGrantsPerAttempt is out of range",
             ));
@@ -304,7 +310,10 @@ impl AgentToolAcquisitionPolicy {
         {
             return Err(AgentToolError::Invalid("grant TTL bounds are invalid"));
         }
-        if self.max_replans_before_escalation > MAX_REPLANS_HARD {
+        if self
+            .max_replans_before_escalation
+            .is_some_and(|value| value > MAX_REPLANS_HARD)
+        {
             return Err(AgentToolError::Invalid(
                 "maxReplansBeforeEscalation is out of range",
             ));
@@ -325,6 +334,10 @@ impl AgentToolAcquisitionPolicy {
             .iter()
             .any(|source| source == source_id)
     }
+}
+
+fn option_budget_label(value: Option<u32>) -> String {
+    value.map_or_else(|| "unlimited".to_owned(), |value| value.to_string())
 }
 
 /// `source_manifest` is field-level provenance, matching the scheduler-policy
@@ -357,8 +370,8 @@ pub fn policy_source_manifest(policy: &AgentToolAcquisitionPolicy) -> BTreeMap<S
         ),
         (
             "maxGrantsPerAttempt",
-            normalized.max_grants_per_attempt.to_string(),
-            default.max_grants_per_attempt.to_string(),
+            option_budget_label(normalized.max_grants_per_attempt),
+            option_budget_label(default.max_grants_per_attempt),
         ),
         (
             "grantTtlSecs",
@@ -372,8 +385,8 @@ pub fn policy_source_manifest(policy: &AgentToolAcquisitionPolicy) -> BTreeMap<S
         ),
         (
             "maxReplansBeforeEscalation",
-            normalized.max_replans_before_escalation.to_string(),
-            default.max_replans_before_escalation.to_string(),
+            option_budget_label(normalized.max_replans_before_escalation),
+            option_budget_label(default.max_replans_before_escalation),
         ),
         (
             "onMissingTool",

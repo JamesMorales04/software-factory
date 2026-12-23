@@ -760,9 +760,10 @@ pub(super) async fn insert_enabled_campaign_admission_in_tx(
         },
         scope_sha256: scope_sha256.to_owned(),
         progress: crate::execution_policy::ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
-            observation_timeout_secs: std::num::NonZeroU32::new(3_600).unwrap(),
+            enabled: true,
+            identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         },
         operations: crate::execution_policy::OperationLimits {

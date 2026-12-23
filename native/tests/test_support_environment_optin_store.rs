@@ -64,6 +64,7 @@ fn frozen_pair(
         image: "fixture/environment-builder".into(),
         digest: format!("sha256:{}", "a".repeat(64)),
         platform: "x86_64-linux".into(),
+        platforms: vec!["x86_64-linux".into()],
         policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
         default_nixpkgs: format!("github:NixOS/nixpkgs/{}", "2".repeat(40)),
         status: EnvironmentBuilderStatus::Ready,

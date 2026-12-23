@@ -34,9 +34,8 @@ pub const MAX_TOOL_CALL_TIMEOUT_SECS: u32 = 3_600;
 pub const MAX_OPERATION_BYTES: u32 = 64 * 1024 * 1024;
 pub const MAX_GENERATION_TOKENS: u32 = 1_000_000;
 pub const MAX_IN_FLIGHT_OPERATIONS: u32 = 32;
-pub const MAX_DIAGNOSE_AFTER_CHECKPOINTS: u32 = 100;
-pub const MAX_ESCALATE_AFTER_REPLANS: u32 = 100;
-pub const MAX_OBSERVATION_TIMEOUT_SECS: u32 = 3_600;
+/// High technical representation ceiling for evidence-delta thresholds.
+pub const MAX_PROGRESS_THRESHOLD: u32 = 1_000_000;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ExecutionProfileError {
@@ -561,22 +560,11 @@ fn validate_operation_limits(limits: &OperationLimits) -> Result<(), ExecutionPr
 }
 
 fn validate_progress_policy(policy: &ProgressPolicy) -> Result<(), ExecutionProfileError> {
-    if !(1..=MAX_DIAGNOSE_AFTER_CHECKPOINTS)
-        .contains(&policy.diagnose_after_stagnant_checkpoints.get())
+    if !(1..=MAX_PROGRESS_THRESHOLD).contains(&policy.identical_failure_threshold.get())
+        || !(1..=MAX_PROGRESS_THRESHOLD).contains(&policy.no_delta_threshold.get())
     {
         return Err(ExecutionProfileError::Invalid(format!(
-            "progress.diagnoseAfterStagnantCheckpoints must be between 1 and {MAX_DIAGNOSE_AFTER_CHECKPOINTS}"
-        )));
-    }
-    if !(1..=MAX_ESCALATE_AFTER_REPLANS).contains(&policy.escalate_after_unsuccessful_replans.get())
-    {
-        return Err(ExecutionProfileError::Invalid(format!(
-            "progress.escalateAfterUnsuccessfulReplans must be between 1 and {MAX_ESCALATE_AFTER_REPLANS}"
-        )));
-    }
-    if !(1..=MAX_OBSERVATION_TIMEOUT_SECS).contains(&policy.observation_timeout_secs.get()) {
-        return Err(ExecutionProfileError::Invalid(format!(
-            "progress.observationTimeoutSecs must be between 1 and {MAX_OBSERVATION_TIMEOUT_SECS}"
+            "progress thresholds must be between 1 and {MAX_PROGRESS_THRESHOLD}"
         )));
     }
     policy
@@ -692,9 +680,10 @@ mod tests {
 
     pub(super) fn progress_policy() -> ProgressPolicy {
         ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         }
     }
@@ -805,8 +794,7 @@ mod tests {
         assert!(content.validate().is_err());
 
         let mut content = valid_content();
-        content.progress.diagnose_after_stagnant_checkpoints =
-            NonZeroU32::new(MAX_DIAGNOSE_AFTER_CHECKPOINTS + 1).unwrap();
+        content.progress.no_delta_threshold = NonZeroU32::new(MAX_PROGRESS_THRESHOLD + 1).unwrap();
         assert!(content.validate().is_err());
 
         let mut content = valid_content();
@@ -841,7 +829,9 @@ mod tests {
             assert!(value.get(forbidden).is_none(), "{forbidden} must be absent");
         }
         assert!(value["operations"]["toolCallTimeoutSecs"].is_number());
-        assert!(value["progress"]["diagnoseAfterStagnantCheckpoints"].is_number());
+        assert!(value["progress"]["identicalFailureThreshold"].is_number());
+        assert!(value["progress"]["noDeltaThreshold"].is_number());
+        assert!(value["progress"].get("observationTimeoutSecs").is_none());
         assert!(value.get("schemaVersion").is_none());
     }
 

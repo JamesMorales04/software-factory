@@ -241,7 +241,7 @@ async fn core_restart_preserves_durable_project_action_and_events() {
     .json()
     .await
     .expect("events");
-    let kinds: Vec<&str> = events
+    let kinds: Vec<&str> = events["events"]
         .as_array()
         .expect("events array")
         .iter()

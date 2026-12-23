@@ -329,7 +329,8 @@ requested names; it is not a grant.
   create exactly one handoff, and a repeated resolution reuses the open one.
   The production Core path claims/runs the handoff with `run_planner` and the
   configured provider, records the Planner verdict, completes the handoff and
-  marks the request `RESOLVED`; after `max_replans_before_escalation` the request
+  marks the request `RESOLVED`; when `max_replans_before_escalation` is non-null
+  (`null` = unlimited after W6), after that many replans the request
   becomes `ESCALATED`. Without a master key, active Planner session or
   executable Planner route, Core escalates immediately with
   `REPLAN_RUNNER_UNAVAILABLE`; a runner/model failure escalates with

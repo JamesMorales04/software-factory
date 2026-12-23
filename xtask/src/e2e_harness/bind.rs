@@ -186,9 +186,10 @@ pub fn canonical_profile(name: &str, description: &str, provider: &str, model: &
             "maxInFlightOperations": 2,
         },
         "progress": {
-            "diagnoseAfterStagnantCheckpoints": 2,
-            "escalateAfterUnsuccessfulReplans": 1,
-            "observationTimeoutSecs": 300,
+            "enabled": true,
+            "identicalFailureThreshold": 2,
+            "noDeltaThreshold": 2,
+            "action": "DIAGNOSE",
         },
         "auto_start": {"enabled": true, "risk_classes": ["R0"]},
     })
@@ -280,9 +281,10 @@ fn observed_progress(profile: &Value) -> Value {
         .unwrap_or_default();
     let mut observed = serde_json::Map::new();
     for key in [
-        "diagnoseAfterStagnantCheckpoints",
-        "escalateAfterUnsuccessfulReplans",
-        "observationTimeoutSecs",
+        "enabled",
+        "identicalFailureThreshold",
+        "noDeltaThreshold",
+        "action",
     ] {
         observed.insert(
             key.to_string(),

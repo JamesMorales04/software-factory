@@ -1039,10 +1039,8 @@ fn load_environment_builder_runtime() -> EnvironmentBuilderRuntime {
     };
     let platform = env::var("FACTORY_RUNTIME_ENVIRONMENT_BUILDER_PLATFORM")
         .unwrap_or_else(|_| "x86_64-linux".into());
-    if platform != "x86_64-linux" {
-        return EnvironmentBuilderRuntime::unavailable(
-            "environment-builder platform is not supported",
-        );
+    if factory_native::runtime_config::validate_platform_token(&platform).is_err() {
+        return EnvironmentBuilderRuntime::unavailable("environment-builder platform is invalid");
     }
     let policy_revision = env::var("FACTORY_RUNTIME_ENVIRONMENT_BUILDER_POLICY_REVISION")
         .unwrap_or_else(|_| "nix-devenv-environment-v1".into());
@@ -3803,9 +3801,17 @@ async fn validate_environment_check_request(
             "the environment builder image/digest is incomplete",
         ));
     }
+    if factory_native::runtime_config::validate_platform_token(&input.plan.builder.platform)
+        .is_err()
+        || factory_native::runtime_config::validate_platform_token(&input.spec.platform).is_err()
+    {
+        return Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_UNSUPPORTED",
+            "the plan or spec platform is not a valid Nix system token",
+        ));
+    }
     if input.plan.builder.image != input.image
         || input.plan.builder.digest != input.digest
-        || input.plan.builder.platform != factory_native::planning::environment::DEFAULT_PLATFORM
         || input.plan.builder.policy_revision
             != factory_native::planning::environment::ENVIRONMENT_POLICY_REVISION
         || input.spec.builder_image != input.image
@@ -4264,9 +4270,16 @@ async fn validate_environment_request(
             "the environment builder image/digest is incomplete",
         ));
     }
+    if factory_native::runtime_config::validate_platform_token(&input.plan.builder.platform)
+        .is_err()
+    {
+        return Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_UNSUPPORTED",
+            "the plan platform is not a valid Nix system token",
+        ));
+    }
     if input.plan.builder.image != input.image
         || input.plan.builder.digest != input.digest
-        || input.plan.builder.platform != factory_native::planning::environment::DEFAULT_PLATFORM
         || input.plan.builder.policy_revision
             != factory_native::planning::environment::ENVIRONMENT_POLICY_REVISION
     {
@@ -9150,6 +9163,7 @@ exit 1
                 image: TEST_BUILDER_IMAGE.into(),
                 digest: TEST_BUILDER_DIGEST.into(),
                 platform: DEFAULT_PLATFORM.into(),
+                platforms: Vec::new(),
                 policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                 default_nixpkgs: String::new(),
                 status: EnvironmentBuilderStatus::Ready,

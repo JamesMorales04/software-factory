@@ -94,6 +94,15 @@ without modifying the file. `delete_file` removes one regular file (not a
 directory or symlink). `rename_file` moves one regular file within the allowed,
 non-excluded scope and rejects an existing destination.
 
+## Acquisition policy budgets
+
+`AgentToolAcquisitionPolicy.maxGrantsPerAttempt` and
+`maxReplansBeforeEscalation` are optional nullable budgets: `null` means
+unlimited and is shown explicitly in Office. `grantTtlSecs`/`maxTtlSecs` remain
+required technical TTL bounds (`maxTtlSecs <= 86400`). The high validation
+ceilings (65535 grants, 1,000,000 replans) are representation limits, not
+product caps.
+
 ## Verification
 
 Focused tests cover registry/pack validation with read-only packs, catalog

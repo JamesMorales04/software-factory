@@ -157,7 +157,7 @@ must be one of {classes:?}; proposal.qualityProfile must be {quality}; riskClass
 {environment_instruction} The verifier executes checks in the frozen project environment, not a \
 global language image. Do not assume cargo, rustc, python3, node, npm or any other executable exists \
 unless the environment proposal or committed conventions provide it. \
-budget.timeoutSecs={timeout_secs}; route must be {route:?}; maxParallel=1; \
+proposal.budget is optional; if present its timeoutSecs must be zero or at most {timeout_secs}; route must be {route:?}; maxParallel=1; \
 for a change intent, `proposal` is required and workUnits must be an EMPTY array: the bounded \
 Core Planner owns decomposition, so do not invent implementation units, ids or per-unit paths. \
 Check ids must be unique. For informational or audit, omit \
@@ -664,6 +664,9 @@ mod tests {
             dependencies: Default::default(),
 
             environment: Default::default(),
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         };
         let action = ActionBinding {
             id: "action-1".into(),
@@ -731,9 +734,10 @@ mod tests {
                 max_in_flight_operations: std::num::NonZeroU32::new(4).unwrap(),
             },
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-                observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+                enabled: true,
+                identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+                action: crate::execution_policy::ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             expires_at: chrono::Utc::now() + chrono::Duration::days(1),

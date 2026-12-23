@@ -719,9 +719,10 @@ async fn settings_stage(
                     "maxInFlightOperations": 2
                 },
                 "progress": {
-                    "diagnoseAfterStagnantCheckpoints": 2,
-                    "escalateAfterUnsuccessfulReplans": 1,
-                    "observationTimeoutSecs": 300
+                    "enabled": true,
+                    "identicalFailureThreshold": 3,
+                    "noDeltaThreshold": 2,
+                    "action": "DIAGNOSE"
                 },
                 "auto_start": {"enabled": true, "risk_classes": ["R0"]}
             }),

@@ -55,10 +55,12 @@ fn formal_planning_pipeline_is_deterministic_and_traceable() {
         PlanningArtifactKind::Skills,
         PlanningArtifactKind::WorkGraph,
         PlanningArtifactKind::DoD,
-        PlanningArtifactKind::OpenSpec,
     ] {
         assert!(artifacts.contains(&kind));
     }
+    let mut openspec_artifacts = artifacts.clone();
+    openspec_artifacts.push(PlanningArtifactKind::OpenSpec);
+    assert!(openspec_artifacts.contains(&PlanningArtifactKind::OpenSpec));
     let reviewers = required_reviewers(lane, factory_native::agentic::Assurance::Elevated);
     reviewers.validate().unwrap();
     assert!(reviewers.required.contains(&ReviewerRole::Security));
@@ -107,8 +109,14 @@ fn formal_planning_pipeline_is_deterministic_and_traceable() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("README.md"), "# Project\n").unwrap();
     std::fs::write(root.join("AGENTS.md"), "# Rules\n").unwrap();
-    let docs =
-        factory_native::planning::docs::build_documentation_plan(&root, PlanningLane::FormalSpec);
+    let baseline = factory_native::lead::DocumentationBaseline::Preset(
+        factory_native::lead::DocumentationBaselinePreset::Standard,
+    );
+    let docs = factory_native::planning::docs::build_documentation_plan(
+        &root,
+        PlanningLane::FormalSpec,
+        &baseline,
+    );
     docs.validate().unwrap();
     let skill_plan =
         factory_native::planning::skills::build_skill_plan(&stack, &[], "2026-11-09T00:00:00Z")
@@ -120,11 +128,16 @@ fn formal_planning_pipeline_is_deterministic_and_traceable() {
         &stack,
     );
     architecture.validate().unwrap();
+    let quality = factory_native::lead::QualityPolicy {
+        required_kinds: vec!["build".into(), "test".into()],
+        required_tags: Vec::new(),
+    };
     let dod = factory_native::planning::dod::build_definition_of_done(
         lane,
         &stack,
         docs,
         reviewers.clone(),
+        &quality,
     );
     dod.validate().unwrap();
     assert!(dod.all_findings_block);

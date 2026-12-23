@@ -1,13 +1,16 @@
 //! Deterministic Definition of Done construction.
 //!
 //! The DoD is a Core-owned contract. It binds the project checks, the
-//! documentation baseline and the reviewer plan. A model may propose extra
-//! checks, but it cannot remove these checks or weaken `all_findings_block`.
+//! documentation baseline and the reviewer plan. Required coverage comes from
+//! the project's `QualityPolicy` (`requiredKinds`/`requiredTags`), not from
+//! hardcoded test/functional/negative keys or an AGENTS.md contract. A model
+//! may propose extra checks, but it cannot remove these checks or weaken
+//! `all_findings_block`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::agentic::StackProfile;
-use crate::lead::SpecCheck;
+use crate::lead::{QualityPolicy, SpecCheck};
 use crate::planning::environment::CommandRequirement;
 use crate::planning::{DefinitionOfDone, DocumentationPlan, PlanningLane, ReviewerPlan};
 
@@ -31,42 +34,55 @@ fn check(
     }
 }
 
-fn command_kind(key: &str) -> Option<(String, &'static str)> {
-    match key {
+/// Conventional environment command keys keep their established kind mapping;
+/// any other valid taxonomy key becomes its own check kind so custom workflows
+/// are not rejected by a closed key list.
+fn command_kind(key: &str) -> Option<(String, String)> {
+    let conventional = match key {
         "build" => Some((
-            "build".to_string(),
+            "build",
             "Build the project using the environment build command.",
         )),
         "lint" => Some((
-            "lint".to_string(),
+            "lint",
             "Lint the project using the environment lint command.",
         )),
         "format" => Some((
-            "format".to_string(),
+            "format",
             "Check formatting using the environment format command.",
         )),
         "typecheck" => Some((
-            "lint".to_string(),
+            "lint",
             "Typecheck the project using the environment typecheck command.",
         )),
         "test" => Some((
-            "test".to_string(),
+            "test",
             "Run the project test suite using the environment test command.",
         )),
         "functional" => Some((
-            "functional".to_string(),
+            "functional",
             "Verify functional behavior using the environment functional command.",
         )),
         "negative" => Some((
-            "negative".to_string(),
+            "negative",
             "Verify negative behavior using the environment negative command.",
         )),
         "run" => Some((
-            "functional".to_string(),
+            "functional",
             "Run the project using the environment run command.",
         )),
         _ => None,
+    };
+    if let Some((kind, description)) = conventional {
+        return Some((kind.to_string(), description.to_string()));
     }
+    if crate::lead::is_taxonomy_token(key) {
+        return Some((
+            key.to_owned(),
+            format!("Run the environment {key} command."),
+        ));
+    }
+    None
 }
 
 fn environment_command_check(
@@ -92,8 +108,7 @@ fn environment_command_check(
     }
 }
 
-fn append_documentation_and_agents_checks(
-    lane: PlanningLane,
+fn append_documentation_checks(
     documentation: &DocumentationPlan,
     project_checks: &mut Vec<SpecCheck>,
 ) {
@@ -116,7 +131,7 @@ fn append_documentation_and_agents_checks(
             .collect::<Vec<_>>();
         project_checks.push(check(
             &format!("doc-{}-{}", index + 1, slug.trim_matches('-')),
-            "functional".to_string(),
+            "documentation".to_string(),
             &format!(
                 "Required documentation is a regular non-empty file with a heading: {}",
                 item.path
@@ -125,36 +140,47 @@ fn append_documentation_and_agents_checks(
             60,
         ));
     }
-    if matches!(lane, PlanningLane::Delegated | PlanningLane::FormalSpec) {
-        project_checks.push(check(
-            "agents-contract",
-            "functional".to_string(),
-            "Verify the repository agent contract exists.",
-            &["test", "-s", "AGENTS.md"],
-            60,
-        ));
+}
+
+fn missing_quality_requirements(
+    checks: &[SpecCheck],
+    quality_policy: &QualityPolicy,
+) -> Vec<String> {
+    let present_kinds: BTreeSet<&str> = checks.iter().map(|check| check.kind.as_str()).collect();
+    let present_tags: BTreeSet<&str> = checks
+        .iter()
+        .flat_map(|check| check.tags.iter().map(String::as_str))
+        .collect();
+    let mut missing = Vec::new();
+    for kind in &quality_policy.required_kinds {
+        if !present_kinds.contains(kind.as_str()) {
+            missing.push(format!("kind:{kind}"));
+        }
     }
+    for tag in &quality_policy.required_tags {
+        if !present_tags.contains(tag.as_str()) {
+            missing.push(format!("tag:{tag}"));
+        }
+    }
+    missing
 }
 
 /// Build the minimum DoD from the environment proposal commands plus any
-/// additional environment checks. The command keys are stack-agnostic and the
-/// generated check ids are `env-<key>`. The contract requires at least Test,
-/// Functional and Negative coverage; a `run` command may supply Functional only
-/// when it is distinct from the Test command. Documentation and AGENTS checks
-/// are always retained and never satisfy the executable coverage requirement.
+/// additional environment checks, driven by the project's QualityPolicy. The
+/// generated check ids are `env-<key>`; custom command keys become custom check
+/// kinds. Documentation and reviewer requirements are retained and never
+/// satisfy policy coverage by themselves.
 pub fn build_definition_of_done_with_commands(
-    lane: PlanningLane,
+    _lane: PlanningLane,
     _stack: &StackProfile,
     documentation: DocumentationPlan,
     reviewer_plan: ReviewerPlan,
     commands: &BTreeMap<String, CommandRequirement>,
     env_checks: &[SpecCheck],
+    quality_policy: &QualityPolicy,
 ) -> Result<DefinitionOfDone, String> {
     let test_command = commands.get("test");
     let mut project_checks = Vec::new();
-    let mut has_test = false;
-    let mut has_functional = false;
-    let mut has_negative = false;
 
     for (key, requirement) in commands {
         let Some((kind, description)) = command_kind(key) else {
@@ -168,47 +194,26 @@ pub fn build_definition_of_done_with_commands(
             // functional evidence.
             continue;
         }
-        match kind.as_str() {
-            "test" => has_test = true,
-            "functional" => has_functional = true,
-            "negative" => has_negative = true,
-            _ => {}
-        }
         project_checks.push(environment_command_check(
             key,
             kind,
-            description,
+            &description,
             requirement,
         ));
     }
     for env_check in env_checks {
-        match env_check.kind.as_str() {
-            "test" => has_test = true,
-            "functional" => has_functional = true,
-            "negative" => has_negative = true,
-            _ => {}
-        }
         project_checks.push(env_check.clone());
     }
 
-    let mut missing = Vec::new();
-    if !has_test {
-        missing.push("test");
-    }
-    if !has_functional {
-        missing.push("functional");
-    }
-    if !has_negative {
-        missing.push("negative");
-    }
+    let missing = missing_quality_requirements(&project_checks, quality_policy);
     if !missing.is_empty() {
         return Err(format!(
-            "definition of done cannot be established: required test/functional/negative checks are missing ({})",
+            "definition of done cannot be established: quality policy requirements are missing ({})",
             missing.join(", ")
         ));
     }
 
-    append_documentation_and_agents_checks(lane, &documentation, &mut project_checks);
+    append_documentation_checks(&documentation, &mut project_checks);
     Ok(DefinitionOfDone {
         project_checks,
         unit_checks: Vec::new(),
@@ -218,41 +223,37 @@ pub fn build_definition_of_done_with_commands(
     })
 }
 
-fn legacy_placeholder_checks() -> Vec<SpecCheck> {
-    vec![
-        check(
-            "project-test",
-            "test".to_string(),
-            "Fail-closed placeholder: no environment test command was supplied.",
-            &["false"],
-            60,
-        ),
-        check(
-            "project-functional",
-            "functional".to_string(),
-            "Fail-closed placeholder: no environment functional command was supplied.",
-            &["false"],
-            60,
-        ),
-        check(
-            "project-negative",
-            "negative".to_string(),
-            "Fail-closed placeholder: no environment negative command was supplied.",
-            &["false"],
-            60,
-        ),
-    ]
+fn policy_placeholder_checks(quality_policy: &QualityPolicy) -> Vec<SpecCheck> {
+    let mut kinds = quality_policy.required_kinds.clone();
+    if kinds.is_empty() && !quality_policy.required_tags.is_empty() {
+        kinds.push("quality".into());
+    }
+    kinds
+        .into_iter()
+        .map(|kind| {
+            let mut check = check(
+                &format!("project-{kind}"),
+                kind.clone(),
+                &format!("Fail-closed placeholder: no environment {kind} command was supplied."),
+                &["false"],
+                60,
+            );
+            check.tags = quality_policy.required_tags.clone();
+            check
+        })
+        .collect()
 }
 
-/// Legacy DoD builder for callers without environment commands. It delegates
-/// to the command-aware builder with empty commands; when that contract cannot
-/// be established it emits explicit fail-closed placeholders instead of a
-/// documentation-only check.
+/// DoD builder for callers without environment commands. It delegates to the
+/// command-aware builder with empty commands; when that contract cannot be
+/// established it emits explicit fail-closed placeholders for the configured
+/// QualityPolicy kinds instead of a documentation-only check.
 pub fn build_definition_of_done(
     lane: PlanningLane,
     stack: &StackProfile,
     documentation: DocumentationPlan,
     reviewer_plan: ReviewerPlan,
+    quality_policy: &QualityPolicy,
 ) -> DefinitionOfDone {
     let empty = BTreeMap::new();
     match build_definition_of_done_with_commands(
@@ -262,11 +263,12 @@ pub fn build_definition_of_done(
         reviewer_plan.clone(),
         &empty,
         &[],
+        quality_policy,
     ) {
         Ok(definition) => definition,
         Err(_) => {
-            let mut project_checks = legacy_placeholder_checks();
-            append_documentation_and_agents_checks(lane, &documentation, &mut project_checks);
+            let mut project_checks = policy_placeholder_checks(quality_policy);
+            append_documentation_checks(&documentation, &mut project_checks);
             DefinitionOfDone {
                 project_checks,
                 unit_checks: Vec::new(),
@@ -282,6 +284,7 @@ pub fn build_definition_of_done(
 mod tests {
     use super::*;
     use crate::agentic::StackProfile;
+    use crate::lead::QualityPolicy;
     use crate::planning::environment::CommandRequirement;
     use crate::planning::{DocumentationItem, DocumentationPlan, PlanningLane, ReviewerPlan};
 
@@ -325,9 +328,20 @@ mod tests {
         }
     }
 
+    fn quality(kinds: &[&str], tags: &[&str]) -> QualityPolicy {
+        QualityPolicy {
+            required_kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+            required_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        }
+    }
+
     #[test]
-    fn arbitrary_language_commands_generate_stack_agnostic_checks() {
-        let commands = elixir_commands();
+    fn arbitrary_language_and_custom_command_keys_generate_stack_agnostic_checks() {
+        let commands = BTreeMap::from([
+            ("build".into(), command(&["mix", "compile"])),
+            ("smoke".into(), command(&["mix", "run", "--smoke"])),
+        ]);
+        let policy = quality(&["build", "smoke"], &[]);
         let dod = build_definition_of_done_with_commands(
             PlanningLane::FormalSpec,
             &elixir_stack(),
@@ -335,19 +349,12 @@ mod tests {
             ReviewerPlan::for_lane(PlanningLane::FormalSpec, true),
             &commands,
             &[],
+            &policy,
         )
         .unwrap();
         dod.validate().unwrap();
         assert!(dod.all_findings_block);
-        for (key, kind) in [
-            ("build", "build".to_string()),
-            ("format", "format".to_string()),
-            ("functional", "functional".to_string()),
-            ("lint", "lint".to_string()),
-            ("negative", "negative".to_string()),
-            ("test", "test".to_string()),
-            ("typecheck", "lint".to_string()),
-        ] {
+        for (key, kind) in [("build", "build"), ("smoke", "smoke")] {
             let check = dod
                 .project_checks
                 .iter()
@@ -355,22 +362,20 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing env-{key}"));
             assert_eq!(check.kind, kind);
             assert_eq!(check.command, commands[key].argv);
-            assert!(!check.id.contains("elixir"));
-            assert!(!check.id.contains("rust"));
             assert!(!check.command.iter().any(|value| value.contains("cargo")));
         }
         assert!(
-            dod.project_checks
+            !dod.project_checks
                 .iter()
                 .any(|check| check.id == "agents-contract")
         );
     }
 
     #[test]
-    fn missing_functional_or_negative_returns_an_explicit_error() {
+    fn quality_policy_drives_required_coverage_and_missing_kinds_error() {
         let stack = elixir_stack();
         let reviewer_plan = ReviewerPlan::for_lane(PlanningLane::FormalSpec, true);
-
+        let policy = quality(&["test", "functional", "negative"], &[]);
         let mut test_only = BTreeMap::new();
         test_only.insert("test".into(), command(&["mix", "test"]));
         let error = build_definition_of_done_with_commands(
@@ -380,48 +385,36 @@ mod tests {
             reviewer_plan.clone(),
             &test_only,
             &[],
+            &policy,
         )
         .unwrap_err();
-        assert!(
-            error.contains("required test/functional/negative"),
-            "{error}"
-        );
-        assert!(error.contains("functional"), "{error}");
-        assert!(error.contains("negative"), "{error}");
+        assert!(error.contains("kind:functional"), "{error}");
+        assert!(error.contains("kind:negative"), "{error}");
 
-        let mut same_run = test_only.clone();
-        same_run.insert("run".into(), command(&["mix", "test"]));
-        assert!(
-            build_definition_of_done_with_commands(
-                PlanningLane::FormalSpec,
-                &stack,
-                DocumentationPlan::default(),
-                reviewer_plan.clone(),
-                &same_run,
-                &[],
-            )
-            .is_err()
-        );
-
-        let mut distinct_run = BTreeMap::new();
-        distinct_run.insert("test".into(), command(&["mix", "test"]));
-        distinct_run.insert("run".into(), command(&["mix", "run"]));
-        let error = build_definition_of_done_with_commands(
-            PlanningLane::FormalSpec,
+        // An empty QualityPolicy accepts whatever commands the environment
+        // provides without hardcoding test/functional/negative.
+        let empty_policy = QualityPolicy::default();
+        let dod = build_definition_of_done_with_commands(
+            PlanningLane::Direct,
             &stack,
             DocumentationPlan::default(),
             reviewer_plan.clone(),
-            &distinct_run,
+            &test_only,
             &[],
+            &empty_policy,
         )
-        .unwrap_err();
-        assert!(error.contains("missing (negative)"), "{error}");
-
-        let mut complete = distinct_run;
-        complete.insert(
-            "negative".into(),
-            command(&["mix", "test", "test/negative_test.exs"]),
+        .unwrap();
+        assert!(
+            dod.project_checks
+                .iter()
+                .any(|check| check.id == "env-test")
         );
+
+        let mut complete = elixir_commands();
+        complete.remove("build");
+        complete.remove("format");
+        complete.remove("lint");
+        complete.remove("typecheck");
         let dod = build_definition_of_done_with_commands(
             PlanningLane::FormalSpec,
             &stack,
@@ -429,9 +422,9 @@ mod tests {
             reviewer_plan,
             &complete,
             &[],
+            &policy,
         )
         .unwrap();
-        assert!(dod.project_checks.iter().any(|check| check.id == "env-run"));
         assert!(
             dod.project_checks
                 .iter()
@@ -440,7 +433,53 @@ mod tests {
     }
 
     #[test]
-    fn documentation_and_agents_checks_are_retained_but_do_not_satisfy_coverage() {
+    fn required_tags_must_be_supplied_by_checks() {
+        let reviewer_plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let commands = BTreeMap::from([("test".into(), command(&["mix", "test"]))]);
+        let policy = quality(&["test"], &["security"]);
+        let error = build_definition_of_done_with_commands(
+            PlanningLane::Direct,
+            &elixir_stack(),
+            DocumentationPlan::default(),
+            reviewer_plan.clone(),
+            &commands,
+            &[],
+            &policy,
+        )
+        .unwrap_err();
+        assert!(error.contains("tag:security"), "{error}");
+
+        let mut tagged = SpecCheck {
+            id: "oracle-security".into(),
+            kind: "test".into(),
+            tags: vec!["security".into()],
+            description: "Security check.".into(),
+            command: vec!["mix".into(), "test".into()],
+            expect_exit: 0,
+            timeout_secs: 60,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        };
+        let dod = build_definition_of_done_with_commands(
+            PlanningLane::Direct,
+            &elixir_stack(),
+            DocumentationPlan::default(),
+            reviewer_plan,
+            &commands,
+            std::slice::from_ref(&tagged),
+            &policy,
+        )
+        .unwrap();
+        assert!(
+            dod.project_checks
+                .iter()
+                .any(|check| check.id == "oracle-security")
+        );
+        tagged.tags.clear();
+    }
+
+    #[test]
+    fn documentation_checks_are_retained_but_do_not_satisfy_coverage() {
         let documentation = DocumentationPlan {
             required: vec![DocumentationItem {
                 path: "docs/README.md".into(),
@@ -452,8 +491,11 @@ mod tests {
             ..DocumentationPlan::default()
         };
         let reviewer_plan = ReviewerPlan::for_lane(PlanningLane::FormalSpec, true);
+        let policy = quality(&["test"], &[]);
         let mut test_only = BTreeMap::new();
         test_only.insert("test".into(), command(&["mix", "test"]));
+        let mut wrong_policy = policy.clone();
+        wrong_policy.required_kinds.push("functional".into());
         let error = build_definition_of_done_with_commands(
             PlanningLane::FormalSpec,
             &elixir_stack(),
@@ -461,9 +503,10 @@ mod tests {
             reviewer_plan.clone(),
             &test_only,
             &[],
+            &wrong_policy,
         )
         .unwrap_err();
-        assert!(error.contains("functional"), "{error}");
+        assert!(error.contains("kind:functional"), "{error}");
 
         let dod = build_definition_of_done_with_commands(
             PlanningLane::FormalSpec,
@@ -472,6 +515,7 @@ mod tests {
             reviewer_plan,
             &elixir_commands(),
             &[],
+            &policy,
         )
         .unwrap();
         dod.validate().unwrap();
@@ -481,7 +525,7 @@ mod tests {
                 .any(|check| check.id == "doc-1-docs-README-md")
         );
         assert!(
-            dod.project_checks
+            !dod.project_checks
                 .iter()
                 .any(|check| check.id == "agents-contract")
         );
@@ -489,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn env_checks_can_supply_functional_and_negative_coverage() {
+    fn env_checks_can_supply_policy_coverage() {
         let mut commands = BTreeMap::new();
         commands.insert("test".into(), command(&["mix", "test"]));
         let env_checks = vec![
@@ -516,6 +560,7 @@ mod tests {
                 environment_spec_sha256: None,
             },
         ];
+        let policy = quality(&["test", "functional", "negative"], &[]);
         let dod = build_definition_of_done_with_commands(
             PlanningLane::Direct,
             &elixir_stack(),
@@ -523,6 +568,7 @@ mod tests {
             ReviewerPlan::for_lane(PlanningLane::Direct, true),
             &commands,
             &env_checks,
+            &policy,
         )
         .unwrap();
         dod.validate().unwrap();
@@ -545,38 +591,39 @@ mod tests {
     }
 
     #[test]
-    fn legacy_builder_without_commands_uses_fail_closed_placeholders() {
+    fn legacy_builder_without_commands_uses_policy_driven_fail_closed_placeholders() {
         let stack = StackProfile {
             languages: vec!["rust".into()],
             ..StackProfile::default()
         };
+        let policy = quality(&["test", "functional", "negative"], &[]);
         let dod = build_definition_of_done(
             PlanningLane::FormalSpec,
             &stack,
             DocumentationPlan::default(),
             ReviewerPlan::for_lane(PlanningLane::FormalSpec, true),
+            &policy,
         );
         dod.validate().unwrap();
         assert!(dod.all_findings_block);
-        assert!(
-            dod.project_checks
-                .iter()
-                .any(|check| check.id == "project-test")
-        );
-        assert!(
-            dod.project_checks
-                .iter()
-                .any(|check| check.id == "project-functional")
-        );
-        assert!(
-            dod.project_checks
-                .iter()
-                .any(|check| check.id == "project-negative")
-        );
+        for kind in ["test", "functional", "negative"] {
+            assert!(dod.project_checks.iter().any(
+                |check| check.id == format!("project-{kind}") && check.command == vec!["false"]
+            ));
+        }
         assert!(
             !dod.project_checks
                 .iter()
                 .any(|check| check.command.iter().any(|value| value.contains("README")))
         );
+
+        let empty = build_definition_of_done(
+            PlanningLane::Direct,
+            &stack,
+            DocumentationPlan::default(),
+            ReviewerPlan::for_lane(PlanningLane::Direct, false),
+            &QualityPolicy::default(),
+        );
+        assert!(empty.project_checks.is_empty());
     }
 }

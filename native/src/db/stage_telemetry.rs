@@ -27,6 +27,50 @@ const MAX_DELIVERY_ATTEMPTS: usize = 200;
 const MAX_RUN_EVENTS: usize = 1_000;
 const MAX_DETAIL_CHARS: usize = 500;
 
+const DEFAULT_STAGE_TELEMETRY_WINDOW: usize = 500;
+
+/// Runtime-configurable technical window for stage telemetry queries. The
+/// default matches the historical bounded technical window; configured values
+/// scale each per-table limit proportionally with a floor of one row.
+#[derive(Debug, Clone, Copy)]
+struct StageWindow {
+    runs: usize,
+    attempts: usize,
+    candidates: usize,
+    receipts: usize,
+    model_calls: usize,
+    provider_turns: usize,
+    sessions: usize,
+    delivery_attempts: usize,
+    run_events: usize,
+}
+
+impl StageWindow {
+    fn from_limit(limit: usize) -> Self {
+        let limit = limit.clamp(1, crate::runtime_config::STORAGE_PAGE_SIZE_HARD_MAX);
+        let scale = |base: usize| -> usize {
+            if limit == DEFAULT_STAGE_TELEMETRY_WINDOW {
+                base
+            } else {
+                base.saturating_mul(limit)
+                    .saturating_div(DEFAULT_STAGE_TELEMETRY_WINDOW)
+                    .max(1)
+            }
+        };
+        Self {
+            runs: scale(MAX_RUNS),
+            attempts: scale(MAX_ATTEMPTS),
+            candidates: scale(MAX_CANDIDATES),
+            receipts: scale(MAX_RECEIPTS),
+            model_calls: scale(MAX_MODEL_CALLS),
+            provider_turns: scale(MAX_PROVIDER_TURNS),
+            sessions: scale(MAX_SESSIONS),
+            delivery_attempts: scale(MAX_DELIVERY_ATTEMPTS),
+            run_events: scale(MAX_RUN_EVENTS),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RunRow {
     id: String,
@@ -119,6 +163,8 @@ impl Database {
         campaign_id: &str,
     ) -> Result<CampaignStageTelemetry, Error> {
         crate::workflow::validate_identifier("campaign id", campaign_id)?;
+        let storage = self.runtime_config().await?.storage;
+        let window = StageWindow::from_limit(storage.stage_telemetry_limit());
         let mut transaction = self.pool.begin().await?;
 
         let campaign: Option<(String, String, String, String)> = sqlx::query_as::query_as(
@@ -246,35 +292,35 @@ impl Database {
         .fetch_optional(&mut *transaction)
         .await?;
 
-        let runs = load_runs(&mut transaction, &campaign_id).await?;
-        let attempts = load_attempts(&mut transaction, &campaign_id).await?;
-        let candidates = load_candidates(&mut transaction, &campaign_id).await?;
-        let receipts = load_receipts(&mut transaction, &campaign_id).await?;
-        let gates = load_gates(&mut transaction, &campaign_id).await?;
+        let runs = load_runs(&mut transaction, &campaign_id, window).await?;
+        let attempts = load_attempts(&mut transaction, &campaign_id, window).await?;
+        let candidates = load_candidates(&mut transaction, &campaign_id, window).await?;
+        let receipts = load_receipts(&mut transaction, &campaign_id, window).await?;
+        let gates = load_gates(&mut transaction, &campaign_id, window).await?;
         let gate_revisions = load_gate_revision_counts(&mut transaction, &campaign_id).await?;
-        let model_calls = load_model_calls(&mut transaction, &campaign_id).await?;
-        let turns = load_provider_turns(&mut transaction, &campaign_id).await?;
-        let sessions = load_sessions(&mut transaction, &campaign_id).await?;
-        let worker_receipts = load_worker_receipts(&mut transaction, &campaign_id).await?;
-        let leases = load_leases(&mut transaction, &campaign_id).await?;
-        let run_events = load_run_events(&mut transaction, &campaign_id).await?;
-        let delivery_attempts = load_delivery(&mut transaction, &campaign_id).await?;
+        let model_calls = load_model_calls(&mut transaction, &campaign_id, window).await?;
+        let turns = load_provider_turns(&mut transaction, &campaign_id, window).await?;
+        let sessions = load_sessions(&mut transaction, &campaign_id, window).await?;
+        let worker_receipts = load_worker_receipts(&mut transaction, &campaign_id, window).await?;
+        let leases = load_leases(&mut transaction, &campaign_id, window).await?;
+        let run_events = load_run_events(&mut transaction, &campaign_id, window).await?;
+        let delivery_attempts = load_delivery(&mut transaction, &campaign_id, window).await?;
         let ledger_sequence: (i64,) =
             sqlx::query_as::query_as("SELECT COALESCE(MAX(sequence),0) FROM events")
                 .fetch_one(&mut *transaction)
                 .await?;
-        let runs_truncated = runs.len() == MAX_RUNS;
-        let attempts_truncated = attempts.len() == MAX_ATTEMPTS;
-        let candidates_truncated = candidates.len() == MAX_CANDIDATES;
-        let receipts_truncated = receipts.len() == MAX_RECEIPTS;
-        let model_calls_truncated = model_calls.len() == MAX_MODEL_CALLS;
-        let turns_truncated = turns.len() == MAX_PROVIDER_TURNS;
-        let sessions_truncated = sessions.len() == MAX_SESSIONS;
-        let worker_receipts_truncated = worker_receipts.len() == MAX_RECEIPTS;
-        let leases_truncated = leases.len() == MAX_ATTEMPTS;
-        let run_events_truncated = run_events.len() == MAX_RUN_EVENTS;
-        let gates_truncated = gates.len() == MAX_CANDIDATES;
-        let delivery_truncated = delivery_attempts.len() == MAX_DELIVERY_ATTEMPTS;
+        let runs_truncated = runs.len() == window.runs;
+        let attempts_truncated = attempts.len() == window.attempts;
+        let candidates_truncated = candidates.len() == window.candidates;
+        let receipts_truncated = receipts.len() == window.receipts;
+        let model_calls_truncated = model_calls.len() == window.model_calls;
+        let turns_truncated = turns.len() == window.provider_turns;
+        let sessions_truncated = sessions.len() == window.sessions;
+        let worker_receipts_truncated = worker_receipts.len() == window.receipts;
+        let leases_truncated = leases.len() == window.attempts;
+        let run_events_truncated = run_events.len() == window.run_events;
+        let gates_truncated = gates.len() == window.candidates;
+        let delivery_truncated = delivery_attempts.len() == window.delivery_attempts;
         let required_reviewers: Option<(i64,)> = sqlx::query_as::query_as(
             "SELECT reviewer_count FROM campaign_review_requirements WHERE campaign_id=?1",
         )
@@ -1163,13 +1209,14 @@ fn usage_from_receipts(receipts: &[ReceiptRow], complete: bool) -> StageUsage {
 async fn load_runs(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<RunRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT id,status,created_at FROM runs WHERE campaign_id=?1
          ORDER BY created_at DESC,id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_RUNS))
+    .bind(limit_i64(window.runs))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1186,6 +1233,7 @@ async fn load_runs(
 async fn load_attempts(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<AttemptRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT a.id,a.run_id,a.status,a.created_at
@@ -1193,7 +1241,7 @@ async fn load_attempts(
          WHERE r.campaign_id=?1 ORDER BY a.created_at DESC,a.id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_ATTEMPTS))
+    .bind(limit_i64(window.attempts))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1211,6 +1259,7 @@ async fn load_attempts(
 async fn load_candidates(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<CandidateRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT cd.id,cd.attempt_id,cd.created_at
@@ -1219,7 +1268,7 @@ async fn load_candidates(
          WHERE r.campaign_id=?1 ORDER BY cd.created_at DESC,cd.id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_CANDIDATES))
+    .bind(limit_i64(window.candidates))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1236,6 +1285,7 @@ async fn load_candidates(
 async fn load_receipts(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<ReceiptRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT q.receipt_id,q.candidate_id,q.role,q.result,q.mechanism,q.received_at,
@@ -1245,7 +1295,7 @@ async fn load_receipts(
          WHERE r.campaign_id=?1 ORDER BY q.received_at DESC,q.receipt_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_RECEIPTS))
+    .bind(limit_i64(window.receipts))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1272,6 +1322,7 @@ async fn load_receipts(
 async fn load_gates(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<GateRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT g.candidate_id,g.outcome,g.decided_at
@@ -1280,7 +1331,7 @@ async fn load_gates(
          WHERE r.campaign_id=?1 ORDER BY g.decided_at DESC,g.candidate_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_CANDIDATES))
+    .bind(limit_i64(window.candidates))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1319,6 +1370,7 @@ async fn load_gate_revision_counts(
 async fn load_model_calls(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<ModelCallRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT m.objective_id,m.purpose,m.state,m.usage_known,m.input_tokens,m.output_tokens,
@@ -1333,7 +1385,7 @@ async fn load_model_calls(
          ORDER BY m.created_at DESC,m.reservation_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_MODEL_CALLS))
+    .bind(limit_i64(window.model_calls))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1357,6 +1409,7 @@ async fn load_model_calls(
 async fn load_provider_turns(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<TurnRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT p.attempt_id,p.state,p.usage_known,p.input_tokens,p.output_tokens,p.cost_micros
@@ -1365,7 +1418,7 @@ async fn load_provider_turns(
          ORDER BY p.created_at DESC,p.reservation_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_PROVIDER_TURNS))
+    .bind(limit_i64(window.provider_turns))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1388,6 +1441,7 @@ async fn load_provider_turns(
 async fn load_sessions(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<SessionRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT s.attempt_id,s.state,COALESCE(s.error,'') AS error,
@@ -1397,7 +1451,7 @@ async fn load_sessions(
          ORDER BY s.updated_at DESC,s.session_record_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_SESSIONS))
+    .bind(limit_i64(window.sessions))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1416,6 +1470,7 @@ async fn load_sessions(
 async fn load_worker_receipts(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<(String, String)>, Error> {
     let rows = sqlx::query::query(
         "SELECT w.attempt_id,w.recorded_at FROM worker_receipts w
@@ -1423,7 +1478,7 @@ async fn load_worker_receipts(
          WHERE r.campaign_id=?1 ORDER BY w.recorded_at DESC,w.receipt_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_RECEIPTS))
+    .bind(limit_i64(window.receipts))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1434,6 +1489,7 @@ async fn load_worker_receipts(
 async fn load_leases(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    _window: StageWindow,
 ) -> Result<Vec<(String, i64)>, Error> {
     let rows = sqlx::query::query(
         "SELECT l.attempt_id,l.expires_at_ms FROM worker_leases l
@@ -1451,6 +1507,7 @@ async fn load_leases(
 async fn load_run_events(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<(String, String, String, String)>, Error> {
     let rows = sqlx::query::query(
         "SELECT subject_id,kind,detail,recorded_at FROM events
@@ -1459,7 +1516,7 @@ async fn load_run_events(
          ORDER BY sequence DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_RUN_EVENTS))
+    .bind(limit_i64(window.run_events))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()
@@ -1477,6 +1534,7 @@ async fn load_run_events(
 async fn load_delivery(
     transaction: &mut Transaction<'_, sqlx_sqlite::Sqlite>,
     campaign_id: &str,
+    window: StageWindow,
 ) -> Result<Vec<DeliveryRow>, Error> {
     let rows = sqlx::query::query(
         "SELECT attempt_id,candidate_id,state,COALESCE(blocker_detail,'') AS blocker_detail,
@@ -1485,7 +1543,7 @@ async fn load_delivery(
          ORDER BY created_at DESC,attempt_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
-    .bind(limit_i64(MAX_DELIVERY_ATTEMPTS))
+    .bind(limit_i64(window.delivery_attempts))
     .fetch_all(&mut **transaction)
     .await?;
     rows.iter()

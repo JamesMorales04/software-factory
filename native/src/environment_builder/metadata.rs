@@ -12,7 +12,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::planning::environment::{EnvironmentBlockerCode, EnvironmentError, ResourceLimits};
+use crate::planning::environment::{
+    DEFAULT_PLATFORM, EnvironmentBlockerCode, EnvironmentError, ResourceLimits,
+};
 
 use super::nix::{self, BuildLog};
 use super::policy;
@@ -77,15 +79,31 @@ fn json_string(value: &str) -> Result<String, EnvironmentError> {
     })
 }
 
-pub fn nixpkgs_expression_prefix(nixpkgs_pin: &str) -> Result<String, EnvironmentError> {
+pub fn nixpkgs_expression_prefix(
+    nixpkgs_pin: &str,
+    platform: &str,
+) -> Result<String, EnvironmentError> {
+    crate::runtime_config::validate_platform_token(platform).map_err(|message| {
+        builder_error(EnvironmentBlockerCode::EnvironmentPlanInvalid, message)
+    })?;
     let pin = json_string(nixpkgs_pin)?;
+    let platform = json_string(platform)?;
     Ok(format!(
-        "let\n  pkgs = import (builtins.getFlake {pin}).outPath {{ system = \"x86_64-linux\"; }};\n  lib = pkgs.lib;\n"
+        "let\n  pkgs = import (builtins.getFlake {pin}).outPath {{ system = {platform}; }};\n  lib = pkgs.lib;\n"
     ))
+}
+
+pub(crate) fn plan_platform(plan: &Value) -> &str {
+    plan.get("builder")
+        .and_then(|builder| builder.get("platform"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_PLATFORM)
 }
 
 pub fn package_metadata_expression(
     nixpkgs_pin: &str,
+    platform: &str,
     entries: &[(String, String)],
 ) -> Result<String, EnvironmentError> {
     let packages: Vec<Value> = entries
@@ -99,7 +117,7 @@ pub fn package_metadata_expression(
         )
     })?;
     let packages_json = json_string(&packages_json)?;
-    let mut expression = nixpkgs_expression_prefix(nixpkgs_pin)?;
+    let mut expression = nixpkgs_expression_prefix(nixpkgs_pin, platform)?;
     expression.push_str(&format!(
         r#"  packages = builtins.fromJSON {packages_json};
   licenseOf = p:
@@ -190,7 +208,8 @@ pub fn package_metadata(
                 .unwrap_or(false),
         ));
     }
-    let expression = package_metadata_expression(nixpkgs_pin, &entries)?;
+    let platform = plan_platform(plan).to_owned();
+    let expression = package_metadata_expression(nixpkgs_pin, &platform, &entries)?;
     let observed = nix::nix_eval_json(
         &expression,
         environment,
@@ -332,11 +351,12 @@ pub fn selected_package_set_names(plan: &Value) -> Vec<String> {
 
 pub fn package_attribute_names(
     nixpkgs_pin: &str,
+    platform: &str,
     environment: &[(String, String)],
     timeout: Duration,
     log: &mut BuildLog,
 ) -> Result<Vec<String>, EnvironmentError> {
-    let mut expression = nixpkgs_expression_prefix(nixpkgs_pin)?;
+    let mut expression = nixpkgs_expression_prefix(nixpkgs_pin, platform)?;
     expression.push_str("in builtins.attrNames pkgs");
     let observed = nix::nix_eval_json(
         &expression,

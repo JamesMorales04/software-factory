@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::lead::{
-    LicensePolicy, ProjectConfig, ProjectEnvironmentConfig, QualityPolicy,
+    DocumentationBaseline, LicensePolicy, ProjectConfig, ProjectEnvironmentConfig, QualityPolicy,
     validate_repository_paths, validate_taxonomy_tokens,
 };
 use crate::manifest_adapters::DependencyPolicy;
@@ -28,6 +28,12 @@ pub struct NewProjectConfig {
     pub dependencies: Option<DependencyPolicy>,
     #[serde(default)]
     pub environment: Option<ProjectEnvironmentConfig>,
+    #[serde(default)]
+    pub documentation_baseline: DocumentationBaseline,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub planning: crate::planning::route::PlanningWorkflowPolicy,
     pub active: bool,
 }
 
@@ -68,6 +74,12 @@ impl Database {
                 .validate()
                 .map_err(|error| Error::Validation(error.to_string()))?;
         }
+        input
+            .documentation_baseline
+            .validate()
+            .map_err(|error| Error::Validation(error.to_string()))?;
+        crate::runtime_config::validate_platforms(&input.platforms).map_err(Error::Validation)?;
+        input.planning.validate().map_err(Error::Validation)?;
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let current = load_project_config(&mut transaction, project_id).await?;
@@ -105,6 +117,9 @@ impl Database {
         if let Some(environment) = &input.environment {
             next.environment = environment.clone();
         }
+        next.documentation_baseline = input.documentation_baseline.clone();
+        next.platforms = input.platforms.clone();
+        next.planning = input.planning.clone();
         next.active = input.active;
         next.updated_at = Utc::now().to_rfc3339();
         next.config_hash = next.compute_hash();
@@ -405,6 +420,9 @@ impl Database {
                     license_policy: LicensePolicy::default(),
                     dependencies: DependencyPolicy::default(),
                     environment: ProjectEnvironmentConfig::default(),
+                    documentation_baseline: DocumentationBaseline::default(),
+                    platforms: Vec::new(),
+                    planning: crate::planning::route::PlanningWorkflowPolicy::default(),
                     active: true,
                     updated_at: Utc::now().to_rfc3339(),
                 };
@@ -437,7 +455,9 @@ pub(crate) async fn load_project_config(
     let row = sqlx::query::query(
         "SELECT project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
                 excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
-                dependencies_json,environment_dynamic_tools_json,active,updated_at
+                dependencies_json,environment_dynamic_tools_json,
+                documentation_baseline_json,platforms_json,planning_policy_json,
+                active,updated_at
          FROM project_configs WHERE project_id=?1",
     )
     .bind(project_id)
@@ -456,6 +476,15 @@ pub(crate) async fn load_project_config(
     let license: String = row.try_get("license_policy_json")?;
     let dependencies: String = row.try_get("dependencies_json")?;
     let dynamic_tools: String = row.try_get("environment_dynamic_tools_json")?;
+    let documentation_baseline: String = row
+        .try_get::<String, _>("documentation_baseline_json")
+        .unwrap_or_else(|_| "\"none\"".into());
+    let platforms: String = row
+        .try_get::<String, _>("platforms_json")
+        .unwrap_or_else(|_| "[]".into());
+    let planning: String = row
+        .try_get::<String, _>("planning_policy_json")
+        .unwrap_or_else(|_| "{}".into());
     let excluded_paths = if excluded.trim().is_empty() {
         Vec::new()
     } else {
@@ -492,6 +521,20 @@ pub(crate) async fn load_project_config(
                     .map_err(|_| Error::Invalid("stored project dynamic tools config"))?
             },
         },
+        documentation_baseline: serde_json::from_str(&documentation_baseline)
+            .map_err(|_| Error::Invalid("stored project documentation baseline"))?,
+        platforms: if platforms.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&platforms)
+                .map_err(|_| Error::Invalid("stored project platforms"))?
+        },
+        planning: if planning.trim().is_empty() {
+            crate::planning::route::PlanningWorkflowPolicy::default()
+        } else {
+            serde_json::from_str(&planning)
+                .map_err(|_| Error::Invalid("stored project planning policy"))?
+        },
         active: active == 1,
         updated_at: row.try_get("updated_at")?,
     };
@@ -511,6 +554,12 @@ pub(crate) async fn load_project_config(
         .environment
         .validate()
         .map_err(|error| Error::Validation(error.to_string()))?;
+    config
+        .documentation_baseline
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    crate::runtime_config::validate_platforms(&config.platforms).map_err(Error::Validation)?;
+    config.planning.validate().map_err(Error::Validation)?;
     validate_taxonomy_tokens("capabilities", &config.capabilities)
         .map_err(|error| Error::Validation(error.to_string()))?;
     if config.config_hash != config.compute_hash() {
@@ -539,12 +588,20 @@ async fn write_project_config(
         .map_err(|_| Error::Invalid("project dependency policy encoding"))?;
     let dynamic_tools = serde_json::to_string(&config.environment.dynamic_tools)
         .map_err(|_| Error::Invalid("project dynamic tools config encoding"))?;
+    let documentation_baseline = serde_json::to_string(&config.documentation_baseline)
+        .map_err(|_| Error::Invalid("project documentation baseline encoding"))?;
+    let platforms = serde_json::to_string(&config.platforms)
+        .map_err(|_| Error::Invalid("project platforms encoding"))?;
+    let planning = serde_json::to_string(&config.planning)
+        .map_err(|_| Error::Invalid("project planning policy encoding"))?;
     sqlx::query::query(
         "INSERT INTO project_configs
          (project_id,revision,config_hash,repository,base_commit,allowed_paths_json,
           excluded_paths_json,capabilities_json,quality_policy_json,license_policy_json,
-          dependencies_json,environment_dynamic_tools_json,active,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+          dependencies_json,environment_dynamic_tools_json,
+          documentation_baseline_json,platforms_json,planning_policy_json,
+          active,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
          ON CONFLICT(project_id) DO UPDATE SET
            revision=excluded.revision,config_hash=excluded.config_hash,
            repository=excluded.repository,base_commit=excluded.base_commit,
@@ -555,6 +612,9 @@ async fn write_project_config(
            license_policy_json=excluded.license_policy_json,
            dependencies_json=excluded.dependencies_json,
            environment_dynamic_tools_json=excluded.environment_dynamic_tools_json,
+           documentation_baseline_json=excluded.documentation_baseline_json,
+           platforms_json=excluded.platforms_json,
+           planning_policy_json=excluded.planning_policy_json,
            active=excluded.active,updated_at=excluded.updated_at",
     )
     .bind(&config.project_id)
@@ -569,6 +629,9 @@ async fn write_project_config(
     .bind(license)
     .bind(dependencies)
     .bind(dynamic_tools)
+    .bind(documentation_baseline)
+    .bind(platforms)
+    .bind(planning)
     .bind(i64::from(config.active))
     .bind(&config.updated_at)
     .execute(&mut *transaction)
@@ -861,8 +924,10 @@ mod tests {
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             dependencies: None,
-
             environment: None,
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         };
         let next = db.update_project_config("project", &update).await.unwrap();
         assert_eq!(next.revision, 2);
@@ -904,9 +969,11 @@ mod tests {
                         registries: vec!["https://registry.npmjs.org/".into()],
                         egress_hosts: vec!["registry.npmjs.org:443".into()],
                     }),
-                    active: true,
-
                     environment: None,
+                    active: true,
+                    documentation_baseline: Default::default(),
+                    platforms: Vec::new(),
+                    planning: Default::default(),
                 },
             )
             .await
@@ -931,9 +998,11 @@ mod tests {
             quality_profile: invalid.quality_profile,
             license_policy: invalid.license_policy,
             dependencies: Some(invalid.dependencies),
-            active: true,
-
             environment: None,
+            active: true,
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         };
         assert!(
             db.update_project_config("project", &invalid_input)
@@ -964,8 +1033,10 @@ mod tests {
             license_policy: crate::lead::LicensePolicy::default(),
             active: true,
             dependencies: None,
-
             environment: None,
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
         };
         assert!(matches!(
             db.update_project_config("project", &invalid).await,
@@ -1060,8 +1131,10 @@ mod tests {
                     license_policy: LicensePolicy::default(),
                     active: true,
                     dependencies: None,
-
                     environment: None,
+                    documentation_baseline: Default::default(),
+                    platforms: Vec::new(),
+                    planning: Default::default(),
                 },
             )
             .await
@@ -1086,6 +1159,103 @@ mod tests {
             action.spec.excluded_paths,
             vec!["generated".to_string(), "*.snap".to_string()]
         );
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn documentation_baseline_platforms_and_planning_policy_validate_and_persist() {
+        let (path, db, _candidate) = fixture().await;
+        let custom_baseline =
+            crate::lead::DocumentationBaseline::Custom(crate::lead::DocumentationBaselineCustom {
+                documents: vec![crate::lead::DocumentationBaselineDocument {
+                    path: "docs/guide.md".into(),
+                    purpose: "Guide".into(),
+                }],
+            });
+        let planning = crate::planning::route::PlanningWorkflowPolicy {
+            openspec_required: true,
+            required_artifacts: vec![
+                crate::planning::route::PlanningArtifactKind::OpenSpec,
+                crate::planning::route::PlanningArtifactKind::DoD,
+            ],
+            required_reviewers: vec![crate::planning::ReviewerRole::Security],
+            max_plan_repair_attempts: None,
+        };
+        let updated = db
+            .update_project_config(
+                "project",
+                &NewProjectConfig {
+                    expected_revision: 1,
+                    allowed_paths: vec![".".into()],
+                    excluded_paths: Vec::new(),
+                    capabilities: Vec::new(),
+                    quality_profile: QualityPolicy::default(),
+                    license_policy: LicensePolicy::default(),
+                    active: true,
+                    dependencies: None,
+                    environment: None,
+                    documentation_baseline: custom_baseline.clone(),
+                    platforms: vec!["x86_64-linux".into(), "aarch64-linux".into()],
+                    planning: planning.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.documentation_baseline, custom_baseline);
+        assert_eq!(
+            updated.platforms,
+            vec!["x86_64-linux".to_string(), "aarch64-linux".to_string()]
+        );
+        assert_eq!(updated.planning, planning);
+        assert_eq!(
+            db.project_config("project")
+                .await
+                .unwrap()
+                .documentation_baseline,
+            custom_baseline
+        );
+
+        let mut invalid = NewProjectConfig {
+            expected_revision: updated.revision,
+            allowed_paths: vec![".".into()],
+            excluded_paths: Vec::new(),
+            capabilities: Vec::new(),
+            quality_profile: QualityPolicy::default(),
+            license_policy: LicensePolicy::default(),
+            active: true,
+            dependencies: None,
+            environment: None,
+            documentation_baseline: crate::lead::DocumentationBaseline::Custom(
+                crate::lead::DocumentationBaselineCustom {
+                    documents: vec![crate::lead::DocumentationBaselineDocument {
+                        path: "../outside.md".into(),
+                        purpose: "unsafe".into(),
+                    }],
+                },
+            ),
+            platforms: Vec::new(),
+            planning: Default::default(),
+        };
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
+        invalid.documentation_baseline = crate::lead::DocumentationBaseline::default();
+        invalid.platforms = vec!["not a nix system".into()];
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
+        invalid.platforms = Vec::new();
+        invalid.planning = crate::planning::route::PlanningWorkflowPolicy {
+            max_plan_repair_attempts: Some(0),
+            ..Default::default()
+        };
+        assert!(matches!(
+            db.update_project_config("project", &invalid).await,
+            Err(Error::Validation(_))
+        ));
         db.close().await;
         let _ = std::fs::remove_file(path);
     }
@@ -1129,6 +1299,9 @@ mod tests {
                             max_tool_installs: Some(2),
                         },
                     }),
+                    documentation_baseline: Default::default(),
+                    platforms: Vec::new(),
+                    planning: Default::default(),
                     active: true,
                 },
             )
@@ -1165,6 +1338,9 @@ mod tests {
                     ..Default::default()
                 },
             }),
+            documentation_baseline: Default::default(),
+            platforms: Vec::new(),
+            planning: Default::default(),
             active: true,
         };
         assert!(matches!(

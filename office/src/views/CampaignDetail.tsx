@@ -1339,18 +1339,31 @@ export function CampaignDetail() {
                           <h3>{t("campaignDetail.budget.progressTitle")}</h3>
                           <dl className="detail">
                             <BudgetRow
-                              label={t("campaignDetail.budget.diagnoseAfter")}
+                              label={t("campaignDetail.budget.progressEnabled")}
+                              value={
+                                authorization.policy.progress.enabled
+                                  ? t("campaignDetail.budget.autonomyEnabled")
+                                  : t("campaignDetail.budget.autonomyDisabled")
+                              }
+                            />
+                            <BudgetRow
+                              label={t(
+                                "campaignDetail.budget.identicalFailure",
+                              )}
                               value={String(
                                 authorization.policy.progress
-                                  .diagnoseAfterStagnantCheckpoints,
+                                  .identicalFailureThreshold,
                               )}
                             />
                             <BudgetRow
-                              label={t("campaignDetail.budget.escalateAfter")}
+                              label={t("campaignDetail.budget.noDelta")}
                               value={String(
-                                authorization.policy.progress
-                                  .escalateAfterUnsuccessfulReplans,
+                                authorization.policy.progress.noDeltaThreshold,
                               )}
+                            />
+                            <BudgetRow
+                              label={t("campaignDetail.budget.progressAction")}
+                              value={authorization.policy.progress.action}
                             />
                             <BudgetRow
                               label={t("campaignDetail.budget.autonomyTitle")}

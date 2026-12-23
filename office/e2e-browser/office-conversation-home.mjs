@@ -50,9 +50,10 @@ const operations = {
 };
 
 const progress = {
-  diagnoseAfterStagnantCheckpoints: 2,
-  escalateAfterUnsuccessfulReplans: 1,
-  observationTimeoutSecs: 300,
+  enabled: true,
+  identicalFailureThreshold: 2,
+  noDeltaThreshold: 2,
+  action: "DIAGNOSE",
 };
 
 const roleRoute = {

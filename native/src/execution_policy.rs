@@ -676,19 +676,82 @@ pub struct OperationLimits {
     pub max_in_flight_operations: std::num::NonZeroU32,
 }
 
-/// Deterministic progress supervision. Thresholds trigger diagnosis or
-/// escalation; they do not terminate a legitimate Campaign on their own.
+/// Action Core takes when the evidence-delta no-progress breaker triggers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ProgressAction {
+    #[default]
+    Diagnose,
+    Escalate,
+    Pause,
+}
+
+impl ProgressAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Diagnose => "DIAGNOSE",
+            Self::Escalate => "ESCALATE",
+            Self::Pause => "PAUSE",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "DIAGNOSE" => Some(Self::Diagnose),
+            "ESCALATE" => Some(Self::Escalate),
+            "PAUSE" => Some(Self::Pause),
+            _ => None,
+        }
+    }
+}
+
+/// Deterministic evidence-delta progress supervision.
+///
+/// No wall clock or heartbeat participates in stagnation: only verified
+/// evidence deltas reset the counters. `enabled = false` disables the breaker
+/// entirely. `identical_failure_threshold` counts consecutive checkpoints with
+/// the same failed/blocker fingerprint; `no_delta_threshold` counts consecutive
+/// checkpoints without verified evidence delta. `action` decides what Core
+/// does when either threshold is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProgressPolicy {
-    pub diagnose_after_stagnant_checkpoints: std::num::NonZeroU32,
-    pub escalate_after_unsuccessful_replans: std::num::NonZeroU32,
-    pub observation_timeout_secs: std::num::NonZeroU32,
-    /// Bounded autonomous repair policy. Missing/disabled policies serialize
-    /// without the field so historical profile/authorization hashes remain
-    /// stable. R2/R3 are never eligible for autonomous repair.
+    #[serde(default = "default_progress_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_identical_failure_threshold")]
+    pub identical_failure_threshold: std::num::NonZeroU32,
+    #[serde(default = "default_no_delta_threshold")]
+    pub no_delta_threshold: std::num::NonZeroU32,
+    #[serde(default)]
+    pub action: ProgressAction,
+    /// Optional bounded autonomous repair policy. R2/R3 are never eligible for
+    /// autonomous repair.
     #[serde(default, skip_serializing_if = "AutonomyPolicy::is_disabled")]
     pub autonomy: AutonomyPolicy,
+}
+
+const fn default_progress_enabled() -> bool {
+    true
+}
+
+fn default_identical_failure_threshold() -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(3).expect("non-zero")
+}
+
+fn default_no_delta_threshold() -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(4).expect("non-zero")
+}
+
+impl Default for ProgressPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            identical_failure_threshold: default_identical_failure_threshold(),
+            no_delta_threshold: default_no_delta_threshold(),
+            action: ProgressAction::Diagnose,
+            autonomy: AutonomyPolicy::default(),
+        }
+    }
 }
 
 /// Operator-defined outer boundary for autonomous repair. Point and cycle
@@ -716,20 +779,12 @@ impl AutonomyPolicy {
         }
         if self.repair_point_budgets[0] == 0
             || self.repair_cycle_budgets[0] == 0
-            || self.repair_point_budgets[1] > 5
-            || self.repair_cycle_budgets[1] > 1
             || self.repair_point_budgets[2] != 0
             || self.repair_cycle_budgets[2] != 0
             || self.repair_point_budgets[3] != 0
             || self.repair_cycle_budgets[3] != 0
         {
-            return Err(
-                "enabled autonomy requires R0 budgets, at most one R1 repair, and zero R2/R3 budgets"
-                    .into(),
-            );
-        }
-        if self.repair_point_budgets[0] > 40 {
-            return Err("R0 repair point budget exceeds the bounded maximum".into());
+            return Err("enabled autonomy requires R0 budgets and zero R2/R3 budgets".into());
         }
         Ok(())
     }
@@ -799,6 +854,7 @@ pub enum ContinuationDecision {
     Diagnose,
     Replan,
     Escalate,
+    Pause,
     AwaitAuthorization,
     AwaitReconciliation,
     Cancel,
@@ -1059,9 +1115,10 @@ mod tests {
             monetary_envelope_id: "envelope".into(),
             scope_sha256: "a".repeat(64),
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-                observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+                enabled: true,
+                identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: NonZeroU32::new(2).unwrap(),
+                action: ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             operations: OperationLimits {
@@ -1251,7 +1308,7 @@ mod tests {
 
     #[test]
     fn historical_progress_policy_json_is_byte_stable() {
-        let raw = r#"{"diagnoseAfterStagnantCheckpoints":2,"escalateAfterUnsuccessfulReplans":1,"observationTimeoutSecs":300}"#;
+        let raw = r#"{"enabled":true,"identicalFailureThreshold":3,"noDeltaThreshold":2,"action":"DIAGNOSE"}"#;
         let policy: ProgressPolicy = serde_json::from_str(raw).unwrap();
         assert!(policy.autonomy.is_disabled());
         assert_eq!(serde_json::to_string(&policy).unwrap(), raw);
@@ -1343,9 +1400,10 @@ mod subscription_funding_tests {
             },
             scope_sha256: "b".repeat(64),
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
-                observation_timeout_secs: std::num::NonZeroU32::new(30).unwrap(),
+                enabled: true,
+                identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+                action: ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             operations: OperationLimits {
@@ -1667,9 +1725,10 @@ mod subscription_funding_tests {
             },
             scope_sha256: "b".repeat(64),
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
-                observation_timeout_secs: std::num::NonZeroU32::new(30).unwrap(),
+                enabled: true,
+                identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+                action: ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             operations: OperationLimits {

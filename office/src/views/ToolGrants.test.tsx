@@ -423,7 +423,7 @@ describe("ToolGrants policy", () => {
 
     expect(
       await screen.findByText(
-        "Max grants per attempt must be an integer between 1 and 64.",
+        "Max grants per attempt must be an integer between 1 and 65535.",
       ),
     ).toBeDefined();
     expect(lastPolicyPut).toBeNull();
@@ -1170,6 +1170,29 @@ describe("ToolGrants owner requests", () => {
         name: "Approve",
       }),
     ).toBeNull();
+  });
+});
+
+it("saves blank optional grant and replan budgets as null unlimited", async () => {
+  const user = userEvent.setup();
+  renderView();
+  await waitForPolicy();
+
+  await user.clear(screen.getByLabelText(/Max grants per attempt/));
+  await user.clear(screen.getByLabelText(/Replans before escalation/));
+  await user.type(screen.getByLabelText("Change reason"), "unlimited budgets");
+  await user.click(screen.getByRole("button", { name: "Save revision" }));
+
+  expect(
+    await screen.findByText("Core saved policy revision 5."),
+  ).toBeDefined();
+  expect(lastPolicyPut).toMatchObject({
+    expectedRevision: 4,
+    reason: "unlimited budgets",
+    policy: {
+      maxGrantsPerAttempt: null,
+      maxReplansBeforeEscalation: null,
+    },
   });
 });
 

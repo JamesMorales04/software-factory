@@ -93,6 +93,9 @@ impl Database {
                     active: current.active,
                     dependencies: None,
                     environment: None,
+                    documentation_baseline: Default::default(),
+                    platforms: Vec::new(),
+                    planning: Default::default(),
                 },
             )
             .await?;

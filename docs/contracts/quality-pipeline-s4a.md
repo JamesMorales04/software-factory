@@ -49,7 +49,7 @@ binds verifier/reviewer evidence to the exact protected oracle.
   ],
   "riskClass": "R0",
   "qualityProfile": {"requiredKinds": ["format", "test", "functional", "negative", "browser"], "requiredTags": []},
-  "budget": {"maxAttempts": 1, "timeoutSecs": 600},
+  "budget": {"maxAttempts": 1, "timeoutSecs": 600}, // optional advisory field in W6; timeout/attempts are not mandatory
   "executionMode": "trusted-local",
   "provider": "opencode", "model": "opencode-go/deepseek-v4.1-flash",
   "providerMode": "build",

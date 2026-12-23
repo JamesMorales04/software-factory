@@ -533,7 +533,7 @@ if (!live) {
         `/projects/${encodeURIComponent(projectId)}/config`,
       );
       const timeoutSecs = Number(
-        user.match(/budget\.timeoutSecs=(\d+)/)?.[1] ?? 300,
+        user.match(/timeoutSecs must be zero or at most (\d+)/)?.[1] ?? 0,
       );
       const allChecks = checks();
       const isNegative = (check) =>
@@ -910,9 +910,10 @@ try {
         maxInFlightOperations: 1,
       },
       progress: {
-        diagnoseAfterStagnantCheckpoints: 2,
-        escalateAfterUnsuccessfulReplans: 1,
-        observationTimeoutSecs: 60,
+        enabled: true,
+        identicalFailureThreshold: 2,
+        noDeltaThreshold: 2,
+        action: "DIAGNOSE",
       },
       auto_start: { enabled: true, risk_classes: ["R0"] },
     }),
@@ -1141,7 +1142,8 @@ try {
       "the recorded candidate contains the fixture change",
     );
 
-    const events = await coreApi("/events");
+    const eventPage = await coreApi("/events?limit=500");
+    const events = eventPage.events;
     const claimEvent = events.find(
       (event) =>
         event.kind === "worker.claimed" &&

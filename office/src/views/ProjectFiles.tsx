@@ -146,6 +146,7 @@ export function ProjectFiles() {
   const [stale, setStale] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [loadingProject, setLoadingProject] = useState(true);
   const [loadingTree, setLoadingTree] = useState(false);
@@ -297,6 +298,31 @@ export function ProjectFiles() {
     }
     return options;
   }, [project, refs, effectiveRef, t]);
+
+  async function loadMoreTree() {
+    if (!project || !effectiveRef || !tree?.nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const next = await coreApi.listProjectFiles(project.id, {
+        ref: effectiveRef,
+        path: directoryPath,
+        cursor: tree.nextCursor,
+      });
+      setTree((current) =>
+        current
+          ? {
+              ...next,
+              entries: [...current.entries, ...next.entries],
+            }
+          : next,
+      );
+    } catch (cause) {
+      if (isStale(cause)) setStale(true);
+      else setTreeError(errorMessage(cause, t("projectFiles.error.directory")));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   const visibleEntries = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -582,6 +608,17 @@ export function ProjectFiles() {
                 <p className="ui-callout ui-callout--attention" role="status">
                   {t("projectFiles.tree.truncated")}
                 </p>
+              )}
+              {tree.nextCursor && (
+                <Button
+                  variant="secondary"
+                  onClick={() => void loadMoreTree()}
+                  disabled={loadingMore}
+                >
+                  {loadingMore
+                    ? t("projectFiles.tree.loadingMore")
+                    : t("projectFiles.tree.loadMore")}
+                </Button>
               )}
               {tree.skippedEntries > 0 && (
                 <p className="ui-callout ui-callout--attention" role="status">

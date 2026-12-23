@@ -42,9 +42,10 @@ fn profile_content(auto_start: bool) -> ExecutionProfileContent {
             max_in_flight_operations: std::num::NonZeroU32::new(4).unwrap(),
         },
         progress: ProgressPolicy {
-            diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-            escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(1).unwrap(),
-            observation_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
+            enabled: true,
+            identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+            no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+            action: crate::execution_policy::ProgressAction::Diagnose,
             autonomy: Default::default(),
         },
         auto_start: AutoStartPolicy {
@@ -134,6 +135,9 @@ async fn fixture(project: &str, repo: &str, repo_id: i64, auto_start: bool) -> F
                 dependencies: None,
 
                 environment: None,
+                documentation_baseline: Default::default(),
+                platforms: Vec::new(),
+                planning: Default::default(),
             },
         )
         .await
@@ -406,13 +410,7 @@ async fn batch_requires_acknowledgement_and_exact_snapshot_then_creates_finite_q
         .await
         .unwrap();
     assert!(!delegation.autonomous_start);
-    assert_eq!(
-        delegation
-            .progress
-            .diagnose_after_stagnant_checkpoints
-            .get(),
-        2
-    );
+    assert_eq!(delegation.progress.no_delta_threshold.get(), 2);
     assert_eq!(delegation.operations.max_generation_tokens.get(), 8_192);
     assert_eq!(delegation.max_parallel, 1);
     fixture.db.close().await;
@@ -764,13 +762,7 @@ async fn v2_policy_write_omits_obsolete_campaign_inputs() {
         .standing_delegation_v2(&batch.delegation_id)
         .await
         .unwrap();
-    assert_eq!(
-        delegation
-            .progress
-            .diagnose_after_stagnant_checkpoints
-            .get(),
-        2
-    );
+    assert_eq!(delegation.progress.no_delta_threshold.get(), 2);
     assert_eq!(delegation.operations.max_generation_tokens.get(), 8_192);
     assert_eq!(delegation.max_parallel, 1);
 

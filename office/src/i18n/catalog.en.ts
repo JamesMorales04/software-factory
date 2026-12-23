@@ -2085,6 +2085,14 @@ export const en = {
   "projects.detail.charterMaxWallClock": "Max wall clock (seconds)",
   "projects.detail.charterMaxRepair": "Max repair cycles",
   "projects.detail.charterMaxToolInstalls": "Max tool installs",
+  "projects.detail.unlimited": "Unlimited",
+  "projects.detail.documentationBaseline": "Documentation baseline",
+  "projects.detail.documentationBaselineHelp":
+    "none, minimal, standard, or JSON custom documents.",
+  "projects.detail.platforms": "Target Nix platforms",
+  "projects.detail.platformsPlaceholder": "x86_64-linux, aarch64-linux",
+  "projects.detail.platformsHelp":
+    "Validated target Nix systems; empty inherits runtime defaults.",
   "projects.detail.charterAllowedEffects": "Allowed external effects",
   "projects.detail.charterReservedActions": "Reserved actions",
   "projects.detail.configured": "Project configured automatically.",
@@ -2464,6 +2472,16 @@ export const en = {
   "runtime.policy.semanticReview": "Semantic review",
   "runtime.policy.modelReceipts": "MODEL receipts authorized",
   "runtime.policy.deterministicReceipts": "DETERMINISTIC receipts only",
+  "runtime.policy.storage": "Storage policy",
+  "runtime.policy.storageSummary":
+    "Event page {pageSize}; max payload {payloadBytes} bytes; retention {retention}.",
+  "runtime.policy.unlimited": "unlimited",
+  "runtime.policy.retentionDays": "{days} days",
+  "runtime.policy.progress": "No-progress policy",
+  "runtime.policy.progressDisabled": "Disabled",
+  "runtime.policy.progressSummary":
+    "Identical failure {identical}; no-delta {noDelta}; action {action}.",
+  "runtime.policy.platforms": "Target Nix platforms",
   "runtime.policy.updated": "Updated",
   "runtime.policy.empty": "No runtime settings returned.",
   "runtime.policy.note":
@@ -2809,14 +2827,15 @@ export const en = {
   "campaignDetail.budget.maxGenerationTokens": "Max generation tokens",
   "campaignDetail.budget.maxInFlight": "Max in-flight operations",
   "campaignDetail.budget.progressTitle": "Progress supervision",
-  "campaignDetail.budget.diagnoseAfter": "Diagnose after stagnant checkpoints",
-  "campaignDetail.budget.escalateAfter": "Escalate after unsuccessful replans",
+  "campaignDetail.budget.progressEnabled": "Breaker enabled",
+  "campaignDetail.budget.identicalFailure": "Identical failure threshold",
+  "campaignDetail.budget.noDelta": "No-delta threshold",
+  "campaignDetail.budget.progressAction": "No-progress action",
   "campaignDetail.budget.autonomyTitle": "Autonomous repair",
   "campaignDetail.budget.autonomyEnabled": "Enabled",
   "campaignDetail.budget.autonomyDisabled": "Disabled",
   "campaignDetail.budget.autonomyR0": "R0: {points} points / {cycles} cycles",
   "campaignDetail.budget.autonomyR1": "R1: {points} points / {cycles} cycles",
-  "campaignDetail.budget.observationTimeout": "Observation timeout",
   "campaignDetail.budget.seconds": "{count} s",
   "campaignDetail.budget.bytes": "{count} bytes",
   "campaignDetail.budget.legacyAria": "Historical V1 cap evidence",
@@ -3250,6 +3269,8 @@ export const en = {
   "projectFiles.tree.loading": "Reading directory…",
   "projectFiles.tree.errorTitle": "Directory unavailable",
   "projectFiles.tree.count": "Showing {shown} of {total} entries{filter}.",
+  "projectFiles.tree.loadMore": "Load more entries",
+  "projectFiles.tree.loadingMore": "Loading more entries…",
   "projectFiles.tree.truncated":
     "This directory has more entries than Core returns in one bounded page. Open a more specific directory.",
   "projectFiles.tree.skipped":
@@ -3567,8 +3588,8 @@ export const en = {
     "Core deterministically validates reviewer points, critical-zero and risk budgets. R2/R3 always require a human.",
   "execProfiles.progress.r0Points": "R0 repair point budget",
   "execProfiles.progress.r0Cycles": "R0 repair cycles",
-  "execProfiles.progress.r1Points": "R1 repair point budget (max 5)",
-  "execProfiles.progress.r1Cycles": "R1 repair cycles (max 1)",
+  "execProfiles.progress.r1Points": "R1 repair point budget",
+  "execProfiles.progress.r1Cycles": "R1 repair cycles",
   "execProfiles.validation.autonomyBudget":
     "Autonomous repair requires a positive R0 budget, at most 5 points/1 cycle for R1, and zero R2/R3 budgets.",
   "execProfiles.warning.unadvertisedModel":
@@ -3652,9 +3673,14 @@ export const en = {
   "execProfiles.progress.title": "Progress supervision",
   "execProfiles.progress.hint":
     "These thresholds trigger diagnosis or escalation. They do not stop legitimate work by themselves.",
-  "execProfiles.progress.diagnoseAfter": "Diagnose after stagnant checkpoints",
-  "execProfiles.progress.escalateAfter": "Escalate after unsuccessful replans",
-  "execProfiles.progress.observationTimeout": "Observation timeout (s)",
+  "execProfiles.progress.enabled": "Enable evidence-delta no-progress breaker",
+  "execProfiles.progress.identicalFailure":
+    "Identical failure threshold (checkpoints)",
+  "execProfiles.progress.noDelta": "No-delta threshold (checkpoints)",
+  "execProfiles.progress.action": "No-progress action",
+  "execProfiles.progress.actionDiagnose": "Diagnose",
+  "execProfiles.progress.actionEscalate": "Escalate",
+  "execProfiles.progress.actionPause": "Pause",
   "execProfiles.autoStart.aria": "Autonomous start policy",
   "execProfiles.autoStart.title": "Autonomous start policy",
   "execProfiles.autoStart.hint":
@@ -5249,17 +5275,19 @@ export const en = {
   "toolGrants.policy.sourceGateNote":
     "Catalog trust is one-way. Removing a source here revokes its effective use; it does not untrust the catalog entry.",
   "toolGrants.policy.maxGrantsPerAttempt": "Max grants per attempt",
+  "toolGrants.policy.unlimited": "Unlimited",
+  "toolGrants.policy.unlimitedPlaceholder": "Unlimited (blank)",
   "toolGrants.policy.maxGrantsPerAttemptHelp":
-    "Hard cap between 1 and {max} for one attempt.",
+    "Blank = unlimited; when set, between 1 and {max} for one attempt.",
   "toolGrants.policy.grantTtlSecs": "Default grant TTL (seconds)",
   "toolGrants.policy.grantTtlSecsHelp":
     "Lifetime of a new grant. It starts when Core issues the grant.",
   "toolGrants.policy.maxTtlSecs": "Maximum grant TTL (seconds)",
   "toolGrants.policy.maxTtlSecsHelp":
-    "Hard ceiling up to {max}; it must be at least the default TTL.",
+    "Technical ceiling up to {max}; it must be at least the default TTL.",
   "toolGrants.policy.maxReplansBeforeEscalation": "Replans before escalation",
   "toolGrants.policy.maxReplansBeforeEscalationHelp":
-    "Bounded replans between 0 and {max} before Core records ESCALATED.",
+    "Blank = unlimited; when set, between 0 and {max} replans before Core records ESCALATED.",
   "toolGrants.policy.onMissingTool": "On missing tool",
   "toolGrants.policy.onMissingToolHelp":
     "Deterministic Core behavior when the frozen plan needs a tool that is not in the pack or catalog.",

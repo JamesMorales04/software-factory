@@ -2623,6 +2623,7 @@ impl WorkerProgressHalt {
         match response.decision {
             ContinuationDecision::Diagnose
             | ContinuationDecision::Escalate
+            | ContinuationDecision::Pause
             | ContinuationDecision::AwaitAuthorization
             | ContinuationDecision::AwaitReconciliation
             | ContinuationDecision::Cancel => Some(Self {
@@ -8217,9 +8218,10 @@ mod tests {
                 monetary_envelope_id: "envelope".into(),
                 scope_sha256: "a".repeat(64),
                 progress: factory_native::execution_policy::ProgressPolicy {
-                    diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
-                    escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
-                    observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+                    enabled: true,
+                    identical_failure_threshold: NonZeroU32::new(3).unwrap(),
+                    no_delta_threshold: NonZeroU32::new(2).unwrap(),
+                    action: factory_native::execution_policy::ProgressAction::Diagnose,
                     autonomy: Default::default(),
                 },
                 operations: factory_native::execution_policy::OperationLimits {
@@ -9172,6 +9174,7 @@ mod tests {
                 image: "localhost/software-factory-environment-builder:dev".into(),
                 digest: format!("sha256:{}", "1".repeat(64)),
                 platform: DEFAULT_PLATFORM.into(),
+                platforms: Vec::new(),
                 policy_revision: ENVIRONMENT_POLICY_REVISION.into(),
                 default_nixpkgs: String::new(),
                 status: EnvironmentBuilderStatus::Ready,
@@ -11455,9 +11458,10 @@ mod tests {
             },
             scope_sha256: "a".repeat(64),
             progress: ProgressPolicy {
-                diagnose_after_stagnant_checkpoints: std::num::NonZeroU32::new(2).unwrap(),
-                escalate_after_unsuccessful_replans: std::num::NonZeroU32::new(2).unwrap(),
-                observation_timeout_secs: std::num::NonZeroU32::new(3600).unwrap(),
+                enabled: true,
+                identical_failure_threshold: std::num::NonZeroU32::new(3).unwrap(),
+                no_delta_threshold: std::num::NonZeroU32::new(2).unwrap(),
+                action: factory_native::execution_policy::ProgressAction::Diagnose,
                 autonomy: Default::default(),
             },
             operations: OperationLimits {

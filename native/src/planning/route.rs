@@ -10,7 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::agentic::Assurance;
-use crate::planning::{PlanningLane, PlanningSignals, ReviewerPlan, deterministic_lane};
+use crate::planning::{
+    PlanningLane, PlanningSignals, ReviewerPlan, ReviewerRole, deterministic_lane,
+};
 
 /// An artifact that a planning lane must produce before its plan can be frozen.
 #[derive(
@@ -26,6 +28,44 @@ pub enum PlanningArtifactKind {
     WorkGraph,
     DoD,
     OpenSpec,
+}
+
+/// Validated project planning/workflow policy. Deterministic lane floors and
+/// Core's plan-review authority are never weakened: a policy may request
+/// additional artifacts/reviewers, require OpenSpec or bound Planner repair
+/// attempts. `max_plan_repair_attempts = null` means no product cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PlanningWorkflowPolicy {
+    #[serde(default)]
+    pub openspec_required: bool,
+    #[serde(default)]
+    pub required_artifacts: Vec<PlanningArtifactKind>,
+    #[serde(default)]
+    pub required_reviewers: Vec<ReviewerRole>,
+    #[serde(default)]
+    pub max_plan_repair_attempts: Option<u32>,
+}
+
+impl PlanningWorkflowPolicy {
+    pub fn validate(&self) -> Result<(), String> {
+        let mut artifacts = std::collections::BTreeSet::new();
+        for artifact in &self.required_artifacts {
+            if !artifacts.insert(*artifact) {
+                return Err("planning.requiredArtifacts contains a duplicate".into());
+            }
+        }
+        let mut reviewers = std::collections::BTreeSet::new();
+        for reviewer in &self.required_reviewers {
+            if !reviewers.insert(*reviewer) {
+                return Err("planning.requiredReviewers contains a duplicate".into());
+            }
+        }
+        if self.max_plan_repair_attempts == Some(0) {
+            return Err("planning.maxPlanRepairAttempts must be null or positive".into());
+        }
+        Ok(())
+    }
 }
 
 /// Owner-supplied planning constraints.
@@ -89,12 +129,20 @@ pub fn route_for(input: &PlanningRouteInput) -> Result<PlanningLane, String> {
     })
 }
 
-/// Artifacts that the lane must produce. Conditional artifacts (for example a
-/// stack revision for a repair that changes the stack) are added by the
-/// Finding Router; this is the minimum always-required set.
+/// Deterministic artifacts that the lane must produce before any optional
+/// project policy is applied. OpenSpec is not hardcoded mandatory.
 pub fn required_artifacts(lane: PlanningLane) -> Vec<PlanningArtifactKind> {
+    required_artifacts_for(lane, &PlanningWorkflowPolicy::default())
+}
+
+/// Lane artifacts plus validated project policy requirements. The deterministic
+/// lane floor is never weakened; policy can only add artifacts.
+pub fn required_artifacts_for(
+    lane: PlanningLane,
+    policy: &PlanningWorkflowPolicy,
+) -> Vec<PlanningArtifactKind> {
     use PlanningArtifactKind::*;
-    match lane {
+    let mut artifacts = match lane {
         PlanningLane::Direct => vec![Spec, Documentation, WorkGraph, DoD],
         PlanningLane::Delegated => {
             vec![Spec, Stack, Architecture, Documentation, WorkGraph, DoD]
@@ -107,15 +155,42 @@ pub fn required_artifacts(lane: PlanningLane) -> Vec<PlanningArtifactKind> {
             Skills,
             WorkGraph,
             DoD,
-            OpenSpec,
         ],
         PlanningLane::Repair => vec![Spec, Documentation, WorkGraph, DoD],
+    };
+    for requested in &policy.required_artifacts {
+        if !artifacts.contains(requested) {
+            artifacts.push(*requested);
+        }
     }
+    if openspec_required_for(lane, policy) && !artifacts.contains(&OpenSpec) {
+        artifacts.push(OpenSpec);
+    }
+    artifacts
 }
 
 /// Required and optional reviewer roles for the lane and assurance floor.
 pub fn required_reviewers(lane: PlanningLane, assurance: Assurance) -> ReviewerPlan {
-    ReviewerPlan::for_lane(lane, assurance >= Assurance::Elevated)
+    required_reviewers_for(lane, assurance, &PlanningWorkflowPolicy::default())
+}
+
+/// Deterministic reviewer plan plus validated project policy additions. Core's
+/// independent-principal authority and lane/assurance floors remain intact.
+pub fn required_reviewers_for(
+    lane: PlanningLane,
+    assurance: Assurance,
+    policy: &PlanningWorkflowPolicy,
+) -> ReviewerPlan {
+    let mut plan = ReviewerPlan::for_lane(lane, assurance >= Assurance::Elevated);
+    for role in &policy.required_reviewers {
+        if !plan.required.contains(role) {
+            plan.required.push(*role);
+        }
+        if !plan.roles.contains(role) {
+            plan.roles.push(*role);
+        }
+    }
+    plan
 }
 
 /// Plan review is mandatory for every lane, including `DIRECT` and `REPAIR`.
@@ -124,11 +199,19 @@ pub fn plan_review_required(_lane: PlanningLane) -> bool {
     true
 }
 
-/// OpenSpec is mandatory for `FORMAL_SPEC`. `DELEGATED` and `DIRECT` may use a
-/// compact Core plan or an optional OpenSpec change; `REPAIR` follows the
-/// finding's scope.
+/// Policy-aware alias kept explicit for callers that carry project policy.
+pub fn plan_review_required_for(_lane: PlanningLane, _policy: &PlanningWorkflowPolicy) -> bool {
+    true
+}
+
+/// OpenSpec is required only when the validated project policy requests it;
+/// the deterministic default is false for every lane.
 pub fn openspec_required(lane: PlanningLane) -> bool {
-    matches!(lane, PlanningLane::FormalSpec)
+    openspec_required_for(lane, &PlanningWorkflowPolicy::default())
+}
+
+pub fn openspec_required_for(lane: PlanningLane, policy: &PlanningWorkflowPolicy) -> bool {
+    policy.openspec_required && matches!(lane, PlanningLane::FormalSpec | PlanningLane::Delegated)
 }
 
 fn lane_rank(lane: PlanningLane) -> u8 {
@@ -320,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_spec_requires_every_artifact_including_openspec() {
+    fn formal_spec_requires_every_artifact_but_openspec_only_by_policy() {
         let artifacts = required_artifacts(PlanningLane::FormalSpec);
         for kind in [
             PlanningArtifactKind::Spec,
@@ -330,10 +413,17 @@ mod tests {
             PlanningArtifactKind::Skills,
             PlanningArtifactKind::WorkGraph,
             PlanningArtifactKind::DoD,
-            PlanningArtifactKind::OpenSpec,
         ] {
             assert!(artifacts.contains(&kind), "missing {kind:?}");
         }
+        assert!(!artifacts.contains(&PlanningArtifactKind::OpenSpec));
+        let policy = PlanningWorkflowPolicy {
+            openspec_required: true,
+            ..PlanningWorkflowPolicy::default()
+        };
+        let with_policy = required_artifacts_for(PlanningLane::FormalSpec, &policy);
+        assert!(with_policy.contains(&PlanningArtifactKind::OpenSpec));
+        assert!(openspec_required_for(PlanningLane::FormalSpec, &policy));
     }
 
     #[test]
@@ -362,11 +452,17 @@ mod tests {
     }
 
     #[test]
-    fn openspec_is_only_mandatory_for_formal_spec() {
-        assert!(openspec_required(PlanningLane::FormalSpec));
+    fn openspec_is_never_mandatory_by_default() {
+        assert!(!openspec_required(PlanningLane::FormalSpec));
         assert!(!openspec_required(PlanningLane::Direct));
         assert!(!openspec_required(PlanningLane::Delegated));
         assert!(!openspec_required(PlanningLane::Repair));
+        let policy = PlanningWorkflowPolicy {
+            openspec_required: true,
+            ..PlanningWorkflowPolicy::default()
+        };
+        assert!(openspec_required_for(PlanningLane::FormalSpec, &policy));
+        assert!(!openspec_required_for(PlanningLane::Direct, &policy));
     }
 
     #[test]

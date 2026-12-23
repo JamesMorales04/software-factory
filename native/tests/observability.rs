@@ -190,7 +190,12 @@ async fn unreachable_collector_does_not_fail_core_requests() {
     .json()
     .await
     .expect("events");
-    assert!(!events.as_array().expect("events array").is_empty());
+    assert!(
+        !events["events"]
+            .as_array()
+            .expect("events array")
+            .is_empty()
+    );
 
     let bounded: Value = authorized(
         &client,
@@ -202,7 +207,9 @@ async fn unreachable_collector_does_not_fail_core_requests() {
     .json()
     .await
     .expect("bounded events");
-    assert_eq!(bounded.as_array().expect("bounded array").len(), 1);
+    let bounded_events = bounded["events"].as_array().expect("bounded array");
+    assert_eq!(bounded_events.len(), 1);
+    assert_eq!(bounded["nextCursor"], bounded_events[0]["sequence"]);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

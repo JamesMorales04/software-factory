@@ -26,10 +26,11 @@ OPERATIONS: dict[str, int] = {
     "maxInFlightOperations": 2,
 }
 
-PROGRESS: dict[str, int] = {
-    "diagnoseAfterStagnantCheckpoints": 2,
-    "escalateAfterUnsuccessfulReplans": 1,
-    "observationTimeoutSecs": 300,
+PROGRESS: dict[str, object] = {
+    "enabled": True,
+    "identicalFailureThreshold": 2,
+    "noDeltaThreshold": 2,
+    "action": "DIAGNOSE",
 }
 
 ROLES = ("lead", "implementer", "semanticReviewer")

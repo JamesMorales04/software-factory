@@ -107,20 +107,43 @@ returns `502 AGENTIC_MODEL_OUTPUT_TRUNCATED` with a bounded diagnostic, and no
 WorkGraph, assessment, specification or plan artifact is persisted from
 truncated output.
 
-Planner output has a separate bounded repair loop. After a schema decode
-failure (`AGENTIC_PLAN_OUTPUT_INVALID`) or a WorkGraph validation failure
-(`AGENTIC_PLAN_INVALID`), Core retries at most twice with the same objective,
-system prompt and schema. Each repair appends one bounded instruction to the
-user prompt containing the exact Core error, the repair attempt index and the
-reflexive rule: independent units that share a write path must gain a
+Planner output has a configurable repair loop with no fixed product cap.
+After a schema decode failure (`AGENTIC_PLAN_OUTPUT_INVALID`) or a WorkGraph
+validation failure (`AGENTIC_PLAN_INVALID`), Core may retry with the same
+objective, system prompt and schema; each repair appends one bounded instruction
+to the user prompt containing the exact Core error, the repair attempt index
+and the reflexive rule: independent units that share a write path must gain a
 dependency or become one unit, without changing the objective, allowed paths or
 scope. Every repair is a new Lead call with a new request digest and reservation.
-Core persists no WorkGraph or planning artifact until an attempt decodes and
-validates; the successful attempt alone supplies the stored provider, model,
-request digest and usage. After the third failed attempt Core returns the last
-bounded `400 AGENTIC_PLAN_INVALID` or `502 AGENTIC_PLAN_OUTPUT_INVALID` response
-and creates no Campaign. The truncation retry above remains independent and
-bounded.
+The project planning policy `maxPlanRepairAttempts` bounds retries when set;
+`null`/absent means no product cap and the evidence-delta no-progress policy is
+the loop stop. Core persists no WorkGraph or planning artifact until an attempt
+decodes and validates; the successful attempt alone supplies the stored
+provider, model, request digest and usage. When the configured bound is reached
+Core returns the last bounded `400 AGENTIC_PLAN_INVALID` or
+`502 AGENTIC_PLAN_OUTPUT_INVALID` response and creates no Campaign.
+
+Planning/workflow policy is validated project data: `openspecRequired` (default
+false) makes OpenSpec mandatory only when set; `requiredArtifacts` and
+`requiredReviewers` can add deterministic artifacts/reviewers without weakening
+lane floors or Core plan-review authority. `documentationBaseline` is
+`none`/preset/custom (no hardcoded AGENTS.md requirement), and Definition of
+Done coverage comes from project `QualityPolicy.requiredKinds/requiredTags`
+rather than fixed test/functional/negative keys. The Lead proposal budget is
+optional (`SpecBudget` timeout/attempt hints are not mandatory), and no fixed
+`MAX_WORK_UNITS`, predecessor, graph task or check timeout product caps apply:
+only high technical representation/protocol ceilings remain, configurable where
+practical.
+
+No-progress detection is evidence-delta based and disableable:
+`ProgressPolicy { enabled, identicalFailureThreshold, noDeltaThreshold, action }`.
+The breaker triggers on either N consecutive identical failed/blocker evidence
+fingerprints or N consecutive checkpoints without a verified evidence delta, then
+applies `action` (`DIAGNOSE`, `ESCALATE`, `PAUSE`). Only verified evidence delta
+resets stagnation; wall clocks, heartbeats and provider stream activity never do,
+so a long progressing build/check is never cut. Thresholds are configured by
+the execution profile/runtime defaults and optional autonomy policy remains
+explicit; `action` replaces the old fixed observation timeout semantics.
 
 ## Role registry and effective route
 
@@ -173,8 +196,8 @@ fallback provider is enabled, credentialed, advertises the model, has a
 verified capability and enough token capacity.
 
 Global `agent_runtime_policy` bounds implementer/reviewer concurrency, default
-timeout/retries, the handoff TTL, the no-progress observation threshold and the
-fallback mode. These are liveness/transport values, not productivity stops; the
+timeout/retries, the handoff TTL and the fallback mode; evidence-delta
+no-progress thresholds/actions come from the frozen progress policy above. These are liveness/transport values, not productivity stops; the
 deterministic no-progress breaker remains the hard stop. No model/tool stall
 guard is implemented in S1; later runtime work must use streaming/heartbeat
 liveness, process/transport liveness and explicit cancellation, never a total
