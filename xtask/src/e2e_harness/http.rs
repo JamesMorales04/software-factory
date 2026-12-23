@@ -1,4 +1,4 @@
-//! Bounded HTTP client for operator-facing E2E tools.
+//! Bounded HTTP client for local-owner E2E tools.
 //!
 //! Only plain HTTP to an explicit Compose/loopback host is allowed. Redirects
 //! are never followed, responses are capped at 1 MiB before parsing, and an
@@ -31,25 +31,19 @@ const ALLOWED_HOSTS: &[&str] = &[
 #[derive(Clone)]
 pub struct ApiClient {
     base: Url,
-    token: String,
     timeout: Duration,
 }
 
 impl ApiClient {
-    pub fn new(base: &str, token: String, timeout: Duration) -> Result<Self> {
-        Self::with_hosts(base, token, timeout, ALLOWED_HOSTS)
+    pub fn new(base: &str, timeout: Duration) -> Result<Self> {
+        Self::with_hosts(base, timeout, ALLOWED_HOSTS)
     }
 
-    pub fn new_core(base: &str, token: String, timeout: Duration) -> Result<Self> {
-        Self::with_hosts(base, token, timeout, CORE_HOSTS)
+    pub fn new_core(base: &str, timeout: Duration) -> Result<Self> {
+        Self::with_hosts(base, timeout, CORE_HOSTS)
     }
 
-    fn with_hosts(
-        base: &str,
-        token: String,
-        timeout: Duration,
-        allowed_hosts: &[&str],
-    ) -> Result<Self> {
+    fn with_hosts(base: &str, timeout: Duration, allowed_hosts: &[&str]) -> Result<Self> {
         let mut base =
             Url::parse(base).map_err(|error| format!("invalid core API URL: {error}"))?;
         if base.scheme() != "http" {
@@ -72,11 +66,7 @@ impl ApiClient {
         if base.path().is_empty() {
             base.set_path("/");
         }
-        Ok(Self {
-            base,
-            token,
-            timeout,
-        })
+        Ok(Self { base, timeout })
     }
 
     pub fn base(&self) -> &Url {
@@ -160,9 +150,6 @@ impl ApiClient {
             self.path(path),
             self.origin()
         );
-        if !self.token.is_empty() {
-            request.push_str(&format!("Authorization: Bearer {}\r\n", self.token));
-        }
         if let Some(body) = &body {
             request.push_str("Content-Type: application/json\r\n");
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -351,7 +338,7 @@ pub fn get_json_unauthenticated(url: &str, timeout: Duration) -> Result<Value> {
     } else {
         parsed.path()
     };
-    let client = ApiClient::new(&base, String::new(), timeout)?;
+    let client = ApiClient::new(&base, timeout)?;
     client.get(path)
 }
 
@@ -392,45 +379,12 @@ mod tests {
 
     #[test]
     fn only_plain_http_compose_or_loopback_hosts_are_allowed() {
+        assert!(ApiClient::new("http://evil.example/", Duration::from_secs(1)).is_err());
+        assert!(ApiClient::new("https://127.0.0.1:8765", Duration::from_secs(1)).is_err());
+        assert!(ApiClient::new("http://user:pass@127.0.0.1:8765", Duration::from_secs(1)).is_err());
+        assert!(ApiClient::new("http://127.0.0.1:8765", Duration::from_secs(1)).is_ok());
         assert!(
-            ApiClient::new(
-                "http://evil.example/",
-                String::new(),
-                Duration::from_secs(1)
-            )
-            .is_err()
-        );
-        assert!(
-            ApiClient::new(
-                "https://127.0.0.1:8765",
-                String::new(),
-                Duration::from_secs(1)
-            )
-            .is_err()
-        );
-        assert!(
-            ApiClient::new(
-                "http://user:pass@127.0.0.1:8765",
-                String::new(),
-                Duration::from_secs(1)
-            )
-            .is_err()
-        );
-        assert!(
-            ApiClient::new(
-                "http://127.0.0.1:8765",
-                String::new(),
-                Duration::from_secs(1)
-            )
-            .is_ok()
-        );
-        assert!(
-            ApiClient::new(
-                "http://core-control:8765/core-api",
-                String::new(),
-                Duration::from_secs(1)
-            )
-            .is_ok()
+            ApiClient::new("http://core-control:8765/core-api", Duration::from_secs(1)).is_ok()
         );
     }
 
@@ -439,7 +393,7 @@ mod tests {
         let (url, _, server) = mock_server(
             b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
         );
-        let client = ApiClient::new(&url, "token".into(), Duration::from_secs(2)).unwrap();
+        let client = ApiClient::new(&url, Duration::from_secs(2)).unwrap();
         let error = client.get("/x").unwrap_err();
         assert!(error.contains("REDIRECT_NOT_FOLLOWED"), "{error}");
         server.join().unwrap();
@@ -449,7 +403,7 @@ mod tests {
     fn oversized_declared_and_streamed_bodies_fail_before_parse() {
         let body = vec![b'x'; MAX_RESPONSE_BYTES + 1];
         let (url, _, server) = mock_server(response("200 OK", &body));
-        let client = ApiClient::new(&url, "token".into(), Duration::from_secs(2)).unwrap();
+        let client = ApiClient::new(&url, Duration::from_secs(2)).unwrap();
         let error = client.get("/x").unwrap_err();
         assert!(error.contains("exceeds"), "{error}");
         server.join().unwrap();
@@ -462,7 +416,7 @@ mod tests {
         )
         .into_bytes();
         let (url, _, server) = mock_server(response);
-        let client = ApiClient::new(&url, "token".into(), Duration::from_secs(2)).unwrap();
+        let client = ApiClient::new(&url, Duration::from_secs(2)).unwrap();
         let error = client.get("/x").unwrap_err();
         assert!(error.contains("exceeds"), "{error}");
         server.join().unwrap();
@@ -471,23 +425,14 @@ mod tests {
     #[test]
     fn json_is_parsed_and_the_origin_has_no_path() {
         let (url, captured, server) = mock_server(response("200 OK", br#"{"ok":true}"#));
-        let client = ApiClient::new(
-            &format!("{url}/core-api"),
-            "secret-token".into(),
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let client = ApiClient::new(&format!("{url}/core-api"), Duration::from_secs(2)).unwrap();
         let value = client.get("/health").unwrap();
         assert_eq!(value["ok"], true);
         let request = captured.lock().unwrap().clone();
         assert!(request.contains("GET /core-api/health HTTP/1.1"));
         assert!(request.contains("Origin: http://127.0.0.1:"));
         assert!(!request.contains("Origin: http://127.0.0.1:/core-api"));
-        assert!(
-            request
-                .to_lowercase()
-                .contains("authorization: bearer secret-token")
-        );
+        assert!(!request.to_lowercase().contains("authorization:"));
         server.join().unwrap();
     }
 
@@ -497,7 +442,7 @@ mod tests {
             "401 Unauthorized",
             br#"{"code":"UNAUTHORIZED","error":"secret body"}"#,
         ));
-        let client = ApiClient::new(&url, "token".into(), Duration::from_secs(2)).unwrap();
+        let client = ApiClient::new(&url, Duration::from_secs(2)).unwrap();
         let error = client.get("/x").unwrap_err();
         assert!(error.contains("401 code=UNAUTHORIZED"), "{error}");
         assert!(!error.contains("secret body"), "{error}");

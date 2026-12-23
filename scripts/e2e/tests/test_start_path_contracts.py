@@ -250,7 +250,7 @@ class ExactProjectionContractTests(unittest.TestCase):
             "graph": {
                 "graphJson": nested,
                 "graphSha256": "y" * 64,
-                "plannerProvider": "opencode-go",
+                "plannerProvider": "opencode",
                 "plannerModel": "deepseek-v4.1-flash",
                 "costMicros": 0,
                 "createdAt": "2026-11-17T02:53:02Z",
@@ -262,7 +262,7 @@ class ExactProjectionContractTests(unittest.TestCase):
     def test_provenance_comes_from_the_nested_graph_only(self) -> None:
         digest, provider, model = compose_intake.projected_graph_provenance(self.real_graph())
         self.assertEqual(digest, "y" * 64)
-        self.assertEqual(provider, "opencode-go")
+        self.assertEqual(provider, "opencode")
         self.assertEqual(model, "deepseek-v4.1-flash")
 
     def test_missing_provenance_fails_clearly(self) -> None:
@@ -542,7 +542,7 @@ class AutonomousCampaignStageTests(unittest.TestCase):
             "graph": {
                 "graphJson": json.dumps({"units": [{"unit_id": "u1"}]}),
                 "graphSha256": "sha1",
-                "plannerProvider": "opencode-go",
+                "plannerProvider": "opencode",
                 "plannerModel": "deepseek-v4.1-flash",
             }
         }

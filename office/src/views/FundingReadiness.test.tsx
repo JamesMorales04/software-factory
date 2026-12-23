@@ -127,6 +127,26 @@ describe("FundingReadinessPanel", () => {
     expect(screen.queryByText("admission-1")).toBeNull();
   });
 
+  it("shows metered billable providers without requiring a subscription admission", async () => {
+    mocks.getIntakeFundingReadiness.mockResolvedValue({
+      ...admitted,
+      provider: "acme-local",
+      requestScopedAdmissible: true,
+      verdict: "METERED_BILLABLE",
+      admission: null,
+      missingEvidence: [],
+      note: "Metered provider.",
+    });
+    renderPanel();
+    expect(await screen.findByText("METERED_BILLABLE")).toBeDefined();
+    expect(
+      screen.getByText(
+        /billable API-key metered; no subscription admission is required/,
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText("admission-1")).toBeNull();
+  });
+
   it("shows unavailable when the Core build has no projection", async () => {
     const { CoreApiError } = await import("../coreApi");
     mocks.getIntakeFundingReadiness.mockRejectedValue(

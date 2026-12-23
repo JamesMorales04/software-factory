@@ -80,7 +80,7 @@ vi.mock("../coreApi", () => {
         semanticReviewEnabled: false,
         updatedAt: "2026-10-27T10:00:00Z",
       }),
-      getSubscriptionFunding: vi.fn().mockResolvedValue({
+      getProviderFundingStatus: vi.fn().mockResolvedValue({
         scope: "UNSCOPED_PROVIDER_STATUS",
         requestScoped: false,
         provider: "codex",

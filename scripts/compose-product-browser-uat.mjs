@@ -2,13 +2,12 @@
 //
 // This harness drives the Office served by the real Compose Core. It never
 // intercepts or rewrites /core-api requests: every read and mutation below is
-// an authenticated Core call made by the real page origin. The deterministic
+// a direct local Core call made by the real page origin. The deterministic
 // fixture provider executes the WorkUnit, and the Compose model fixture serves
 // Lead assessment and semantic review. No paid inference is performed.
 //
 // Required environment:
 //   FACTORY_OFFICE_URL       published Office URL, for example http://127.0.0.1:8898
-//   FACTORY_BOOTSTRAP_CODE   one-time owner confirmation from the Core container
 //   CHROMIUM_EXE             real Chromium/Chrome executable
 //   FACTORY_EVIDENCE_DIR     directory for screenshots and the JSON result
 //   FACTORY_MODEL_CONTEXT    host path of the model-fixture context.json
@@ -20,11 +19,10 @@
 //   FACTORY_UAT_TIMEOUT_SECS gate wait bound (default 900)
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { chromium } from "../office/e2e-browser/node_modules/playwright-core/index.mjs";
 
 const base = process.env.FACTORY_OFFICE_URL || "http://127.0.0.1:8893";
-const bootstrapCode = process.env.FACTORY_BOOTSTRAP_CODE;
 const executablePath = process.env.CHROMIUM_EXE;
 const evidenceDir =
   process.env.FACTORY_EVIDENCE_DIR ||
@@ -44,7 +42,6 @@ const composeFiles =
   process.env.FACTORY_UAT_COMPOSE_FILES || "compose.yaml compose.e2e.yaml";
 
 for (const [name, value] of [
-  ["FACTORY_BOOTSTRAP_CODE", bootstrapCode],
   ["CHROMIUM_EXE", executablePath],
   ["FACTORY_MODEL_CONTEXT", modelContextPath],
 ]) {
@@ -90,8 +87,7 @@ const record = {
   commands: [
     "FACTORY_E2E_RUN_DIR=<run-root> PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose FACTORY_UAT_KEEP=1 CHROMIUM_EXE=<chromium> ./scripts/compose-browser-uat.sh",
     `FACTORY_E2E_RUN_DIR=<run-root> podman compose -p ${composeProject} -f compose.yaml -f compose.e2e.yaml up -d --build`,
-    `podman exec ${composeProject}_core_1 /usr/local/bin/factory-core issue-bootstrap-code`,
-    `FACTORY_OFFICE_URL=${base} FACTORY_BOOTSTRAP_CODE=<one-time-code> CHROMIUM_EXE=<chromium> FACTORY_EVIDENCE_DIR=<evidence-dir> FACTORY_MODEL_CONTEXT=<run-root>/model/context.json node scripts/compose-product-browser-uat.mjs`,
+    `FACTORY_OFFICE_URL=${base} CHROMIUM_EXE=<chromium> FACTORY_EVIDENCE_DIR=<evidence-dir> FACTORY_MODEL_CONTEXT=<run-root>/model/context.json node scripts/compose-product-browser-uat.mjs`,
   ],
   boundary: {
     real_core_http_api: true,
@@ -152,19 +148,12 @@ async function capturePair(name) {
   await page.waitForTimeout(150);
 }
 
-// Real same-origin Core request from the enrolled browser. The Core CSRF
-// cookie is readable by the page; the session cookie stays HttpOnly.
+// Real same-origin Core request from the direct-access page. Local access has
+// no Factory session, cookie or CSRF token.
 async function core(method, path, body) {
   const result = await page.evaluate(
     async ({ method, path, body }) => {
-      const csrf = document.cookie
-        .split("; ")
-        .find((item) => item.startsWith("factory_csrf="))
-        ?.slice("factory_csrf=".length);
       const headers = { "content-type": "application/json" };
-      if (!["GET", "HEAD"].includes(method) && csrf) {
-        headers["x-factory-csrf"] = decodeURIComponent(csrf);
-      }
       const response = await fetch(`/core-api${path}`, {
         method,
         credentials: "same-origin",
@@ -231,23 +220,14 @@ try {
     if (response.status() === 404) notFound.push(response.url());
   });
 
-  stage = "first-run-enrollment";
+  stage = "direct-local-access";
   await page.goto(base, { waitUntil: "domcontentloaded" });
-  const gate = page.locator(".gate");
-  const gateVisible = await gate.isVisible().catch(() => false);
-  assert.equal(gateVisible, true, "the stack must be in first-run setup");
-  await page
-    .getByRole("heading", { name: "Set up this Factory", level: 1 })
-    .waitFor({ timeout: 20_000 });
-  await page
-    .getByLabel("One-time owner confirmation")
-    .fill(bootstrapCode);
-  await page.getByLabel("This device name").fill("Wave 3 Compose Browser UAT");
-  await page.getByRole("button", { name: "Enroll this device" }).click();
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor({
     timeout: 30_000,
   });
-  record.assertions.owner_enrollment = "PASS";
+  const access = await core("GET", "/access/status");
+  assert.equal(access?.local?.status, "AVAILABLE", JSON.stringify(access));
+  record.assertions.direct_local_access = "PASS";
   await shot("home-first-run-1440.png");
 
   stage = "project-import";
@@ -316,13 +296,7 @@ try {
 
   stage = "provider-and-profile-setup";
   await core("PUT", "/settings/providers/opencode", {
-    model: "deepseek-v4.1-flash",
-    baseUrl: "https://opencode.ai/inference/go/openai/v1",
-    credential: "compose-fixture-credential-0123456789",
-    enabled: true,
-    isDefault: false,
-  });
-  await core("PUT", "/settings/providers/opencode-go", {
+    adapter: "openai-chat-completions",
     model: "deepseek-v4.1-flash",
     baseUrl: "http://model-fixture:8080/v1",
     credential: "compose-fixture-credential-0123456789",
@@ -333,7 +307,7 @@ try {
     semanticReviewEnabled: true,
   });
   const role = {
-    provider: "opencode-go",
+    provider: "opencode",
     model: "deepseek-v4.1-flash",
     reasoning: "medium",
   };
@@ -359,7 +333,7 @@ try {
       escalateAfterUnsuccessfulReplans: 1,
       observationTimeoutSecs: 300,
     },
-    auto_start: { enabled: false, risk_classes: [] },
+    auto_start: { enabled: true, risk_classes: ["R0"] },
   });
   assert.equal(profile.executable, true, "execution profile must be executable");
   record.ids.execution_profile = profile.id;
@@ -387,75 +361,19 @@ try {
   await page.locator("#home-project").selectOption(projectId);
   await page.locator("#home-objective").fill(objective);
   await page.locator("#home-profile").selectOption(profile.id);
-  await capturePair("home");
-  await page.getByRole("button", { name: "Send to Lead" }).click();
-  await page.waitForURL(/#\/requests\/[^/?]+/, { timeout: 120_000 });
-  const intakeId = page.url().match(/#\/requests\/([^/?]+)/)?.[1];
-  assert.ok(intakeId, "request creation must navigate to the request workspace");
-  record.ids.intake_request = intakeId;
-  const created = await core("GET", `/intake/requests/${intakeId}`);
-  record.ids.action = created.actionId;
-  record.ids.lead_request = created.leadRequestId;
-  assert.equal(created.state, "SUBMITTED");
-  assert.equal(created.mode, "REVIEW_PLAN");
-  assert.equal(created.objective, objective);
-  record.assertions.home_request_creation = "PASS";
-
-  stage = "subscription-dispatch-admission";
-  // The browser UAT runs the debug-only core-e2e image with the deterministic
-  // provider fixture. Admit only these disposable scopes so the Worker can
-  // exercise the UI approval and Campaign journey without paid inference. The
-  // production image does not contain this endpoint.
-  for (const scope of [intakeId, created.leadRequestId, "*"]) {
-    await core("POST", "/test-support/subscription-dispatch-admissions", {
-      scope,
-    });
-  }
-  record.assertions.subscription_dispatch_admission = "PASS";
-
-  stage = "subscription-owner-admission";
-  const admissionNow = Date.now();
-  const admission = await core(
-    "POST",
-    `/intake/requests/${intakeId}/subscription-admission`,
-    {
-      assumption_id: `compose-browser-uat-${admissionNow}`,
-      confirmed_by: "Compose browser UAT operator",
-      confirmed_at_ms: admissionNow - 1_000,
-      valid_until_ms: admissionNow + 24 * 60 * 60 * 1_000,
-      extra_usage_disabled: true,
-      statement:
-        "Owner confirms the OpenCode Go subscription with Extra Usage disabled for this deterministic Compose browser UAT.",
-      test_profile_id: "opencode-go-subscription",
-      idempotency_key: `compose-browser-uat-admission-${intakeId}`,
-    },
-  );
-  record.ids.subscription_admission = admission.admissionId;
-  record.assertions.subscription_owner_admission = "PASS";
-
-  record.spend = {
-    requested_usd: null,
-    authorized_micros: null,
-    billing: "subscription route; no per-request monetary authorization",
-    billable_gateway: "deterministic model fixture only",
-    paid_inference: false,
-  };
-  await shot("request-created-1440.png");
-
-  stage = "assessment";
-  const context = {
+  const contextTemplate = {
     schema: "factory-compose-model-fixture-v1",
     projectId,
-    intakeRequestId: created.id,
-    requestId: created.leadRequestId,
-    actionId: created.actionId,
+    intakeRequestId: "",
+    requestId: "",
+    actionId: "",
     objective,
     baseRevision: projectConfig.baseCommit,
     projectConfigHash: projectConfig.configHash,
     qualityProfile: "generic",
     allowedPaths: ["src"],
     capabilities: ["repository-edit", "generic-toolchain"],
-    provider: "opencode-go",
+    provider: "opencode",
     model: "deepseek-v4.1-flash",
     checks: [
       {
@@ -492,40 +410,86 @@ try {
       },
     ],
   };
-  writeFileSync(modelContextPath, `${JSON.stringify(context, null, 2)}\n`);
-  await page.getByRole("button", { name: "Run assessment" }).click();
-  await page
-    .getByRole("button", { name: "Approve frozen plan and start" })
-    .waitFor({ timeout: 180_000 });
-  const assessed = await core("GET", `/intake/requests/${intakeId}`);
-  assert.equal(assessed.state, "AWAITING_APPROVAL");
-  assert.ok(assessed.plan?.plan_hash, "Core must freeze an exact plan hash");
-  record.assertions.assessment = "PASS";
-  record.plan_hash = assessed.plan.plan_hash;
-  await capturePair("request-assessment");
+  writeFileSync(modelContextPath, `${JSON.stringify(contextTemplate, null, 2)}\n`);
+  await capturePair("home");
+  await page.getByRole("button", { name: "Send to Lead" }).click();
+  await page.waitForURL(/#\/requests\/[^/?]+/, { timeout: 120_000 });
+  const intakeId = page.url().match(/#\/requests\/([^/?]+)/)?.[1];
+  assert.ok(intakeId, "request creation must navigate to the request workspace");
+  record.ids.intake_request = intakeId;
+  const created = await core("GET", `/intake/requests/${intakeId}`);
+  record.ids.action = created.actionId;
+  record.ids.lead_request = created.leadRequestId;
+  assert.equal(created.mode, "AUTONOMOUS");
+  assert.equal(created.objective, objective);
+  record.assertions.home_request_creation = "PASS";
 
-  stage = "plan-approval";
-  await page
-    .getByLabel("Approval rationale")
-    .fill("Reviewed the exact frozen Compose browser UAT plan.");
-  await page
-    .getByLabel("I reviewed the frozen scope, route, budget and acceptance plan.")
-    .check();
-  await page.getByRole("button", { name: "Approve frozen plan and start" }).click();
-  await page
-    .getByRole("link", { name: "Open Campaign", exact: false })
-    .first()
-    .waitFor({ timeout: 120_000 });
-  const approved = await core("GET", `/intake/requests/${intakeId}`);
-  assert.ok(approved.campaignId, "approval must start a Campaign");
-  record.ids.campaign = approved.campaignId;
-  record.assertions.plan_approval_and_campaign_start = "PASS";
+  stage = "subscription-dispatch-admission";
+  // The browser UAT runs the debug-only core-e2e image with the deterministic
+  // provider fixture. Admit only these disposable scopes as existing
+  // test-support harness seams; the production image does not expose this.
+  for (const scope of [intakeId, created.leadRequestId, "*"]) {
+    await core("POST", "/test-support/subscription-dispatch-admissions", {
+      scope,
+    });
+  }
+  record.assertions.subscription_dispatch_admission = "PASS";
+
+  const context = {
+    ...contextTemplate,
+    intakeRequestId: created.id,
+    requestId: created.leadRequestId,
+    actionId: created.actionId,
+  };
+  writeFileSync(modelContextPath, `${JSON.stringify(context, null, 2)}\n`);
+  const contextsDir = join(dirname(modelContextPath), "contexts");
+  mkdirSync(contextsDir, { recursive: true });
+  writeFileSync(
+    join(contextsDir, `${created.leadRequestId}.json`),
+    `${JSON.stringify(context, null, 2)}\n`,
+  );
+
+  record.spend = {
+    requested_usd: null,
+    authorized_micros: null,
+    billing: "non-subscription deterministic fixture route",
+    billable_gateway: "deterministic model fixture only",
+    paid_inference: false,
+  };
+  await shot("request-created-1440.png");
+
+  stage = "autonomous-preparation";
+  let prepared = null;
+  await waitFor(
+    "autonomous Campaign start",
+    async () => {
+      const projection = await core("GET", `/intake/requests/${intakeId}`);
+      if (["BLOCKED", "FAILED", "REJECTED", "CANCELLED"].includes(projection.state)) {
+        throw new Error(
+          `autonomous request stopped at ${projection.state}: ${projection.stateDetail ?? ""}`,
+        );
+      }
+      if (projection.campaignId) {
+        prepared = projection;
+        return true;
+      }
+      return null;
+    },
+    gateTimeoutMs,
+    2000,
+  );
+  assert.ok(prepared?.campaignId, "autonomous preparation must start a Campaign");
+  if (prepared.plan?.plan_hash) record.plan_hash = prepared.plan.plan_hash;
+  record.ids.campaign = prepared.campaignId;
+  record.assertions.autonomous_preparation_and_campaign_start = "PASS";
+  await capturePair("request-preparing");
+  const campaignId = prepared.campaignId;
 
   stage = "campaign-execution";
   const campaign = await waitFor(
     "Campaign candidate",
     async () => {
-      const detail = await core("GET", `/campaigns/${approved.campaignId}`);
+      const detail = await core("GET", `/campaigns/${campaignId}`);
       return detail.candidates.length > 0 && detail.attempts.length > 0
         ? detail
         : null;
@@ -551,11 +515,11 @@ try {
     actor: campaign.authorization.actor,
   };
   assert.equal(record.campaign_authorization.risk_class, "R0");
-  assert.equal(record.campaign_authorization.provider, "opencode-go");
+  assert.equal(record.campaign_authorization.provider, "opencode");
 
   const participantProjection = await core(
     "GET",
-    `/office/participants?campaign_id=${approved.campaignId}&limit=50`,
+    `/office/participants?campaign_id=${campaignId}&limit=50`,
   );
   const implementerParticipant = participantProjection.participants.find(
     (item) => item.role === "IMPLEMENTER",
@@ -617,7 +581,7 @@ try {
   assert.equal(reviewerReceipt.mechanism, "MODEL");
   const diff = await core(
     "GET",
-    `/campaigns/${approved.campaignId}/candidates/${candidate.id}/diff`,
+    `/campaigns/${campaignId}/candidates/${candidate.id}/diff`,
   );
   const changedPaths = diff.changed_paths ?? diff.changedPaths ?? [];
   assert.ok(
@@ -719,7 +683,7 @@ try {
   await page
     .getByTestId("agent-filters")
     .getByLabel("Campaign", { exact: true })
-    .selectOption(approved.campaignId);
+    .selectOption(campaignId);
   await page.getByRole("tab", { name: /Visual Office/ }).click();
   await page.getByTestId("agent-floor").waitFor({ timeout: 30_000 });
   const avatars = page.locator('[data-testid^="office-avatar-"]');
@@ -737,7 +701,7 @@ try {
   record.agent_office = {
     participant_count: participantCount,
     avatar_labels: roleNames,
-    campaign_filter: approved.campaignId,
+    campaign_filter: campaignId,
   };
   assert.ok(participantCount >= 1, "Agent Office must project participants");
   record.assertions.agent_observability = "PASS";
@@ -794,7 +758,7 @@ try {
   stage = "campaign-budget-probe";
   const budgetErrorCursor = pageErrors.length;
   await page.goto(
-    `${base}/#/campaigns/${encodeURIComponent(approved.campaignId)}?tab=budget`,
+    `${base}/#/campaigns/${encodeURIComponent(campaignId)}?tab=budget`,
     { waitUntil: "domcontentloaded" },
   );
   await page.waitForTimeout(2500);

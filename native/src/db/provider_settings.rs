@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::row::Row;
 use sqlx_sqlite::{SqliteConnection, SqliteRow};
 
+use crate::provider_catalog::{ProviderConnection, ProviderPricing, ProviderRegistry};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSettingsRecord {
@@ -25,6 +27,14 @@ pub struct ProviderSettingsRecord {
     pub output_micros_per_million: u64,
     pub revision: u32,
     pub updated_at: String,
+}
+
+impl ProviderSettingsRecord {
+    /// Effective runtime provider connection built from this stored row plus
+    /// default seed metadata where applicable.
+    pub fn provider_connection(&self) -> Result<ProviderConnection, Error> {
+        provider_connection_from_settings(self)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +69,72 @@ pub struct ProviderSettingsAudit {
     pub created_at: String,
 }
 
+/// Build the runtime provider connection from one stored settings row. Seed
+/// display/funding/catalog metadata comes from the defaults registry; custom
+/// connections use the neutral configured-connection defaults.
+pub(super) fn provider_connection_from_settings(
+    settings: &ProviderSettingsRecord,
+) -> Result<ProviderConnection, Error> {
+    let mut connection = ProviderConnection::configured(
+        settings.provider.clone(),
+        settings.kind.clone(),
+        settings.base_url.clone(),
+        settings.model.clone(),
+        settings.enabled,
+        settings.is_default,
+        settings.auth_mode.clone(),
+        ProviderPricing {
+            input_micros_per_million: settings.input_micros_per_million,
+            output_micros_per_million: settings.output_micros_per_million,
+        },
+    );
+    if let Ok(defaults) = ProviderRegistry::from_defaults()
+        && let Some(seed) = defaults.connection(&settings.provider)
+    {
+        connection.display_name = seed.display_name.clone();
+        connection.models = seed.models.clone();
+        connection.funding = seed.funding.clone();
+        connection.catalog = seed.catalog.clone();
+    }
+    connection
+        .validate()
+        .map_err(|_| Error::Invalid("provider connection configuration is invalid"))?;
+    Ok(connection)
+}
+
+/// Load the effective provider registry inside a transaction: built-in seed
+/// connections overlaid with stored provider settings.
+pub(super) async fn load_provider_registry_in(
+    connection: &mut SqliteConnection,
+) -> Result<ProviderRegistry, Error> {
+    let rows = sqlx::query::query(
+        "SELECT provider,kind,model,base_url,auth_mode,credential_ciphertext,
+                credential_nonce,credential_fingerprint,enabled,is_default,
+                max_turns,max_input_tokens,max_output_tokens,max_cost_micros,
+                input_micros_per_million,output_micros_per_million,revision,updated_at
+         FROM provider_settings ORDER BY provider",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut connections = ProviderRegistry::from_defaults()
+        .map(|registry| registry.connections().to_vec())
+        .unwrap_or_default();
+    for row in rows {
+        let record = provider_settings_from_row(&row)?;
+        let connection = provider_connection_from_settings(&record)?;
+        if let Some(existing) = connections
+            .iter_mut()
+            .find(|candidate| candidate.id == connection.id)
+        {
+            *existing = connection;
+        } else {
+            connections.push(connection);
+        }
+    }
+    ProviderRegistry::new(connections)
+        .map_err(|_| Error::Invalid("provider registry configuration is invalid"))
+}
+
 impl super::Database {
     pub async fn provider_settings(&self, provider: &str) -> Result<ProviderSettingsRecord, Error> {
         let mut connection = self.pool.acquire().await?;
@@ -76,6 +152,11 @@ impl super::Database {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(provider_settings_from_row).collect()
+    }
+
+    pub async fn provider_registry(&self) -> Result<ProviderRegistry, Error> {
+        let mut connection = self.pool.acquire().await?;
+        load_provider_registry_in(&mut connection).await
     }
 
     pub async fn default_provider_settings(&self) -> Result<ProviderSettingsRecord, Error> {

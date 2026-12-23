@@ -289,14 +289,8 @@ impl Drop for ProvisionRollback<'_, '_> {
         let _ = self
             .host
             .compose(&["down".into(), "-v".into()], "provision-rollback");
-        let token = self.host.options.run_root.join("operator.token");
-        if token.exists() {
-            let _ = fs::remove_file(&token);
-        }
-        for name in ["operator.token", "master.key"] {
-            if self.host.options.run_root.join(name).exists() {
-                eprintln!("provision rollback left a credential artifact: {name}");
-            }
+        if self.host.options.run_root.join("master.key").exists() {
+            eprintln!("provision rollback left a credential artifact: master.key");
         }
     }
 }
@@ -319,7 +313,7 @@ key=$(cat /src-config/master.key)
 printf '%s' "$key" | grep -Eq '^[0-9a-f]{64}$' || { echo MASTER_KEY_INVALID; exit 1; }
 echo SOURCE_CHECK_BEGIN
 sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM provider_settings WHERE provider='opencode-go';"
-sqlite3 -batch -noheader -separator '|' 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT model,base_url,enabled,is_default,length(credential_ciphertext),length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader -separator '|' 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "SELECT kind,model,base_url,enabled,is_default,length(credential_ciphertext),length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
 sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
 "#;
     let result = host.podman(
@@ -372,13 +366,16 @@ sqlite3 -batch -noheader 'file:/src-data/factory.sqlite?mode=ro&immutable=1' "PR
         return Err(format!("SOURCE_ROW_COUNT={count}"));
     }
     let parts = row[1].split('|').collect::<Vec<_>>();
-    if parts.len() != 6 {
+    if parts.len() != 7 {
         return Err("source provider row is malformed".into());
     }
-    if parts[0] != MODEL || parts[1] != BASE_URL || parts[2] != "1" || parts[3] != "1" {
+    if parts[0] != "openai-chat-completions" {
+        return Err("SOURCE_PROVIDER_KIND_INVALID".into());
+    }
+    if parts[1] != MODEL || parts[2] != BASE_URL || parts[3] != "1" || parts[4] != "1" {
         return Err("SOURCE_ROUTE_MISMATCH".into());
     }
-    if parts[4].parse::<i64>().unwrap_or(0) <= 0 || parts[5].parse::<i64>().unwrap_or(0) <= 0 {
+    if parts[5].parse::<i64>().unwrap_or(0) <= 0 || parts[6].parse::<i64>().unwrap_or(0) <= 0 {
         return Err("SOURCE_PROVIDER_STATE_INVALID".into());
     }
     if row[2] != "ok" {
@@ -555,7 +552,7 @@ fn row_copy(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
 
 fn destination_preflight(host: &ProvisionHost<'_>, destination_volume: &str) -> Result<()> {
     let script = r#"set -eu
-sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*)||'|'||model||'|'||base_url||'|'||enabled||'|'||is_default||'|'||length(credential_ciphertext)||'|'||length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
+sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*)||'|'||kind||'|'||model||'|'||base_url||'|'||enabled||'|'||is_default||'|'||length(credential_ciphertext)||'|'||length(credential_fingerprint) FROM provider_settings WHERE provider='opencode-go';"
 sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "SELECT count(*) FROM pragma_table_info('provider_settings') WHERE name IN ('credential_plaintext','api_key','plaintext','secret');"
 sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "PRAGMA integrity_check;"
 "#;
@@ -596,16 +593,17 @@ sqlite3 -batch -noheader 'file:/dst-data/factory.sqlite?mode=ro&immutable=1' "PR
         return Err("destination preflight returned an incomplete projection".into());
     }
     let parts = lines[0].split('|').collect::<Vec<_>>();
-    if parts.len() != 7 {
+    if parts.len() != 8 {
         return Err("destination provider row is malformed".into());
     }
     let ok = parts[0] == "1"
-        && parts[1] == MODEL
-        && parts[2] == BASE_URL
-        && parts[3] == "1"
+        && parts[1] == "openai-chat-completions"
+        && parts[2] == MODEL
+        && parts[3] == BASE_URL
         && parts[4] == "1"
-        && parts[5].parse::<i64>().unwrap_or(0) > 0
+        && parts[5] == "1"
         && parts[6].parse::<i64>().unwrap_or(0) > 0
+        && parts[7].parse::<i64>().unwrap_or(0) > 0
         && lines[1] == "0"
         && lines[2] == "ok";
     if !ok {
@@ -626,68 +624,6 @@ fn lead_fixture_value(host: &ProvisionHost<'_>) -> Result<String> {
         }
     }
     Err("compose config has no FACTORY_LEAD_FIXTURE_ASSESSOR".into())
-}
-
-fn write_operator_token(host: &ProvisionHost<'_>, core: &str, path: &Path) -> Result<()> {
-    let output = require_success(
-        host.podman(
-            vec![
-                "exec".into(),
-                core.to_string(),
-                "cat".into(),
-                "/config/operator.token".into(),
-            ],
-            "provision operator token",
-        )?,
-        "operator token read",
-    )?;
-    let token = output.stdout.trim();
-    if token.is_empty() {
-        return Err("destination operator token is empty".into());
-    }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(path).map_err(|error| {
-        format!(
-            "cannot create operator token file securely (create_new, O_NOFOLLOW, 0600): {error}"
-        )
-    })?;
-    use std::io::Write;
-    let written = file
-        .write_all(token.as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        let _ = fs::remove_file(path);
-        return Err(format!("cannot write operator token file: {error}"));
-    }
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("cannot stat operator token file: {error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
-        let _ = fs::remove_file(path);
-        return Err("operator token file is not a regular non-empty file".into());
-    }
-    if metadata.len() > 4096 {
-        let _ = fs::remove_file(path);
-        return Err("operator token file exceeds 4096 bytes".into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if metadata.permissions().mode() & 0o777 != 0o600
-            || metadata.uid() != unsafe { libc::geteuid() }
-        {
-            let _ = fs::remove_file(path);
-            return Err(
-                "operator token file must be owned by the invoking user and mode 0600".into(),
-            );
-        }
-    }
-    Ok(())
 }
 
 fn validate_source_binding(options: &ProvisionOptions) -> Result<String> {
@@ -977,18 +913,12 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
         return Err("Core container did not start".into());
     }
     wait_core_health(&host, &core)?;
-    let operator_token = options.run_root.join("operator.token");
-    write_operator_token(&host, &core, &operator_token)?;
     destination_preflight(&host, &data_volume)?;
     let lead_fixture = lead_fixture_value(&host)?;
     if lead_fixture != "0" {
         return Err("FACTORY_LEAD_FIXTURE_ASSESSOR must be 0 for the real route".into());
     }
-    println!(
-        "disposable stack ready: project={} operator_token={}",
-        options.project,
-        operator_token.display()
-    );
+    println!("disposable stack ready: project={}", options.project);
     println!("source volumes unchanged. Remove the disposable copy with:");
     println!(
         "  podman compose -p {} -f {}/{} -f {}/compose.real-provider-uat.yaml down -v",
@@ -1001,7 +931,6 @@ pub fn run(options: &ProvisionOptions, runner: &dyn CommandRunner) -> Result<Val
     Ok(serde_json::json!({
         "status": "READY",
         "project": options.project,
-        "operatorToken": operator_token.to_string_lossy(),
     }))
 }
 
@@ -1065,7 +994,7 @@ mod tests {
                 }
                 String::new()
             } else if joined.contains("/src-data") && joined.contains("SOURCE_CHECK_BEGIN") {
-                "SOURCE_CHECK_BEGIN\n1\ndeepseek-v4.1-flash|https://opencode.ai/inference/go/openai/v1|1|1|10|10\nok\n".to_string()
+                "SOURCE_CHECK_BEGIN\n1\nopenai-chat-completions|deepseek-v4.1-flash|https://opencode.ai/inference/go/openai/v1|1|1|10|10\nok\n".to_string()
             } else if joined.contains("/dst-data") && joined.contains(" sqlite3 ") {
                 if self.db_not_migrated {
                     return Ok(CommandOutput {
@@ -1077,9 +1006,7 @@ mod tests {
                 }
                 "ROW_COPY_OK\nok\n".to_string()
             } else if joined.contains("/dst-data") && joined.contains("pragma_table_info") {
-                "1|deepseek-v4.1-flash|https://opencode.ai/inference/go/openai/v1|1|1|10|10\n0\nok\n".to_string()
-            } else if joined.contains(" cat /config/operator.token") {
-                "test-operator-token\n".to_string()
+                "1|openai-chat-completions|deepseek-v4.1-flash|https://opencode.ai/inference/go/openai/v1|1|1|10|10\n0\nok\n".to_string()
             } else {
                 String::new()
             };
@@ -1272,24 +1199,9 @@ mod tests {
     }
 
     #[test]
-    fn operator_token_file_is_created_new_and_never_overwritten() {
-        let options = options("token-no-overwrite");
-        let runner = FakeRunner::default();
-        let host = ProvisionHost::new(&options, &runner);
-        let path = options.run_root.join("operator.token");
-        fs::create_dir_all(&options.run_root).unwrap();
-        fs::write(&path, "KEEP").unwrap();
-        let error = write_operator_token(&host, "core", &path).unwrap_err();
-        assert!(error.contains("create_new"), "{error}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "KEEP");
-        let _ = fs::remove_dir_all(options.root);
-    }
-
-    #[test]
     fn failed_bundle_aborts_before_core() {
         let options = options("bundle-fail");
         fs::create_dir_all(&options.run_root).unwrap();
-        fs::write(options.run_root.join("operator.token"), "synthetic").unwrap();
         let runner = FakeRunner {
             fail_bundles: true,
             ..FakeRunner::default()

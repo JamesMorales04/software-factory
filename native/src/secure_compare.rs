@@ -1,6 +1,6 @@
 //! Constant-time comparison for bearer tokens and digest strings.
 //!
-//! The sole implementation is the maintained [`constant_time_eq`] crate. Callers
+//! The sole implementation is the maintained [`mod@constant_time_eq`] crate. Callers
 //! compare locally supplied bearer values with an expected value; this module
 //! makes no authorization decision and grants no authority.
 //!

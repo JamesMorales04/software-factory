@@ -62,8 +62,6 @@ function findChromium() {
 }
 
 const NOW = "2026-11-26T10:00:00Z";
-const CSRF = "fixture-csrf";
-
 const route = (toolPack) => ({
   enabled: true,
   provider: "opencode-go",
@@ -141,7 +139,6 @@ const roles = [
 
 const state = {
   offline: false,
-  csrfSeen: false,
   prepareCalls: 0,
   replayCalls: 0,
   cancelCalls: 0,
@@ -416,38 +413,21 @@ function json(routeHandler, body, status = 200) {
   });
 }
 
-function requireCsrf(request, routeHandler) {
-  const value = request.headers()["x-factory-csrf"] ?? "";
-  state.csrfSeen = value === CSRF;
-  if (!state.csrfSeen) {
-    return json(routeHandler, { error: "CSRF required" }, 403);
-  }
-  return null;
-}
-
 async function mockCore(routeHandler) {
   const request = routeHandler.request();
   const url = new URL(request.url());
   const path = url.pathname.replace(/^\/core-api/, "");
   const method = request.method();
 
-  if (path === "/setup/status")
-    return json(routeHandler, { required: false, version: "fixture" });
-  if (path === "/auth/session")
-    return routeHandler.fulfill({
-      status: 200,
-      contentType: "application/json",
-      headers: {
-        "set-cookie":
-          "factory_device=fixture-owner; Path=/; SameSite=Lax; HttpOnly",
+  if (path === "/access/status")
+    return json(routeHandler, {
+      local: { status: "AVAILABLE" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
       },
-      body: JSON.stringify({
-        authenticated: true,
-        status: "ACTIVE",
-        bootstrapAvailable: false,
-        csrfToken: CSRF,
-        device: { id: "fixture-device", name: "Fixture Owner" },
-      }),
     });
   if (path === "/health")
     return json(routeHandler, { healthy: true, version: "fixture" });
@@ -475,8 +455,6 @@ async function mockCore(routeHandler) {
   }
 
   if (path === "/campaigns/c1/agent-runtime/prepare" && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
     state.prepareCalls += 1;
     state.stage = "TRIAGE";
     state.handoffs = [handoffSummary()];
@@ -533,8 +511,6 @@ async function mockCore(routeHandler) {
       });
     }
     if (actionName === "replay" && method === "POST") {
-      const csrf = requireCsrf(request, routeHandler);
-      if (csrf) return csrf;
       state.replayCalls += 1;
       return json(routeHandler, {
         receipt: { handoffId, state: handoff.state, replayed: true },
@@ -542,8 +518,6 @@ async function mockCore(routeHandler) {
       });
     }
     if (actionName === "cancel" && method === "POST") {
-      const csrf = requireCsrf(request, routeHandler);
-      if (csrf) return csrf;
       const body = JSON.parse(request.postData() || "{}");
       if (typeof body.reason !== "string" || body.reason.trim() === "") {
         return json(routeHandler, { error: "reason required" }, 400);
@@ -566,21 +540,6 @@ async function mockCore(routeHandler) {
     /^\/campaigns\/c1\/agent-supervision\/([^/]+)\/decision$/,
   );
   if (decisionMatch && method === "POST") {
-    const csrf = requireCsrf(request, routeHandler);
-    if (csrf) return csrf;
-    if (
-      !(request.headers().cookie ?? "").includes("factory_device=fixture-owner")
-    ) {
-      return json(
-        routeHandler,
-        {
-          error:
-            "a final supervision decision requires an authenticated Owner device session",
-          code: "SUPERVISOR_OWNER_SESSION_REQUIRED",
-        },
-        403,
-      );
-    }
     const body = JSON.parse(request.postData() || "{}");
     if (typeof body.reason !== "string" || body.reason.trim() === "") {
       return json(routeHandler, { error: "reason required" }, 400);
@@ -792,14 +751,13 @@ try {
   await page.getByRole("button", { name: "Confirm and prepare" }).click();
   await page.getByText(/Core accepted the preparation request/).waitFor();
   assert.equal(state.prepareCalls, 1);
-  assert.equal(state.csrfSeen, true);
   await page.getByText("lead → triage").waitFor();
   await page.getByText("1 open handoff(s)").waitFor();
   assert.equal(await prepare.isDisabled(), true);
   assert.equal(await page.getByText(/already reached stage TRIAGE/).count(), 1);
   record(
     "prepare-success",
-    "prepare invokes the authenticated Core endpoint with CSRF and refreshes the typed stage/handoff projection",
+    "prepare invokes the local Core endpoint and refreshes the typed stage/handoff projection",
   );
 
   await page.getByRole("button", { name: "Inspect" }).click();
@@ -946,9 +904,6 @@ try {
       provider_calls: false,
       paid_inference: false,
       credential: "not present",
-      csrf: "x-factory-csrf required on every fixture mutation",
-      owner_session:
-        "supervision decision requires the fixture Owner device cookie",
     },
     evidence: {
       level: "IMPLEMENTER_SELF_TEST",

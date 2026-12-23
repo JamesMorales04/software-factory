@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::provider_catalog::ProviderConnection;
+
 /// Largest amount representable without overflowing SQLite's signed INTEGER.
 pub const MAX_USD_MICROS: u64 = i64::MAX as u64;
 
@@ -279,12 +281,28 @@ pub enum FundingRecoveryState {
     },
 }
 
-/// Exact route types currently admitted by the subscription-only policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SubscriptionRoute {
-    OpenCodeGo,
-    CodexChatGpt,
+/// Provider connection identity bound into a subscription policy. The value
+/// is configuration data (a connection id), never a closed provider enum.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SubscriptionRoute(String);
+
+impl SubscriptionRoute {
+    pub fn new(provider_id: impl Into<String>) -> Self {
+        Self(provider_id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.0.is_empty()
+            && self.0.len() <= 128
+            && self.0.trim() == self.0
+            && !self.0.chars().any(char::is_whitespace)
+            && !self.0.chars().any(char::is_control)
+    }
 }
 
 /// Provider-reported quota is an observation; unknown is not unlimited.
@@ -367,7 +385,8 @@ impl SubscriptionBinding {
         else {
             return false;
         };
-        assumption.validate_at(now_ms).is_ok()
+        self.route.is_valid()
+            && assumption.validate_at(now_ms).is_ok()
             && self.extra_usage_disabled
             && self.api_key_route_disabled
             && !matches!(
@@ -442,12 +461,11 @@ impl SubscriptionFundingRefusal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderAuthenticationClass {
-    /// Legacy label for an OpenCode subscription login. New admissions use
-    /// `ApiKey` because OpenCode Go authenticates with an API key; the route,
-    /// not the credential shape, decides billing.
-    OpenCodeSubscription,
-    ChatGptPlan,
+    /// API-key credential on a connection whose funding metadata declares a
+    /// subscription route. Authentication shape is not a billing classification.
     ApiKey,
+    /// Provider-native plan/session authentication.
+    SubscriptionPlan,
     Unknown,
 }
 
@@ -520,7 +538,9 @@ pub struct FundingAdmissionContext<'a> {
     pub authorization_revoked: bool,
     pub funding_revoked: bool,
     pub grant_id: &'a str,
-    pub provider: &'a str,
+    /// Configured provider connection. Funding classification and route
+    /// identity come from this metadata, never a provider-name match.
+    pub connection: &'a ProviderConnection,
     pub model: &'a str,
     pub authentication: ProviderAuthenticationClass,
     pub scope_sha256: &'a str,
@@ -535,15 +555,18 @@ pub struct FundingAdmissionContext<'a> {
 pub fn evaluate_funding_admission(
     context: &FundingAdmissionContext<'_>,
 ) -> FundingAdmissionDecision {
-    if !context.provider_available {
+    if !context.provider_available || !context.connection.enabled {
+        return FundingAdmissionDecision::ProviderUnavailable;
+    }
+    if context.connection.adapter().is_err() {
         return FundingAdmissionDecision::ProviderUnavailable;
     }
     if !context.funding_enabled {
         return FundingAdmissionDecision::Disabled;
     }
     let policy = context.policy;
-    let (provider, model, authentication, scope_sha256, now_ms) = (
-        context.provider,
+    let provider = context.connection.id.as_str();
+    let (model, authentication, scope_sha256, now_ms) = (
         context.model,
         context.authentication,
         context.scope_sha256,
@@ -573,29 +596,19 @@ pub fn evaluate_funding_admission(
     if grant_id != context.grant_id {
         return FundingAdmissionDecision::AuthorizationInvalid;
     }
-    // The route identity is exact: `opencode` is the separate operator-supplied
-    // API-key connection, while `opencode-go` is the subscription route.
-    // Authentication is not a billing classification: OpenCode Go uses an API
-    // key on the subscription endpoint.
-    let expected_provider = match binding.route {
-        SubscriptionRoute::OpenCodeGo => "opencode-go",
-        SubscriptionRoute::CodexChatGpt => "codex",
-    };
-    if provider != expected_provider
+    if !context.connection.funding.subscription
+        || !binding.route.is_valid()
+        || binding.route.as_str() != provider
         || model != binding.model_id
         || context.settings_revision != binding.settings_revision
     {
         return FundingAdmissionDecision::BillableRouteForbidden;
     }
+    if authentication == ProviderAuthenticationClass::Unknown {
+        return FundingAdmissionDecision::BillableRouteForbidden;
+    }
     match &binding.admission_basis {
         SubscriptionAdmissionBasis::ProviderVerified => {
-            let expected_authentication = match binding.route {
-                SubscriptionRoute::OpenCodeGo => ProviderAuthenticationClass::OpenCodeSubscription,
-                SubscriptionRoute::CodexChatGpt => ProviderAuthenticationClass::ChatGptPlan,
-            };
-            if authentication != expected_authentication {
-                return FundingAdmissionDecision::BillableRouteForbidden;
-            }
             if !binding.extra_usage_disabled
                 || !binding.api_key_route_disabled
                 || !binding.no_charge_route_verified
@@ -630,19 +643,6 @@ pub fn evaluate_funding_admission(
             }
         }
         SubscriptionAdmissionBasis::OwnerConfirmedConfiguration { assumption } => {
-            let authentication_allowed = match binding.route {
-                SubscriptionRoute::OpenCodeGo => matches!(
-                    authentication,
-                    ProviderAuthenticationClass::ApiKey
-                        | ProviderAuthenticationClass::OpenCodeSubscription
-                ),
-                SubscriptionRoute::CodexChatGpt => {
-                    authentication == ProviderAuthenticationClass::ChatGptPlan
-                }
-            };
-            if !authentication_allowed {
-                return FundingAdmissionDecision::BillableRouteForbidden;
-            }
             if assumption.validate_at(now_ms).is_err() {
                 return FundingAdmissionDecision::UnverifiedEntitlement;
             }
@@ -1283,10 +1283,36 @@ mod tests {
 #[cfg(test)]
 mod subscription_funding_tests {
     use super::*;
+    use crate::provider_catalog::{
+        ModelCatalogStrategy, ProviderExtraUsage, ProviderFundingMetadata, ProviderPricing,
+    };
+
+    fn subscription_connection(provider: &str) -> ProviderConnection {
+        ProviderConnection {
+            id: provider.into(),
+            adapter: "openai-chat-completions".into(),
+            display_name: "Subscription fixture".into(),
+            base_url: "https://provider.example/v1".into(),
+            default_model: "model".into(),
+            models: vec!["model".into(), "other-model".into()],
+            enabled: true,
+            is_default: true,
+            auth_mode: "api_key".into(),
+            pricing: ProviderPricing::default(),
+            funding: ProviderFundingMetadata {
+                billable: false,
+                subscription: true,
+                extra_usage: ProviderExtraUsage::OwnerControlled,
+                subscription_route: Some("SUBSCRIPTION_INCLUDED".into()),
+                canonical_base_url: Some("https://provider.example/v1".into()),
+            },
+            catalog: ModelCatalogStrategy::ProviderBaseUrl,
+        }
+    }
 
     fn admission_policy() -> ExecutionPolicyV3 {
         let binding = SubscriptionBinding {
-            route: SubscriptionRoute::OpenCodeGo,
+            route: SubscriptionRoute::new("acme-local"),
             entitlement: ProviderEntitlement::Verified {
                 plan_id: "go".into(),
                 provider_account_id: "account".into(),
@@ -1336,9 +1362,9 @@ mod subscription_funding_tests {
     fn admission(policy: &ExecutionPolicyV3) -> FundingAdmissionDecision {
         admission_for(
             policy,
-            "opencode-go",
+            &subscription_connection("acme-local"),
             "model",
-            ProviderAuthenticationClass::OpenCodeSubscription,
+            ProviderAuthenticationClass::SubscriptionPlan,
             &"b".repeat(64),
             true,
         )
@@ -1346,7 +1372,7 @@ mod subscription_funding_tests {
 
     fn admission_for(
         policy: &ExecutionPolicyV3,
-        provider: &str,
+        connection: &ProviderConnection,
         model: &str,
         authentication: ProviderAuthenticationClass,
         scope_sha256: &str,
@@ -1359,7 +1385,7 @@ mod subscription_funding_tests {
             authorization_revoked: false,
             funding_revoked: false,
             grant_id: "grant-1",
-            provider,
+            connection,
             model,
             authentication,
             scope_sha256,
@@ -1376,7 +1402,7 @@ mod subscription_funding_tests {
             grant_id: "grant-1".into(),
             binding_sha256: "a".repeat(64),
             binding: Box::new(SubscriptionBinding {
-                route: SubscriptionRoute::OpenCodeGo,
+                route: SubscriptionRoute::new("acme-local"),
                 entitlement: ProviderEntitlement::Verified {
                     plan_id: "go".into(),
                     provider_account_id: "account".into(),
@@ -1402,6 +1428,7 @@ mod subscription_funding_tests {
         assert_eq!(decoded, policy);
         assert!(!encoded.contains("usd"));
         assert!(!encoded.contains("envelope"));
+        assert!(encoded.contains("acme-local"));
     }
 
     #[test]
@@ -1418,7 +1445,7 @@ mod subscription_funding_tests {
     #[test]
     fn no_charge_admission_requires_matching_verified_entitlement_and_fresh_quota() {
         let binding = SubscriptionBinding {
-            route: SubscriptionRoute::OpenCodeGo,
+            route: SubscriptionRoute::new("acme-local"),
             entitlement: ProviderEntitlement::Verified {
                 plan_id: "go".into(),
                 provider_account_id: "account".into(),
@@ -1452,9 +1479,9 @@ mod subscription_funding_tests {
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
+                &subscription_connection("acme-local"),
                 "model",
-                ProviderAuthenticationClass::OpenCodeSubscription,
+                ProviderAuthenticationClass::SubscriptionPlan,
                 &"b".repeat(64),
                 false,
             ),
@@ -1488,14 +1515,14 @@ mod subscription_funding_tests {
     }
 
     #[test]
-    fn funding_admission_refuses_changed_route_or_billable_authentication() {
+    fn funding_admission_refuses_changed_route_billable_connection_or_unknown_auth() {
         let policy = admission_policy();
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
+                &subscription_connection("acme-local"),
                 "different-model",
-                ProviderAuthenticationClass::OpenCodeSubscription,
+                ProviderAuthenticationClass::SubscriptionPlan,
                 &"b".repeat(64),
                 true,
             ),
@@ -1504,21 +1531,23 @@ mod subscription_funding_tests {
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode",
+                &subscription_connection("other-connection"),
                 "model",
-                ProviderAuthenticationClass::OpenCodeSubscription,
+                ProviderAuthenticationClass::SubscriptionPlan,
                 &"b".repeat(64),
                 true,
             ),
             FundingAdmissionDecision::BillableRouteForbidden,
-            "the plain API-key provider must never satisfy the Go subscription route"
+            "the provider id must match the bound route"
         );
+        let mut billable = subscription_connection("acme-local");
+        billable.funding = ProviderFundingMetadata::default();
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
+                &billable,
                 "model",
-                ProviderAuthenticationClass::ApiKey,
+                ProviderAuthenticationClass::SubscriptionPlan,
                 &"b".repeat(64),
                 true,
             ),
@@ -1527,9 +1556,20 @@ mod subscription_funding_tests {
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
+                &subscription_connection("acme-local"),
                 "model",
-                ProviderAuthenticationClass::OpenCodeSubscription,
+                ProviderAuthenticationClass::Unknown,
+                &"b".repeat(64),
+                true,
+            ),
+            FundingAdmissionDecision::BillableRouteForbidden
+        );
+        assert_eq!(
+            admission_for(
+                &policy,
+                &subscription_connection("acme-local"),
+                "model",
+                ProviderAuthenticationClass::SubscriptionPlan,
                 &"c".repeat(64),
                 true,
             ),
@@ -1541,6 +1581,7 @@ mod subscription_funding_tests {
     fn funding_admission_fences_revocation_and_authorization_or_settings_revisions() {
         let policy = admission_policy();
         let scope_sha256 = "b".repeat(64);
+        let connection = subscription_connection("acme-local");
         let mut context = FundingAdmissionContext {
             policy: &policy,
             authorization_id: "auth-1",
@@ -1548,9 +1589,9 @@ mod subscription_funding_tests {
             authorization_revoked: false,
             funding_revoked: false,
             grant_id: "grant-1",
-            provider: "opencode-go",
+            connection: &connection,
             model: "model",
-            authentication: ProviderAuthenticationClass::OpenCodeSubscription,
+            authentication: ProviderAuthenticationClass::SubscriptionPlan,
             scope_sha256: &scope_sha256,
             settings_revision: "revision-1",
             funding_enabled: true,
@@ -1589,19 +1630,19 @@ mod subscription_funding_tests {
             confirmed_at_ms: 10,
             valid_until_ms: 100,
             extra_usage: OwnerControlledExtraUsage::Disabled,
-            statement: "Owner confirms OpenCode Console Extra Usage is disabled".into(),
+            statement: "Owner confirms upstream Extra Usage is disabled".into(),
         }
     }
 
     fn owner_confirmed_policy() -> ExecutionPolicyV3 {
         let binding = SubscriptionBinding {
-            route: SubscriptionRoute::OpenCodeGo,
+            route: SubscriptionRoute::new("acme-local"),
             entitlement: ProviderEntitlement::Unknown {
                 reason: "not provider-issued".into(),
             },
             provider_account_id: String::new(),
             plan_id: "OWNER_CONFIRMED".into(),
-            model_id: "deepseek-v4.1-flash".into(),
+            model_id: "acme-model-1".into(),
             settings_revision: "revision-1".into(),
             entitlement_verified: false,
             no_charge_route_verified: false,
@@ -1642,25 +1683,35 @@ mod subscription_funding_tests {
         }
     }
 
+    fn owner_connection() -> ProviderConnection {
+        let mut connection = subscription_connection("acme-local");
+        connection.default_model = "acme-model-1".into();
+        connection.models = vec!["acme-model-1".into()];
+        connection
+    }
+
     #[test]
-    fn owner_confirmation_admits_api_key_go_without_provider_evidence() {
+    fn owner_confirmation_admits_api_key_on_subscription_connection_without_provider_evidence() {
         let policy = owner_confirmed_policy();
+        let connection = owner_connection();
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
-                "deepseek-v4.1-flash",
+                &connection,
+                "acme-model-1",
                 ProviderAuthenticationClass::ApiKey,
                 &"b".repeat(64),
                 true,
             ),
             FundingAdmissionDecision::Allowed
         );
+        let mut other = owner_connection();
+        other.id = "other-connection".into();
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode",
-                "deepseek-v4.1-flash",
+                &other,
+                "acme-model-1",
                 ProviderAuthenticationClass::ApiKey,
                 &"b".repeat(64),
                 true,
@@ -1670,8 +1721,8 @@ mod subscription_funding_tests {
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
-                "gpt-6-luna",
+                &connection,
+                "different-model",
                 ProviderAuthenticationClass::ApiKey,
                 &"b".repeat(64),
                 true,
@@ -1683,6 +1734,7 @@ mod subscription_funding_tests {
     #[test]
     fn owner_confirmation_refuses_exhausted_quota_and_expired_assumption() {
         let mut policy = owner_confirmed_policy();
+        let connection = owner_connection();
         if let FundingPolicy::Subscription { binding, .. } = &mut policy.funding {
             binding.quota = QuotaObservation::Exhausted {
                 observed_at_ms: 11,
@@ -1692,8 +1744,8 @@ mod subscription_funding_tests {
         assert_eq!(
             admission_for(
                 &policy,
-                "opencode-go",
-                "deepseek-v4.1-flash",
+                &connection,
+                "acme-model-1",
                 ProviderAuthenticationClass::ApiKey,
                 &"b".repeat(64),
                 true,
@@ -1710,8 +1762,8 @@ mod subscription_funding_tests {
         assert_eq!(
             admission_for(
                 &expired,
-                "opencode-go",
-                "deepseek-v4.1-flash",
+                &connection,
+                "acme-model-1",
                 ProviderAuthenticationClass::ApiKey,
                 &"b".repeat(64),
                 true,

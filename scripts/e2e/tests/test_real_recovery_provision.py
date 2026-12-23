@@ -64,8 +64,6 @@ if command == "inspect":
         print("exited:0")
     sys.exit(0)
 if command == "exec":
-    if "cat" in args and "/config/operator.token" in args:
-        print("test-operator-token")
     sys.exit(0)
 if command == "run":
     joined = " ".join(args)
@@ -78,10 +76,10 @@ if command == "run":
         if "provider,kind,model" in joined:
             print("ROW_COPY_OK 0")
         else:
-            print("DEST_CHECK_OK one opencode-go row, enabled/default, ciphertext present, no plaintext column, integrity ok")
+            print("DEST_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, ciphertext present, no plaintext column, integrity ok")
         sys.exit(0)
     if "/src-data" in joined and "python3" in joined:
-        print("SOURCE_CHECK_OK one opencode-go row, enabled/default, ciphertext+fingerprint present, master.key 64 hex, integrity ok")
+        print("SOURCE_CHECK_OK one opencode-go row (openai-chat-completions), enabled/default, ciphertext+fingerprint present, master.key 64 hex, integrity ok")
         sys.exit(0)
     sys.exit(0)
 sys.exit(0)
@@ -150,6 +148,8 @@ class ProvisionSequenceTests(unittest.TestCase):
         self.assertLess(stop, row)
         self.assertLess(row, stack_up)
         self.assertFalse(any("up -d init core" in line for line in lines))
+        self.assertFalse(any("/config/operator.token" in line for line in lines))
+        self.assertFalse((self.run_root / "operator.token").exists())
 
     def test_failed_bundle_aborts_before_core(self):
         result = self.run_script({"FAKE_BUNDLE_FAIL": "1"})

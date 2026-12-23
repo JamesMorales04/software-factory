@@ -202,25 +202,27 @@ def start(context: Context) -> None:
     wait_core(context.compose, "http://model-fixture:8080/health", config.readiness_timeout)
 
 
-@stage("enroll", "perform first-run owner enrollment and wait for the Worker")
-def enroll(context: Context) -> None:
+@stage("access", "verify direct local access status and wait for the Worker")
+def access(context: Context) -> None:
     config = context.config
-    code = context.compose.exec_core(["/usr/local/bin/factory-core", "issue-bootstrap-code"]).strip()
-    require(code != "OWNER_ALREADY_ENROLLED", "fresh stack was already enrolled")
-    context.api.request(
-        "POST",
-        "/auth/bootstrap",
-        {"code": code, "deviceName": "Compose E2E"},
+    status = context.api.get("/access/status")
+    assert_equal(
+        (status.get("local") or {}).get("status"),
+        "AVAILABLE",
+        "direct local access status",
     )
-    status = context.api.text("/setup/status")
-    assert_in(status, '"required":false', "enrollment did not invalidate the setup requirement")
+    tailscale = status.get("tailscale") or {}
+    require(
+        tailscale.get("status") in {"DISABLED", "CONFIGURED", "UNKNOWN"},
+        "tailscale access status is not projected",
+    )
 
     def worker_ready() -> bool:
         workers = context.api.get("/workers")
         return any("compose-worker" in json.dumps(worker) for worker in workers)
 
     wait_until(worker_ready, config.readiness_timeout, "the Compose Worker registration")
-    context.state.set("enrolled_at", now_utc())
+    context.state.set("access_checked_at", now_utc())
 
 
 @stage("import", "import the disposable Git repository and freeze its project configuration")
@@ -332,7 +334,7 @@ def settings(context: Context) -> None:
     context.state.require("project_id", "project_config_hash")
     _configure_fixture_providers(context)
     role = {
-        "provider": "opencode-go",
+        "provider": "opencode",
         "model": "deepseek-v4.1-flash",
         "reasoning": "medium",
     }
@@ -360,7 +362,7 @@ def settings(context: Context) -> None:
                 "escalateAfterUnsuccessfulReplans": 1,
                 "observationTimeoutSecs": 300,
             },
-            "auto_start": {"enabled": False, "risk_classes": []},
+            "auto_start": {"enabled": True, "risk_classes": ["R0"]},
         },
     )
     assert_equal(profile.get("executable"), True, "execution profile is not executable")
@@ -393,13 +395,69 @@ def intake(context: Context) -> None:
         "model_dir",
     )
     objective = "Add the deterministic Compose fixture candidate and cover it with frozen checks."
+    context_path = Path(context.state.get("model_dir")) / "context.json"
+
+    def model_context(intake_id: str, action_id: str, lead_request_id: str) -> dict[str, Any]:
+        return {
+            "schema": "factory-compose-model-fixture-v1",
+            "projectId": context.state.get("project_id"),
+            "intakeRequestId": intake_id,
+            "requestId": lead_request_id,
+            "actionId": action_id,
+            "objective": objective,
+            "baseRevision": context.state.get("project_base_commit"),
+            "projectConfigHash": context.state.get("project_config_hash"),
+            "qualityProfile": "generic",
+            "allowedPaths": ["src"],
+            "capabilities": ["repository-edit", "generic-toolchain"],
+            "provider": "opencode",
+            "model": "deepseek-v4.1-flash",
+            "checks": [
+                {
+                    "id": "build",
+                    "kind": "build",
+                    "description": "deterministic build",
+                    "command": ["true"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30,
+                },
+                {
+                    "id": "test",
+                    "kind": "test",
+                    "description": "deterministic test",
+                    "command": ["true"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30,
+                },
+                {
+                    "id": "functional",
+                    "kind": "functional",
+                    "description": "provider candidate content exists",
+                    "command": ["grep", "-q", "provider candidate", "src/provider.txt"],
+                    "expectExit": 0,
+                    "timeoutSecs": 30,
+                },
+                {
+                    "id": "negative",
+                    "kind": "negative",
+                    "description": "absent content is rejected",
+                    "command": ["grep", "-q", "absent", "src/provider.txt"],
+                    "expectExit": 1,
+                    "timeoutSecs": 30,
+                },
+            ],
+        }
+
+    # The single AUTONOMOUS mode enqueues autopilot immediately after the POST,
+    # so the deterministic template must exist before the request is created.
+    write_json(context_path, model_context("", "", ""))
+    os.chmod(context_path, 0o644)
     created = context.api.post(
         "/intake/requests",
         {
             "project_id": context.state.get("project_id"),
             "objective": objective,
             "execution_profile_id": context.state.get("profile_id"),
-            "mode": "REVIEW_PLAN",
             "idempotency_key": "e2e-intake-request",
             "authorized_micros": 5000000,
         },
@@ -409,62 +467,16 @@ def intake(context: Context) -> None:
     lead_request_id = created["leadRequestId"]
     context.admit_scope(intake_id)
     context.admit_scope(lead_request_id)
-    # Approval creates the Campaign id inside Core; the disposable E2E database
+    # Start creates the Campaign id inside Core; the disposable E2E database
     # admits '*' once. Persisted funding policies still take precedence.
     context.admit_scope("*")
 
-    model_context = {
-        "schema": "factory-compose-model-fixture-v1",
-        "projectId": context.state.get("project_id"),
-        "intakeRequestId": intake_id,
-        "requestId": lead_request_id,
-        "actionId": action_id,
-        "objective": objective,
-        "baseRevision": context.state.get("project_base_commit"),
-        "projectConfigHash": context.state.get("project_config_hash"),
-        "qualityProfile": "generic",
-        "allowedPaths": ["src"],
-        "capabilities": ["repository-edit", "generic-toolchain"],
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
-        "checks": [
-            {
-                "id": "build",
-                "kind": "build",
-                "description": "deterministic build",
-                "command": ["true"],
-                "expectExit": 0,
-                "timeoutSecs": 30,
-            },
-            {
-                "id": "test",
-                "kind": "test",
-                "description": "deterministic test",
-                "command": ["true"],
-                "expectExit": 0,
-                "timeoutSecs": 30,
-            },
-            {
-                "id": "functional",
-                "kind": "functional",
-                "description": "provider candidate content exists",
-                "command": ["grep", "-q", "provider candidate", "src/provider.txt"],
-                "expectExit": 0,
-                "timeoutSecs": 30,
-            },
-            {
-                "id": "negative",
-                "kind": "negative",
-                "description": "absent content is rejected",
-                "command": ["grep", "-q", "absent", "src/provider.txt"],
-                "expectExit": 1,
-                "timeoutSecs": 30,
-            },
-        ],
-    }
-    context_path = Path(context.state.get("model_dir")) / "context.json"
-    write_json(context_path, model_context)
+    exact = model_context(intake_id, action_id, lead_request_id)
+    write_json(context_path, exact)
     os.chmod(context_path, 0o644)
+    request_context = context_path.parent / "contexts" / f"{lead_request_id}.json"
+    write_json(request_context, exact)
+    os.chmod(request_context, 0o644)
 
     context.state.set("intake_id", intake_id)
     context.state.set("intake_action_id", action_id)
@@ -473,36 +485,53 @@ def intake(context: Context) -> None:
     context.state.set("model_context", str(context_path))
 
 
-@stage("assess", "run the bounded Lead assessment and freeze the plan hash")
+@stage("assess", "wait for the AUTONOMOUS Lead assessment and frozen plan hash")
 def assess(context: Context) -> None:
     context.state.require("intake_id")
-    assessed = context.api.post(f"/intake/requests/{context.state.get('intake_id')}/assess")
-    assert_equal(assessed.get("state"), "AWAITING_APPROVAL", "intake assessment state")
-    plan_hash = (assessed.get("plan") or {}).get("plan_hash")
-    require(bool(plan_hash), "intake assessment produced no frozen plan hash")
-    context.state.set("plan_hash", plan_hash)
-    context.state.set("assessment_state", assessed.get("state"))
+    deadline = _optional_deadline(context.config)
+    projection: dict[str, Any] = {}
+    while not _deadline_expired(deadline):
+        projection = context.api.get(f"/intake/requests/{context.state.get('intake_id')}")
+        plan_hash = (projection.get("plan") or {}).get("plan_hash")
+        if plan_hash:
+            context.state.set("plan_hash", plan_hash)
+            context.state.set("assessment_state", projection.get("state"))
+            return
+        if projection.get("state") in {"BLOCKED", "FAILED", "REJECTED", "CANCELLED"}:
+            raise ScenarioError(
+                f"autonomous intake did not produce a frozen plan: state={projection.get('state')!r} "
+                f"detail={projection.get('stateDetail')!r}"
+            )
+        time.sleep(1)
+    raise ScenarioError("autonomous intake produced no frozen plan hash before the explicit deadline")
 
 
-@stage("approve", "approve the exact frozen plan and bind the Campaign to the profile revision")
+@stage("approve", "wait for autonomous approval to bind the Campaign to the profile revision")
 def approve(context: Context) -> None:
     context.state.require("intake_id", "plan_hash", "profile_revision_id")
-    approved = context.api.post(
-        f"/intake/requests/{context.state.get('intake_id')}/approve",
-        {
-            "expected_plan_hash": context.state.get("plan_hash"),
-            "rationale": "Reviewed the exact frozen Compose intake plan.",
-            "idempotency_key": "e2e-intake-approve",
-            "authorized_micros": 5000000,
-        },
-    )
-    campaign_id = approved.get("campaignId")
-    require(bool(campaign_id) and campaign_id != "None", "intake approval returned no Campaign")
-    tasks = (approved.get("campaign") or {}).get("tasks") or []
-    require(bool(tasks), "intake approval returned a Campaign without tasks")
-    attempt_id = tasks[0].get("attempt_id")
-    require(bool(attempt_id), "intake approval returned no Attempt identity")
-    profile_revision = (approved.get("profile") or {}).get("revisionId")
+    deadline = _optional_deadline(context.config)
+    projection: dict[str, Any] = {}
+    while not _deadline_expired(deadline):
+        projection = context.api.get(f"/intake/requests/{context.state.get('intake_id')}")
+        campaign_id = projection.get("campaignId")
+        if campaign_id:
+            break
+        if projection.get("state") in {"BLOCKED", "FAILED", "REJECTED", "CANCELLED"}:
+            raise ScenarioError(
+                f"autonomous intake did not start a Campaign: state={projection.get('state')!r} "
+                f"detail={projection.get('stateDetail')!r}"
+            )
+        time.sleep(1)
+    campaign_id = projection.get("campaignId")
+    require(bool(campaign_id), "autonomous intake produced no Campaign")
+    tasks = (projection.get("campaign") or {}).get("tasks") or []
+    if not tasks:
+        campaign = context.api.get(f"/campaigns/{campaign_id}")
+        tasks = campaign.get("tasks") or []
+    require(bool(tasks), "autonomous intake returned a Campaign without tasks")
+    attempt_id = tasks[0].get("attempt_id") or tasks[0].get("attemptId")
+    require(bool(attempt_id), "autonomous intake returned no Attempt identity")
+    profile_revision = (projection.get("profile") or {}).get("revisionId")
     assert_equal(
         profile_revision,
         context.state.get("profile_revision_id"),
@@ -700,16 +729,7 @@ def _configure_fixture_providers(context: Context) -> None:
     context.api.put(
         "/settings/providers/opencode",
         {
-            "model": "deepseek-v4.1-flash",
-            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
-            "credential": "compose-fixture-credential-0123456789",
-            "enabled": True,
-            "isDefault": False,
-        },
-    )
-    context.api.put(
-        "/settings/providers/opencode-go",
-        {
+            "adapter": "openai-chat-completions",
             "model": "deepseek-v4.1-flash",
             "baseUrl": "http://model-fixture:8080/v1",
             "credential": "compose-fixture-credential-0123456789",
@@ -822,7 +842,7 @@ def _scenario_failure(
 
 @stage(
     "autonomous_setup",
-    "configure the deterministic providers, autonomous R0 profile and subscription-confirmed policy",
+    "configure the deterministic providers, autonomous R0 profile and explicit execution policy",
 )
 def autonomous_setup(context: Context) -> None:
     context.state.require("project_id", "project_config_hash")
@@ -837,7 +857,7 @@ def autonomous_setup(context: Context) -> None:
         "the generation budget does not cover one structured call plus one retry",
     )
     role = {
-        "provider": "opencode-go",
+        "provider": "opencode",
         "model": "deepseek-v4.1-flash",
         "reasoning": "medium",
     }
@@ -885,12 +905,18 @@ def autonomous_setup(context: Context) -> None:
             "expected_revision_hash": profile["contentHash"],
             "project_config_hash": context.state.get("project_config_hash"),
             "acknowledge": True,
-            "autonomous": True,
-            "subscription_confirmed": True,
             "idempotency_key": "et1-autonomous-policy",
         },
     )
+    grant = granted.get("grant") or {}
+    assert_equal(grant.get("autonomous"), True, "execution policy grant autonomy")
     delegation = granted.get("delegation") or {}
+    assert_equal(delegation.get("autonomousStart"), True, "delegation autonomous start")
+    assert_in(
+        json.dumps(delegation.get("riskClasses") or []),
+        '"R0"',
+        "delegation explicit R0 risk scope",
+    )
     context.state.set("profile_id", profile["id"])
     context.state.set("profile_revision", profile["revision"])
     context.state.set("profile_revision_id", profile["revisionId"])
@@ -926,7 +952,7 @@ def _autonomous_model_context(
         "qualityProfile": "generic",
         "allowedPaths": ["src"],
         "capabilities": ["repository-edit", "generic-toolchain"],
-        "provider": "opencode-go",
+        "provider": "opencode",
         "model": "deepseek-v4.1-flash",
         "checks": [
             {
@@ -996,7 +1022,6 @@ def autonomous_request(context: Context) -> None:
             "project_id": context.state.get("project_id"),
             "objective": objective,
             "execution_profile_id": context.state.get("profile_id"),
-            "mode": "AUTONOMOUS",
             "idempotency_key": f"et1-autonomous-{context.config.run_id}",
             "authorized_micros": 5000000,
         },
@@ -1464,7 +1489,7 @@ def autonomous_campaign(context: Context) -> None:
     units = projected_graph_units(graph)
     require(bool(units), "autopilot Plan projection has no work units")
     graph_sha, planner_provider, planner_model = projected_graph_provenance(graph)
-    assert_equal(planner_provider, "opencode-go", "WorkGraph provider provenance")
+    assert_equal(planner_provider, "opencode", "WorkGraph provider provenance")
     assert_equal(planner_model, "deepseek-v4.1-flash", "WorkGraph model provenance")
 
     participants = context.api.get(f"/agentic/requests/{intake_id}/participants")
@@ -1530,7 +1555,7 @@ def autonomous_campaign(context: Context) -> None:
 def autonomous_negative(context: Context) -> None:
     context.state.require("project_id")
     role = {
-        "provider": "opencode-go",
+        "provider": "opencode",
         "model": "deepseek-v4.1-flash",
         "reasoning": "medium",
     }
@@ -1564,7 +1589,6 @@ def autonomous_negative(context: Context) -> None:
                 "project_id": context.state.get("project_id"),
                 "objective": "Negative autonomous intake without an autonomous policy.",
                 "execution_profile_id": profile["id"],
-                "mode": "AUTONOMOUS",
                 "idempotency_key": f"et1-autonomous-negative-{context.config.run_id}",
                 "authorized_micros": 5000000,
             },
@@ -1705,7 +1729,7 @@ def autonomous_summary(context: Context) -> None:
         "counters_source": counters_source,
         "counters_by_phase": {"pre_restart": stored or None, "post_restart_live": live or None},
         "model_evidence": "SIMULATED",
-        "provider_provenance": "opencode-go/deepseek-v4.1-flash (fixture route)",
+        "provider_provenance": "opencode/deepseek-v4.1-flash (fixture route)",
         "paid_inference": False,
         "live_inference": "NOT_TESTED",
         "restart_persistence": context.state.get("restart_persistence", False),

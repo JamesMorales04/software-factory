@@ -732,7 +732,6 @@ pub struct ModelEvaluationEvidence {
 #[derive(Debug, Clone)]
 pub struct ModelEvaluationConfig {
     pub core_url: String,
-    pub operator_token: String,
     pub evaluation_id: String,
     pub timeout: std::time::Duration,
 }
@@ -756,9 +755,9 @@ pub async fn execute_model_evaluation(
             "core URL must be a loopback HTTP origin with an explicit port".into(),
         ));
     }
-    if config.operator_token.len() < 16 || config.evaluation_id.trim().is_empty() {
+    if config.evaluation_id.trim().is_empty() {
         return Err(EvaluationError::Invalid(
-            "operator token or evaluation identity is invalid".into(),
+            "evaluation identity is invalid".into(),
         ));
     }
     let client = reqwest::Client::builder()
@@ -789,7 +788,6 @@ pub async fn execute_model_evaluation(
                 url.join("model/calls")
                     .map_err(|_| EvaluationError::Invalid("evaluation core route".into()))?,
             )
-            .bearer_auth(&config.operator_token)
             .json(&serde_json::json!({
                 "role": "evaluation",
                 "principalId": "s4d-evaluator",
@@ -1024,7 +1022,6 @@ mod execution_tests {
             &corpus,
             &ModelEvaluationConfig {
                 core_url: url,
-                operator_token: "operator-token-1234567890".into(),
                 evaluation_id: "evaluation-1".into(),
                 timeout: std::time::Duration::from_secs(10),
             },
@@ -1050,7 +1047,6 @@ mod execution_tests {
             &corpus,
             &ModelEvaluationConfig {
                 core_url: url,
-                operator_token: "operator-token-1234567890".into(),
                 evaluation_id: "evaluation-2".into(),
                 timeout: std::time::Duration::from_secs(10),
             },

@@ -37,8 +37,8 @@ use factory_native::{
         TerminalCompletion, TurnReservation, candidate_allowed, decode_structured_output,
     },
     provider_session::{
-        PermissionDecision, ProviderEvent, ProviderKind, ProviderSession, SessionError,
-        SessionState, TerminalStatus,
+        PermissionDecision, ProviderEvent, ProviderSession, SessionError, SessionState,
+        TerminalStatus,
     },
     provider_stream::{
         BoxEventStream, EventChunk, EventStreamConnector, ProviderStreamError, ReconnectWaiter,
@@ -512,8 +512,7 @@ fn failed_turn_releases_or_settles_a_reservation_exactly_once() {
 
 #[test]
 fn provider_session_reconnect_and_cleanup_are_exactly_once() {
-    let mut session =
-        ProviderSession::new(ProviderKind::OpenCode, "deepseek-v4.1-flash", "build").unwrap();
+    let mut session = ProviderSession::new("opencode", "deepseek-v4.1-flash", "build").unwrap();
     session
         .apply(&ProviderEvent::SessionStarted {
             sequence: 1,

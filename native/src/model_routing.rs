@@ -7,8 +7,8 @@
 //! 1. the provider connection exists and is enabled;
 //! 2. its encrypted credential decrypts inside Core;
 //! 3. the implemented adapter can execute the role transport;
-//! 4. the model is advertised by the connection (configured model, tested
-//!    registry route or real discovery).
+//! 4. the model is advertised by the connection (configured model or real
+//!    discovery cache).
 //!
 //! The resulting gateway is bound to the role and carries the intersection of
 //! the frozen technical generation bound, the provider settings bounds and
@@ -22,8 +22,9 @@ use crate::db::{Database, ModelCallPolicy, ModelCallRole, ProviderSettingsRecord
 use crate::execution_policy::OperationLimits;
 use crate::execution_profile::{ExecutionRole, ExecutionRoleRoute};
 use crate::model_gateway::{ModelGateway, ModelGatewayConfig, ModelGatewayError};
-use crate::provider_adapter::ProviderAdapter;
-use crate::provider_catalog;
+use crate::provider_catalog::{
+    ProviderConnection, ProviderPricing, ProviderRegistry, ProviderRegistryError,
+};
 use crate::provider_secrets::ProviderSecretKey;
 
 pub const DEFAULT_MODEL_TIMEOUT_SECS: u64 = 60;
@@ -103,10 +104,12 @@ pub enum RouteError {
     ProviderDisabled { provider: String },
     #[error("provider {provider:?} has no usable stored credential")]
     CredentialUnavailable { provider: String },
-    #[error("provider {provider:?} kind {kind:?} has no supported {role} adapter for this role")]
+    #[error(
+        "provider {provider:?} adapter {adapter:?} has no supported {role} transport for this role"
+    )]
     AdapterUnsupported {
         provider: String,
-        kind: String,
+        adapter: String,
         role: String,
     },
     #[error("provider {provider:?} does not advertise model {model:?}")]
@@ -136,6 +139,36 @@ impl RouteError {
             Self::Database(_) => "MODEL_ROUTE_DATABASE",
             Self::Invalid { .. } => "MODEL_ROUTE_INVALID",
         }
+    }
+}
+
+fn map_registry_error(
+    error: ProviderRegistryError,
+    provider: &str,
+    model: &str,
+    role_label: &str,
+) -> RouteError {
+    match error {
+        ProviderRegistryError::UnknownProvider(_) => RouteError::ProviderNotConfigured {
+            provider: provider.to_owned(),
+        },
+        ProviderRegistryError::ProviderDisabled(_) => RouteError::ProviderDisabled {
+            provider: provider.to_owned(),
+        },
+        ProviderRegistryError::ModelUnavailable { .. } => RouteError::ModelUnavailable {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+        },
+        ProviderRegistryError::UnknownAdapter { adapter, .. } => RouteError::AdapterUnsupported {
+            provider: provider.to_owned(),
+            adapter,
+            role: role_label.to_owned(),
+        },
+        other => RouteError::Invalid {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            detail: other.to_string(),
+        },
     }
 }
 
@@ -232,41 +265,38 @@ impl<'a> RoleGatewayFactory<'a> {
                 },
                 other => RouteError::Database(other.to_string()),
             })?;
-        if !settings.enabled {
-            return Err(RouteError::ProviderDisabled {
-                provider: route.provider.clone(),
-            });
-        }
-        let Some(adapter) = ProviderAdapter::from_kind(&settings.kind) else {
-            return Err(RouteError::AdapterUnsupported {
-                provider: route.provider.clone(),
-                kind: settings.kind.clone(),
-                role: role_label.into(),
-            });
-        };
+        // Build the configured connection from persisted settings. The adapter
+        // id is data; an unknown provider/model/adapter fails closed.
+        let connection = ProviderConnection::configured(
+            settings.provider.clone(),
+            settings.kind.clone(),
+            settings.base_url.clone(),
+            settings.model.clone(),
+            settings.enabled,
+            settings.is_default,
+            settings.auth_mode.clone(),
+            ProviderPricing {
+                input_micros_per_million: settings.input_micros_per_million,
+                output_micros_per_million: settings.output_micros_per_million,
+            },
+        );
+        let registry = ProviderRegistry::new(vec![connection]).map_err(|error| {
+            map_registry_error(error, &route.provider, &route.model, role_label)
+        })?;
+        let cache = self.database.provider_model_cache();
+        registry
+            .validate_route(&route.provider, &route.model, Some(&cache))
+            .map_err(|error| {
+                map_registry_error(error, &route.provider, &route.model, role_label)
+            })?;
+        let adapter = registry.adapter_for(&route.provider).map_err(|error| {
+            map_registry_error(error, &route.provider, &route.model, role_label)
+        })?;
         if !adapter.supports_chat_completions() {
             return Err(RouteError::AdapterUnsupported {
                 provider: route.provider.clone(),
-                kind: settings.kind.clone(),
+                adapter: settings.kind.clone(),
                 role: role_label.into(),
-            });
-        }
-        if let Err(message) = provider_catalog::validate_model(&route.model) {
-            return Err(RouteError::Invalid {
-                provider: route.provider.clone(),
-                model: route.model.clone(),
-                detail: message,
-            });
-        }
-        let advertised = crate::execution_profile::substantiated_models(
-            &settings.provider,
-            &settings.model,
-            &self.database.provider_model_cache(),
-        );
-        if !advertised.iter().any(|model| model == &route.model) {
-            return Err(RouteError::ModelUnavailable {
-                provider: route.provider.clone(),
-                model: route.model.clone(),
             });
         }
         let credential = self.decrypt_credential(&settings)?;
@@ -332,7 +362,7 @@ impl<'a> RoleGatewayFactory<'a> {
             .decrypt(&settings.credential_ciphertext, &settings.credential_nonce)
             .map_err(|_| unavailable())?;
         let credential = String::from_utf8(plaintext).map_err(|_| unavailable())?;
-        if provider_catalog::validate_credential(&credential).is_err() {
+        if crate::provider_catalog::validate_credential(&credential).is_err() {
             return Err(unavailable());
         }
         crate::telemetry::register_secret(&credential);
@@ -390,8 +420,8 @@ mod tests {
     fn capability_errors_have_stable_codes() {
         assert_eq!(
             RouteError::AdapterUnsupported {
-                provider: "codex".into(),
-                kind: "codex".into(),
+                provider: "native".into(),
+                adapter: "codex-app-server".into(),
                 role: "lead".into(),
             }
             .code(),
@@ -510,25 +540,22 @@ mod integration_tests {
         (path, db)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn configure(
         db: &Database,
         key: &ProviderSecretKey,
         provider: &str,
+        adapter: &str,
         model: &str,
         base_url: &str,
         credential: &str,
         enabled: bool,
     ) {
-        let kind = if provider == "codex" {
-            "codex"
-        } else {
-            "opencode"
-        };
         let encrypted = key.encrypt(credential.as_bytes()).unwrap();
         db.save_provider_settings(
             &ProviderSettingsWrite {
                 provider: provider.into(),
-                kind: kind.into(),
+                kind: adapter.into(),
                 model: model.into(),
                 base_url: base_url.into(),
                 auth_mode: "api_key".into(),
@@ -580,6 +607,7 @@ mod integration_tests {
             &db,
             &key,
             "opencode-go",
+            "openai-chat-completions",
             "deepseek-v4.1-flash",
             &lead_url,
             "lead-credential-1234567890",
@@ -590,6 +618,7 @@ mod integration_tests {
             &db,
             &key,
             "opencode",
+            "openai-chat-completions",
             "reviewer-model",
             &review_url,
             "review-credential-1234567890",
@@ -688,6 +717,7 @@ mod integration_tests {
             &db,
             &key,
             "opencode-go",
+            "openai-chat-completions",
             "deepseek-v4.1-flash",
             &url,
             "lead-credential-1234567890",
@@ -698,6 +728,7 @@ mod integration_tests {
             &db,
             &key,
             "codex",
+            "codex-app-server",
             "gpt-6-luna",
             &url,
             "codex-credential-1234567890",
@@ -739,6 +770,7 @@ mod integration_tests {
             &db_two,
             &key,
             "opencode-go",
+            "openai-chat-completions",
             "deepseek-v4.1-flash",
             &url,
             "lead-credential-1234567890",
@@ -812,6 +844,67 @@ mod integration_tests {
         ));
         db_two.close().await;
         let _ = std::fs::remove_file(path_two);
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn custom_provider_route_uses_registry_adapter_and_model() {
+        let key = master_key();
+        let (path, db) = database().await;
+        db.admit_test_subscription_dispatch("custom-route")
+            .await
+            .unwrap();
+        let (url, seen) = upstream().await;
+        configure(
+            &db,
+            &key,
+            "acme-local",
+            "openai-chat-completions",
+            "acme-model-1",
+            &url,
+            "acme-credential-1234567890",
+            true,
+        )
+        .await;
+        let factory = RoleGatewayFactory::new(
+            &db,
+            Some(&key),
+            caps(),
+            Duration::from_secs(5),
+            true,
+            Vec::new(),
+        );
+        let lead = factory
+            .for_role(
+                ExecutionRole::Lead,
+                &route("acme-local", "acme-model-1"),
+                &operations(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lead.provider(), "acme-local");
+        assert_eq!(lead.model(), "acme-model-1");
+        let reviewer = factory
+            .for_role(
+                ExecutionRole::SemanticReviewer,
+                &route("acme-local", "acme-model-1"),
+                &operations(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reviewer.provider(), "acme-local");
+        assert!(matches!(
+            factory
+                .for_role(
+                    ExecutionRole::Lead,
+                    &route("acme-local", "unknown-model"),
+                    &operations(),
+                )
+                .await,
+            Err(RouteError::ModelUnavailable { .. })
+        ));
+        let _ = seen;
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

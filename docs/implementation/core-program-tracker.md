@@ -8,9 +8,9 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 ## Current status
 
 - Program owner/orchestrator: main session
-- Current wave: `W0 — Foundations`
-- Current branch: `phase4/core-w0-foundations`
-- Last update: W0 deliverables complete locally; awaiting review/PR/CI.
+- Current wave: `W1 — Provider registry, local/Tailscale access, single autonomous mode`
+- Current branch: `phase4/core-w1-provider-access` (stacked on W0)
+- Last update: W0 merged (PR #117); W1 implementation complete locally (provider registry/adapters, local direct access, single AUTONOMOUS intake, optional budgets, METERED billable funding) and ready for commit/PR; final full workspace/CI verification in progress.
 - Legacy compatibility: explicitly not required
 - Priority: functional product first; non-blocking security hardening deferred
 
@@ -18,8 +18,8 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 
 | Wave | Scope | Status | Branch/PR | Config fields | Evidence / residual |
 |---|---|---|---|---|---|
-| W0 | ADR-0051, local-config contract, tracker, `core-engineering` skill, hardcode inventory, migration reservations | REVIEW | `phase4/core-w0-foundations` | skeleton | docs/JSON/link validation; no product code tests needed |
-| W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | PLANNED | — | providers, executionProfiles, access, tailscale | — |
+| W0 | ADR-0051, local-config contract, tracker, `core-engineering` skill, hardcode inventory, migration reservations | MERGED (PR #117) | `main` | skeleton | 6/6 CI checks passed |
+| W1 | Provider/route/role registry, local/Tailscale access simplification, single autonomous mode + minimal grant/exception | REVIEW | `phase4/core-w1-provider-access` | providers, executionProfiles, access, tailscale, exceptions | Core bin 171/171 pass; Office 588 pass + typecheck/lint/typed/knip/build; factory-cli 54+9; compose-init 2; Python E2E 304; Node E2E 48; clippy/fmt/migrate/hygiene/parity/architecture PASS; PR/CI pending |
 | W2 | Project policy/verification taxonomy: capabilities, quality profile, check kinds/tags, license policy, allow-all scope, risk/charter | PLANNED | — | projects policy fields | — |
 | W3 | Tool registry/packs + read sandbox: read/list/grep, delete/rename/patch, no mandatory write_file for read-only | PLANNED | — | tools | — |
 | W4 | Dependencies + knowledge agnostic: strategy adapters, Nix-first/generic, no Cargo-only, multi-manifest inventory | PLANNED | — | dependencies, knowledge | — |
@@ -33,7 +33,7 @@ is recorded as `NOT_TESTED` or `BLOCKED`.
 
 | Wave | Reserved migration(s) | Purpose |
 |---|---|---|
-| W1 | `0115_provider_registry.sql` | Dynamic provider connections/adapters/role metadata; remove closed kind constraint |
+| W1 | `0115_provider_registry_and_autonomy_exceptions.sql` | Provider connections/adapters, provider-agnostic receipts, autonomy exceptions, METERED campaign mode, retired auth tables |
 | W2 | `0116_project_policy_config.sql` | Project policy/quality/check/license config tokens/tables |
 | W3 | `0117_tool_registry.sql` | Tool registry/packs if persisted |
 | W5 | `0118_environment_revisions.sql` | Mutable environment head + revisions/activation |
@@ -73,6 +73,21 @@ legacy compatibility is not required.
   master key deliberately deferred; functional core first.
 - **Config backup scope**: config only; no Campaigns/workspaces/receipts/audit.
 
+## W1 implementation notes
+
+- Provider adapters are string adapter ids (`openai-chat-completions`,
+  `codex-app-server`; `fixture` test seam). Seed provider ids remain data, not
+  policy branches.
+- Non-subscription billable providers are `METERED` Campaigns: no subscription
+  admission or pre-authorized monetary envelope is required, and usage is
+  recorded without a cumulative cap unless an optional inference envelope was
+  created. Subscription-funded connections still require the exact
+  request-scoped Owner admission.
+- Migration `0115_provider_registry_and_autonomy_exceptions.sql` rebuilds
+  `provider_settings`/`quality_receipts`, adds `autonomy_exceptions`, permits
+  explicit `METERED` campaign inference mode and drops retired local-auth
+  tables.
+
 ## Open reconciliation items (W0 findings)
 
 - Decide/reconcile ADR-0034 historical V1/V2 read-only evidence against
@@ -95,3 +110,12 @@ legacy compatibility is not required.
 | 2026-12-22 | W0 | orchestrator | ADR-0051, local-config contract, tracker, example skeleton created | phase4/core-w0-foundations | skill + inventory in progress |
 | 2026-12-22 | W0 | skill-author | `.agents/skills/core-engineering/**` created; AGENTS.md linked; minor wording fix by orchestrator | phase4/core-w0-foundations | doc/test validation only; no product tests |
 | 2026-12-22 | W0 | explore | `docs/implementation/core-hardcode-inventory.md` consolidated; W1-W9 ownership/risks recorded | phase4/core-w0-foundations | read-only audit; line numbers approximate |
+| 2026-12-22 | W0/W1 | orchestrator | Added `.agents/skills/core-integration/**` (SKILL + surface map + consumer checklist), AGENTS.md link; improved `core-engineering` to general principles instead of session-specific rules | phase4/core-w1-provider-access | docs/skill only; links verified |
+| 2026-12-22 | W1-A | provider-registry | Dynamic ProviderRegistry/Connection, adapter ids, funding metadata, discovery strategies; removed static routes/allowlists. 116 lib tests pass in isolated copy; 19 external caller errors fixed by orchestrator; migration 0115 written | phase4/core-w1-provider-access | core/Office integration pending |
+| 2026-12-22 | W1-C | autonomy-intake | Single AUTONOMOUS mode, provider-agnostic autonomy/risk, allow-all scope, optional budgets, minimal autonomy_exception domain/DB. Lib tests 88 pass; module declarations + migration + lead allow-all patched by orchestrator | phase4/core-w1-provider-access | core/issue-intake integration pending |
+| 2026-12-22 | W1-D | office-w1 | Removed enrollment/login/device/CSRF UI; direct local access + AccessStatus; Home single autonomous flow/provider-agnostic profiles/funding; i18n/tests: typecheck/lint/lint:typed/knip/test 587 pass | phase4/core-w1-provider-access | backend `/access/status`, no-mode intake, generic funding route pending in Core |
+| 2026-12-22 | W0 | orchestrator | PR #117 merged to main (`ea0a7212`); repo clean-up + W1 stacked branch continues | `main` / `phase4/core-w1-provider-access` | W0 6/6 checks green |
+| 2026-12-22 | W1 | orchestrator | Integrated core/migration 0115: provider adapter ids, removed auth routes/session middleware, single AUTONOMOUS intake, optional budgets, local `/access/status`, generic custom provider + METERED billable funding (no subscription admission/envelope required for API-key providers). `factory-core` bin tests 170/170 pass. Parity check PASS. | `phase4/core-w1-provider-access` | full lib/workspace/Compact tests pending |
+| 2026-12-22 | W1 | deploy-compose-cli | Removed operator token/enrollment from Compose/init/factory/factory-cli/deploy entrypoint; adapter defaults `openai-chat-completions`/`codex-app-server`; factory-cli 63 tests + compose-init 2 pass; Tailscale overlay unchanged/preserved | `phase4/core-w1-provider-access` | no real stack run |
+| 2026-12-22 | W1 | office-w1 + e2e scripts | Office direct access/AccessStatus/single autonomous flow/provider-agnostic UI; scripts/xtask/office e2e harness updated for no enrollment/operator token; Office 588 tests + build/lint/knip PASS; Python E2E 304 + Node 48 + xtask 71 PASS | `phase4/core-w1-provider-access` | real Compose/browser NOT_TESTED |
+| 2026-12-22 | W1 | orchestrator | Verification pass: fixed fixture drift from adapter ids/autonomous profile requirements/metered funding, removed Core env default provider/model, added METERED campaign mode + regression, governance/hygiene/migrate/clippy/fmt PASS | `phase4/core-w1-provider-access` | full workspace CI pending |

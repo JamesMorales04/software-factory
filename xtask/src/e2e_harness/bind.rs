@@ -31,7 +31,6 @@ pub const DEFAULT_IDEMPOTENCY_KEY: &str = "real-recovery-bind";
 pub struct BindOptions {
     pub plan: bool,
     pub core_api: Option<String>,
-    pub operator_token_file: Option<PathBuf>,
     pub project_id: Option<String>,
     pub project_repository: Option<String>,
     pub compose_project: String,
@@ -50,7 +49,6 @@ impl BindOptions {
         let mut plan = false;
         let mut apply = false;
         let mut core_api = None;
-        let mut operator_token_file = None;
         let mut project_id = None;
         let mut project_repository = None;
         let mut compose_project = None;
@@ -68,13 +66,6 @@ impl BindOptions {
                 "--plan" => plan = true,
                 "--apply" => apply = true,
                 "--core-api" => core_api = Some(value(args, &mut index, "--core-api")?),
-                "--operator-token-file" => {
-                    operator_token_file = Some(PathBuf::from(value(
-                        args,
-                        &mut index,
-                        "--operator-token-file",
-                    )?))
-                }
                 "--project-id" => project_id = Some(value(args, &mut index, "--project-id")?),
                 "--project-repository" => {
                     project_repository = Some(value(args, &mut index, "--project-repository")?)
@@ -131,7 +122,6 @@ impl BindOptions {
         Ok(Self {
             plan,
             core_api,
-            operator_token_file,
             project_id,
             project_repository: Some(project_repository),
             compose_project,
@@ -182,7 +172,7 @@ pub fn canonical_profile(name: &str, description: &str, provider: &str, model: &
             "escalateAfterUnsuccessfulReplans": 1,
             "observationTimeoutSecs": 300,
         },
-        "auto_start": {"enabled": false, "risk_classes": []},
+        "auto_start": {"enabled": true, "risk_classes": ["R0"]},
     })
 }
 
@@ -202,7 +192,7 @@ pub fn profile_mismatches(profile: &Value, provider: &str, model: &str) -> Vec<S
         "roles": expected_roles_value,
         "operations": expected.get("operations").cloned().unwrap_or(Value::Null),
         "progress": expected.get("progress").cloned().unwrap_or(Value::Null),
-        "autoStart": {"enabled": false, "riskClasses": []},
+        "autoStart": {"enabled": true, "riskClasses": ["R0"]},
     });
     let mut problems = Vec::new();
     for field in ["category", "roles", "operations", "progress", "autoStart"] {
@@ -494,10 +484,8 @@ fn verify_grant(
     if grant.get("acknowledged").and_then(Value::as_bool) != Some(true) {
         problems.push("acknowledged".into());
     }
-    for field in ["autonomous", "subscription_confirmed"] {
-        if grant.get(field).and_then(Value::as_bool) != Some(false) {
-            problems.push(field.into());
-        }
+    if grant.get("autonomous").and_then(Value::as_bool) != Some(true) {
+        problems.push("autonomous".into());
     }
     let delegation_id = grant
         .get("delegation_id")
@@ -527,8 +515,14 @@ fn verify_grant(
     {
         problems.push("delegation.contentHash".into());
     }
-    if delegation.get("autonomousStart").and_then(Value::as_bool) != Some(false) {
+    if delegation.get("autonomousStart").and_then(Value::as_bool) != Some(true) {
         problems.push("delegation.autonomousStart".into());
+    }
+    if !same_list(delegation.get("riskClasses"), &["R0"]) {
+        problems.push("delegation.riskClasses".into());
+    }
+    if !same_list(delegation.get("autonomousRiskClasses"), &["R0"]) {
+        problems.push("delegation.autonomousRiskClasses".into());
     }
     if !same_list(delegation.get("allowedPaths"), PROJECT_ALLOWED_PATHS) {
         problems.push("delegation.allowedPaths".into());
@@ -583,8 +577,6 @@ fn bind_grant(
             "expected_revision_hash": content_hash,
             "project_config_hash": config.get("configHash").and_then(Value::as_str).unwrap_or_default(),
             "acknowledge": true,
-            "autonomous": false,
-            "subscription_confirmed": false,
             "idempotency_key": format!("{}:grant:{project_id}", options.idempotency_key),
         }),
     )?;
@@ -619,7 +611,6 @@ fn interface(
         "base_commit": config.get("baseCommit").cloned().unwrap_or(Value::Null),
         "git_dir": options.git_dir,
         "core_api": options.core_api,
-        "operator_token_file": options.operator_token_file.as_ref().map(|path| path.to_string_lossy().into_owned()),
         "core_database": options.core_database,
         "compose_project": options.compose_project,
         "provider": options.provider,
@@ -680,51 +671,6 @@ fn write_private_json(path: &Path, payload: &Value) -> Result<()> {
     Ok(())
 }
 
-fn read_token(path: Option<&Path>) -> Result<String> {
-    let env_token = std::env::var("FACTORY_OPERATOR_TOKEN")
-        .ok()
-        .filter(|token| !token.trim().is_empty());
-    if env_token.is_some() && path.is_some() {
-        return Err(
-            "choose one operator token source: FACTORY_OPERATOR_TOKEN or --operator-token-file"
-                .into(),
-        );
-    }
-    if let Some(token) = env_token {
-        return Ok(token);
-    }
-    let path = path.ok_or_else(|| {
-        "an operator token is required via FACTORY_OPERATOR_TOKEN or --operator-token-file"
-            .to_string()
-    })?;
-    let metadata =
-        fs::symlink_metadata(path).map_err(|error| format!("cannot stat token file: {error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("--operator-token-file must be a regular file, not a symlink".into());
-    }
-    if metadata.len() == 0 || metadata.len() > 4096 {
-        return Err("--operator-token-file must contain 1..=4096 bytes".into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err("--operator-token-file must not be group/world readable".into());
-        }
-        if metadata.uid() != unsafe { libc::geteuid() } {
-            return Err("--operator-token-file must be owned by the invoking user".into());
-        }
-    }
-    let token = fs::read_to_string(path)
-        .map_err(|error| format!("cannot read token file: {error}"))?
-        .trim()
-        .to_string();
-    if token.len() < 16 {
-        return Err("--operator-token-file is too short to be an operator token".into());
-    }
-    Ok(token)
-}
-
 pub fn plan_document(options: &BindOptions) -> Value {
     let name = options.profile_name.as_deref().unwrap_or("Real recovery");
     let profile = canonical_profile(
@@ -773,8 +719,6 @@ pub fn plan_document(options: &BindOptions) -> Value {
                         "expected_revision_hash": "<profile contentHash>",
                         "project_config_hash": "<configHash>",
                         "acknowledge": true,
-                        "autonomous": false,
-                        "subscription_confirmed": false,
                         "idempotency_key": format!("{}:grant:<project id>", options.idempotency_key),
                     },
                 },
@@ -791,7 +735,6 @@ pub fn plan_document(options: &BindOptions) -> Value {
                     "base_commit",
                     "git_dir",
                     "core_api",
-                    "operator_token_file",
                     "core_database",
                     "compose_project",
                     "provider",
@@ -814,10 +757,6 @@ pub fn run(options: &BindOptions) -> Result<()> {
     }
     let missing = [
         ("--core-api", options.core_api.is_some()),
-        (
-            "--operator-token-file",
-            options.operator_token_file.is_some(),
-        ),
         ("--output", options.output.is_some()),
     ]
     .into_iter()
@@ -829,13 +768,11 @@ pub fn run(options: &BindOptions) -> Result<()> {
             missing.join(", ")
         ));
     }
-    let token = read_token(options.operator_token_file.as_deref())?;
     let api = ApiClient::new_core(
         options
             .core_api
             .as_deref()
             .ok_or_else(|| "missing --core-api".to_string())?,
-        token,
         Duration::from_secs(60),
     )?;
     let (project_id, config) = bind_project(&api, options)?;
@@ -888,7 +825,6 @@ mod tests {
         BindOptions {
             plan: true,
             core_api: None,
-            operator_token_file: None,
             project_id: None,
             project_repository: Some("http://git-fixture:8080/repo.git".into()),
             compose_project: "e2e-recovery".into(),
@@ -926,7 +862,7 @@ mod tests {
                 .contains(&"executable".to_string())
         );
         let mut auto = profile;
-        auto["auto_start"] = json!({"enabled": true, "risk_classes": ["R0"]});
+        auto["auto_start"] = json!({"enabled": false, "risk_classes": []});
         assert!(
             profile_mismatches(&auto, DEFAULT_PROVIDER, DEFAULT_MODEL)
                 .contains(&"autoStart".to_string())
@@ -981,29 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn token_file_must_be_private_and_long_enough() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = env::temp_dir().join(format!("factory-bind-token-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let token = root.join("operator.token");
-        fs::write(&token, "x".repeat(32)).unwrap();
-        fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read_token(Some(&token)).is_err());
-        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_token(Some(&token)).unwrap(), "x".repeat(32));
-        fs::write(&token, "short").unwrap();
-        assert!(read_token(Some(&token)).is_err());
-        fs::write(&token, "x".repeat(32)).unwrap();
-        let link = root.join("token.link");
-        std::os::unix::fs::symlink(&token, &link).unwrap();
-        assert!(read_token(Some(&link)).is_err());
-        assert!(read_token(Some(&root)).is_err());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn interface_never_contains_the_token() {
+    fn interface_contains_no_operator_token_field() {
         let options = options();
         let interface = interface(
             &options,
@@ -1014,8 +928,7 @@ mod tests {
         );
         let encoded = serde_json::to_string(&interface).unwrap();
         assert!(!encoded.to_lowercase().contains("bearer"));
-        assert!(!encoded.contains("test-token"));
-        assert!(!encoded.contains("hunter2"));
+        assert!(!encoded.contains("operator_token"));
     }
 }
 
@@ -1117,15 +1030,12 @@ mod apply_tests {
 
     #[cfg(unix)]
     #[test]
-    fn apply_binds_project_profile_and_grant_without_leaking_the_token() {
+    fn apply_binds_project_profile_and_grant_with_direct_local_access() {
         use std::os::unix::fs::PermissionsExt;
 
         let root = env::temp_dir().join(format!("factory-bind-apply-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        let token_path = root.join("operator.token");
-        fs::write(&token_path, "x".repeat(32)).unwrap();
-        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
         let output = root.join("interface.json");
 
         let profile = canonical_profile(
@@ -1152,15 +1062,16 @@ mod apply_tests {
                 "profile_hash": "c".repeat(64),
                 "project_config_hash": "h".repeat(64),
                 "acknowledged": true,
-                "autonomous": false,
-                "subscription_confirmed": false,
+                "autonomous": true,
             },
             "delegation": {
                 "id": "delegation-1",
                 "projectId": "project-1",
                 "revision": 1,
                 "contentHash": "d".repeat(64),
-                "autonomousStart": false,
+                "riskClasses": ["R0"],
+                "autonomousStart": true,
+                "autonomousRiskClasses": ["R0"],
                 "allowedPaths": ["src"],
                 "capabilities": ["repository-edit", "generic-toolchain"],
                 "revokedAt": null,
@@ -1190,7 +1101,6 @@ mod apply_tests {
         let options = BindOptions {
             plan: false,
             core_api: Some(url),
-            operator_token_file: Some(token_path),
             project_id: None,
             project_repository: Some("http://git-fixture:8080/repo.git".into()),
             compose_project: "e2e-recovery".into(),
@@ -1222,18 +1132,10 @@ mod apply_tests {
         assert_eq!(requests[5].method, "GET");
         assert_eq!(requests[5].path, "/execution-profiles/profile-1");
         assert!(requests[6].path.ends_with("/execution-policy"));
-        assert!(requests[6].body.contains("\"autonomous\":false"));
-        assert!(
-            requests[6]
-                .body
-                .contains("\"subscription_confirmed\":false")
-        );
+        assert!(!requests[6].body.contains("\"autonomous\""));
+        assert!(!requests[6].body.contains("\"subscription_confirmed\""));
         for request in &requests {
-            assert!(
-                request
-                    .headers
-                    .contains("authorization: bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
-            );
+            assert!(!request.headers.contains("authorization:"));
             assert!(request.headers.contains("origin: http://127.0.0.1:"));
         }
         let interface = read_json(&output).unwrap();
@@ -1243,7 +1145,7 @@ mod apply_tests {
         let mode = fs::metadata(&output).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let encoded = fs::read_to_string(&output).unwrap();
-        assert!(!encoded.contains(&"x".repeat(32)));
+        assert!(!encoded.contains("operator_token"));
         let _ = fs::remove_dir_all(root);
     }
 }

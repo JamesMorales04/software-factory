@@ -7,35 +7,40 @@ and [rust-engineering](../../rust-engineering/SKILL.md).
 ## Clean-break rule
 
 - No shims, compatibility adapters, V1/V2 dual-read, old modes, aliases,
-  deprecation wrappers or double code paths.
+  deprecation wrappers or double code paths unless an accepted contract
+  explicitly requires compatibility.
 - One current contract. Change it cleanly and update every in-repo caller, test,
   fixture, example, schema and doc atomically in the same change.
 - Remove superseded code and dead configuration instead of hiding it.
 - Portable config accepts only the current version; no legacy converter.
 - Do not silently delete audit/evidence history or real external consumer data.
   If historical rows must remain readable or a published contract changes, stop
-  and escalate to the orchestrator (ADR-0006 boundaries).
+  and escalate through the change owner/architecture process.
 
-## Shared-file ownership
+## Scope and shared-surface coordination
 
-Only the orchestrator edits these unless explicitly assigned in the Action:
+Respect your assigned file ownership; do not edit out-of-scope or shared surfaces
+in parallel. Shared/high-risk surfaces commonly include:
 
-- `native/src/bin/core.rs` and `native/src/db/mod.rs`;
-- `factory.example.json` (and the config schema it exemplifies);
-- `AGENTS.md`;
-- shared docs: ADRs, `docs/contracts/**`, parity matrix
-  (`docs/product/office-parity.json`), capability registry/roadmap/tracker;
-- `migrations/**` without a number reserved by the orchestrator.
+- Core entrypoint/router/state files and persistence module registries;
+- migration numbering/registry and applied migration files;
+- canonical config schema/example files;
+- top-level agent instructions and normative docs (ADRs, contracts, parity,
+  capability/roadmap/tracker);
+- generated files and any file called out as owned by another task.
 
-For needed shared changes, return in the handoff: exact path, minimal patch or
-description, why required, and affected tests/docs. Do not edit them yourself.
+If a necessary change lies outside your assignment, return in the handoff: exact
+path, minimal patch or description, why required, and affected tests/docs. The
+owner/integrator applies it. Prefer extracting a focused new module over editing
+a hot shared file when feasible.
 
 ## Migrations
 
-1. Request and record an explicit migration number from the orchestrator.
-2. Forward-only, deterministic, transactional; no edit of applied migrations.
+1. Use a coordinated/reserved migration identifier; do not invent one inside a
+   parallel workstream.
+2. Forward-only, deterministic, transactional; never edit an applied migration.
 3. Test from a clean database and from the previous schema; verify data
-   preservation or documented authorized reset.
+   preservation or a documented authorized reset.
 4. No dual-read/dual-write compatibility layer. Read the current shape only.
 5. Keep evidence and audit retention decisions explicit; never drop silently.
 6. Update SQL/query tests and fixtures atomically.
@@ -44,20 +49,22 @@ description, why required, and affected tests/docs. Do not edit them yourself.
 ## Contracts and docs updates
 
 When a Core contract, API, schema or state transition changes, update the
-matching in-repo artifacts: field names, canonical examples, validators, tests,
-fixtures, telemetry/event shapes, parity/capability status when user-facing, and
-normative docs. In this subagent flow, shared docs are orchestrator-owned; report
-the exact required updates and do not leave contradictory claims silently.
+matching in-repo artifacts within your ownership: field names, canonical
+examples, validators, tests, fixtures, telemetry/event shapes, parity/capability
+status when user-facing, and normative docs. If shared docs are owned by another
+task, report the exact required updates instead of leaving contradictory claims
+silently.
 
 A material architectural change (authority, persistence semantics, contracts,
-security, service topology) requires an Action, ADR and acceptance tests; do not
-decide it inside implementation.
+security, service/role topology) requires an explicit decision/ADR and
+acceptance tests; do not decide it inside implementation.
 
 ## Checklist
 
 - [ ] `rg` for old names/versions/aliases shows no active path remains.
 - [ ] All callers, tests, fixtures, examples updated atomically.
 - [ ] No dual-read/dual-write, fallback mode or legacy converter.
-- [ ] Migration number reserved; clean and upgrade tests pass; no silent data loss.
-- [ ] Shared files untouched; exact orchestrator patch requests listed.
+- [ ] Migration identifier coordinated; clean and upgrade tests pass; no silent
+      data loss.
+- [ ] Out-of-ownership/shared files untouched; exact patch requests listed.
 - [ ] ADR/contract impact and required doc/parity/tracker updates reported.

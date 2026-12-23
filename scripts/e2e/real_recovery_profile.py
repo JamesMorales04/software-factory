@@ -57,7 +57,7 @@ def canonical_profile(
         "roles": {role_name: dict(role) for role_name in ROLES},
         "operations": dict(OPERATIONS),
         "progress": dict(PROGRESS),
-        "auto_start": {"enabled": False, "risk_classes": []},
+        "auto_start": {"enabled": True, "risk_classes": ["R0"]},
     }
 
 
@@ -105,7 +105,7 @@ def expected_contract(*, provider: str, model: str) -> dict[str, Any]:
         ),
         "operations": dict(OPERATIONS),
         "progress": dict(PROGRESS),
-        "autoStart": {"enabled": False, "riskClasses": []},
+        "autoStart": {"enabled": True, "riskClasses": ["R0"]},
     }
 
 

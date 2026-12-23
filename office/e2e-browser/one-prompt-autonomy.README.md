@@ -13,7 +13,7 @@ Positive lane:
 
 1. One real Office prompt (`#home-objective`) with a discovered autonomous
    project/profile.
-2. Exactly one real UI policy confirmation (`Enable autonomous R0 execution`).
+2. Exactly one real UI policy confirmation (`Confirm autonomous execution`).
 3. No driver workflow POST/PUT: the page creates the intake and enables the
    policy; the driver reads only, except explicit configuration setup.
 4. Core prepares the plan, participants, environment, spec and Campaign
@@ -63,8 +63,10 @@ lane never downgrades that to PARTIAL/PASS. They are also `BLOCKED` with
 ED-helper trigger exists.
 
 **Licence authority is not the execution policy.** The Home policy
-confirmation sends only `autonomous:true` and `subscription_confirmed:true`;
-that is execution/funding, not licence authority. The exact
+confirmation sends only the exact execution profile revision, project config
+hash, acknowledgement and idempotency key; autonomous autonomy comes from the
+profile's explicit `autoStart` risk classes (R0 for this lane), not from a
+request field. That is execution policy, not licence authority. The exact
 `LICENSE_IDENTITY_EVIDENCE_DELEGATION` (project, pin, use context,
 `no-mandatory-fee-commercial-use`, revision, `exact-identity` scope) is a
 separate `agentic_owner_decisions` row created/approved through the `/licenses`
@@ -141,8 +143,8 @@ scripts/compose-oneprompt-uat.sh
 `FACTORY_UAT_LANE=oneprompt` dispatches here.
 
 The final acceptance lane must use a **fresh** disposable stack. Do not use
-`FACTORY_UAT_SKIP_START=1` or `FACTORY_UAT_ALLOW_ENROLLED=1` for the accepted
-run; those exist only for diagnostics/resume and are not acceptance evidence.
+`FACTORY_UAT_SKIP_START=1` for the accepted run; it exists only for
+diagnostics/resume and is not acceptance evidence.
 
 ## Isolation
 
@@ -165,7 +167,7 @@ run; those exist only for diagnostics/resume and are not acceptance evidence.
   model fixture, Worker and the rest of the stack stay up.
 - Evidence defaults to `/tmp/opencode/oneprompt-uat-<stamp>`; browser state is
   kept under the run root, not evidence, and is deleted after verification.
-  Do not publish cookies/storageState.
+  Office opens directly against local Core; no session state or cookies are stored.
 
 ## Driver no-seeding contract
 
@@ -181,17 +183,16 @@ run; those exist only for diagnostics/resume and are not acceptance evidence.
   `/spec*`, `/approve`, `/start`, `/campaigns*`, `/runs*`,
   `/agentic/decisions`, `/agentic/decisions/*/resolve`,
   `/test-support/subscription-dispatch-admissions`.
-- Page mutations are fail-closed: only `POST /auth/bootstrap`, project import,
-  one intake submit, one execution-policy confirmation, and (for a future
-  positive lane only) exactly one Owner decision create+resolve are allowed.
+- Page mutations are fail-closed: only project import, one intake submit, one
+  execution-policy confirmation, and (for a future positive lane only) exactly
+  one Owner decision create+resolve are allowed.
   Any unknown mutating route fails the lane. The WaitOwner negative blocks any
   decision create/resolve, including `PENDING`/`DENIED` attempts.
 - The page must own exactly one `POST /intake/requests` and exactly one
   `POST /projects/*/execution-policy`. No request ID is accepted from
   environment/deep link; it is discovered from the post-submit URL.
-- One bootstrap enrollment at most. After Core restart the lane reuses the
-  saved device storageState; if it is lost, the lane fails rather than
-  enrolling a second time.
+- Direct local access has no enrollment or session handoff. After the Core
+  restart the lane opens the same request without any login or bootstrap.
 
 ## Fixture hooks (Core98)
 

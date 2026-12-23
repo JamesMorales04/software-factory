@@ -465,7 +465,7 @@ impl Database {
         let action_id = format!("action-{request_id}");
         let delegation_id = V2_DELEGATION_ID.to_string();
         let lead_id = format!("lead-{request_id}");
-        let submission = json!({"mode": "REVIEW_PLAN", "fixture": "wp10-browser"}).to_string();
+        let submission = json!({"mode": "AUTONOMOUS", "fixture": "wp10-browser"}).to_string();
         let submission_hash = sha256_hex(&submission);
         sqlx::query::query(
             "INSERT OR IGNORE INTO actions
@@ -509,7 +509,7 @@ impl Database {
              (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
               profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
               submission_json,submission_hash,idempotency_key,created_at,updated_at)
-             VALUES (?1,?2,?3,'REVIEW_PLAN',?4,?5,1,?6,'WP10 browser fixture',?7,?8,?9,
+             VALUES (?1,?2,?3,'AUTONOMOUS',?4,?5,1,?6,'WP10 browser fixture',?7,?8,?9,
                      NULL,?10,?11,?12,?13,?13)",
         )
         .bind(request_id)

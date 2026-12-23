@@ -83,7 +83,7 @@ const balanced = {
   },
   operations,
   progress,
-  autoStart: { enabled: false, riskClasses: [] },
+  autoStart: { enabled: true, riskClasses: ["R0"] },
   executable: true,
   warnings: [],
   createdAt: "2026-10-27T10:00:00Z",
@@ -107,7 +107,7 @@ const request = (index, state, objective, updatedAt) => ({
   id: `fixture-request-${index}`,
   projectId: project.id,
   objective,
-  mode: "REVIEW_PLAN",
+  mode: "AUTONOMOUS",
   state,
   stateDetail: "Fixture state.",
   profile: {
@@ -237,14 +237,15 @@ function json(route, body, status = 200) {
 async function mockCore(route) {
   const url = new URL(route.request().url());
   const path = url.pathname.replace(/^\/core-api/, "");
-  if (path === "/setup/status")
-    return json(route, { required: false, version: "fixture" });
-  if (path === "/auth/session")
+  if (path === "/access/status")
     return json(route, {
-      authenticated: true,
-      status: "ACTIVE",
-      bootstrapAvailable: false,
-      csrfToken: "fixture-csrf",
+      local: { status: "AVAILABLE" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
+      },
     });
   if (path === "/health")
     return json(route, { healthy: true, version: "fixture" });

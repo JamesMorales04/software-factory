@@ -7,13 +7,11 @@
 // planning or approval endpoints from the browser, and the owner-required flow
 // is opt-in and separate.
 //
-// Authentication handoff: the Python driver exports Playwright `storageState`
-// JSON from its already-parsed LWP cookie jar (`cookies.storage.json`). This
-// journey never parses a second cookie format.
+// Local access is direct: Office opens against Core with no enrollment,
+// session, cookie jar or storageState handoff.
 //
 // Required environment:
 //   FACTORY_OFFICE_URL        e.g. http://127.0.0.1:8765
-//   FACTORY_STORAGE_STATE     storageState JSON written by the scenario driver
 //   FACTORY_AUTONOMOUS_REQUEST_ID
 // Optional:
 //   FACTORY_OFFICE_UPSTREAM   e.g. http://core:8765. When set, the journey
@@ -28,13 +26,12 @@
 // The evidence is SIMULATED (fixture model) and must never be reported as live
 // inference or independent verification.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { launchBrowser } from "./harness.mjs";
 
 const requestId = process.env.FACTORY_AUTONOMOUS_REQUEST_ID?.trim();
-const storageStatePath = process.env.FACTORY_STORAGE_STATE?.trim();
 const upstream = process.env.FACTORY_OFFICE_UPSTREAM?.trim();
 const directUrl = (process.env.FACTORY_OFFICE_URL || "").trim();
 const ownerRequired = process.env.FACTORY_OWNER_REQUIRED === "1";
@@ -62,8 +59,8 @@ const LABELS = {
     "Justificación de la aprobación",
     "Approve frozen plan and start",
     "Aprobar el plan congelado e iniciar",
-    "Enable governed execution",
-    "Habilitar ejecución gobernada",
+    "Confirm autonomous execution",
+    "Confirmar ejecución autónoma",
     "Open Director plan review (Compile plan / Record participant plan)",
     "Abrir la revisión del plan en el Director (Compilar plan / Registrar plan de participantes)",
   ],
@@ -89,28 +86,6 @@ function assertAnyLabel(text, labels, description) {
       `${description}: none of ${labels.length} expected labels was visible`,
     );
   record(description, match);
-}
-
-function readStorageState(path) {
-  let payload;
-  try {
-    payload = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    fail(`storageState is not readable JSON: ${error.message}`);
-  }
-  if (!payload || !Array.isArray(payload.cookies)) {
-    fail("storageState is missing a cookies array");
-  }
-  if (payload.cookies.length === 0) fail("storageState has no cookies");
-  for (const cookie of payload.cookies) {
-    if (typeof cookie.name !== "string" || typeof cookie.value !== "string") {
-      fail("storageState contains a malformed cookie");
-    }
-    if (typeof cookie.domain !== "string" || cookie.domain.length === 0) {
-      fail("storageState cookie is missing a domain");
-    }
-  }
-  return payload.cookies;
 }
 
 // Verification-only loopback proxy. Core's supported http Origin shape is a
@@ -143,23 +118,14 @@ function startLoopbackProxy(targetUrl) {
 
 async function main() {
   if (!requestId) fail("FACTORY_AUTONOMOUS_REQUEST_ID is required");
-  if (!storageStatePath) fail("FACTORY_STORAGE_STATE is required");
-  if (process.env.FACTORY_COOKIE_JAR) {
-    fail(
-      "FACTORY_COOKIE_JAR is no longer part of the contract; use FACTORY_STORAGE_STATE",
-    );
-  }
   if (!directUrl && !upstream) {
     fail("set FACTORY_OFFICE_URL or FACTORY_OFFICE_UPSTREAM");
   }
   mkdirSync(artifacts, { recursive: true });
 
-  const cookies = readStorageState(storageStatePath);
   const proxy = upstream ? await startLoopbackProxy(upstream) : null;
   const browser = await launchBrowser(chromium, { headless: true });
   try {
-    await browser.browser.contexts()[0].addCookies(cookies);
-
     const page = browser.page;
     const officeUrl = (proxy ? proxy.url : directUrl).replace(/\/$/, "");
     page.on("console", (message) => {

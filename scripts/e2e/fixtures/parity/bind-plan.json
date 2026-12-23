@@ -1,10 +1,19 @@
 {
-  "note": "existing Core APIs only; no model call, no subscription admission, no Core database access, no policy override",
   "status": "PLAN",
+  "note": "existing Core APIs only; no model call, no subscription admission, no Core database access, no policy override",
   "steps": [
     {
+      "step": "project",
+      "request": {
+        "method": "POST",
+        "path": "/projects",
+        "body": {
+          "repository": "http://git-fixture:8080/repo.git",
+          "idempotency_key": "real-recovery-bind:project:e2e-recovery"
+        }
+      },
+      "reuse": "GET /projects/{id}/config is unchanged, otherwise PUT with expectedRevision",
       "config": {
-        "active": true,
         "allowedPaths": [
           "src"
         ],
@@ -12,84 +21,76 @@
           "repository-edit",
           "generic-toolchain"
         ],
-        "qualityProfile": "generic"
-      },
-      "request": {
-        "body": {
-          "idempotency_key": "real-recovery-bind:project:e2e-recovery",
-          "repository": "http://git-fixture:8080/repo.git"
-        },
-        "method": "POST",
-        "path": "/projects"
-      },
-      "reuse": "GET /projects/{id}/config is unchanged, otherwise PUT with expectedRevision",
-      "step": "project"
+        "qualityProfile": "generic",
+        "active": true
+      }
     },
     {
+      "step": "profile",
       "request": {
+        "method": "POST",
+        "path": "/execution-profiles",
         "body": {
-          "auto_start": {
-            "enabled": false,
-            "risk_classes": []
-          },
-          "category": "BALANCED",
-          "description": "Pre-run binding for the real generation-2 recovery scenario; the canonical deterministic profile; no turns, attempts, cumulative tokens or monetary cap",
           "name": "Real recovery e2e-recovery",
+          "description": "Pre-run binding for the real generation-2 recovery scenario; the canonical deterministic profile; no turns, attempts, cumulative tokens or monetary cap",
+          "category": "BALANCED",
+          "roles": {
+            "lead": {
+              "provider": "opencode-go",
+              "model": "deepseek-v4.1-flash",
+              "reasoning": "medium"
+            },
+            "implementer": {
+              "provider": "opencode-go",
+              "model": "deepseek-v4.1-flash",
+              "reasoning": "medium"
+            },
+            "semanticReviewer": {
+              "provider": "opencode-go",
+              "model": "deepseek-v4.1-flash",
+              "reasoning": "medium"
+            }
+          },
           "operations": {
-            "maxGenerationTokens": 32768,
-            "maxInFlightOperations": 2,
+            "modelRequestTimeoutSecs": 300,
+            "toolCallTimeoutSecs": 600,
             "maxRequestBytes": 2097152,
             "maxResponseBytes": 2097152,
-            "modelRequestTimeoutSecs": 300,
-            "toolCallTimeoutSecs": 600
+            "maxGenerationTokens": 32768,
+            "maxInFlightOperations": 2
           },
           "progress": {
             "diagnoseAfterStagnantCheckpoints": 2,
             "escalateAfterUnsuccessfulReplans": 1,
             "observationTimeoutSecs": 300
           },
-          "roles": {
-            "implementer": {
-              "model": "deepseek-v4.1-flash",
-              "provider": "opencode-go",
-              "reasoning": "medium"
-            },
-            "lead": {
-              "model": "deepseek-v4.1-flash",
-              "provider": "opencode-go",
-              "reasoning": "medium"
-            },
-            "semanticReviewer": {
-              "model": "deepseek-v4.1-flash",
-              "provider": "opencode-go",
-              "reasoning": "medium"
-            }
+          "auto_start": {
+            "enabled": true,
+            "risk_classes": [
+              "R0"
+            ]
           }
-        },
-        "method": "POST",
-        "path": "/execution-profiles"
+        }
       },
-      "reuse": "GET /execution-profiles and reuse only an exact canonical match",
-      "step": "profile"
+      "reuse": "GET /execution-profiles and reuse only an exact canonical match"
     },
     {
+      "step": "grant",
       "request": {
+        "method": "POST",
+        "path": "/projects/{project_id}/execution-policy",
         "body": {
-          "acknowledge": true,
-          "autonomous": false,
           "execution_profile_id": "<profile id>",
           "expected_revision": "<profile revision>",
           "expected_revision_hash": "<profile contentHash>",
-          "idempotency_key": "real-recovery-bind:grant:<project id>",
           "project_config_hash": "<configHash>",
-          "subscription_confirmed": false
-        },
-        "method": "POST",
-        "path": "/projects/{project_id}/execution-policy"
-      },
-      "step": "grant"
+          "acknowledge": true,
+          "idempotency_key": "real-recovery-bind:grant:<project id>"
+        }
+      }
     },
     {
+      "step": "interface",
       "fields": [
         "project_id",
         "profile_id",
@@ -100,15 +101,13 @@
         "base_commit",
         "git_dir",
         "core_api",
-        "operator_token_file",
         "core_database",
         "compose_project",
         "provider",
         "model",
         "grant_id",
         "delegation_id"
-      ],
-      "step": "interface"
+      ]
     }
   ]
 }

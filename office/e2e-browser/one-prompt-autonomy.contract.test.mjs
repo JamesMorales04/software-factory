@@ -81,7 +81,7 @@ test("driver reads are allowed but workflow writes are rejected", () => {
     validateDriverCalls([
       { method: "GET", path: "/intake/requests/req-1" },
       { method: "GET", path: "/quality/candidates/candidate-1/receipts" },
-      { method: "PUT", path: "/settings/providers/opencode-go" },
+      { method: "PUT", path: "/settings/providers/opencode" },
       { method: "PUT", path: "/projects/project-1/config" },
       { method: "POST", path: "/execution-profiles" },
       { method: "POST", path: "/execution-profiles/profile-1/default" },
@@ -552,23 +552,23 @@ test("campaign authorization requires exact R0 and the configured route", () => 
     assertCampaignAuthorization({
       riskClass: "R0",
       executionMode: "TRUSTED_LOCAL_PROVIDER",
-      provider: "opencode-go",
+      provider: "opencode",
       model: "deepseek-v4.1-flash",
     }),
     {
       risk_class: "R0",
       execution_mode: "TRUSTED_LOCAL_PROVIDER",
-      provider: "opencode-go",
+      provider: "opencode",
       model: "deepseek-v4.1-flash",
     },
   );
   assert.throws(
     () =>
-      assertCampaignAuthorization({ riskClass: "R1", provider: "opencode-go" }),
+      assertCampaignAuthorization({ riskClass: "R1", provider: "opencode" }),
     /must be R0/,
   );
   assert.throws(
     () => assertCampaignAuthorization({ riskClass: "R0", provider: "codex" }),
-    /provider must be opencode-go/,
+    /provider must be opencode/,
   );
 });

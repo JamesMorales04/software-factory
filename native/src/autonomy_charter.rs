@@ -93,30 +93,59 @@ fn validate_unique_tokens(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutonomyBudgets {
-    pub max_cost_micros: u64,
-    pub max_wall_clock_secs: u64,
-    pub max_repair_cycles: u32,
-    pub max_tool_installs: u32,
+    /// `None`/`null` means unlimited. When configured, it must be positive.
+    #[serde(default)]
+    pub max_cost_micros: Option<u64>,
+    /// `None`/`null` means unlimited. When configured, it must be positive.
+    #[serde(default)]
+    pub max_wall_clock_secs: Option<u64>,
+    /// `None`/`null` means unlimited. When configured, it must be positive.
+    #[serde(default)]
+    pub max_repair_cycles: Option<u32>,
+    /// `None`/`null` means unlimited. When configured, it must be positive.
+    #[serde(default)]
+    pub max_tool_installs: Option<u32>,
 }
 
 impl AutonomyBudgets {
+    pub fn unlimited() -> Self {
+        Self {
+            max_cost_micros: None,
+            max_wall_clock_secs: None,
+            max_repair_cycles: None,
+            max_tool_installs: None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), AutonomyValidationError> {
-        if self.max_cost_micros == 0 || self.max_cost_micros > 1_000_000_000_000_000 {
+        if self
+            .max_cost_micros
+            .is_some_and(|value| value == 0 || value > 1_000_000_000_000_000)
+        {
             return Err(AutonomyValidationError::new(
                 "max_cost_micros is outside the allowed bounds",
             ));
         }
-        if self.max_wall_clock_secs == 0 || self.max_wall_clock_secs > 31_536_000 {
+        if self
+            .max_wall_clock_secs
+            .is_some_and(|value| value == 0 || value > 31_536_000)
+        {
             return Err(AutonomyValidationError::new(
                 "max_wall_clock_secs is outside the allowed bounds",
             ));
         }
-        if self.max_repair_cycles > 100 {
+        if self
+            .max_repair_cycles
+            .is_some_and(|value| value == 0 || value > 100)
+        {
             return Err(AutonomyValidationError::new(
                 "max_repair_cycles is outside the allowed bounds",
             ));
         }
-        if self.max_tool_installs > 100 {
+        if self
+            .max_tool_installs
+            .is_some_and(|value| value == 0 || value > 100)
+        {
             return Err(AutonomyValidationError::new(
                 "max_tool_installs is outside the allowed bounds",
             ));
@@ -265,9 +294,10 @@ impl AutonomyCharter {
                 return true;
             }
         }
-        budget_used_micros > self.budgets.max_cost_micros
-            || budget_used_micros.saturating_add(estimated_cost_micros)
-                > self.budgets.max_cost_micros
+        self.budgets.max_cost_micros.is_some_and(|limit| {
+            budget_used_micros > limit
+                || budget_used_micros.saturating_add(estimated_cost_micros) > limit
+        })
     }
 }
 
@@ -552,10 +582,10 @@ mod tests {
             scope_summary: "Implement small verified changes".into(),
             excluded_paths: vec!["generated".into(), "*.snap".into()],
             budgets: AutonomyBudgets {
-                max_cost_micros: 5_000_000,
-                max_wall_clock_secs: 3_600,
-                max_repair_cycles: 3,
-                max_tool_installs: 5,
+                max_cost_micros: Some(5_000_000),
+                max_wall_clock_secs: Some(3_600),
+                max_repair_cycles: Some(3),
+                max_tool_installs: Some(5),
             },
             allowed_external_effects: vec!["open_pr".into()],
             reserved_actions: vec!["merge".into(), "deploy".into()],
@@ -595,12 +625,16 @@ mod tests {
         assert!(duplicate_effect.seal().validate().is_err());
 
         let mut zero_budget = charter();
-        zero_budget.budgets.max_cost_micros = 0;
+        zero_budget.budgets.max_cost_micros = Some(0);
         assert!(zero_budget.seal().validate().is_err());
 
         let mut excessive_cycles = charter();
-        excessive_cycles.budgets.max_repair_cycles = 101;
+        excessive_cycles.budgets.max_repair_cycles = Some(101);
         assert!(excessive_cycles.seal().validate().is_err());
+
+        let mut zero_cycles = charter();
+        zero_cycles.budgets.max_repair_cycles = Some(0);
+        assert!(zero_cycles.seal().validate().is_err());
 
         let mut bad_revision = charter();
         bad_revision.revision = 0;
@@ -635,6 +669,20 @@ mod tests {
         missing_effect.allowed_external_effects.clear();
         let missing_effect = missing_effect.seal();
         assert!(missing_effect.requires_human_approval("open_pr", 0, 0, true));
+
+        let mut unlimited = charter();
+        unlimited.budgets = AutonomyBudgets::unlimited();
+        let unlimited = unlimited.seal();
+        unlimited.validate().unwrap();
+        assert!(!unlimited.requires_human_approval("local_edit", u64::MAX, u64::MAX, false));
+        let null_budgets: AutonomyBudgets = serde_json::from_value(serde_json::json!({
+            "max_cost_micros": null,
+            "max_wall_clock_secs": null,
+            "max_repair_cycles": null,
+            "max_tool_installs": null
+        }))
+        .unwrap();
+        assert_eq!(null_budgets, AutonomyBudgets::unlimited());
     }
 
     #[test]

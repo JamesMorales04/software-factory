@@ -5,7 +5,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -13,9 +13,9 @@ use std::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Extension, Path as AxumPath, Query, Request, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
-    middleware::{Next, from_fn, from_fn_with_state},
+    middleware::{Next, from_fn},
     response::{IntoResponse, Redirect, Response},
     routing::{any, delete, get, post},
 };
@@ -42,18 +42,10 @@ use serde_json::{Value, json};
 #[path = "core_support/wave12_support.rs"]
 mod wave12_support;
 
-struct SetupState {
-    failures: u32,
-    blocked_until_ms: i64,
-}
-
 struct App {
     db: Database,
-    operator_token: String,
-    enrollment_code_file: Option<PathBuf>,
     projects_root: Option<PathBuf>,
     allow_insecure_git: bool,
-    setup: Mutex<SetupState>,
     worker_bootstrap_token: String,
     verifier_token: String,
     verifier_principal: String,
@@ -75,9 +67,9 @@ struct App {
     autopilot_in_flight: tokio::sync::Mutex<std::collections::HashSet<String>>,
 }
 
-const SESSION_COOKIE: &str = "factory_session";
-const CSRF_COOKIE: &str = "factory_csrf";
-const CSRF_HEADER: &str = "x-factory-csrf";
+/// Local single-owner audit principal. Operator endpoints are reachable
+/// directly on loopback/exact trusted origin without user sessions.
+const LOCAL_OWNER_ACTOR: &str = "local-owner";
 
 /// Operation grants must outlive the longest bounded workspace command. The
 /// Supervisor fence still revalidates the grant against Core (and therefore
@@ -403,7 +395,6 @@ struct NewIntakeRequest {
     objective: String,
     #[serde(default)]
     execution_profile_id: Option<String>,
-    mode: factory_native::intake::IntakeMode,
     idempotency_key: String,
     /// Explicit operator monetary authorization for the whole request. It is
     /// reserved before the first billable Lead assessment.
@@ -681,10 +672,6 @@ struct ExecutionPolicyRequest {
     expected_revision: u32,
     expected_revision_hash: String,
     project_config_hash: String,
-    #[serde(default)]
-    autonomous: bool,
-    #[serde(default)]
-    subscription_confirmed: bool,
     acknowledge: bool,
     idempotency_key: String,
 }
@@ -831,39 +818,29 @@ struct QualityReceiptRequest {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    match env::args().nth(1).as_deref() {
-        Some("issue-bootstrap-code") => return issue_bootstrap_code(false).await,
-        Some("issue-recovery-code") => return issue_bootstrap_code(true).await,
-        Some(_) => return Err("unknown factory-core command".into()),
-        None => {}
-    }
     tracing_subscriber::fmt()
         .with_env_filter("factory_native=info")
         .with_writer(factory_native::telemetry::RedactingMakeWriter)
         .init();
     let database = env::var("FACTORY_DATABASE").unwrap_or_else(|_| "factory-native.sqlite".into());
-    let operator_token = factory_native::secrets::required("FACTORY_OPERATOR_TOKEN")?;
+    // Internal service tokens authenticate Worker registration/sessions and
+    // quality verifier/reviewer processes. Local operator access has no token.
     let worker_bootstrap_token =
         factory_native::secrets::required("FACTORY_WORKER_BOOTSTRAP_TOKEN")?;
     let verifier_token = factory_native::secrets::required("FACTORY_VERIFIER_TOKEN")?;
     let verifier_principal =
         env::var("FACTORY_VERIFIER_PRINCIPAL").unwrap_or_else(|_| "verifier-process".into());
     let reviewer_identities = factory_native::reviewer_identity::ReviewerIdentitySet::from_env()?;
-    let mut tokens = vec![
-        operator_token.as_str(),
-        worker_bootstrap_token.as_str(),
-        verifier_token.as_str(),
-    ];
+    let mut tokens = vec![worker_bootstrap_token.as_str(), verifier_token.as_str()];
     tokens.extend(reviewer_identities.tokens());
-    if operator_token.is_empty()
-        || worker_bootstrap_token.len() < 32
+    if worker_bootstrap_token.len() < 32
         || verifier_token.len() < 32
         || tokens
             .iter()
             .enumerate()
             .any(|(index, token)| token.is_empty() || tokens[index + 1..].contains(token))
     {
-        return Err("operator, Worker bootstrap, verifier and reviewer tokens must be nonempty, at least 32 bytes for role tokens, and distinct".into());
+        return Err("Worker bootstrap, verifier and reviewer tokens must be nonempty, at least 32 bytes for role tokens, and distinct".into());
     }
     for token in &tokens {
         factory_native::telemetry::register_secret(token);
@@ -909,9 +886,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             factory_native::observability::ExporterHandle::disabled_with_error(error.to_string())
         }
     };
-    let enrollment_code_file = env::var("FACTORY_ENROLLMENT_CODE_FILE")
-        .ok()
-        .map(PathBuf::from);
     let projects_root = env::var("FACTORY_PROJECTS_ROOT").ok().map(PathBuf::from);
     if projects_root
         .as_ref()
@@ -928,14 +902,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let app = Arc::new(App {
         db,
-        operator_token,
-        enrollment_code_file,
         projects_root,
         allow_insecure_git,
-        setup: Mutex::new(SetupState {
-            failures: 0,
-            blocked_until_ms: 0,
-        }),
         worker_bootstrap_token,
         verifier_token,
         verifier_principal,
@@ -1052,61 +1020,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BootstrapCodeRecord {
-    code_sha256: String,
-    expires_at_ms: i64,
-}
-
-async fn issue_bootstrap_code(recovery: bool) -> Result<(), Box<dyn std::error::Error>> {
-    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
-
-    let database = env::var("FACTORY_DATABASE").unwrap_or_else(|_| "factory-native.sqlite".into());
-    let db = Database::open(Path::new(&database)).await?;
-    let owner_available = db.owner_bootstrap_available().await?;
-    if !owner_available && !recovery {
-        println!("OWNER_ALREADY_ENROLLED");
-        db.close().await;
-        return Ok(());
-    }
-    let path = PathBuf::from(
-        env::var("FACTORY_ENROLLMENT_CODE_FILE").unwrap_or_else(|_| "/data/enrollment-code".into()),
-    );
-    let code = uuid::Uuid::new_v4().simple().to_string();
-    let expires_at_ms = chrono::Utc::now().timestamp_millis() + 5 * 60 * 1000;
-    let record = BootstrapCodeRecord {
-        code_sha256: factory_native::device_session::sha256_hex(&code),
-        expires_at_ms,
-    };
-    let serialized = serde_json::to_vec(&record)?;
-    let temporary = path.with_extension(format!(
-        "bootstrap-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(&serialized)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, &path)?;
-    let used_marker = path.with_file_name("enrollment-used");
-    if used_marker.exists() {
-        std::fs::remove_file(used_marker)?;
-    }
-    if recovery {
-        db.reset_owner_bootstrap("local-recovery", chrono::Utc::now().timestamp_millis())
-            .await?;
-    }
-    println!("{code}");
-    db.close().await;
-    Ok(())
-}
-
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -1128,6 +1041,14 @@ async fn shutdown_signal() {
     }
 }
 
+/// Deterministic lowercase SHA-256 label used by Core evidence and audit ids.
+/// This is a non-access digest helper; device sessions/browser auth are retired.
+fn sha256_hex(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(value.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 async fn health(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     // A cached UNAVAILABLE may predate a slow broker start. Refresh it from the
     // read-only broker health projection so readiness can recover in place; a
@@ -1140,9 +1061,13 @@ async fn health(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     }))
 }
 
+/// Non-auth access projection: local loopback/Tailscale Serve availability.
+async fn access_status() -> Json<serde_json::Value> {
+    Json(factory_native::access_status::access_status())
+}
+
 fn build_router(app: Arc<App>) -> Router {
-    let api =
-        api_router(Arc::clone(&app)).merge(factory_native::device_pairing::routes(app.db.clone()));
+    let api = api_router(Arc::clone(&app));
     let nested = api.clone();
     let mut router = Router::new().merge(api).nest("/core-api", nested);
     if let Ok(directory) = env::var("FACTORY_OFFICE_DIR") {
@@ -1156,7 +1081,7 @@ fn build_router(app: Arc<App>) -> Router {
         }
     }
     router
-        .layer(from_fn_with_state(app, browser_auth))
+        .layer(from_fn(local_access_guard))
         .layer(from_fn(deep_link_redirect))
 }
 
@@ -1174,19 +1099,14 @@ fn build_office_access_router(app: Arc<App>, office_directory: Option<PathBuf>) 
         router = router.fallback(office_api_route_not_found);
     }
     router
-        .layer(from_fn_with_state(app, browser_auth))
+        .layer(from_fn(local_access_guard))
         .layer(from_fn(deep_link_redirect))
 }
 
 fn office_api_router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/health", get(health))
-        .route("/auth/bootstrap", post(auth_bootstrap))
-        .route("/auth/session", get(auth_session))
-        .route("/auth/logout", post(auth_logout))
-        .route("/auth/logout-all", post(auth_logout_all))
-        .route("/auth/rotate", post(auth_rotate))
-        .route("/setup/status", get(setup_status))
+        .route("/access/status", get(access_status))
         .route("/settings/providers", get(provider_settings_list))
         .route(
             "/settings/runtime",
@@ -1622,9 +1542,7 @@ fn office_api_router(app: Arc<App>) -> Router {
         )
         .route("/test-support/p1a/seed", post(p1a_seed));
 
-    let api = api
-        .with_state(Arc::clone(&app))
-        .merge(factory_native::device_pairing::routes(app.db.clone()));
+    let api = api.with_state(Arc::clone(&app));
 
     api.route("/worker", any(office_route_not_found))
         .route("/worker/{*path}", any(office_route_not_found))
@@ -1682,15 +1600,10 @@ async fn office_api_route_not_found() -> Response {
 fn api_router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/health", get(health))
-        .route("/auth/bootstrap", post(auth_bootstrap))
-        .route("/auth/session", get(auth_session))
-        .route("/auth/logout", post(auth_logout))
-        .route("/auth/logout-all", post(auth_logout_all))
-        .route("/auth/rotate", post(auth_rotate))
-        .route("/setup/status", get(setup_status))
+        .route("/access/status", get(access_status))
         .route("/quality/pending", get(pending_quality))
         .route(
-            "/funding/subscription/{provider}",
+            "/funding/providers/{provider}",
             get(subscription_funding_readiness),
         )
         .route("/settings/providers", get(provider_settings_list))
@@ -2232,7 +2145,8 @@ impl App {
                 return None;
             }
         };
-        let adapter = factory_native::provider_adapter::ProviderAdapter::from_kind(&settings.kind)?;
+        let adapter =
+            factory_native::provider_adapter::ProviderAdapter::from_adapter_id(&settings.kind)?;
         if !settings.enabled || !adapter.supports_chat_completions() {
             return None;
         }
@@ -2423,8 +2337,13 @@ fn model_gateway_from_env()
         return Err("FACTORY_MODEL_TOKEN must be at least 16 bytes".into());
     }
     factory_native::telemetry::register_secret(&token);
-    let provider = env::var("FACTORY_MODEL_PROVIDER").unwrap_or_else(|_| "opencode-go".into());
-    let model = env::var("FACTORY_MODEL_NAME").unwrap_or_else(|_| "deepseek-v4.1-flash".into());
+    let provider = env::var("FACTORY_MODEL_PROVIDER")
+        .map_err(|_| "FACTORY_MODEL_PROVIDER is required when FACTORY_MODEL_URL is configured")?;
+    let model = env::var("FACTORY_MODEL_NAME")
+        .map_err(|_| "FACTORY_MODEL_NAME is required when FACTORY_MODEL_URL is configured")?;
+    if provider.trim().is_empty() || model.trim().is_empty() {
+        return Err("FACTORY_MODEL_PROVIDER and FACTORY_MODEL_NAME must be non-empty".into());
+    }
     let input_micros = env_u64("FACTORY_MODEL_INPUT_MICROS_PER_MILLION", 150_000)?;
     let output_micros = env_u64("FACTORY_MODEL_OUTPUT_MICROS_PER_MILLION", 600_000)?;
     let lead_policy = policy_from_env("FACTORY_LEAD_MODEL", 128_000, 8_192, 300_000)?;
@@ -2616,178 +2535,26 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
         .is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes()))
 }
 
-/// Core-owned identity for an authenticated operator request. A browser device
-/// session is a distinct principal; the shared bearer token is a single local
-/// operator principal. A display label is audit metadata only.
-fn authenticated_operator(
-    session: Option<&factory_native::db::DeviceSessionRecord>,
-) -> (String, Option<String>) {
-    match session {
-        Some(device) => (format!("device:{}", device.id), Some(device.name.clone())),
-        None => ("operator-token".into(), None),
-    }
-}
-
-async fn browser_auth(State(app): State<Arc<App>>, mut request: Request, next: Next) -> Response {
-    let path = request.uri().path();
-    let session_token = match cookie_value(request.headers(), SESSION_COOKIE) {
-        Ok(token) => token,
-        Err(()) => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    let has_origin = request.headers().contains_key(header::ORIGIN);
-    let auth_route = path == "/auth"
-        || path.starts_with("/auth/")
-        || path == "/core-api/auth"
-        || path.starts_with("/core-api/auth/");
+/// Local/serve boundary guard. Requests are authorized by the local single
+/// Owner boundary (loopback or the private Tailscale Serve exact origin), not
+/// by Factory login, device sessions, cookies or user CSRF. Internal service
+/// endpoints still validate their own service tokens or signed grants.
+/// Tailscale identity headers are never trusted.
+async fn local_access_guard(request: Request, next: Next) -> Response {
     let trusted = trusted_origins();
-    let secure_cookie =
-        factory_native::device_session::secure_cookie_context(request.headers(), &trusted);
-    {
-        let test_host_absent = cfg!(test) && !request.headers().contains_key(header::HOST);
-        if !test_host_absent && !request_host_allowed(request.headers(), &trusted) {
+    let test_host_absent = cfg!(test) && !request.headers().contains_key(header::HOST);
+    if !test_host_absent && !request_host_allowed(request.headers(), &trusted) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if let Some(origin) = request.headers().get(header::ORIGIN) {
+        let Ok(origin) = origin.to_str() else {
             return StatusCode::BAD_REQUEST.into_response();
-        }
-        if let Some(origin) = request.headers().get(header::ORIGIN) {
-            let Ok(origin) = origin.to_str() else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            if !origin_allowed(origin, request.headers(), &trusted) {
-                return StatusCode::FORBIDDEN.into_response();
-            }
-        } else if !matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::OPTIONS
-        ) && (auth_route || session_token.is_some())
-        {
+        };
+        if !origin_allowed(origin, request.headers(), &trusted) {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    let had_session = session_token.is_some();
-    let mut discard_invalid_session_cookie = false;
-    if let Some(token) = session_token {
-        if request.headers().contains_key(header::AUTHORIZATION) {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-        let session = match app
-            .db
-            .device_session_by_token_hash(
-                &factory_native::device_session::sha256_hex(&token),
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await
-        {
-            Ok(Some(session)) => Some(session),
-            Ok(None)
-                if matches!(
-                    *request.method(),
-                    Method::GET | Method::HEAD | Method::OPTIONS
-                ) =>
-            {
-                // A stale or revoked cookie must not block the Office shell or
-                // public reads. Protected handlers still reject without an
-                // injected operator credential, and the browser is told to
-                // discard the invalid cookie so the app can show its gate.
-                discard_invalid_session_cookie = true;
-                None
-            }
-            Ok(None)
-                if *request.method() == Method::POST
-                    && matches!(path, "/auth/bootstrap" | "/core-api/auth/bootstrap") =>
-            {
-                None
-            }
-            Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
-            Err(error) => return api_error(error),
-        };
-        if let Some(session) = session {
-            if !matches!(
-                *request.method(),
-                Method::GET | Method::HEAD | Method::OPTIONS
-            ) {
-                let csrf_cookie = match cookie_value(request.headers(), CSRF_COOKIE) {
-                    Ok(Some(value)) => value,
-                    _ => return StatusCode::FORBIDDEN.into_response(),
-                };
-                let csrf_header = request
-                    .headers()
-                    .get(CSRF_HEADER)
-                    .and_then(|value| value.to_str().ok());
-                if csrf_header != Some(csrf_cookie.as_str()) {
-                    return StatusCode::FORBIDDEN.into_response();
-                }
-                let matches = app
-                    .db
-                    .device_session_csrf_matches(
-                        &session.id,
-                        &factory_native::device_session::sha256_hex(&csrf_cookie),
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                    .await;
-                match matches {
-                    Ok(true) => {}
-                    Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-                    Err(error) => return api_error(error),
-                }
-            }
-            if let Err(error) = app
-                .db
-                .touch_device_session(&session.id, chrono::Utc::now().timestamp_millis())
-                .await
-            {
-                return api_error(error);
-            }
-            let authorization = match axum::http::HeaderValue::from_str(&format!(
-                "Bearer {}",
-                app.operator_token
-            )) {
-                Ok(value) => value,
-                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            };
-            request
-                .headers_mut()
-                .insert(header::AUTHORIZATION, authorization);
-            request.extensions_mut().insert(session);
-        }
-    }
-    let mut response = next.run(request).await;
-    if discard_invalid_session_cookie {
-        factory_native::device_session::clear_cookies(&mut response, secure_cookie);
-    }
-    if auth_route || has_origin || had_session {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        );
-        response.headers_mut().insert(
-            header::REFERRER_POLICY,
-            axum::http::HeaderValue::from_static("no-referrer"),
-        );
-    }
-    response
-}
-
-fn cookie_value(headers: &HeaderMap, name: &str) -> Result<Option<String>, ()> {
-    let mut found = None;
-    for header_value in headers.get_all(header::COOKIE) {
-        let Ok(raw) = header_value.to_str() else {
-            return Err(());
-        };
-        for part in raw.split(';') {
-            let Some((key, value)) = part.trim().split_once('=') else {
-                continue;
-            };
-            if key == name {
-                if found.is_some()
-                    || value.is_empty()
-                    || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
-                    return Err(());
-                }
-                found = Some(value.to_owned());
-            }
-        }
-    }
-    Ok(found)
+    next.run(request).await
 }
 
 fn trusted_origins() -> Vec<String> {
@@ -2966,14 +2733,6 @@ fn api_error(error: Error) -> Response {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct EnrollmentRequest {
-    code: String,
-    #[serde(default)]
-    device_name: Option<String>,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PendingQualityQuery {
     role: String,
@@ -2982,6 +2741,8 @@ struct PendingQualityQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ProviderSettingsInput {
+    #[serde(default)]
+    adapter: Option<String>,
     model: String,
     base_url: String,
     #[serde(default)]
@@ -3012,10 +2773,7 @@ struct WorkerProviderQuery {
     generation: i64,
 }
 
-async fn runtime_settings(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn runtime_settings(State(app): State<Arc<App>>) -> Response {
     match app.db.factory_settings().await {
         Ok(settings) => Json(settings).into_response(),
         Err(error) => api_error(error),
@@ -3024,12 +2782,8 @@ async fn runtime_settings(State(app): State<Arc<App>>, headers: HeaderMap) -> Re
 
 async fn update_runtime_settings(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<RuntimeSettingsInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .update_factory_settings(input.semantic_review_enabled, "office-operator")
@@ -3123,249 +2877,6 @@ async fn pending_quality(
     }
 }
 
-async fn setup_status(State(app): State<Arc<App>>) -> Response {
-    let required = bootstrap_available(&app).await;
-    Json(json!({
-        "required": required,
-        "version": "0.1.0"
-    }))
-    .into_response()
-}
-
-async fn auth_session(
-    State(app): State<Arc<App>>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
-) -> Response {
-    if let Some(Extension(device)) = session {
-        return Json(json!({
-            "authenticated": true,
-            "device": device,
-        }))
-        .into_response();
-    }
-    let bootstrap_available = bootstrap_available(&app).await;
-    Json(json!({
-        "authenticated": false,
-        "bootstrapAvailable": bootstrap_available,
-    }))
-    .into_response()
-}
-
-async fn bootstrap_available(app: &App) -> bool {
-    let Some(path) = app.enrollment_code_file.as_ref() else {
-        return false;
-    };
-    if !matches!(app.db.owner_bootstrap_available().await, Ok(true)) {
-        return false;
-    }
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<BootstrapCodeRecord>(&bytes).ok())
-        .is_some_and(|record| record.expires_at_ms > chrono::Utc::now().timestamp_millis())
-}
-
-async fn auth_bootstrap(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<EnrollmentRequest>,
-) -> Response {
-    let Some(path) = app.enrollment_code_file.as_ref() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"first-run setup is not enabled"})),
-        )
-            .into_response();
-    };
-    if input.code.trim().is_empty() || input.code.len() > 256 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"enrollment code is invalid"})),
-        )
-            .into_response();
-    }
-    if !matches!(app.db.owner_bootstrap_available().await, Ok(true)) {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let now = chrono::Utc::now().timestamp_millis();
-    {
-        let Ok(state) = app.setup.lock() else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        if state.blocked_until_ms > now {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({"error":"too many enrollment attempts; wait and retry"})),
-            )
-                .into_response();
-        }
-    }
-    let expected = match std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<BootstrapCodeRecord>(&bytes).ok())
-    {
-        Some(record) if record.expires_at_ms > now => record.code_sha256,
-        Some(_) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error":"enrollment code has expired"})),
-            )
-                .into_response();
-        }
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error":"enrollment is not available"})),
-            )
-                .into_response();
-        }
-    };
-    let submitted = input.code.trim();
-    if expected.is_empty()
-        || !constant_time_eq(
-            factory_native::device_session::sha256_hex(submitted).as_bytes(),
-            expected.as_bytes(),
-        )
-    {
-        if let Ok(mut state) = app.setup.lock() {
-            state.failures = state.failures.saturating_add(1);
-            if state.failures >= 8 {
-                state.failures = 0;
-                state.blocked_until_ms = now + 60_000;
-            }
-        }
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"enrollment code is invalid"})),
-        )
-            .into_response();
-    }
-    let device_name = input.device_name.as_deref().unwrap_or("This device").trim();
-    if device_name.is_empty() || device_name.len() > 120 {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let issued = match factory_native::device_session::issue_owner(&app.db, device_name, now).await
-    {
-        Ok(issued) => issued,
-        Err(error) => return api_error(error),
-    };
-    if let Err(error) = std::fs::remove_file(path) {
-        tracing::error!(%error, "enrollment code could not be invalidated");
-        let _ = app
-            .db
-            .revoke_device_session(&issued.session_id, "bootstrap-failed", now)
-            .await;
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"enrollment could not be completed"})),
-        )
-            .into_response();
-    }
-    let used = path.with_file_name("enrollment-used");
-    if let Err(error) = std::fs::write(&used, b"used\n") {
-        tracing::error!(%error, "enrollment completion marker could not be written");
-        let _ = app
-            .db
-            .revoke_device_session(&issued.session_id, "bootstrap-failed", now)
-            .await;
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"enrollment could not be completed"})),
-        )
-            .into_response();
-    }
-    if let Ok(mut state) = app.setup.lock() {
-        state.failures = 0;
-        state.blocked_until_ms = 0;
-    }
-    factory_native::telemetry::register_secret(&issued.session_token);
-    factory_native::telemetry::register_secret(&issued.csrf_token);
-    let secure =
-        factory_native::device_session::secure_cookie_context(&headers, &trusted_origins());
-    let mut response = Json(json!({
-        "authenticated": true,
-        "device": issued.device,
-    }))
-    .into_response();
-    factory_native::device_session::set_cookies(&mut response, &issued, secure);
-    response
-}
-
-async fn auth_logout(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Extension(session): Extension<factory_native::db::DeviceSessionRecord>,
-) -> Response {
-    match app
-        .db
-        .revoke_device_session(
-            &session.id,
-            &session.id,
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-    {
-        Ok(_) => {
-            let mut response = StatusCode::NO_CONTENT.into_response();
-            factory_native::device_session::clear_cookies(
-                &mut response,
-                factory_native::device_session::secure_cookie_context(&headers, &trusted_origins()),
-            );
-            response
-        }
-        Err(error) => api_error(error),
-    }
-}
-
-async fn auth_logout_all(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Extension(session): Extension<factory_native::db::DeviceSessionRecord>,
-) -> Response {
-    match app
-        .db
-        .revoke_all_device_sessions(&session.id, chrono::Utc::now().timestamp_millis())
-        .await
-    {
-        Ok(_) => {
-            let mut response = StatusCode::NO_CONTENT.into_response();
-            factory_native::device_session::clear_cookies(
-                &mut response,
-                factory_native::device_session::secure_cookie_context(&headers, &trusted_origins()),
-            );
-            response
-        }
-        Err(error) => api_error(error),
-    }
-}
-
-async fn auth_rotate(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Extension(session): Extension<factory_native::db::DeviceSessionRecord>,
-) -> Response {
-    let issued = match factory_native::device_session::rotate(
-        &app.db,
-        &session,
-        &session.id,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    {
-        Ok(Some(issued)) => issued,
-        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(error) => return api_error(error),
-    };
-    factory_native::telemetry::register_secret(&issued.session_token);
-    factory_native::telemetry::register_secret(&issued.csrf_token);
-    let mut response = Json(json!({"authenticated":true,"device":issued.device})).into_response();
-    factory_native::device_session::set_cookies(
-        &mut response,
-        &issued,
-        factory_native::device_session::secure_cookie_context(&headers, &trusted_origins()),
-    );
-    response
-}
-
 fn provider_view(
     settings: Option<&factory_native::db::ProviderSettingsRecord>,
     catalog: &factory_native::provider_catalog::ProviderCatalogEntry,
@@ -3374,7 +2885,7 @@ fn provider_view(
     let mut view = json!({
         "modelDiscovery": discovery,
         "provider": catalog.provider,
-        "kind": catalog.kind,
+        "adapter": catalog.adapter,
         "displayName": catalog.display_name,
         "defaultModel": catalog.default_model,
         "defaultBaseUrl": catalog.default_base_url,
@@ -3385,8 +2896,8 @@ fn provider_view(
         "configured": settings.is_some_and(|settings| !settings.credential_ciphertext.is_empty()),
         "enabled": settings.is_some_and(|settings| settings.enabled),
         "isDefault": settings.is_some_and(|settings| settings.is_default),
-        "model": settings.map(|settings| settings.model.clone()).unwrap_or_else(|| catalog.default_model.into()),
-        "baseUrl": settings.map(|settings| settings.base_url.clone()).unwrap_or_else(|| catalog.default_base_url.into()),
+        "model": settings.map(|settings| settings.model.clone()).unwrap_or_else(|| catalog.default_model.clone()),
+        "baseUrl": settings.map(|settings| settings.base_url.clone()).unwrap_or_else(|| catalog.default_base_url.clone()),
         // The structured Lead protocol bound and its one permitted truncation
         // retry. Office projects these so an operator sees the exact
         // requirement instead of duplicating Core policy.
@@ -3405,49 +2916,137 @@ fn provider_view(
     view
 }
 
+fn configured_provider_view(
+    settings: &factory_native::db::ProviderSettingsRecord,
+    discovery: Option<&factory_native::provider_catalog::ProviderModelCatalogEntry>,
+) -> serde_json::Value {
+    let connection = match settings.provider_connection() {
+        Ok(connection) => connection,
+        Err(_) => {
+            return json!({"provider": settings.provider, "error": "invalid provider connection"});
+        }
+    };
+    json!({
+        "modelDiscovery": discovery,
+        "provider": settings.provider,
+        "adapter": connection.adapter,
+        "displayName": connection.display_name,
+        "defaultModel": connection.default_model,
+        "defaultBaseUrl": connection.base_url,
+        "authModes": [connection.auth_mode],
+        "chatgptOauth": "NOT_APPLICABLE",
+        "status": "CONFIGURED_CUSTOM",
+        "note": "Operator-configured provider connection",
+        "configured": !settings.credential_ciphertext.is_empty(),
+        "enabled": settings.enabled,
+        "isDefault": settings.is_default,
+        "model": settings.model,
+        "baseUrl": settings.base_url,
+        "leadOutputTokens": AGENTIC_LEAD_STRUCTURED_OUTPUT_TOKENS,
+        "leadRetryOutputTokens": AGENTIC_LEAD_TRUNCATION_RETRY_CEILING,
+        "credentialFingerprint": settings.credential_fingerprint,
+        "revision": settings.revision,
+        "updatedAt": settings.updated_at,
+        "maxInputTokens": settings.max_input_tokens,
+        "maxOutputTokens": settings.max_output_tokens,
+    })
+}
+
 async fn subscription_funding_readiness(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let settings = match app.db.provider_settings(&provider).await {
         Ok(settings) => Some(settings),
         Err(Error::NotFound) => None,
         Err(error) => return api_error(error),
     };
-    let facts =
-        settings.as_ref().map(
-            |settings| factory_native::funding_status::ProviderFundingFacts {
-                kind: settings.kind.clone(),
+    let facts = match settings.as_ref() {
+        Some(settings) => match settings.provider_connection() {
+            Ok(connection) => Some(factory_native::funding_status::ProviderFundingFacts {
+                connection,
                 configured: !settings.credential_ciphertext.is_empty(),
-                enabled: settings.enabled,
-                model: settings.model.clone(),
                 settings_revision: settings.revision,
-            },
-        );
+            }),
+            Err(error) => return api_error(error),
+        },
+        None => None,
+    };
     match factory_native::funding_status::project(&provider, facts.as_ref()) {
         Some(status) => Json(status).into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"provider is not a subscription funding route"})),
-        )
-            .into_response(),
+        None => {
+            let connection = match settings.as_ref() {
+                Some(settings) => match settings.provider_connection() {
+                    Ok(connection) => connection,
+                    Err(error) => return api_error(error),
+                },
+                None => match app.db.provider_registry().await {
+                    Ok(registry) => match registry.connection(&provider).cloned() {
+                        Some(connection) => connection,
+                        None => {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"error":"provider is not a configured funding route"})),
+                            )
+                                .into_response();
+                        }
+                    },
+                    Err(error) => return api_error(error),
+                },
+            };
+            if connection.funding.subscription || !connection.funding.billable {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"provider is not a configured funding route"})),
+                )
+                    .into_response();
+            }
+            let configured = settings
+                .as_ref()
+                .is_some_and(|settings| !settings.credential_ciphertext.is_empty());
+            let enabled = settings
+                .as_ref()
+                .map(|settings| settings.enabled)
+                .unwrap_or(connection.enabled);
+            let model = settings
+                .as_ref()
+                .map(|settings| settings.model.clone())
+                .unwrap_or(connection.default_model.clone());
+            let settings_revision = settings
+                .as_ref()
+                .map(|settings| settings.revision)
+                .unwrap_or(0);
+            Json(json!({
+                "scope": "UNSCOPED_PROVIDER_STATUS",
+                "requestScoped": false,
+                "provider": provider,
+                "kind": "BILLABLE_METERED",
+                "adapter": connection.adapter,
+                "configured": configured,
+                "enabled": enabled,
+                "model": model,
+                "settingsRevision": settings_revision,
+                "authenticationClass": connection.auth_mode.to_ascii_uppercase(),
+                "coreVerifiable": false,
+                "admissible": false,
+                "entitlement": "NOT_RECORDED",
+                "extraUsage": "NOT_APPLICABLE",
+                "missingEvidence": [],
+                "note": "UNSCOPED PROVIDER STATUS: this billable API-key connection is metered against technical safety ceilings. No subscription admission is required; usage is recorded by Core without a cumulative cap unless an optional inference envelope is created.",
+            }))
+            .into_response()
+        }
     }
 }
 
-async fn provider_settings_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn provider_settings_list(State(app): State<Arc<App>>) -> Response {
     let stored = match app.db.provider_settings_all().await {
         Ok(stored) => stored,
         Err(error) => return api_error(error),
     };
     let cache = app.db.provider_model_cache();
-    let providers: Vec<serde_json::Value> = factory_native::provider_catalog::CATALOG
+    let entries = factory_native::provider_catalog::catalog_entries();
+    let mut providers: Vec<serde_json::Value> = entries
         .iter()
         .map(|catalog| {
             provider_view(
@@ -3455,38 +3054,100 @@ async fn provider_settings_list(State(app): State<Arc<App>>, headers: HeaderMap)
                     .iter()
                     .find(|settings| settings.provider == catalog.provider),
                 catalog,
-                cache.entry(catalog.provider),
+                cache.entry(&catalog.provider),
             )
         })
         .collect();
+    for settings in &stored {
+        if entries
+            .iter()
+            .any(|entry| entry.provider == settings.provider)
+        {
+            continue;
+        }
+        let connection = match settings.provider_connection() {
+            Ok(connection) => connection,
+            Err(error) => return api_error(error),
+        };
+        providers.push(json!({
+            "modelDiscovery": cache.entry(&settings.provider),
+            "provider": settings.provider,
+            "adapter": connection.adapter,
+            "displayName": connection.display_name,
+            "defaultModel": connection.default_model,
+            "defaultBaseUrl": connection.base_url,
+            "authModes": [connection.auth_mode],
+            "chatgptOauth": "NOT_APPLICABLE",
+            "status": "CONFIGURED_CUSTOM",
+            "note": "Operator-configured provider connection",
+            "configured": !settings.credential_ciphertext.is_empty(),
+            "enabled": settings.enabled,
+            "isDefault": settings.is_default,
+            "model": settings.model,
+            "baseUrl": settings.base_url,
+            "leadOutputTokens": AGENTIC_LEAD_STRUCTURED_OUTPUT_TOKENS,
+            "leadRetryOutputTokens": AGENTIC_LEAD_TRUNCATION_RETRY_CEILING,
+            "credentialFingerprint": settings.credential_fingerprint,
+            "revision": settings.revision,
+            "updatedAt": settings.updated_at,
+            "maxInputTokens": settings.max_input_tokens,
+            "maxOutputTokens": settings.max_output_tokens,
+        }));
+    }
     Json(json!({"providers":providers})).into_response()
 }
 
 async fn update_provider_settings(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
     Json(input): Json<ProviderSettingsInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(catalog) = factory_native::provider_catalog::entry(&provider) else {
+    let existing = match app.db.provider_settings(&provider).await {
+        Ok(settings) => Some(settings),
+        Err(factory_native::db::Error::NotFound) => None,
+        Err(error) => return api_error(error),
+    };
+    let entries = factory_native::provider_catalog::catalog_entries();
+    let catalog = entries
+        .iter()
+        .find(|entry| entry.provider == provider)
+        .cloned();
+    let defaults = factory_native::provider_catalog::ProviderRegistry::from_defaults()
+        .ok()
+        .and_then(|registry| registry.connection(&provider).cloned());
+    let adapter = input
+        .adapter
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| catalog.as_ref().map(|entry| entry.adapter.clone()))
+        .or_else(|| existing.as_ref().map(|settings| settings.kind.clone()))
+        .or_else(|| {
+            defaults
+                .as_ref()
+                .map(|connection| connection.adapter.clone())
+        })
+        .unwrap_or_else(|| {
+            factory_native::provider_adapter::OPENAI_CHAT_COMPLETIONS_ADAPTER_ID.to_owned()
+        });
+    if factory_native::provider_adapter::ProviderAdapter::from_adapter_id(&adapter).is_none() {
         return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"unknown provider"})),
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "unsupported provider adapter"})),
         )
             .into_response();
-    };
+    }
     let allow_loopback_http = env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1");
     let test_upstream_hosts = test_upstream_hosts();
-    if provider == "opencode-go"
-        && !factory_native::provider_catalog::is_canonical_opencode_go_base_url(&input.base_url)
-        && !factory_native::provider_catalog::is_test_upstream_url(&input.base_url)
+    let canonical_base_url = defaults
+        .as_ref()
+        .and_then(|connection| connection.funding.canonical_base_url.as_deref());
+    if canonical_base_url.is_some_and(|canonical| {
+        canonical.trim_end_matches('/') != input.base_url.trim_end_matches('/')
+    }) && !factory_native::provider_catalog::is_test_upstream_url(&input.base_url)
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"OpenCode Go must use the canonical subscription endpoint"})),
+            Json(json!({"error": "provider must use the canonical subscription endpoint"})),
         )
             .into_response();
     }
@@ -3516,11 +3177,6 @@ async fn update_provider_settings(
             Json(json!({"error":"provider credential protection is not configured"})),
         )
             .into_response();
-    };
-    let existing = match app.db.provider_settings(&provider).await {
-        Ok(settings) => Some(settings),
-        Err(factory_native::db::Error::NotFound) => None,
-        Err(error) => return api_error(error),
     };
     let encrypted = match input
         .credential
@@ -3559,9 +3215,10 @@ async fn update_provider_settings(
             }
         },
     };
+    let pricing = defaults.as_ref().map(|connection| connection.pricing);
     let write = factory_native::db::ProviderSettingsWrite {
         provider: provider.clone(),
-        kind: catalog.kind.into(),
+        kind: adapter,
         model: input.model,
         base_url: input.base_url.trim_end_matches('/').to_owned(),
         auth_mode: "api_key".into(),
@@ -3586,10 +3243,22 @@ async fn update_provider_settings(
         input_micros_per_million: existing
             .as_ref()
             .map(|value| value.input_micros_per_million)
+            .filter(|value| *value > 0)
+            .or_else(|| {
+                pricing
+                    .map(|pricing| pricing.input_micros_per_million)
+                    .filter(|value| *value > 0)
+            })
             .unwrap_or(150_000),
         output_micros_per_million: existing
             .as_ref()
             .map(|value| value.output_micros_per_million)
+            .filter(|value| *value > 0)
+            .or_else(|| {
+                pricing
+                    .map(|pricing| pricing.output_micros_per_million)
+                    .filter(|value| *value > 0)
+            })
             .unwrap_or(600_000),
     };
     let cache = app.db.provider_model_cache();
@@ -3598,43 +3267,44 @@ async fn update_provider_settings(
         .save_provider_settings(&write, "office-operator")
         .await
     {
-        Ok(settings) => Json(provider_view(
-            Some(&settings),
-            catalog,
-            cache.entry(&provider),
-        ))
-        .into_response(),
+        Ok(settings) => {
+            let view = match catalog.as_ref() {
+                Some(catalog) => provider_view(Some(&settings), catalog, cache.entry(&provider)),
+                None => {
+                    let discovery = cache.entry(&provider);
+                    configured_provider_view(&settings, discovery)
+                }
+            };
+            Json(view).into_response()
+        }
         Err(error) => api_error(error),
     }
 }
 
 async fn revoke_provider_credential(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Err(error) = app.db.provider_settings(&provider).await {
+        return api_error(error);
     }
-    let Some(catalog) = factory_native::provider_catalog::entry(&provider) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"unknown provider"})),
-        )
-            .into_response();
-    };
     let cache = app.db.provider_model_cache();
     match app
         .db
         .clear_provider_credential(&provider, "office-operator")
         .await
     {
-        Ok(settings) => Json(provider_view(
-            Some(&settings),
-            catalog,
-            cache.entry(&provider),
-        ))
-        .into_response(),
+        Ok(settings) => {
+            let entries = factory_native::provider_catalog::catalog_entries();
+            let view = match entries.iter().find(|entry| entry.provider == provider) {
+                Some(catalog) => provider_view(Some(&settings), catalog, cache.entry(&provider)),
+                None => {
+                    let discovery = cache.entry(&provider);
+                    configured_provider_view(&settings, discovery)
+                }
+            };
+            Json(view).into_response()
+        }
         Err(error) => api_error(error),
     }
 }
@@ -3683,11 +3353,14 @@ fn provider_inference_view() -> serde_json::Value {
 /// sending the inference credential; a generic `{base}/models` request needs it.
 async fn discover_provider_catalog(
     app: &Arc<App>,
-    provider: &str,
     settings: &factory_native::db::ProviderSettingsRecord,
 ) -> Result<factory_native::provider_catalog::ProviderModelCatalogEntry, Response> {
+    let connection = match settings.provider_connection() {
+        Ok(connection) => connection,
+        Err(error) => return Err(api_error(error)),
+    };
     let requires_credential =
-        factory_native::provider_catalog::catalog_endpoint(provider, &settings.base_url)
+        factory_native::provider_catalog::catalog_endpoint_for(&connection, &settings.base_url)
             .map(|endpoint| endpoint.requires_credential)
             .unwrap_or(false);
     let mut credential = String::new();
@@ -3722,7 +3395,7 @@ async fn discover_provider_catalog(
     }
     let allow_loopback_http = env::var("FACTORY_ALLOW_TEST_UPSTREAM").ok().as_deref() == Some("1");
     Ok(factory_native::provider_catalog::discover_models(
-        provider,
+        &connection,
         &settings.base_url,
         &credential,
         allow_loopback_http,
@@ -3734,19 +3407,8 @@ async fn discover_provider_catalog(
 
 async fn test_provider_connection(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if factory_native::provider_catalog::entry(&provider).is_none() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"unknown provider"})),
-        )
-            .into_response();
-    }
     let settings = match app.db.provider_settings(&provider).await {
         Ok(settings) => settings,
         Err(factory_native::db::Error::NotFound) => {
@@ -3758,7 +3420,7 @@ async fn test_provider_connection(
         }
         Err(error) => return api_error(error),
     };
-    let entry = match discover_provider_catalog(&app, &provider, &settings).await {
+    let entry = match discover_provider_catalog(&app, &settings).await {
         Ok(entry) => entry,
         Err(response) => return response,
     };
@@ -3782,6 +3444,7 @@ async fn test_provider_connection(
     let model_available = entry.models.iter().any(|model| model == &settings.model);
     Json(json!({
         "provider": entry.provider,
+        "adapter": settings.kind,
         "status": entry.status,
         "source": entry.source,
         "catalogUrl": entry.catalog_url,
@@ -3800,19 +3463,8 @@ async fn test_provider_connection(
 
 async fn provider_models(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if factory_native::provider_catalog::entry(&provider).is_none() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"unknown provider"})),
-        )
-            .into_response();
-    }
     let settings = match app.db.provider_settings(&provider).await {
         Ok(settings) => settings,
         Err(factory_native::db::Error::NotFound) => {
@@ -3827,7 +3479,7 @@ async fn provider_models(
         }
         Err(error) => return api_error(error),
     };
-    let entry = match discover_provider_catalog(&app, &provider, &settings).await {
+    let entry = match discover_provider_catalog(&app, &settings).await {
         Ok(entry) => entry,
         Err(response) => return response,
     };
@@ -3866,7 +3518,13 @@ async fn provider_models(
 }
 
 fn extra_usage_provider(provider: &str) -> bool {
-    provider == "opencode-go"
+    factory_native::provider_catalog::ProviderRegistry::from_defaults()
+        .ok()
+        .and_then(|registry| registry.connection(provider).cloned())
+        .is_some_and(|connection| {
+            connection.funding.extra_usage
+                == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled
+        })
 }
 
 async fn provider_extra_usage_state(
@@ -3917,12 +3575,8 @@ async fn provider_extra_usage_state(
 
 async fn provider_extra_usage(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match provider_extra_usage_state(&app, &provider).await {
         Ok(value) => Json(value).into_response(),
         Err(response) => response,
@@ -3931,14 +3585,9 @@ async fn provider_extra_usage(
 
 async fn declare_provider_extra_usage(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(provider): AxumPath<String>,
     Json(input): Json<ProviderExtraUsageRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if !extra_usage_provider(&provider) {
         return (
             StatusCode::NOT_FOUND,
@@ -3960,15 +3609,22 @@ async fn declare_provider_extra_usage(
             "the provider is not configured and enabled".into(),
         ));
     }
-    if !factory_native::provider_catalog::is_canonical_opencode_go_base_url(&settings.base_url)
+    let defaults = factory_native::provider_catalog::ProviderRegistry::from_defaults().ok();
+    let canonical_required = defaults
+        .as_ref()
+        .and_then(|registry| registry.canonical_subscription_base_url(&provider))
+        .is_some();
+    if canonical_required
+        && !defaults.as_ref().is_some_and(|registry| {
+            registry.is_canonical_subscription_base_url(&provider, &settings.base_url)
+        })
         && !factory_native::provider_catalog::is_test_upstream_url(&settings.base_url)
     {
         return api_error(Error::Forbidden(
-            "OpenCode Go must use the canonical subscription endpoint".into(),
+            "provider must use the canonical subscription endpoint".into(),
         ));
     }
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     let idempotency_key = input
         .idempotency_key
         .filter(|value| !value.trim().is_empty())
@@ -3996,13 +3652,8 @@ async fn declare_provider_extra_usage(
 
 async fn revoke_provider_extra_usage(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if !extra_usage_provider(&provider) {
         return (
             StatusCode::NOT_FOUND,
@@ -4014,8 +3665,7 @@ async fn revoke_provider_extra_usage(
         Ok(settings) => settings,
         Err(error) => return api_error(error),
     };
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     match app
         .db
         .revoke_provider_extra_usage(
@@ -4036,12 +3686,8 @@ async fn revoke_provider_extra_usage(
 
 async fn provider_audit(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(provider): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.provider_settings_audit(&provider).await {
         Ok(audit) => Json(json!({"audit": audit})).into_response(),
         Err(error) => api_error(error),
@@ -4137,14 +3783,7 @@ async fn worker_provider_profile(
     .into_response()
 }
 
-async fn register_project(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<NewProject>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn register_project(State(app): State<Arc<App>>, Json(input): Json<NewProject>) -> Response {
     if input.idempotency_key.is_empty() {
         return api_error(Error::Invalid("idempotency key"));
     }
@@ -4199,10 +3838,7 @@ async fn resolve_project_input(app: &App, requested: &str) -> Result<ResolvedPro
         source_key: format!("local:{}", canonical.to_string_lossy()),
     })
 }
-async fn delegations(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn delegations(State(app): State<Arc<App>>) -> Response {
     let versions = match app.db.standing_delegation_versions().await {
         Ok(versions) => versions,
         Err(error) => return api_error(error),
@@ -4233,30 +3869,17 @@ async fn delegations(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
     Json(projections).into_response()
 }
 
-async fn lead_requests(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn lead_requests(State(app): State<Arc<App>>) -> Response {
     match app.db.lead_requests().await {
         Ok(requests) => Json(requests).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn projects(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn projects(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.projects().await)
 }
-async fn project_config(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn project_config(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     match app.db.project_config(&id).await {
         Ok(config) => (StatusCode::OK, Json(config)).into_response(),
         Err(error) => api_error(error),
@@ -4265,13 +3888,9 @@ async fn project_config(
 
 async fn update_project_config(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<NewProjectConfig>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.update_project_config(&id, &input).await {
         Ok(config) => (StatusCode::OK, Json(config)).into_response(),
         Err(error) => api_error(error),
@@ -4284,10 +3903,10 @@ const MAX_PLAN_SUMMARY_REVISIONS: u32 = 1_000;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AutonomyBudgetsView {
-    max_cost_micros: u64,
-    max_wall_clock_secs: u64,
-    max_repair_cycles: u32,
-    max_tool_installs: u32,
+    max_cost_micros: Option<u64>,
+    max_wall_clock_secs: Option<u64>,
+    max_repair_cycles: Option<u32>,
+    max_tool_installs: Option<u32>,
 }
 
 impl From<&AutonomyBudgets> for AutonomyBudgetsView {
@@ -4352,12 +3971,8 @@ struct AutonomyCharterInput {
 
 async fn get_project_autonomy_charter(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.project(&id).await {
         return api_error(error);
     }
@@ -4370,14 +3985,9 @@ async fn get_project_autonomy_charter(
 
 async fn save_project_autonomy_charter(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AutonomyCharterInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -4409,12 +4019,7 @@ async fn save_project_autonomy_charter(
         Ok(None) => 1,
         Err(error) => return api_error(error),
     };
-    let budgets = input.budgets.unwrap_or(AutonomyBudgets {
-        max_cost_micros: 100_000_000,
-        max_wall_clock_secs: 86_400,
-        max_repair_cycles: 3,
-        max_tool_installs: 10,
-    });
+    let budgets = input.budgets.unwrap_or_else(AutonomyBudgets::unlimited);
     let allowed_external_effects = input
         .allowed_external_effects
         .unwrap_or_else(|| vec!["open_pr".into()]);
@@ -4444,7 +4049,7 @@ async fn save_project_autonomy_charter(
     if let Err(error) = charter.validate() {
         return api_error(Error::Validation(error.to_string()));
     }
-    let (created_by, _) = authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let created_by = local_owner_actor();
     match app.db.save_autonomy_charter(&created_by, &charter).await {
         Ok(saved) => (StatusCode::OK, Json(AutonomyCharterView::from(saved))).into_response(),
         Err(error) => api_error(error),
@@ -4598,10 +4203,22 @@ async fn default_plan_summary_budget(app: &App, project_id: &str) -> String {
         Ok(Some(charter)) => format!(
             "within charter revision {}: max_cost_micros={}, max_wall_clock_secs={}, max_repair_cycles={}, max_tool_installs={}",
             charter.revision,
-            charter.budgets.max_cost_micros,
-            charter.budgets.max_wall_clock_secs,
-            charter.budgets.max_repair_cycles,
-            charter.budgets.max_tool_installs
+            charter
+                .budgets
+                .max_cost_micros
+                .map_or_else(|| "unlimited".to_owned(), |value| value.to_string()),
+            charter
+                .budgets
+                .max_wall_clock_secs
+                .map_or_else(|| "unlimited".to_owned(), |value| value.to_string()),
+            charter
+                .budgets
+                .max_repair_cycles
+                .map_or_else(|| "unlimited".to_owned(), |value| value.to_string()),
+            charter
+                .budgets
+                .max_tool_installs
+                .map_or_else(|| "unlimited".to_owned(), |value| value.to_string())
         ),
         _ => "within charter".into(),
     }
@@ -4628,12 +4245,8 @@ async fn save_plan_summary_next_revision(
 
 async fn get_agentic_plan_summary(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let target = match resolve_lead_request_target(&app, &id).await {
         Ok(target) => target,
         Err(error) => return api_error(error),
@@ -4651,13 +4264,9 @@ async fn get_agentic_plan_summary(
 
 async fn save_agentic_plan_summary(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<PlanSummaryInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let target = match resolve_lead_request_target(&app, &id).await {
         Ok(target) => target,
         Err(error) => return api_error(error),
@@ -4708,12 +4317,8 @@ async fn save_agentic_plan_summary(
 
 async fn get_agentic_questions(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let target = match resolve_lead_request_target(&app, &id).await {
         Ok(target) => target,
         Err(error) => return api_error(error),
@@ -4747,13 +4352,9 @@ struct LeadQuestionInput {
 
 async fn ask_agentic_question(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<LeadQuestionInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let target = match resolve_lead_request_target(&app, &id).await {
         Ok(target) => target,
         Err(error) => return api_error(error),
@@ -4797,13 +4398,9 @@ struct LeadQuestionAnswerInput {
 
 async fn answer_agentic_question(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, question_id)): AxumPath<(String, String)>,
     Json(input): Json<LeadQuestionAnswerInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let target = match resolve_lead_request_target(&app, &id).await {
         Ok(target) => target,
         Err(error) => return api_error(error),
@@ -4919,14 +4516,7 @@ async fn record_project_sync_fetch_error(
     }
 }
 
-async fn project_sync(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn project_sync(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -4961,14 +4551,7 @@ async fn project_sync(
     (StatusCode::OK, Json(ProjectSyncStatusView::from(status))).into_response()
 }
 
-async fn sync_project(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn sync_project(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -5105,12 +4688,8 @@ async fn sync_project(
 
 async fn configure_project(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -5223,13 +4802,9 @@ async fn configure_project(
 
 async fn project_files(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<ProjectBrowseQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -5255,13 +4830,9 @@ async fn project_files(
 
 async fn project_file(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<ProjectBrowseQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -5285,14 +4856,7 @@ async fn project_file(
     .await
 }
 
-async fn project_refs(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn project_refs(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -5541,13 +5105,8 @@ fn issue_delivery_error_response(error: factory_native::issues::IssueDeliveryErr
 
 async fn retry_issue_delivery(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((link_id, event_id)): AxumPath<(String, String)>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let event = match app.db.issue_delivery_event(&event_id).await {
         Ok(event) => event,
         Err(error) => return api_error(error),
@@ -5559,8 +5118,7 @@ async fn retry_issue_delivery(
         Ok(credential) => credential,
         Err(response) => return response,
     };
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     let service =
         match factory_native::issues::IssueDeliveryService::new(&app.db, &app.github, &credential)
             .await
@@ -5691,10 +5249,7 @@ async fn load_github_credential(
     }
 }
 
-async fn get_github_connection(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn get_github_connection(State(app): State<Arc<App>>) -> Response {
     match github_connection_state(&app).await {
         Ok(state) => Json(state).into_response(),
         Err(response) => response,
@@ -5703,12 +5258,8 @@ async fn get_github_connection(State(app): State<Arc<App>>, headers: HeaderMap) 
 
 async fn put_github_connection(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<GitHubConnectionInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let token = factory_native::telemetry::SecretValue::from_string(input.token);
     if let Err(error) = factory_native::github::validate_token(token.expose()) {
         return github_upstream_error(error);
@@ -5763,10 +5314,7 @@ async fn put_github_connection(
     }
 }
 
-async fn delete_github_connection(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn delete_github_connection(State(app): State<Arc<App>>) -> Response {
     match app.db.revoke_github_connection("office-operator").await {
         Ok(_) | Err(Error::NotFound) => match github_connection_state(&app).await {
             Ok(state) => Json(state).into_response(),
@@ -5778,12 +5326,8 @@ async fn delete_github_connection(State(app): State<Arc<App>>, headers: HeaderMa
 
 async fn github_repositories(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<GitHubRepositoriesQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let query = query.query.unwrap_or_default();
     if query.len() > 100 {
         return (
@@ -5832,13 +5376,9 @@ struct ProjectArchiveQuery {
 
 async fn import_project_archive(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<ProjectArchiveQuery>,
     body: Bytes,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let Some(root) = app.projects_root.clone() else {
         return (
             StatusCode::CONFLICT,
@@ -5885,10 +5425,7 @@ async fn import_project_archive(
         name,
         source_kind: "local".into(),
         source_url: String::new(),
-        source_key: format!(
-            "upload:{}",
-            &factory_native::device_session::sha256_hex(&idempotency_key)[..16]
-        ),
+        source_key: format!("upload:{}", &sha256_hex(&idempotency_key)[..16]),
         source_visibility: String::new(),
         default_branch: String::new(),
     };
@@ -5902,10 +5439,7 @@ async fn import_project_archive(
     }
 }
 
-async fn project_import_options(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn project_import_options(State(app): State<Arc<App>>) -> Response {
     let record = match app.db.github_connection().await {
         Ok(record) => Some(record),
         Err(Error::NotFound) => None,
@@ -5948,12 +5482,8 @@ async fn project_import_options(State(app): State<Arc<App>>, headers: HeaderMap)
 
 async fn import_github_project(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<GitHubProjectImportInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if input.idempotency_key.trim().is_empty() || input.idempotency_key.len() > 256 {
         return api_error(Error::Invalid("idempotency key"));
     }
@@ -6116,14 +5646,7 @@ async fn import_github_project(
         .into_response()
 }
 
-async fn project_summary(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn project_summary(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -6277,12 +5800,8 @@ async fn project_summary(
 
 async fn project_discovery_view(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -6302,12 +5821,8 @@ async fn project_discovery_view(
 
 async fn scan_project_discovery(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project = match app.db.project(&id).await {
         Ok(project) => project,
         Err(error) => return api_error(error),
@@ -6343,13 +5858,9 @@ async fn scan_project_discovery(
 
 async fn bind_project_github(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ProjectGitHubInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let credential = match load_github_credential(&app).await {
         Ok(credential) => credential,
         Err(response) => return response,
@@ -6400,12 +5911,8 @@ async fn bind_project_github(
 
 async fn get_project_github(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.project_exists(&id).await {
         Ok(true) => {}
         Ok(false) => return api_error(Error::NotFound),
@@ -6475,12 +5982,8 @@ struct DeliveryRevertInput {
 
 async fn get_delivery_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.project_exists(&id).await {
         Ok(true) => {}
         Ok(false) => return api_error(Error::NotFound),
@@ -6512,13 +6015,9 @@ async fn get_delivery_policy(
 
 async fn put_delivery_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<DeliveryPolicyBody>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let binding = match app.db.project_github_binding(&id).await {
         Ok(binding) => binding,
         Err(Error::NotFound) => {
@@ -6568,12 +6067,8 @@ async fn put_delivery_policy(
 
 async fn candidate_delivery(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let credential = load_github_credential(&app).await.ok();
     match factory_native::delivery::load_delivery_status(
         &app.db,
@@ -6591,13 +6086,9 @@ async fn candidate_delivery(
 
 async fn deliver_candidate(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Json(body): Json<CandidateDeliveryInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let operation = match body.operation.as_str() {
         "OPEN_PR" | "OPEN_PULL_REQUEST" => {
             factory_native::delivery::DeliveryOperation::OpenPullRequest
@@ -6663,20 +6154,16 @@ async fn deliver_candidate(
 
 async fn record_delivery_manual_revert(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<DeliveryRevertInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .record_delivery_revert(
             &id,
             body.revert_pr_number,
             &body.revert_merge_sha,
-            "operator-token",
+            LOCAL_OWNER_ACTOR,
             &body.rationale,
         )
         .await
@@ -6945,13 +6432,9 @@ fn pull_request_blockers(
 
 async fn candidate_pull_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Query(query): Query<CandidatePullRequestQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let Some(number) = pull_request_number(query) else {
         return invalid_pull_request_number();
     };
@@ -7025,13 +6508,9 @@ async fn candidate_pull_request(
 
 async fn candidate_pull_request_diff(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Query(query): Query<CandidatePullRequestQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let Some(number) = pull_request_number(query) else {
         return invalid_pull_request_number();
     };
@@ -7087,13 +6566,9 @@ async fn candidate_pull_request_diff(
 
 async fn candidate_pull_request_comments(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Query(query): Query<CandidatePullRequestQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let Some(number) = pull_request_number(query) else {
         return invalid_pull_request_number();
     };
@@ -7185,13 +6660,9 @@ async fn require_candidate_pull_request_head(
 
 async fn open_candidate_pull_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Json(input): Json<OpenCandidatePullRequestInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let context = match candidate_pull_request_context(&app, &campaign_id, &candidate_id).await {
         Ok(context) => context,
         Err(response) => return response,
@@ -7312,13 +6783,9 @@ async fn open_candidate_pull_request(
 
 async fn comment_on_candidate_pull_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Json(input): Json<CandidatePullRequestCommentInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let context = match candidate_pull_request_context(&app, &campaign_id, &candidate_id).await {
         Ok(context) => context,
         Err(response) => return response,
@@ -7360,13 +6827,9 @@ async fn comment_on_candidate_pull_request(
 
 async fn request_candidate_pull_request_review(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Json(input): Json<CandidatePullRequestReviewInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let context = match candidate_pull_request_context(&app, &campaign_id, &candidate_id).await {
         Ok(context) => context,
         Err(response) => return response,
@@ -7433,13 +6896,9 @@ fn merge_gate_denial(
 
 async fn merge_candidate_pull_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
     Json(input): Json<CandidatePullRequestMergeInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if !input.confirmed {
         return (
             StatusCode::BAD_REQUEST,
@@ -7590,12 +7049,8 @@ async fn merge_candidate_pull_request(
 
 async fn sync_project_issues(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.project_exists(&id).await {
         Ok(true) => {}
         Ok(false) => return api_error(Error::NotFound),
@@ -7636,13 +7091,9 @@ async fn sync_project_issues(
 
 async fn project_issues(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<GitHubIssuesQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.project_exists(&id).await {
         Ok(true) => {}
         Ok(false) => return api_error(Error::NotFound),
@@ -7673,12 +7124,8 @@ async fn project_issues(
 
 async fn project_issue(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, number)): AxumPath<(String, u64)>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.github_issue(&id, number).await {
         Ok(issue) => Json(issue).into_response(),
         Err(error) => api_error(error),
@@ -7715,12 +7162,8 @@ fn issue_intake_routes() -> Router<Arc<App>> {
 
 async fn project_issue_intake_state(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.issue_intake_state(&id).await {
         Ok(state) => Json(state).into_response(),
         Err(error) => api_error(error),
@@ -7729,16 +7172,11 @@ async fn project_issue_intake_state(
 
 async fn configure_project_issue_intake(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<IssueIntakePolicyRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     match app
         .db
         .create_issue_intake_policy_v2(factory_native::db::NewIssueIntakePolicyV2 {
@@ -7784,16 +7222,11 @@ async fn configure_project_issue_intake(
 
 async fn disable_project_issue_intake(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<IssueIntakeDisableRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     match app
         .db
         .disable_issue_intake_policy(
@@ -7820,16 +7253,11 @@ async fn disable_project_issue_intake(
 
 async fn create_project_issue_intake_batch(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<IssueIntakeBatchRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     let items = input
         .items
         .iter()
@@ -7877,16 +7305,11 @@ async fn create_project_issue_intake_batch(
 
 async fn revoke_project_issue_intake_batch(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, batch_id)): AxumPath<(String, String)>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<IssueIntakeBatchRevokeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     match app
         .db
         .revoke_issue_intake_batch(
@@ -7923,14 +7346,10 @@ fn github_read_failure_kind(
 
 async fn dispatch_issue_intake_queue(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     input: Option<Json<IssueIntakeDispatchRequest>>,
 ) -> Response {
     let input = input.map(|Json(value)| value).unwrap_or_default();
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let _guard = match app.github_sync.try_lock() {
         Ok(guard) => guard,
         Err(_) => {
@@ -8093,14 +7512,7 @@ async fn dispatch_issue_intake_queue(
     }
 }
 
-async fn create_action(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<NewAction>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn create_action(State(app): State<Arc<App>>, Json(input): Json<NewAction>) -> Response {
     if input.idempotency_key.is_empty() {
         return api_error(Error::Invalid("idempotency key"));
     }
@@ -8136,13 +7548,9 @@ struct AcceptanceOracleRequest {
 
 async fn freeze_action_acceptance_oracle(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AcceptanceOracleRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let action = match app.db.action(&id).await {
         Ok(action) => action,
         Err(error) => return api_error(error),
@@ -8174,12 +7582,8 @@ async fn freeze_action_acceptance_oracle(
 
 async fn get_action_acceptance_oracle(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let action = match app.db.action(&id).await {
         Ok(action) => action,
         Err(error) => return api_error(error),
@@ -8197,13 +7601,9 @@ async fn get_action_acceptance_oracle(
 
 async fn classify_action(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ClassifyAction>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .classify_action(
@@ -8220,20 +7620,10 @@ async fn classify_action(
     }
 }
 
-async fn actions(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn actions(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.actions().await)
 }
-async fn create_campaign(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<NewCampaign>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn create_campaign(State(app): State<Arc<App>>, Json(input): Json<NewCampaign>) -> Response {
     if input.idempotency_key.is_empty() {
         return api_error(Error::Invalid("idempotency key"));
     }
@@ -8246,10 +7636,7 @@ async fn create_campaign(
         Err(error) => api_error(error),
     }
 }
-async fn campaigns(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn campaigns(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.campaigns().await)
 }
 fn count_statuses<T, F>(items: &[T], key: F) -> BTreeMap<String, usize>
@@ -8297,17 +7684,6 @@ enum DecisionAction {
         label: String,
         model_call_id: String,
     },
-    ApproveIntakePlan {
-        label: String,
-        intake_id: String,
-        expected_plan_hash: String,
-        expected_profile_revision_id: String,
-        expected_profile_hash: String,
-    },
-    CancelIntake {
-        label: String,
-        intake_id: String,
-    },
     WithdrawLead {
         label: String,
         lead_request_id: String,
@@ -8319,7 +7695,7 @@ enum DecisionAction {
 }
 
 fn decision_revision(parts: &[&str]) -> String {
-    factory_native::device_session::sha256_hex(&parts.join("\u{1f}"))
+    sha256_hex(&parts.join("\u{1f}"))
 }
 
 fn decision_evidence(label: &str, value: impl Into<String>) -> Value {
@@ -8350,15 +7726,6 @@ fn decision_campaign(campaign: Option<&Campaign>) -> Value {
         }),
         None => Value::Null,
     }
-}
-
-fn decision_scope_from_intake(context: &factory_native::db::IntakeApprovalContext) -> Value {
-    json!({
-        "operations": context.scope.operations,
-        "progress": context.scope.progress,
-        "max_parallel": context.scope.max_parallel,
-        "timeout_secs": context.scope.max_timeout_secs,
-    })
 }
 
 fn decision_scope_from_proposal(proposal: &LeadPlanProposal) -> Value {
@@ -8447,7 +7814,7 @@ async fn ensure_inference_pricing_quote(
         )));
     }
     let revision = i64::from(settings.revision);
-    let evidence = factory_native::device_session::sha256_hex(&format!(
+    let evidence = sha256_hex(&format!(
         "provider-settings:{provider}:{model}:revision:{revision}:rates:{}:{}",
         settings.input_micros_per_million, settings.output_micros_per_million
     ));
@@ -8577,7 +7944,7 @@ async fn ensure_request_inference_envelope(
 }
 
 fn request_scope_digest(parts: &[&str]) -> String {
-    factory_native::device_session::sha256_hex(&parts.join("\u{1f}"))
+    sha256_hex(&parts.join("\u{1f}"))
 }
 
 /// Read-only ledger projection attached to request and Campaign JSON. Absence of
@@ -8599,23 +7966,6 @@ async fn inference_spending_value(app: &App, request_id: &str) -> Result<Value, 
     }))
 }
 
-fn decision_permissions_from_intake(
-    context: &factory_native::db::IntakeApprovalContext,
-    gateway_enabled: bool,
-) -> Value {
-    json!({
-        "execution_mode": intake_execution_mode(&context.mechanism),
-        "allowed_paths": context.action_spec.allowed_paths,
-        "allowed_tools": intake_allowed_tools(&context.mechanism, gateway_enabled),
-        "delegation_id": context.grant.id,
-        "route": {
-            "provider": context.profile.roles.implementer.provider,
-            "model": context.profile.roles.implementer.model,
-            "mode": "build",
-        },
-    })
-}
-
 fn decision_proposal(proposal_json: Option<&str>) -> Option<LeadPlanProposal> {
     proposal_json.and_then(|proposal_json| serde_json::from_str(proposal_json).ok())
 }
@@ -8632,251 +7982,11 @@ struct DecisionProjection<'a> {
 impl<'a> DecisionProjection<'a> {
     async fn intake_items(
         &self,
-        intake_requests: &[factory_native::db::IntakeRequestRecord],
+        _intake_requests: &[factory_native::db::IntakeRequestRecord],
     ) -> Result<Vec<Value>, Error> {
-        let mut items = Vec::new();
-        for record in intake_requests {
-            // This item is the manual Lead-plan approval action
-            // (`ApproveIntakePlan`). An AUTONOMOUS request has no manual plan
-            // approval: its owner decision lives in the agentic plan review
-            // (Director / POST /agentic/requests/{id}/plan-review). Excluding it
-            // here prevents a false owner surface without inventing an
-            // autonomous approval action.
-            if record.mode != factory_native::intake::IntakeMode::ReviewPlan {
-                continue;
-            }
-            let projection = match self
-                .app
-                .db
-                .lead_request_projection(&record.lead_request_id)
-                .await
-            {
-                Ok(projection) => projection,
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error),
-            };
-            if projection != factory_native::lead::LeadRequestProjectionState::AwaitingApproval {
-                continue;
-            }
-            let lead = match self.app.db.lead_request(&record.lead_request_id).await {
-                Ok(lead) => lead,
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error),
-            };
-            let plan = match self.app.db.frozen_lead_plan(&lead.id).await {
-                Ok(plan) => plan,
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error),
-            };
-            let proposal_record = self.app.db.lead_proposal(&lead.id).await.ok();
-            let proposal = decision_proposal(
-                proposal_record
-                    .as_ref()
-                    .map(|record| record.proposal_json.as_str()),
-            );
-            let action = self.action_by_id.get(record.action_id.as_str()).copied();
-            let authorization = self
-                .app
-                .db
-                .intake_authorization_state(
-                    &record.id,
-                    factory_native::intake::IntakeState::AwaitingApproval,
-                )
-                .await;
-            let mut blocked_reason = authorization.reason.clone();
-            let context = if authorization.available {
-                match self.app.db.intake_approval_context(&record.id).await {
-                    Ok(context) => Some(context),
-                    Err(Error::IntakeConflict { code, .. }) => {
-                        blocked_reason = Some(code.to_owned());
-                        None
-                    }
-                    Err(error) => return Err(error),
-                }
-            } else {
-                None
-            };
-            let planning = match context.as_ref() {
-                Some(_) => {
-                    let triage = agentic_triage_context(self.app, record).await?;
-                    let revision = latest_planning_revision(self.app, &record.id).await?;
-                    Some(planning_readiness(self.app, &record.id, revision, &triage).await?)
-                }
-                None => None,
-            };
-            let planning_ready = planning.as_ref().is_some_and(PlanningReadiness::ready);
-            if context.is_some() && !planning_ready {
-                blocked_reason = planning
-                    .as_ref()
-                    .and_then(|readiness| readiness.conflict())
-                    .map(|conflict| conflict.code.to_owned());
-            }
-            let plan_hash = context
-                .as_ref()
-                .map(|context| context.plan.plan_hash.clone())
-                .unwrap_or_else(|| plan.plan_hash.clone());
-            let profile_revision_id = context
-                .as_ref()
-                .map(|context| context.context.profile_revision_id.clone())
-                .unwrap_or_else(|| record.profile_revision_id.clone());
-            let profile_hash = context
-                .as_ref()
-                .map(|context| context.context.profile_hash.clone())
-                .unwrap_or_else(|| record.profile_hash.clone());
-            let profile_revision = context
-                .as_ref()
-                .map(|context| context.context.profile_revision)
-                .unwrap_or(record.profile_revision);
-            let profile_name = context
-                .as_ref()
-                .map(|context| context.context.profile_name.clone())
-                .unwrap_or_else(|| record.profile_name.clone());
-            let config_hash = context
-                .as_ref()
-                .map(|context| context.lead.project_config_hash.clone())
-                .unwrap_or_else(|| lead.project_config_hash.clone());
-            let delegation_hash = context
-                .as_ref()
-                .map(|context| context.grant.content_hash.clone())
-                .unwrap_or_else(|| plan.delegation_hash.clone());
-            let action_spec_sha256 = context
-                .as_ref()
-                .map(|context| context.spec_sha256.clone())
-                .or_else(|| action.map(|action| action.spec_sha256.clone()));
-            let budget = context
-                .as_ref()
-                .map(decision_scope_from_intake)
-                .or_else(|| proposal.as_ref().map(decision_scope_from_proposal))
-                .unwrap_or(Value::Null);
-            let permissions = context
-                .as_ref()
-                .map(|context| {
-                    decision_permissions_from_intake(context, self.app.tool_gateway.is_some())
-                })
-                .or_else(|| proposal.as_ref().map(decision_permissions_from_proposal))
-                .unwrap_or(Value::Null);
-            let change = proposal
-                .as_ref()
-                .map(decision_change_from_proposal)
-                .unwrap_or_else(|| json!({"summary": record.objective}));
-            let risk = match &proposal {
-                Some(proposal) => json!({
-                    "class": format!("{:?}", proposal.risk_class),
-                    "summary": if proposal.risks.is_empty() {
-                        format!("Frozen plan risk class {:?}.", proposal.risk_class)
-                    } else {
-                        proposal.risks.join("; ")
-                    },
-                }),
-                None => json!({
-                    "class": Value::Null,
-                    "summary": "The frozen risk classification is not recorded.",
-                }),
-            };
-            let mut evidence = vec![
-                decision_evidence("Frozen plan", plan_hash.clone()),
-                decision_evidence(
-                    "Profile revision",
-                    format!("r{profile_revision} · {profile_name} · {profile_revision_id}"),
-                ),
-                decision_evidence("Profile hash", profile_hash.clone()),
-                decision_evidence("Project config", config_hash.clone()),
-                decision_evidence("Delegation", record.delegation_id.clone()),
-                decision_evidence("Delegation hash", delegation_hash),
-                decision_evidence(
-                    "Assessment",
-                    lead.assessment_mechanism
-                        .clone()
-                        .unwrap_or_else(|| "not recorded".into()),
-                ),
-            ];
-            if let Some(action_spec_sha256) = action_spec_sha256 {
-                evidence.push(decision_evidence("Action spec", action_spec_sha256));
-            }
-            if let Some(readiness) = &planning {
-                evidence.push(decision_evidence(
-                    "Plan review",
-                    if readiness.ready() {
-                        "ready"
-                    } else {
-                        "incomplete"
-                    },
-                ));
-                if !readiness.missing_artifacts.is_empty() {
-                    evidence.push(decision_evidence(
-                        "Missing planning artifacts",
-                        readiness.missing_artifacts.join(", "),
-                    ));
-                }
-                if readiness.participant_plan.required {
-                    evidence.push(decision_evidence(
-                        "Participant plan",
-                        if readiness.participant_plan.ready {
-                            "ready"
-                        } else {
-                            "incomplete"
-                        },
-                    ));
-                }
-                evidence.push(decision_evidence(
-                    "Plan review decision",
-                    readiness.review_status.as_deref().unwrap_or("not recorded"),
-                ));
-            }
-            let mut decision_actions = Vec::new();
-            if context.is_some() && planning_ready {
-                decision_actions.push(DecisionAction::ApproveIntakePlan {
-                    label: "Approve frozen plan".into(),
-                    intake_id: record.id.clone(),
-                    expected_plan_hash: plan_hash.clone(),
-                    expected_profile_revision_id: profile_revision_id.clone(),
-                    expected_profile_hash: profile_hash.clone(),
-                });
-            }
-            decision_actions.push(DecisionAction::CancelIntake {
-                label: "Cancel request".into(),
-                intake_id: record.id.clone(),
-            });
-            items.push(json!({
-                "id": format!("intake-approval:{}", record.id),
-                "kind": "intake.plan-approval",
-                "severity": "attention",
-                "actionable": true,
-                "title": "Frozen plan awaiting approval",
-                "detail": if context.is_some() && planning_ready {
-                    "The frozen plan is ready for exact operator approval. Core revalidates the plan hash, profile revision, scope, route, budget and policy before starting."
-                } else if context.is_some() {
-                    "The frozen plan is recorded, but the plan review is incomplete. Complete the planning artifacts and participant plan in the Director before approval."
-                } else {
-                    "The frozen plan is recorded, but Core cannot derive an authorization for this exact revision. Resolve the reported authority conflict before approval."
-                },
-                "target": format!("/requests/{}", record.id),
-                "subject_id": record.id,
-                "updated_at": lead.updated_at,
-                "revision": decision_revision(&[
-                    "intake.plan-approval",
-                    &record.id,
-                    &plan_hash,
-                    &profile_revision_id,
-                    &profile_hash,
-                    if context.is_some() { "available" } else { "blocked" },
-                    if planning_ready { "planning-ready" } else { "planning-incomplete" },
-                ]),
-                "project": decision_project(Some(record.project_id.as_str()), &self.project_by_id),
-                "campaign": Value::Null,
-                "change": change,
-                "risk": risk,
-                "impact": {
-                    "budget": budget,
-                    "permissions": permissions,
-                    "note": "Approval starts a Campaign under the exact frozen plan and budget; the Inbox cannot widen either.",
-                },
-                "evidence": evidence,
-                "blocked_reason": blocked_reason,
-                "actions": decision_actions,
-            }));
-        }
-        Ok(items)
+        // Single autonomous mode has no manual Lead-plan approval action;
+        // owner decisions live in agentic plan review/exceptions instead.
+        Ok(Vec::new())
     }
 
     fn campaign_items(&self, campaigns: &[Campaign]) -> Vec<Value> {
@@ -9480,20 +8590,14 @@ async fn build_decisions(app: &App) -> Result<Vec<serde_json::Value>, Error> {
     Ok(items)
 }
 
-async fn office_overview(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn office_overview(State(app): State<Arc<App>>) -> Response {
     match build_overview(&app).await {
         Ok(value) => Json(value).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn office_decisions(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn office_decisions(State(app): State<Arc<App>>) -> Response {
     match build_decisions(&app).await {
         Ok(items) => {
             Json(json!({"items": items, "as_of": chrono::Utc::now().to_rfc3339()})).into_response()
@@ -9579,12 +8683,8 @@ fn participants_query(
 
 async fn office_participants(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<ParticipantsQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match participants_query(query) {
         Ok(query) => match app.db.participants(&query).await {
             Ok(page) => Json(page).into_response(),
@@ -9596,13 +8696,9 @@ async fn office_participants(
 
 async fn provider_session_tool_events(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(session_record_id): AxumPath<String>,
     Query(query): Query<ToolEventsQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if session_record_id.trim().is_empty()
         || session_record_id.len() > 256
         || session_record_id.chars().any(char::is_control)
@@ -9820,14 +8916,7 @@ async fn build_overview(app: &App) -> Result<serde_json::Value, Error> {
     }))
 }
 
-async fn campaign_detail(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn campaign_detail(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     match campaign_detail_projection(&app, &id).await {
         Ok(value) => Json(value).into_response(),
         Err(error) => api_error(error),
@@ -9838,12 +8927,8 @@ async fn campaign_detail(
 /// durable rows; it never writes, calls a model or grants authority.
 async fn campaign_telemetry(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.campaign_stage_telemetry(&id).await {
         Ok(value) => {
             app.observability.record_stage_telemetry(&value);
@@ -9983,12 +9068,8 @@ async fn campaign_detail_projection(app: &App, id: &str) -> Result<serde_json::V
 
 async fn candidate_diff(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((campaign_id, candidate_id)): AxumPath<(String, String)>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let campaign = match app.db.campaign(&campaign_id).await {
         Ok(campaign) => campaign,
         Err(error) => return api_error(error),
@@ -10184,12 +9265,8 @@ fn candidate_diff_error(
 /// writes, infers progress or grants authority.
 async fn campaign_progress(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
@@ -10215,14 +9292,9 @@ async fn campaign_progress(
 /// records the authenticated actor and reason; no model output participates.
 async fn resolve_campaign_progress_hold(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, work_item_id)): AxumPath<(String, String)>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     body: Bytes,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let input = match serde_json::from_slice::<ResolveProgressHoldRequest>(&body) {
         Ok(input) => input,
         Err(_) => {
@@ -10233,7 +9305,7 @@ async fn resolve_campaign_progress_hold(
                 .into_response();
         }
     };
-    let (actor, _) = authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let actor = local_owner_actor();
     match app
         .db
         .resolve_progress_hold(&id, &work_item_id, &actor, &input.resolution, &input.reason)
@@ -10364,9 +9436,9 @@ async fn prepare_repair_campaign_request(
             "repair requires a V2 execution profile".into(),
         )));
     };
-    if !factory_native::intake::autonomous_subscription_profile(content) {
+    if !content.auto_start.enabled || content.auto_start.risk_classes.is_empty() {
         return Err(api_error(Error::Forbidden(
-            "repair currently requires OpenCode Go subscription Lead and implementer routes".into(),
+            "repair requires a profile with explicit auto-start risk classes".into(),
         )));
     }
     let config = match app.db.project_config(&intake.project_id).await {
@@ -10459,8 +9531,6 @@ async fn prepare_repair_campaign_request(
             expected_revision_hash: &profile.content_hash,
             project_config_hash: &next_config.config_hash,
             acknowledge: true,
-            autonomous: true,
-            subscription_confirmed: true,
             idempotency_key: &format!("repair-policy-base:{}", candidate.id),
             principal_id,
             principal_label,
@@ -10511,14 +9581,9 @@ async fn prepare_repair_campaign_request(
 
 async fn repair_campaign(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     body: Bytes,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let input = if body.is_empty() {
         RepairCampaignRequest {
             confirm: false,
@@ -10541,8 +9606,8 @@ async fn repair_campaign(
             "repair requires explicit operator confirmation".into(),
         ));
     }
-    let (principal_id, principal_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let principal_label: Option<String> = None;
     match prepare_repair_campaign_request(
         &app,
         &id,
@@ -10670,13 +9735,9 @@ async fn run_authorized_repair_consumer(app: Arc<App>) {
 
 async fn cancel_campaign(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     body: Bytes,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let reason = if body.is_empty() {
         String::new()
     } else {
@@ -10726,12 +9787,8 @@ fn agent_campaign_api_error(error: factory_native::agent_runtime::AgentCampaignE
 
 async fn campaign_agent_runtime(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
@@ -10783,13 +9840,8 @@ async fn campaign_agent_runtime(
 
 async fn prepare_campaign_agent_roles(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let campaign = match app.db.campaign(&id).await {
         Ok(campaign) => campaign,
         Err(error) => return api_error(error),
@@ -10828,8 +9880,7 @@ async fn prepare_campaign_agent_roles(
         Ok(context) => context,
         Err(error) => return api_error(error),
     };
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     let scheduler = match app.db.agent_scheduler_policy().await {
         Ok(policy) => policy,
         Err(error) => return api_error(error),
@@ -10930,7 +9981,7 @@ async fn prepare_campaign_agent_roles(
                 .last()
                 .map(|event| factory_native::agent_handoff::EvidenceRef {
                     r#ref: event.event_id,
-                    sha256: factory_native::device_session::sha256_hex(&event.detail_json),
+                    sha256: sha256_hex(&event.detail_json),
                 })
         }
         Err(error) => return api_error(error),
@@ -10978,27 +10029,9 @@ struct AgentV3ToolPackRequest {
 
 async fn configure_campaign_agent_tool_pack(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgentV3ToolPackRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    // A shared operator bearer token is not the Owner principal and cannot
-    // grant write/MCP tools. The CSRF middleware additionally requires the
-    // paired Owner device cookie + header for this POST.
-    if session.is_none() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "an Owner device session is required to configure a V3 tool pack",
-                "code": "AGENT_V3_TOOL_PACK_OWNER_SESSION_REQUIRED",
-            })),
-        )
-            .into_response();
-    }
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
@@ -11032,8 +10065,7 @@ async fn configure_campaign_agent_tool_pack(
             Err(error) => return api_error(error),
         }
     };
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     match app
         .db
         .record_agent_v3_tool_pack(factory_native::db::AgentV3ToolPackWrite {
@@ -11082,21 +10114,15 @@ fn canonical_gateway_tools(
 }
 async fn materialize_campaign_agent_work_graph(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
     if let Err(error) = ensure_campaign_funding_active(&app, &id).await {
         return api_error(error);
     }
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     match app
         .db
         .materialize_agent_work_graph(&id, &principal_id)
@@ -11109,12 +10135,8 @@ async fn materialize_campaign_agent_work_graph(
 
 async fn campaign_agent_handoffs(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
@@ -11135,12 +10157,8 @@ async fn campaign_agent_handoffs(
 
 async fn campaign_agent_handoff(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, handoff_id)): AxumPath<(String, String)>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.agent_handoff(&handoff_id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -11159,12 +10177,8 @@ async fn campaign_agent_handoff(
 
 async fn replay_campaign_agent_handoff(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, handoff_id)): AxumPath<(String, String)>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.replay_agent_handoff(&id, &handoff_id).await {
         Ok(receipt) => Json(json!({"receipt": receipt, "replayed": true})).into_response(),
         Err(error) => api_error(error),
@@ -11173,13 +10187,9 @@ async fn replay_campaign_agent_handoff(
 
 async fn cancel_campaign_agent_handoff(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, handoff_id)): AxumPath<(String, String)>,
     body: Bytes,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let reason = if body.is_empty() {
         "cancelled by the authenticated operator".to_string()
     } else {
@@ -11207,12 +10217,8 @@ async fn cancel_campaign_agent_handoff(
 
 async fn campaign_agent_supervision(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.campaign(&id).await {
         return api_error(error);
     }
@@ -11237,26 +10243,9 @@ struct AgentSupervisionDecisionRequest {
 
 async fn decide_campaign_agent_supervision(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath((id, proposal_id)): AxumPath<(String, String)>,
     Json(input): Json<AgentSupervisionDecisionRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    // The shared operator bearer token is not the Owner principal. A final
-    // proposal decision requires an authenticated browser/device session.
-    if session.is_none() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "a final supervision decision requires an authenticated Owner device session",
-                "code": "SUPERVISOR_OWNER_SESSION_REQUIRED",
-            })),
-        )
-            .into_response();
-    }
     match app.db.agent_proposal_campaign(&proposal_id).await {
         Ok(campaign_id) if campaign_id == id => {}
         Ok(_) => return api_error(Error::NotFound),
@@ -11282,16 +10271,10 @@ async fn decide_campaign_agent_supervision(
     }
 }
 
-async fn runs(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn runs(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.runs().await)
 }
-async fn attempts(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn attempts(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.attempts().await)
 }
 #[derive(Deserialize, Default)]
@@ -11300,14 +10283,7 @@ struct EventsQuery {
     limit: Option<usize>,
 }
 
-async fn events(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Query(query): Query<EventsQuery>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn events(State(app): State<Arc<App>>, Query(query): Query<EventsQuery>) -> Response {
     if query.after.is_none() && query.limit.is_none() {
         return result_list(app.db.events().await);
     }
@@ -11322,16 +10298,10 @@ async fn events(
     result_list(app.db.events_after(after, limit).await)
 }
 
-async fn observability_status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn observability_status(State(app): State<Arc<App>>) -> Response {
     Json(app.observability.status()).into_response()
 }
-async fn tool_gateway_status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn tool_gateway_status(State(app): State<Arc<App>>) -> Response {
     let status = app
         .tool_gateway
         .as_ref()
@@ -11351,14 +10321,21 @@ async fn tool_gateway_status(State(app): State<Arc<App>>, headers: HeaderMap) ->
     .into_response()
 }
 
-async fn register_worker(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<WorkerRegistration>,
-) -> Response {
+async fn register_worker(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    // Authenticate the internal service boundary before decoding caller input.
     if !authorized(&headers, &app.worker_bootstrap_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let input: WorkerRegistration = match serde_json::from_slice(&body) {
+        Ok(input) => input,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid worker registration payload"})),
+            )
+                .into_response();
+        }
+    };
     let session_token = format!(
         "{}.{}",
         uuid::Uuid::new_v4().simple(),
@@ -11747,22 +10724,15 @@ async fn worker_provider_turn_bind(
     }
 }
 
-async fn provider_turn_reservations(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn provider_turn_reservations(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.provider_turn_reservations(200).await)
 }
 
 async fn resolve_provider_turn(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ResolveProviderTurn>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .resolve_provider_turn_reservation(&id, &input.actor, &input.reason)
@@ -11787,10 +10757,7 @@ async fn worker_provider_turn_settle(
     }
 }
 
-async fn provider_sessions(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn provider_sessions(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.provider_sessions().await)
 }
 
@@ -12159,32 +11126,21 @@ async fn worker_integrated_candidate(
 
 async fn model_calls(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<ModelCallListQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     result_list(app.db.model_calls(limit).await)
 }
 
-async fn unresolved_model_calls(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn unresolved_model_calls(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.unresolved_model_calls().await)
 }
 
 async fn resolve_model_call(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ResolveModelCall>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .resolve_ambiguous_model_call(&id, &input.actor, &input.reason)
@@ -12205,7 +11161,7 @@ async fn model_call(
         factory_native::db::ModelCallRole::SemanticReviewer => {
             quality_role(&app, &headers) == Some(QualityRole::Reviewer)
         }
-        factory_native::db::ModelCallRole::Evaluation => authorized(&headers, &app.operator_token),
+        factory_native::db::ModelCallRole::Evaluation => true,
         factory_native::db::ModelCallRole::Lead | factory_native::db::ModelCallRole::Agent => false,
     };
     if !authenticated {
@@ -12422,12 +11378,8 @@ async fn quality_receipt(State(app): State<Arc<App>>, headers: HeaderMap, body: 
 
 async fn create_delegation(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<NewDelegation>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let mut delegation = input.delegation;
     if delegation.content_hash.is_empty() {
         delegation.content_hash = delegation.compute_content_hash();
@@ -12457,14 +11409,7 @@ async fn create_delegation(
     }
 }
 
-async fn get_delegation(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn get_delegation(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let usage = match app.db.delegation_usage(&id).await {
         Ok(usage) => usage,
         Err(error) => return api_error(error),
@@ -12494,12 +11439,8 @@ async fn get_delegation(
 
 async fn revoke_delegation(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .revoke_standing_delegation(&id, chrono::Utc::now())
@@ -12512,15 +11453,9 @@ async fn revoke_delegation(
 
 async fn create_lead_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<NewLeadRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     match app
         .db
         .create_lead_request(
@@ -12589,12 +11524,8 @@ async fn create_lead_request(
 
 async fn assess_lead_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let request = match app.db.lead_request(&id).await {
         Ok(request) => request,
         Err(error) => return api_error(error),
@@ -12814,12 +11745,8 @@ async fn assess_lead_request(
 
 async fn freeze_lead_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let (plan, request) = match app
         .db
         .freeze_lead_plan_to_ready(&id, &format!("freeze:{id}"))
@@ -12877,6 +11804,7 @@ async fn ensure_campaign_funding_active(app: &Arc<App>, campaign_id: &str) -> Re
         factory_native::inference_ledger::CampaignInferenceRequirement::EnvelopeBound {
             ..
         }
+        | factory_native::inference_ledger::CampaignInferenceRequirement::Metered
         | factory_native::inference_ledger::CampaignInferenceRequirement::LegacyV1 => {}
     }
     Ok(())
@@ -12921,13 +11849,9 @@ async fn freeze_agent_campaign_after_start(app: &Arc<App>, campaign_id: &str) ->
 
 async fn start_lead_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     body: Bytes,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(response) = ensure_lead_planning_ready(&app, &id).await {
         return response;
     }
@@ -13024,19 +11948,14 @@ async fn start_lead_request(
 
 async fn approve_lead_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<ApproveLeadRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(response) = ensure_lead_planning_ready(&app, &id).await {
         return response;
     }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     let principal_label = input.principal_label.as_deref().or(device_label.as_deref());
     let approval = match factory_native::db::AuthenticatedOperatorApproval::new(
         &principal_id,
@@ -13152,16 +12071,11 @@ async fn approve_lead_request(
 
 async fn withdraw_lead_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<WithdrawLeadRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     let principal_label = input.principal_label.as_deref().or(device_label.as_deref());
     match app
         .db
@@ -13173,14 +12087,7 @@ async fn withdraw_lead_request(
     }
 }
 
-async fn get_lead_request(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn get_lead_request(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let request = match app.db.lead_request(&id).await {
         Ok(request) => request,
         Err(error) => return api_error(error),
@@ -13818,38 +12725,19 @@ async fn validate_intake_assess_authority(
         });
     }
     grant.validate(chrono::Utc::now())?;
-    let autonomous_profile = profile.content.v2().is_some_and(|content| {
-        content.auto_start.enabled
-            && content
-                .auto_start
-                .risk_classes
-                .contains(&factory_native::lead::RiskClass::R0)
-    });
-    let autonomy_matches = match record.mode {
-        factory_native::intake::IntakeMode::ReviewPlan => {
-            !grant.autonomous_start && grant.autonomous_risk_classes.is_empty()
-        }
-        factory_native::intake::IntakeMode::Autonomous => {
-            grant.autonomous_start
-                && grant
-                    .autonomous_risk_classes
-                    .contains(&factory_native::lead::RiskClass::R0)
-                && autonomous_profile
-        }
-    };
-    if !autonomy_matches || grant.risk_classes != vec![factory_native::lead::RiskClass::R0] {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_POLICY_REQUIRED",
-            message: "the request is not bound to an execution policy matching its autonomy mode"
-                .into(),
-        });
-    }
     let content = profile.content.v2().ok_or_else(|| Error::IntakeConflict {
         code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
         message:
             "a legacy V1 execution profile is historical evidence and cannot start new execution"
                 .into(),
     })?;
+    if !factory_native::intake::grant_matches_profile_autonomy(content, &grant) {
+        return Err(Error::IntakeConflict {
+            code: "EXECUTION_POLICY_REQUIRED",
+            message: "the request is not bound to an execution policy matching its autonomy mode"
+                .into(),
+        });
+    }
     let implementer = &content.roles.implementer;
     if grant.route.provider != implementer.provider
         || grant.route.model != implementer.model
@@ -13913,12 +12801,8 @@ fn build_intake_authorization(
 
 async fn intake_requests(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<IntakeListQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let requested_state = match query.state.as_deref() {
         None => None,
         Some(value) => match value {
@@ -13971,12 +12855,8 @@ async fn intake_requests(
 
 async fn get_intake_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -14519,10 +13399,7 @@ async fn agentic_projection_for_request(
     }))
 }
 
-async fn agentic_scheduler_status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agentic_scheduler_status(State(app): State<Arc<App>>) -> Response {
     let scheduler = start_agentic_scheduler(&app);
     let queued = scheduler.queue.lock().await.len();
     Json(json!({
@@ -14537,13 +13414,9 @@ async fn agentic_scheduler_status(State(app): State<Arc<App>>, headers: HeaderMa
 
 async fn agentic_operation_priority(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticPriorityRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if !(0..=1_000).contains(&input.priority) {
         return api_error(Error::Invalid("agentic operation priority"));
     }
@@ -14674,6 +13547,19 @@ fn bounded_agentic_model_error(message: &str) -> String {
     message.chars().take(480).collect()
 }
 
+async fn provider_is_subscription_funded(app: &App, provider: &str) -> Result<bool, Error> {
+    match app.db.provider_settings(provider).await {
+        Ok(settings) => Ok(settings.provider_connection()?.funding.subscription),
+        Err(Error::NotFound) => {
+            let registry = app.db.provider_registry().await?;
+            Ok(registry
+                .connection(provider)
+                .is_some_and(|connection| connection.funding.subscription))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Pre-Campaign Lead model funding available to one intake request.
 ///
 /// Production accepts only an exact Owner-confirmed subscription admission for
@@ -14686,11 +13572,12 @@ fn bounded_agentic_model_error(message: &str) -> String {
 struct LeadModelFunding {
     envelope: bool,
     subscription: bool,
+    metered: bool,
 }
 
 impl LeadModelFunding {
     fn funded(self) -> bool {
-        self.envelope || self.subscription
+        self.envelope || self.subscription || self.metered
     }
 }
 
@@ -14717,6 +13604,7 @@ async fn lead_model_funding(
     Ok(LeadModelFunding {
         envelope,
         subscription,
+        metered: !provider_is_subscription_funded(app, provider).await?,
     })
 }
 
@@ -14924,14 +13812,7 @@ fn parse_graph_record(
     Ok(graph)
 }
 
-async fn get_agentic_plan(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn get_agentic_plan(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     match app.db.intake_request(&id).await {
         Ok(_) => {}
         Err(error) => return api_error(error),
@@ -17563,12 +16444,8 @@ fn planner_repair_instruction(attempt: usize, error: &str) -> String {
 
 async fn plan_agentic_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let lock = agentic_request_lock(&id);
     let _guard = lock.lock().await;
     plan_agentic_request_inner(app, id).await
@@ -19000,12 +17877,8 @@ async fn load_agentic_openspec(app: &App, id: &str) -> Result<LoadedOpenSpecProj
 
 async fn get_agentic_openspec(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
         return (
             StatusCode::BAD_REQUEST,
@@ -19032,13 +17905,9 @@ struct OpenSpecArchiveInput {
 
 async fn archive_agentic_openspec(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<OpenSpecArchiveInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
         return (
             StatusCode::BAD_REQUEST,
@@ -19122,12 +17991,8 @@ async fn archive_agentic_openspec(
 
 async fn get_agentic_planning(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -19190,15 +18055,10 @@ struct AgenticPlanReviewInput {
 
 async fn review_agentic_plan(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticPlanReviewInput>,
 ) -> Response {
     use factory_native::planning::WorkflowState;
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -19288,7 +18148,7 @@ async fn review_agentic_plan(
                 .into_response();
         }
     }
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     let previous_review = app.db.latest_plan_review(&record.id).await.ok();
     let review = match app
         .db
@@ -19475,12 +18335,8 @@ fn environment_review_failure_is_recoverable(code: &str) -> bool {
 
 async fn get_agentic_environment(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -19500,21 +18356,15 @@ struct EnvironmentPlanReviewInput {
 
 async fn review_agentic_environment(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<EnvironmentPlanReviewInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
     let lock = agentic_request_lock(&record.id);
     let _guard = lock.lock().await;
-    let _ = session;
     match run_lead_environment_review(
         &app,
         &record,
@@ -19612,14 +18462,9 @@ async fn stored_stack_environment_proposal(
 
 async fn recompile_agentic_environment(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<RecompileInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -19672,7 +18517,7 @@ async fn recompile_agentic_environment(
         Ok(plan) => plan,
         Err(response) => return response,
     };
-    let (actor, _) = authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let actor = local_owner_actor();
     let detail = json!({
         "actor": actor,
         "rationale": rationale,
@@ -19710,15 +18555,10 @@ async fn recompile_agentic_environment(
 
 async fn recompile_agentic_plan(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<RecompileInput>,
 ) -> Response {
     use factory_native::agentic::{ValidatedWorkGraph, WorkGraphModel, validate_work_graph};
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -19907,7 +18747,7 @@ async fn recompile_agentic_plan(
         Ok(environment) => environment,
         Err(error) => return api_error(error),
     };
-    let (actor, _) = authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let actor = local_owner_actor();
     let detail = json!({
         "actor": actor,
         "rationale": rationale,
@@ -19946,12 +18786,8 @@ async fn recompile_agentic_plan(
 
 async fn get_agentic_findings(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -19999,15 +18835,10 @@ struct AgenticFindingDispositionInput {
 
 async fn resolve_agentic_finding(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath((id, finding_id)): AxumPath<(String, String)>,
     Json(input): Json<AgenticFindingDispositionInput>,
 ) -> Response {
     use factory_native::planning::{FindingDisposition, FindingStatus};
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -20033,7 +18864,7 @@ async fn resolve_agentic_finding(
                 .into_response();
         }
     };
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     if status == FindingStatus::Refuted {
         let decision_id = match input.owner_decision.as_deref() {
             Some(value) if !value.trim().is_empty() => value,
@@ -20188,12 +19019,8 @@ async fn deterministic_participant_plan(
 
 async fn get_agentic_participants(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -20207,12 +19034,8 @@ async fn get_agentic_participants(
 
 async fn record_agentic_participants(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let lock = agentic_request_lock(&id);
     let _guard = lock.lock().await;
     record_agentic_participants_inner(app, id).await
@@ -20270,14 +19093,7 @@ async fn record_agentic_participants_inner(app: Arc<App>, id: String) -> Respons
     }
 }
 
-async fn get_agentic_spec(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn get_agentic_spec(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -20382,12 +19198,8 @@ fn validate_spec_unit_mapping(
 
 async fn author_agentic_spec(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let lock = agentic_request_lock(&id);
     let _guard = lock.lock().await;
     author_agentic_spec_inner(app, id).await
@@ -20579,13 +19391,9 @@ JSON Schema:
 
 async fn freeze_agentic_spec(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticSpecFreezeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let lock = agentic_request_lock(&id);
     let _guard = lock.lock().await;
     freeze_agentic_spec_inner(app, id, input.expected_spec_sha256).await
@@ -20689,13 +19497,9 @@ async fn freeze_agentic_spec_inner(
 
 async fn publish_agentic_spec(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticSpecPublishRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if !input.confirm {
         return (
             StatusCode::BAD_REQUEST,
@@ -20828,12 +19632,8 @@ async fn publish_agentic_spec(
 
 async fn refresh_agentic_spec(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -20907,10 +19707,7 @@ async fn refresh_agentic_spec(
     }
 }
 
-async fn agentic_spec_board(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agentic_spec_board(State(app): State<Arc<App>>) -> Response {
     let specs = match app.db.frozen_agentic_specs().await {
         Ok(specs) => specs,
         Err(error) => return api_error(error),
@@ -21053,12 +19850,8 @@ async fn explorer_inventory(
 
 async fn get_agentic_knowledge(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -21093,13 +19886,9 @@ async fn get_agentic_knowledge(
 
 async fn research_agentic_knowledge(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticKnowledgeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -21261,12 +20050,8 @@ async fn research_agentic_knowledge(
 
 async fn agentic_skills(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project_id = query.get("project_id").map(String::as_str);
     let now = chrono::Utc::now().to_rfc3339();
     match app.db.agentic_skills(project_id).await {
@@ -21290,10 +20075,7 @@ async fn agentic_skills(
     }
 }
 
-async fn skill_refresh_status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn skill_refresh_status(State(app): State<Arc<App>>) -> Response {
     let now = chrono::Utc::now().to_rfc3339();
     match factory_native::planning::skill_refresh::status(&app.db, &now).await {
         Ok(status) => Json(status).into_response(),
@@ -21301,10 +20083,7 @@ async fn skill_refresh_status(State(app): State<Arc<App>>, headers: HeaderMap) -
     }
 }
 
-async fn run_skill_refresh_pass(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn run_skill_refresh_pass(State(app): State<Arc<App>>) -> Response {
     let now = chrono::Utc::now().to_rfc3339();
     match factory_native::planning::skill_refresh::run_now(&app.db, &now).await {
         Ok(report) => Json(json!({"report": report})).into_response(),
@@ -21314,12 +20093,8 @@ async fn run_skill_refresh_pass(State(app): State<Arc<App>>, headers: HeaderMap)
 
 async fn adopt_agentic_skill(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath((id, skill_id)): AxumPath<(String, String)>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -21345,13 +20120,9 @@ async fn adopt_agentic_skill(
 
 async fn record_agentic_skill_use(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticSkillUseRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let skill = match app.db.agentic_skill(&id).await {
         Ok(skill) => skill,
         Err(error) => return api_error(error),
@@ -21375,23 +20146,12 @@ async fn record_agentic_skill_use(
     }
 }
 
-fn operator_principal(session: Option<&factory_native::db::DeviceSessionRecord>) -> String {
-    session
-        .map(|session| format!("device:{}", session.id))
-        .unwrap_or_else(|| "operator".into())
-}
-
 async fn review_agentic_skill_license(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticSkillLicenseRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app
         .db
         .review_agentic_skill_license(&id, &principal, &input.license)
@@ -21404,14 +20164,9 @@ async fn review_agentic_skill_license(
 
 async fn promote_agentic_skill(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticSkillPromoteRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if input.scope == "GLOBAL" && !input.owner_approved {
         return (
             StatusCode::FORBIDDEN,
@@ -21422,7 +20177,7 @@ async fn promote_agentic_skill(
         )
             .into_response();
     }
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app
         .db
         .promote_agentic_skill(&id, &input.scope, &principal, input.confirm)
@@ -21435,14 +20190,9 @@ async fn promote_agentic_skill(
 
 async fn review_agentic_skill(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app.db.review_agentic_skill(&id, &principal).await {
         Ok(skill) => Json(skill).into_response(),
         Err(error) => api_error(error),
@@ -21451,13 +20201,9 @@ async fn review_agentic_skill(
 
 async fn revoke_agentic_skill(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AgenticSkillRevokeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.revoke_agentic_skill(&id, &input.reason).await {
         Ok(skill) => Json(skill).into_response(),
         Err(error) => api_error(error),
@@ -21466,12 +20212,8 @@ async fn revoke_agentic_skill(
 
 async fn candidate_cheap_ops(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if let Err(error) = app.db.candidate(&id).await {
         return api_error(error);
     }
@@ -21512,12 +20254,8 @@ async fn candidate_cheap_ops(
 
 async fn agentic_charters(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .agentic_charters(query.get("project_id").map(String::as_str))
@@ -21530,13 +20268,8 @@ async fn agentic_charters(
 
 async fn create_agentic_charter(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<NewOwnerCharterRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let risk = match input.risk_appetite.as_str() {
         "R0" => factory_native::lead::RiskClass::R0,
         "R1" => factory_native::lead::RiskClass::R1,
@@ -21544,7 +20277,7 @@ async fn create_agentic_charter(
         "R3" => factory_native::lead::RiskClass::R3,
         _ => return api_error(Error::Invalid("charter risk appetite")),
     };
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app
         .db
         .create_agentic_charter(&factory_native::db::NewAgenticCharter {
@@ -21567,13 +20300,9 @@ async fn create_agentic_charter(
 
 async fn revoke_agentic_charter(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<RevokeOwnerCharterRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.revoke_agentic_charter(&id, &input.reason).await {
         Ok(charter) => Json(charter).into_response(),
         Err(error) => api_error(error),
@@ -21582,12 +20311,8 @@ async fn revoke_agentic_charter(
 
 async fn agentic_owner_decisions(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let pending_only = query.get("status").map(String::as_str) == Some("PENDING");
     match app
         .db
@@ -21601,12 +20326,8 @@ async fn agentic_owner_decisions(
 
 async fn create_agentic_owner_decision(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<NewOwnerDecisionRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let risk = match input.risk.as_str() {
         "R0" => factory_native::lead::RiskClass::R0,
         "R1" => factory_native::lead::RiskClass::R1,
@@ -21636,15 +20357,10 @@ async fn create_agentic_owner_decision(
 
 async fn resolve_agentic_owner_decision(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ResolveOwnerDecisionRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app
         .db
         .resolve_agentic_owner_decision(&id, &input.option, &input.rationale, &principal)
@@ -21657,12 +20373,8 @@ async fn resolve_agentic_owner_decision(
 
 async fn license_decisions(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let Some(project_id) = query.get("project_id").map(String::as_str) else {
         return api_error(Error::Invalid("project_id is required"));
     };
@@ -21674,19 +20386,14 @@ async fn license_decisions(
 
 async fn revoke_license_decision(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<RevokeLicenseDecisionRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let decision = match app.db.license_decision(&id).await {
         Ok(decision) => decision,
         Err(error) => return api_error(error),
     };
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app
         .db
         .revoke_license_decision(&id, &decision.project_id, &principal, &input.reason)
@@ -21699,19 +20406,14 @@ async fn revoke_license_decision(
 
 async fn revoke_license_delegation(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<RevokeLicenseDelegationRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let delegation = match app.db.agentic_owner_decision(&id).await {
         Ok(delegation) => delegation,
         Err(error) => return api_error(error),
     };
-    let principal = operator_principal(session.as_ref().map(|Extension(device)| device));
+    let principal = local_owner_actor();
     match app
         .db
         .revoke_license_delegation(&id, &delegation.project_id, &principal, &input.reason)
@@ -21850,7 +20552,6 @@ fn pinned_source_evidence()
 /// obligation, identity or decision attribute is accepted from the caller.
 async fn record_license_decision(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<NewLicenseDecisionRequest>,
 ) -> Response {
@@ -21858,9 +20559,6 @@ async fn record_license_decision(
         CandidateBinding, InventoryEvidenceBundle, LicenseDecisionContext, LicenseDecisionReview,
         PolicyBinding, verify_license_evidence_review, verify_stored_identity_facts,
     };
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let intake = match app.db.intake_request(&id).await {
         Ok(intake) => intake,
         Err(error) => return api_error(error),
@@ -22071,8 +20769,7 @@ async fn record_license_decision(
         }
     };
     review.request_sha256 = expected_request_sha256.clone();
-    review.response_sha256 =
-        factory_native::device_session::sha256_hex(reservation.response_text());
+    review.response_sha256 = sha256_hex(reservation.response_text());
     let context = LicenseDecisionContext {
         project_id: &intake.project_id,
         lead_request_id: &lead.id,
@@ -22105,7 +20802,8 @@ async fn record_license_decision(
             // A durable exact decision is the prerequisite the autonomous
             // runner was waiting for. Re-enqueue the same request once; it
             // revalidates every authority and readiness guard before any
-            // overlay, freeze or Campaign start. REVIEW_PLAN never auto-starts.
+            // overlay, freeze or Campaign start; only an explicit policy enables
+            // autonomous execution.
             if intake.mode == factory_native::intake::IntakeMode::Autonomous
                 && intake.campaign_id.is_none()
             {
@@ -22134,16 +20832,12 @@ fn license_review_projection(
 
 async fn get_license_evidence_review(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     use factory_native::planning::license_decision::{
         CandidateBinding, InventoryEvidenceBundle, LicenseDecisionReview, PolicyBinding,
         verify_stored_identity_facts,
     };
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let intake = match app.db.intake_request(&id).await {
         Ok(intake) => intake,
         Err(error) => return api_error(error),
@@ -22333,16 +21027,12 @@ struct LicenseEvidenceReviewHttpRequest {
 
 async fn request_license_evidence_review(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<LicenseEvidenceReviewHttpRequest>,
 ) -> Response {
     use factory_native::planning::license_decision::{
         CandidateBinding, InventoryEvidenceBundle, PolicyBinding, verify_stored_identity_facts,
     };
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if input.idempotency_key.trim().is_empty() || input.idempotency_key.len() > 200 {
         return api_error(Error::Invalid("licence evidence review idempotency key"));
     }
@@ -22653,7 +21343,7 @@ async fn request_license_evidence_review(
     let idempotency_key = format!(
         "license-evidence-review:{}:{}",
         lead.id,
-        factory_native::device_session::sha256_hex(&input.idempotency_key)
+        sha256_hex(&input.idempotency_key)
     );
     if let Err(error) = app
         .db
@@ -22891,12 +21581,8 @@ async fn charter_owner_decision_gate(
 
 async fn assess_agentic_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => {
@@ -23110,14 +21796,7 @@ struct P1aSeedInput {
 /// empty `workUnits` array, optionally dropping its WorkGraph and persisting
 /// the compiled participant plan. Production builds do not expose this route.
 #[cfg(feature = "test-support")]
-async fn p1a_seed(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<P1aSeedInput>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn p1a_seed(State(app): State<Arc<App>>, Json(input): Json<P1aSeedInput>) -> Response {
     let record = match app.db.intake_request(&input.request_id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -23216,10 +21895,7 @@ async fn p1a_seed(
     .into_response()
 }
 
-async fn agentic_portfolio(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agentic_portfolio(State(app): State<Arc<App>>) -> Response {
     let records = match app.db.intake_requests().await {
         Ok(records) => records,
         Err(error) => return api_error(error),
@@ -23342,12 +22018,8 @@ async fn agentic_portfolio(State(app): State<Arc<App>>, headers: HeaderMap) -> R
 
 async fn agentic_request_detail(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -23365,13 +22037,9 @@ struct TraceQuery {
 
 async fn agentic_request_trace(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<TraceQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     #[cfg(feature = "test-support")]
     if let Some(response) = wave12_support::trace_intercept(&id).await {
         return response;
@@ -23388,15 +22056,8 @@ async fn agentic_request_trace(
     }
 }
 
-fn internal_operator_headers(app: &App) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::AUTHORIZATION,
-        format!("Bearer {}", app.operator_token)
-            .parse()
-            .expect("operator token header"),
-    );
-    headers
+fn local_owner_actor() -> String {
+    LOCAL_OWNER_ACTOR.to_owned()
 }
 
 /// Record the request-scoped subscription funding admission required by the
@@ -23434,44 +22095,70 @@ async fn ensure_autopilot_subscription_admission(app: &Arc<App>, id: &str) -> Re
         }
         Err(error) => return Err(error),
     };
-    let declaration = app
-        .db
-        .active_provider_extra_usage_declaration(
-            &lead.provider,
-            &settings.base_url,
-            &settings.credential_fingerprint,
-        )
-        .await?
-        .ok_or_else(|| Error::IntakeConflict {
-            code: "AUTOPILOT_OWNER_DECLARATION_REQUIRED",
-            message:
-                "the autonomous admission requires a current Owner Extra Usage declaration covering the exact provider, endpoint and credential; Core does not synthesize one"
-                    .into(),
-        })?;
-    if declaration.extra_usage != "DISABLED" {
-        return Err(Error::IntakeConflict {
-            code: "AUTOPILOT_OWNER_DECLARATION_REQUIRED",
-            message: "the Owner Extra Usage declaration is not DISABLED".into(),
-        });
+    let connection = settings.provider_connection()?;
+    if !connection.funding.subscription {
+        return Ok(());
     }
+    let owner_controlled = connection.funding.extra_usage
+        == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled;
+    let declaration = if owner_controlled {
+        let declaration = app
+            .db
+            .active_provider_extra_usage_declaration(
+                &lead.provider,
+                &settings.base_url,
+                &settings.credential_fingerprint,
+            )
+            .await?
+            .ok_or_else(|| Error::IntakeConflict {
+                code: "AUTOPILOT_OWNER_DECLARATION_REQUIRED",
+                message:
+                    "the autonomous admission requires a current Owner Extra Usage declaration covering the exact provider, endpoint and credential; Core does not synthesize one"
+                        .into(),
+            })?;
+        if declaration.extra_usage != "DISABLED" {
+            return Err(Error::IntakeConflict {
+                code: "AUTOPILOT_OWNER_DECLARATION_REQUIRED",
+                message: "the Owner Extra Usage declaration is not DISABLED".into(),
+            });
+        }
+        Some(declaration)
+    } else {
+        None
+    };
     let now = chrono::Utc::now().timestamp_millis();
     let input = IntakeSubscriptionAdmissionRequest {
-        assumption_id: format!("lead-autopilot:{id}:{}:{now}", declaration.declaration_id),
-        confirmed_by: format!(
-            "owner-extra-usage-declaration:{}",
-            declaration.declaration_id
-        ),
+        assumption_id: match &declaration {
+            Some(declaration) => {
+                format!("lead-autopilot:{id}:{}:{now}", declaration.declaration_id)
+            }
+            None => format!("lead-autopilot:{id}:subscription:{now}"),
+        },
+        confirmed_by: match &declaration {
+            Some(declaration) => format!(
+                "owner-extra-usage-declaration:{}",
+                declaration.declaration_id
+            ),
+            None => format!("owner-configuration:{}", lead.provider),
+        },
         confirmed_at_ms: now - 1_000,
         valid_until_ms: now + 24 * 60 * 60 * 1_000,
         // The admission request still carries the assumption flag required by
         // the existing admission contract; it is derived from the durable
-        // Owner declaration above, never synthesized by the runner.
+        // Owner declaration above or the Owner-configured subscription route,
+        // never synthesized by the runner.
         extra_usage_disabled: true,
-        statement: format!(
-            "Owner declaration {} confirms Extra Usage is DISABLED for provider {} at the exact endpoint; the autonomous R0 policy reuses that durable declaration for this request-scoped admission.",
-            declaration.declaration_id, declaration.provider
-        ),
-        test_profile_id: "opencode-go-subscription".into(),
+        statement: match &declaration {
+            Some(declaration) => format!(
+                "Owner declaration {} confirms Extra Usage is DISABLED for provider {} at the exact endpoint; the autonomous R0 policy reuses that durable declaration for this request-scoped admission.",
+                declaration.declaration_id, declaration.provider
+            ),
+            None => format!(
+                "Owner-configured subscription connection {} at the exact endpoint has no Owner-controlled Extra Usage to declare.",
+                lead.provider
+            ),
+        },
+        test_profile_id: format!("{}-subscription", lead.provider),
         // The admission can expire while an autonomous request is still
         // unfinished. A time-scoped key lets a resume create a fresh active
         // admission instead of replaying expired evidence.
@@ -23479,9 +22166,7 @@ async fn ensure_autopilot_subscription_admission(app: &Arc<App>, id: &str) -> Re
     };
     let response = create_intake_subscription_admission(
         State(Arc::clone(app)),
-        internal_operator_headers(app),
         AxumPath(id.to_owned()),
-        None,
         Json(input),
     )
     .await;
@@ -23545,13 +22230,18 @@ async fn autonomous_start_intake(app: &Arc<App>, id: &str) -> Result<(), Error> 
         }
     }
     let billable = context.mechanism == "MODEL";
-    let admission_id = if billable {
+    let subscription_funded = if billable {
+        provider_is_subscription_funded(app, &context.profile.roles.implementer.provider).await?
+    } else {
+        false
+    };
+    let admission_id = if billable && subscription_funded {
         let admission = app.db.active_subscription_admission_for_request(id).await?;
         if admission.is_none() {
             return Err(Error::IntakeConflict {
                 code: "SUBSCRIPTION_ADMISSION_REQUIRED",
                 message:
-                    "autonomous MODEL start requires the request-scoped subscription admission"
+                    "autonomous subscription-funded MODEL start requires the request-scoped subscription admission"
                         .into(),
             });
         }
@@ -23559,12 +22249,21 @@ async fn autonomous_start_intake(app: &Arc<App>, id: &str) -> Result<(), Error> 
     } else {
         None
     };
+    let monetary_envelope_id = if billable && !subscription_funded {
+        app.db
+            .inference_envelope_for_request(id)
+            .await?
+            .map(|envelope| envelope.envelope_id)
+            .unwrap_or_else(|| factory_native::db::NO_BILLABLE_ENVELOPE.to_owned())
+    } else {
+        factory_native::db::NO_BILLABLE_ENVELOPE.to_owned()
+    };
     let authorization = build_intake_authorization(
         &context,
         Some("Lead (autopilot)"),
         "lead-autopilot",
-        "Autonomous R0 start under the owner-granted execution policy",
-        factory_native::db::NO_BILLABLE_ENVELOPE,
+        "Autonomous start under the owner-granted execution policy",
+        &monetary_envelope_id,
         app.tool_gateway.is_some(),
     );
     let expected = factory_native::db::ExpectedStartBinding::new(
@@ -23658,7 +22357,8 @@ fn autopilot_step_error(step: &str, status: StatusCode, value: &Value) -> Error 
         "AGENTIC_PLAN_INVALID" => "AGENTIC_PLAN_INVALID",
         "AGENTIC_PLAN_OUTPUT_INVALID" => "AGENTIC_PLAN_OUTPUT_INVALID",
         "AGENTIC_MODEL_OUTPUT_TRUNCATED" => "AGENTIC_MODEL_OUTPUT_TRUNCATED",
-        "AGENTIC_MODEL_UNAVAILABLE" => "AGENTIC_MODEL_UNAVAILABLE",
+        "AGENTIC_MODEL_UNAVAILABLE" | "ASSESSMENT_UNAVAILABLE" => "AGENTIC_MODEL_UNAVAILABLE",
+        "AGENTIC_TRIAGE_FAILED" => "AGENTIC_TRIAGE_FAILED",
         "AGENTIC_LEAD_OUTPUT_BOUND_INSUFFICIENT" => "AGENTIC_LEAD_OUTPUT_BOUND_INSUFFICIENT",
         "ASSESSMENT_TRANSIENT" => "ASSESSMENT_TRANSIENT",
         "AUTOPILOT_ASSESSMENT_IN_PROGRESS" => "AUTOPILOT_ASSESSMENT_IN_PROGRESS",
@@ -23758,6 +22458,7 @@ fn autopilot_stop(error: &Error) -> AutopilotStop {
             | "ASSESSMENT_TRANSIENT"
             | "PLAN_LANE_ELEVATED"
             | "AGENTIC_MODEL_UNAVAILABLE"
+            | "AGENTIC_TRIAGE_FAILED"
             | "AGENTIC_LEAD_OUTPUT_BOUND_INSUFFICIENT"
             | "ENVIRONMENT_BUILDER_UNAVAILABLE"
             | "ENVIRONMENT_BUILD_FAILED"
@@ -24063,6 +22764,18 @@ async fn prepare_autonomous_plan(
 ) -> Result<AutonomousPlanPreparation, Error> {
     use factory_native::agentic::ChangeRoute;
     ensure_autopilot_not_withdrawn(app, &record.lead_request_id).await?;
+    // The single autonomous flow runs the same bounded semantic triage the
+    // Director exposes once per request. Its typed output supplies the
+    // expected-unit and stack signals; deterministic floors still win and an
+    // already recorded assessment is reused on resume/replay.
+    if matches!(
+        app.db.agentic_assessment(&record.id).await,
+        Err(Error::NotFound)
+    ) {
+        let response =
+            assess_agentic_request(State(Arc::clone(app)), AxumPath(record.id.clone())).await;
+        let _ = autopilot_response_value(response, "semantic-triage").await?;
+    }
     let context = agentic_triage_context(app, record).await?;
     if context.triage.route == ChangeRoute::NoAgent {
         return Err(Error::IntakeConflict {
@@ -24396,7 +23109,6 @@ async fn run_autonomous_licence_step(
     );
     let review_response = request_license_evidence_review(
         State(Arc::clone(app)),
-        internal_operator_headers(app),
         AxumPath(record.id.clone()),
         Json(LicenseEvidenceReviewHttpRequest {
             delegation_id: delegation.id.clone(),
@@ -24424,7 +23136,6 @@ async fn run_autonomous_licence_step(
     );
     let decision_response = record_license_decision(
         State(Arc::clone(app)),
-        internal_operator_headers(app),
         AxumPath(record.id.clone()),
         Json(NewLicenseDecisionRequest {
             delegation_id: delegation.id.clone(),
@@ -24762,15 +23473,14 @@ async fn run_autopilot_inner(app: &Arc<App>, id: &str) -> Result<(), Error> {
         .db
         .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
         .await?;
-    let subscription_profile = profile
-        .content
-        .v2()
-        .is_some_and(factory_native::intake::autonomous_subscription_profile);
-    if !policy.autonomous || !policy.subscription_confirmed || !subscription_profile {
+    let profile_autostart = profile.content.v2().is_some_and(|content| {
+        content.auto_start.enabled && !content.auto_start.risk_classes.is_empty()
+    });
+    if !policy.autonomous || !profile_autostart {
         return Err(Error::IntakeConflict {
             code: "AUTONOMOUS_POLICY_REQUIRED",
             message:
-                "autonomous intake requires the owner-granted autonomous R0 policy with subscription confirmation and OpenCode Go subscription routes for the Lead and implementer"
+                "autonomous intake requires an autonomous execution policy and a profile with explicit auto-start risk classes"
                     .into(),
         });
     }
@@ -24778,12 +23488,7 @@ async fn run_autopilot_inner(app: &Arc<App>, id: &str) -> Result<(), Error> {
     // calls. It never authorizes a Campaign start; that requires the frozen
     // readiness guard and the exact start transaction below.
     ensure_autopilot_subscription_admission(app, id).await?;
-    let response = assess_intake_request(
-        State(Arc::clone(app)),
-        internal_operator_headers(app),
-        AxumPath(id.to_owned()),
-    )
-    .await;
+    let response = assess_intake_request(State(Arc::clone(app)), AxumPath(id.to_owned())).await;
     if response.status() == StatusCode::SERVICE_UNAVAILABLE {
         return Err(Error::IntakeConflict {
             code: "ASSESSMENT_TRANSIENT",
@@ -24942,15 +23647,11 @@ async fn promote_accepted_repairs(app: Arc<App>) {
 /// provider call or a Campaign start.
 async fn intake_funding_readiness(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     use factory_native::funding_status::{
         RequestFundingFacts, RequestFundingProviderFacts, project_request_scoped,
     };
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let intake = match app.db.intake_request(&id).await {
         Ok(intake) => intake,
         Err(error) => return api_error(error),
@@ -25001,19 +23702,28 @@ async fn intake_funding_readiness(
             Err(error) => return api_error(error),
         };
     }
-    let provider_facts = settings.map(|settings| {
-        let canonical_route = lead.provider != "opencode-go"
-            || factory_native::provider_catalog::is_canonical_opencode_go_base_url(
-                &settings.base_url,
-            )
-            || factory_native::provider_catalog::is_test_upstream_url(&settings.base_url);
-        RequestFundingProviderFacts {
-            configured: true,
-            enabled: settings.enabled,
-            settings_revision: settings.revision.to_string(),
-            canonical_route,
+    let provider_facts = match settings {
+        Some(settings) => {
+            let connection = match settings.provider_connection() {
+                Ok(connection) => connection,
+                Err(error) => return api_error(error),
+            };
+            let base_url = connection.base_url.clone();
+            let canonical_base = connection.funding.canonical_base_url.clone();
+            let canonical_route = canonical_base.is_none_or(|canonical| {
+                base_url.trim_end_matches('/') == canonical.trim_end_matches('/')
+                    || factory_native::provider_catalog::is_test_upstream_url(&base_url)
+            });
+            Some(RequestFundingProviderFacts {
+                configured: true,
+                settings_revision: settings.revision.to_string(),
+                canonical_route,
+                connection,
+            })
         }
-    });
+        None => None,
+    };
+    let discovery = app.db.provider_model_cache();
     let status = project_request_scoped(&RequestFundingFacts {
         intake_request_id: &intake.id,
         lead_request_id: &intake.lead_request_id,
@@ -25021,6 +23731,7 @@ async fn intake_funding_readiness(
         model: &lead.model,
         provider_facts: provider_facts.as_ref(),
         admission: admission.as_ref(),
+        discovery: Some(&discovery),
         scope_admitted,
         now_ms: chrono::Utc::now().timestamp_millis(),
     });
@@ -25029,15 +23740,9 @@ async fn intake_funding_readiness(
 
 async fn create_intake_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<NewIntakeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     let selected_issues = match input.issue_selection() {
         Ok(selection) => selection,
         Err(error) => return api_error(error),
@@ -25048,7 +23753,7 @@ async fn create_intake_request(
             &input.project_id,
             &input.objective,
             input.execution_profile_id.as_deref(),
-            input.mode,
+            factory_native::intake::IntakeMode::Autonomous,
             &input.idempotency_key,
             &principal_id,
             &selected_issues,
@@ -25102,7 +23807,7 @@ async fn create_intake_request(
                 Ok(value) => value,
                 Err(error) => return api_error(error),
             };
-            if created && record.mode == factory_native::intake::IntakeMode::Autonomous {
+            if created && app.lead_autonomous_start {
                 enqueue_autopilot(&app, &record.id).await;
             }
             (
@@ -25151,12 +23856,8 @@ async fn create_intake_request(
 #[cfg(feature = "test-support")]
 async fn admit_test_subscription_dispatch(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<TestSubscriptionDispatchAdmission>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.admit_test_subscription_dispatch(&input.scope).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => api_error(error),
@@ -25173,12 +23874,8 @@ async fn admit_test_subscription_dispatch(
 #[cfg(feature = "test-support")]
 async fn clear_test_intake_environment_binding(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -25200,12 +23897,8 @@ async fn clear_test_intake_environment_binding(
 
 async fn assess_intake_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let lock = agentic_request_lock(&id);
     let _guard = lock.lock().await;
     let record = match app.db.intake_request(&id).await {
@@ -25347,7 +24040,12 @@ async fn assess_intake_request(
         Ok(admitted) => admitted,
         Err(error) => return api_error(error),
     };
-    if !subscription_assessment {
+    let subscription_funded = match provider_is_subscription_funded(&app, gateway.provider()).await
+    {
+        Ok(value) => value,
+        Err(error) => return api_error(error),
+    };
+    if subscription_funded && !subscription_assessment {
         match app.db.inference_envelope_for_request(&id).await {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -25364,6 +24062,18 @@ async fn assess_intake_request(
             ensure_profile_pricing_quotes(&app, profile_content, "intake-assessment").await
         {
             return api_error(error);
+        }
+    } else if !subscription_funded {
+        match app.db.inference_envelope_for_request(&id).await {
+            Ok(Some(_)) => {
+                if let Err(error) =
+                    ensure_profile_pricing_quotes(&app, profile_content, "intake-assessment").await
+                {
+                    return api_error(error);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => return api_error(error),
         }
     }
     let action_spec = match app.db.intake_assessment_spec(&id).await {
@@ -25485,32 +24195,75 @@ async fn assess_intake_request(
     }
 }
 
-fn test_transport_for_provider(provider: &str) -> Option<&'static str> {
-    match provider {
-        // Codex is not admitted until Core can verify the ChatGPT credential
-        // class and the native App Server transport owns the egress route.
-        "opencode-go" => Some("OPENCODE_GO_SUBSCRIPTION"),
-        _ => None,
+fn canonical_subscription_route(
+    connection: &factory_native::provider_catalog::ProviderConnection,
+    base_url: &str,
+) -> bool {
+    connection
+        .funding
+        .canonical_base_url
+        .as_ref()
+        .is_none_or(|canonical| {
+            base_url.trim_end_matches('/') == canonical.trim_end_matches('/')
+                || factory_native::provider_catalog::is_test_upstream_url(base_url)
+        })
+}
+
+async fn load_subscription_route(
+    app: &Arc<App>,
+    discovery: &factory_native::provider_catalog::ProviderModelCache,
+    provider: &str,
+    model: &str,
+    role: factory_native::subscription_admission::TestModelRole,
+) -> Result<
+    (
+        factory_native::db::ProviderSettingsRecord,
+        factory_native::provider_catalog::ProviderConnection,
+        &'static str,
+    ),
+    Response,
+> {
+    let settings = match app.db.provider_settings(provider).await {
+        Ok(settings) if settings.enabled && !settings.credential_ciphertext.is_empty() => settings,
+        Ok(_) => {
+            return Err(api_error(Error::Forbidden(format!(
+                "provider {provider} is not configured and enabled"
+            ))));
+        }
+        Err(error) => return Err(api_error(error)),
+    };
+    let connection = match settings.provider_connection() {
+        Ok(connection) => connection,
+        Err(error) => return Err(api_error(error)),
+    };
+    if !canonical_subscription_route(&connection, &settings.base_url) {
+        return Err(api_error(Error::Forbidden(
+            "provider must use the canonical subscription endpoint".into(),
+        )));
     }
+    let transport = match factory_native::subscription_admission::route_transport(
+        &connection,
+        model,
+        role,
+        Some(discovery),
+    ) {
+        Ok(transport) => transport,
+        Err(error) => return Err(api_error(Error::Forbidden(error.to_string()))),
+    };
+    Ok((settings, connection, transport))
 }
 
 async fn create_intake_subscription_admission(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<IntakeSubscriptionAdmissionRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if input.test_profile_id.trim().is_empty() {
         return api_error(Error::Forbidden(
             "subscription admission requires an admission profile".into(),
         ));
     }
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -25518,9 +24271,6 @@ async fn create_intake_subscription_admission(
     if record.campaign_id.is_some() {
         return api_error(Error::Conflict("intake request already has a Campaign"));
     }
-    // Exact replay of the original request is stable across revocation and
-    // unrelated settings changes; any changed client payload or frozen profile
-    // identity under the same key is refused.
     let request_fingerprint = factory_native::db::subscription_request_fingerprint(
         &input.assumption_id,
         &input.confirmed_by,
@@ -25569,9 +24319,6 @@ async fn create_intake_subscription_admission(
             "subscription acceptance requires a V2 execution profile".into(),
         ));
     };
-    // Bind the admission to the frozen profile Lead route, not the deployment
-    // default. A profile can select a different Lead provider/model than the
-    // default gateway, and the assessment must be covered by the exact route.
     let gateway = match app.intake_assess_gateway(&profile).await {
         Ok(gateway) => gateway,
         Err(route_error) => {
@@ -25588,45 +24335,35 @@ async fn create_intake_subscription_admission(
     };
     let assessment_provider = gateway.provider().to_owned();
     let assessment_model = gateway.model().to_owned();
-    let Some(assessment_transport) = test_transport_for_provider(&assessment_provider) else {
-        return api_error(Error::Forbidden(
-            "assessment provider is outside the automated acceptance allowlist".into(),
-        ));
-    };
-    let implementer = &content.roles.implementer;
-    let Some(implementer_transport) = test_transport_for_provider(&implementer.provider) else {
-        return api_error(Error::Forbidden(
-            "implementer provider is outside the automated acceptance allowlist".into(),
-        ));
-    };
-    let implementer_settings = match app.db.provider_settings(&implementer.provider).await {
-        Ok(settings) if settings.enabled && !settings.credential_ciphertext.is_empty() => settings,
-        Ok(_) => {
-            return api_error(Error::Forbidden(
-                "implementer provider is not configured and enabled".into(),
-            ));
-        }
-        Err(error) => return api_error(error),
-    };
-    let assessment_settings = match app.db.provider_settings(&assessment_provider).await {
-        Ok(settings) if settings.enabled && !settings.credential_ciphertext.is_empty() => settings,
-        Ok(_) => {
-            return api_error(Error::Forbidden(
-                "assessment provider is not configured and enabled".into(),
-            ));
-        }
-        Err(error) => return api_error(error),
-    };
-    if assessment_provider == "opencode-go"
-        && !factory_native::provider_catalog::is_canonical_opencode_go_base_url(
-            &assessment_settings.base_url,
+    let implementer = content.roles.implementer.clone();
+    let reviewer = content.roles.semantic_reviewer.clone();
+    let discovery = app.db.provider_model_cache();
+    let (assessment_settings, assessment_connection, assessment_transport) =
+        match load_subscription_route(
+            &app,
+            &discovery,
+            &assessment_provider,
+            &assessment_model,
+            factory_native::subscription_admission::TestModelRole::Lead,
         )
-        && !factory_native::provider_catalog::is_test_upstream_url(&assessment_settings.base_url)
-    {
-        return api_error(Error::Forbidden(
-            "OpenCode Go assessment must use the canonical subscription endpoint".into(),
-        ));
-    }
+        .await
+        {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+    let (implementer_settings, implementer_connection, implementer_transport) =
+        match load_subscription_route(
+            &app,
+            &discovery,
+            &implementer.provider,
+            &implementer.model,
+            factory_native::subscription_admission::TestModelRole::Implementer,
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
     let mut routes = vec![
         factory_native::subscription_admission::TestRouteBinding {
             role: factory_native::subscription_admission::TestModelRole::Lead,
@@ -25643,62 +24380,83 @@ async fn create_intake_subscription_admission(
             transport: implementer_transport.to_owned(),
         },
     ];
-    let reviewer = &content.roles.semantic_reviewer;
     let mut reviewer_settings: Option<factory_native::db::ProviderSettingsRecord> = None;
-    if reviewer.provider == "opencode-go" {
-        let Some(reviewer_transport) = test_transport_for_provider(&reviewer.provider) else {
-            return api_error(Error::Forbidden(
-                "semantic reviewer provider is outside the automated acceptance allowlist".into(),
-            ));
-        };
-        let settings = match app.db.provider_settings(&reviewer.provider).await {
-            Ok(settings) if settings.enabled && !settings.credential_ciphertext.is_empty() => {
-                settings
-            }
-            Ok(_) => {
+    let reviewer_connection = match app.db.provider_settings(&reviewer.provider).await {
+        Ok(settings)
+            if settings.enabled
+                && !settings.credential_ciphertext.is_empty()
+                && settings.provider_connection().is_ok_and(|connection| {
+                    connection.funding.extra_usage
+                        == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled
+                }) =>
+        {
+            let connection = match settings.provider_connection() {
+                Ok(connection) => connection,
+                Err(error) => return api_error(error),
+            };
+            if !canonical_subscription_route(&connection, &settings.base_url) {
                 return api_error(Error::Forbidden(
-                    "semantic reviewer provider is not configured and enabled".into(),
+                    "provider must use the canonical subscription endpoint".into(),
                 ));
             }
-            Err(error) => return api_error(error),
-        };
-        reviewer_settings = Some(settings.clone());
-        routes.push(factory_native::subscription_admission::TestRouteBinding {
-            role: factory_native::subscription_admission::TestModelRole::SemanticReviewer,
-            provider: reviewer.provider.clone(),
-            model: reviewer.model.clone(),
-            settings_revision: settings.revision.to_string(),
-            transport: reviewer_transport.to_owned(),
-        });
-    }
-    // Resolve the durable Owner declaration for every OpenCode Go route. A
-    // declaration is factual provider configuration evidence: it removes the
-    // repeated confirmation, but the admission still passes every route,
-    // settings and funding check and keeps its own bounded time window.
-    let mut opencode_settings: Vec<&factory_native::db::ProviderSettingsRecord> = Vec::new();
-    if assessment_provider == "opencode-go" {
-        opencode_settings.push(&assessment_settings);
-    }
-    if implementer.provider == "opencode-go" {
-        opencode_settings.push(&implementer_settings);
-    }
+            let transport = match factory_native::subscription_admission::route_transport(
+                &connection,
+                &reviewer.model,
+                factory_native::subscription_admission::TestModelRole::SemanticReviewer,
+                Some(&discovery),
+            ) {
+                Ok(transport) => transport,
+                Err(error) => return api_error(Error::Forbidden(error.to_string())),
+            };
+            reviewer_settings = Some(settings.clone());
+            routes.push(factory_native::subscription_admission::TestRouteBinding {
+                role: factory_native::subscription_admission::TestModelRole::SemanticReviewer,
+                provider: reviewer.provider.clone(),
+                model: reviewer.model.clone(),
+                settings_revision: settings.revision.to_string(),
+                transport: transport.to_owned(),
+            });
+            Some(connection)
+        }
+        Ok(_) => None,
+        Err(Error::NotFound) => None,
+        Err(error) => return api_error(error),
+    };
+    let mut owner_settings: Vec<(&factory_native::db::ProviderSettingsRecord, bool)> = vec![
+        (
+            &assessment_settings,
+            assessment_connection.funding.extra_usage
+                == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled,
+        ),
+        (
+            &implementer_settings,
+            implementer_connection.funding.extra_usage
+                == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled,
+        ),
+    ];
     if let Some(settings) = reviewer_settings.as_ref() {
-        opencode_settings.push(settings);
+        owner_settings.push((
+            settings,
+            reviewer_connection.is_some_and(|connection| {
+                connection.funding.extra_usage
+                    == factory_native::provider_catalog::ProviderExtraUsage::OwnerControlled
+            }),
+        ));
     }
     let mut declarations = Vec::new();
     let mut covered = true;
     let mut seen = std::collections::BTreeSet::new();
-    for settings in &opencode_settings {
-        if !seen.insert((
-            settings.base_url.clone(),
-            settings.credential_fingerprint.clone(),
-        )) {
+    for (settings, owner_controlled) in &owner_settings {
+        if !*owner_controlled {
+            continue;
+        }
+        if !seen.insert((settings.provider.clone(), settings.base_url.clone())) {
             continue;
         }
         match app
             .db
             .active_provider_extra_usage_declaration(
-                "opencode-go",
+                &settings.provider,
                 &settings.base_url,
                 &settings.credential_fingerprint,
             )
@@ -25737,7 +24495,7 @@ async fn create_intake_subscription_admission(
                 now_ms + 24 * 60 * 60 * 1_000,
                 first.statement.clone(),
             )
-        } else if input.extra_usage_disabled {
+        } else if input.extra_usage_disabled || covered {
             (
                 format!("{principal_id}:{}", input.confirmed_by),
                 input.confirmed_at_ms,
@@ -25768,23 +24526,24 @@ async fn create_intake_subscription_admission(
     let mut owner_extra_usage_declarations = Vec::new();
     if covered && !declarations.is_empty() {
         for route in &routes {
-            if route.provider != "opencode-go" {
-                continue;
-            }
-            let Some(settings) = opencode_settings
+            let Some((settings, true)) = owner_settings
                 .iter()
-                .find(|settings| settings.revision.to_string() == route.settings_revision)
+                .find(|(settings, _)| settings.provider == route.provider)
             else {
-                return api_error(Error::Conflict(
-                    "an OpenCode Go route has no current provider settings",
-                ));
+                continue;
             };
+            if settings.revision.to_string() != route.settings_revision {
+                return api_error(Error::Conflict(
+                    "an Owner-controlled route has no current provider settings",
+                ));
+            }
             let Some(declaration) = declarations.iter().find(|declaration| {
-                declaration.base_url == settings.base_url
+                declaration.provider == settings.provider
+                    && declaration.base_url == settings.base_url
                     && declaration.credential_fingerprint == settings.credential_fingerprint
             }) else {
                 return api_error(Error::Conflict(
-                    "an OpenCode Go route has no active Owner declaration",
+                    "an Owner-controlled route has no active Owner declaration",
                 ));
             };
             owner_extra_usage_declarations.push(factory_native::db::OwnerExtraUsageBinding {
@@ -25822,16 +24581,11 @@ async fn create_intake_subscription_admission(
 
 async fn approve_intake_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<ApproveIntakeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     let principal_label = input.principal_label.as_deref().or(device_label.as_deref());
     if input.expected_plan_hash.len() != 64
         || !input
@@ -25898,6 +24652,16 @@ async fn approve_intake_request(
     }
     let billable = context.mechanism == "MODEL";
     let production = !cfg!(any(test, feature = "test-support"));
+    let subscription_funded = if billable {
+        match provider_is_subscription_funded(&app, &context.profile.roles.implementer.provider)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return api_error(error),
+        }
+    } else {
+        false
+    };
     let subscription_admission_id = match input.subscription_admission_id.clone() {
         Some(admission_id) => Some(admission_id),
         None => match app.db.active_subscription_admission_for_request(&id).await {
@@ -25905,54 +24669,87 @@ async fn approve_intake_request(
             Err(error) => return api_error(error),
         },
     };
-    let monetary_envelope_id = if billable && (production || subscription_admission_id.is_some()) {
-        // Subscription-only policy: MODEL approval requires an exact
-        // Owner-confirmed admission created before assessment. The legacy
-        // billable envelope path is not accepted in production. Office may
-        // omit the id when exactly one active admission is bound to the
-        // request; the start transaction still consumes and validates it.
-        if subscription_admission_id.is_none() {
+    let monetary_envelope_id = if billable && subscription_funded {
+        if subscription_admission_id.is_none() && production {
+            // Subscription-funded MODEL approval requires an exact
+            // Owner-confirmed admission created before assessment. Office may
+            // omit the id when exactly one active admission is bound to the
+            // request; the start transaction still consumes and validates it.
             return api_error(Error::IntakeConflict {
                 code: "SUBSCRIPTION_ADMISSION_REQUIRED",
                 message:
-                    "MODEL execution requires an Owner-confirmed subscription admission created before assessment"
+                    "subscription-funded MODEL execution requires an Owner-confirmed subscription admission created before assessment"
                         .into(),
             });
         }
-        if input.authorized_micros.is_some() {
-            return api_error(Error::IntakeConflict {
-                code: "MONETARY_AUTHORIZATION_NOT_APPLICABLE",
-                message: "subscription execution has no monetary envelope".into(),
-            });
+        if subscription_admission_id.is_some() {
+            if input.authorized_micros.is_some() {
+                return api_error(Error::IntakeConflict {
+                    code: "MONETARY_AUTHORIZATION_NOT_APPLICABLE",
+                    message: "subscription execution has no monetary envelope".into(),
+                });
+            }
+            factory_native::db::NO_BILLABLE_ENVELOPE.to_owned()
+        } else {
+            // Historical test-support envelope path for subscription routes.
+            let envelope = match app
+                .db
+                .inference_envelope_for_request(&context.intake.id)
+                .await
+            {
+                Ok(Some(envelope)) => envelope,
+                Ok(None) => {
+                    return api_error(Error::IntakeConflict {
+                        code: "SUBSCRIPTION_ADMISSION_REQUIRED",
+                        message:
+                            "subscription-funded MODEL execution requires an Owner-confirmed subscription admission created before assessment"
+                                .into(),
+                    });
+                }
+                Err(error) => return api_error(error),
+            };
+            if let Some(authorized_micros) = input.authorized_micros
+                && authorized_micros != envelope.authorized_micros.get()
+            {
+                return api_error(Error::IntakeConflict {
+                    code: "INFERENCE_AUTHORIZATION_CHANGED",
+                    message: "approval changed the operator inference authorization".into(),
+                });
+            }
+            envelope.envelope_id
         }
-        factory_native::db::NO_BILLABLE_ENVELOPE.to_owned()
     } else if billable {
-        // Debug/test-support fixture path retained for deterministic E2E only.
-        let envelope = match app
+        // Billable API-key provider: use the explicit request envelope when
+        // present, otherwise classify the Campaign METERED with no monetary cap.
+        match app
             .db
             .inference_envelope_for_request(&context.intake.id)
             .await
         {
-            Ok(Some(envelope)) => envelope,
+            Ok(Some(envelope)) => {
+                if let Some(authorized_micros) = input.authorized_micros
+                    && authorized_micros != envelope.authorized_micros.get()
+                {
+                    return api_error(Error::IntakeConflict {
+                        code: "INFERENCE_AUTHORIZATION_CHANGED",
+                        message: "approval changed the operator inference authorization".into(),
+                    });
+                }
+                envelope.envelope_id
+            }
             Ok(None) => {
-                return api_error(Error::IntakeConflict {
-                    code: "INFERENCE_AUTHORIZATION_REQUIRED",
-                    message:
-                        "billable execution requires an operator-authorized monetary amount at request creation"
-                            .into(),
-                });
+                if input.authorized_micros.is_some() {
+                    return api_error(Error::IntakeConflict {
+                        code: "INFERENCE_AUTHORIZATION_REQUIRED",
+                        message:
+                            "a monetary authorization amount requires a request-scoped inference envelope created at request creation"
+                                .into(),
+                    });
+                }
+                factory_native::db::NO_BILLABLE_ENVELOPE.to_owned()
             }
             Err(error) => return api_error(error),
-        };
-        if let Some(authorized_micros) = input.authorized_micros
-            && authorized_micros != envelope.authorized_micros.get()
-        {
-            return api_error(Error::IntakeConflict {
-                code: "INFERENCE_AUTHORIZATION_CHANGED",
-                message: "approval changed the operator inference authorization".into(),
-            });
         }
-        envelope.envelope_id
     } else {
         if input.authorized_micros.is_some() {
             return api_error(Error::IntakeConflict {
@@ -26011,16 +24808,10 @@ async fn approve_intake_request(
 
 async fn message_intake_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<IntakeMessageRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, _) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
     let outcome = match app
         .db
         .append_intake_message_or_start_follow_up(
@@ -26035,8 +24826,8 @@ async fn message_intake_request(
         Err(error) => return api_error(error),
     };
     if outcome.created
+        && app.lead_autonomous_start
         && let Some(follow_up) = outcome.follow_up.as_ref()
-        && follow_up.mode == factory_native::intake::IntakeMode::Autonomous
     {
         enqueue_autopilot(&app, &follow_up.id).await;
     }
@@ -26060,16 +24851,11 @@ async fn message_intake_request(
 
 async fn cancel_intake_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<CancelIntakeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     let record = match app.db.intake_request(&id).await {
         Ok(record) => record,
         Err(error) => return api_error(error),
@@ -26094,16 +24880,11 @@ async fn cancel_intake_request(
 
 async fn create_execution_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<ExecutionPolicyRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let (principal_id, device_label) =
-        authenticated_operator(session.as_ref().map(|Extension(device)| device));
+    let principal_id = local_owner_actor();
+    let device_label: Option<String> = None;
     match app
         .db
         .create_execution_policy_grant(factory_native::db::NewExecutionPolicyGrant {
@@ -26113,8 +24894,6 @@ async fn create_execution_policy(
             expected_revision_hash: &input.expected_revision_hash,
             project_config_hash: &input.project_config_hash,
             acknowledge: input.acknowledge,
-            autonomous: input.autonomous,
-            subscription_confirmed: input.subscription_confirmed,
             idempotency_key: &input.idempotency_key,
             principal_id: &principal_id,
             principal_label: device_label.as_deref(),
@@ -26141,13 +24920,9 @@ async fn create_execution_policy(
 
 async fn authorize_campaign(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AuthorizeCampaign>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let campaign = match app.db.campaign(&id).await {
         Ok(campaign) => campaign,
         Err(error) => return api_error(error),
@@ -26224,12 +24999,8 @@ async fn authorize_campaign(
 
 async fn campaign_authorization(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.campaign_authorization(&id).await {
         Ok(record) => Json(record).into_response(),
         Err(error) => api_error(error),
@@ -26238,12 +25009,8 @@ async fn campaign_authorization(
 
 async fn create_campaign_run(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let key = format!("campaign-run:{id}");
     match app.db.create_run(&id, &key).await {
         Ok(run) => (StatusCode::CREATED, Json(run)).into_response(),
@@ -26253,12 +25020,8 @@ async fn create_campaign_run(
 
 async fn create_run_attempt(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let key = format!("run-attempt:{id}");
     match app.db.create_attempt(&id, &key).await {
         Ok(attempt) => (StatusCode::CREATED, Json(attempt)).into_response(),
@@ -26266,67 +25029,39 @@ async fn create_run_attempt(
     }
 }
 
-async fn workers(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn workers(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.workers().await)
 }
 
-async fn candidates(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn candidates(State(app): State<Arc<App>>) -> Response {
     result_list(app.db.candidates().await)
 }
 
 async fn quality_candidate(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.candidate(&id).await {
         Ok(candidate) => Json(candidate).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn quality_receipts(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) && quality_role(&app, &headers).is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn quality_receipts(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     result_list(app.db.quality_receipts(&id).await)
 }
 
 async fn quality_candidate_inspection(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) && quality_role(&app, &headers).is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.candidate_inspection(&id).await {
         Ok(inspection) => Json(inspection).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn quality_gate(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn quality_gate(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String>) -> Response {
     match app.db.gate_for_candidate(&id).await {
         Ok(Some(gate)) => {
             let candidate = match app.db.candidate(&id).await {
@@ -26564,14 +25299,28 @@ fn execution_profile_value(profile: &factory_native::db::ExecutionProfileRecord)
     value
 }
 
-async fn execution_profiles_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn execution_profiles_list(State(app): State<Arc<App>>) -> Response {
+    let registry = match app.db.provider_registry().await {
+        Ok(registry) => registry,
+        Err(error) => return api_error(error),
+    };
+    let supported_routes: Vec<serde_json::Value> = registry
+        .connections()
+        .iter()
+        .filter(|connection| connection.enabled)
+        .flat_map(|connection| {
+            let provider = connection.id.clone();
+            registry
+                .available_models(&connection.id, None)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |model| json!({"provider": provider.clone(), "model": model}))
+        })
+        .collect();
     match app.db.execution_profiles().await {
         Ok(profiles) => Json(json!({
             "profiles": profiles.iter().map(execution_profile_value).collect::<Vec<_>>(),
-            "supportedRoutes": factory_native::execution_profile::SUPPORTED_ROUTES,
+            "supportedRoutes": supported_routes,
         }))
         .into_response(),
         Err(error) => api_error(error),
@@ -26580,12 +25329,8 @@ async fn execution_profiles_list(State(app): State<Arc<App>>, headers: HeaderMap
 
 async fn execution_profile_detail(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.execution_profile(&id).await {
         Ok(profile) => Json(execution_profile_value(&profile)).into_response(),
         Err(error) => api_error(error),
@@ -26594,12 +25339,8 @@ async fn execution_profile_detail(
 
 async fn create_execution_profile(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Json(input): Json<ExecutionProfileRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     if input.expected_revision.is_some() {
         return (
             StatusCode::BAD_REQUEST,
@@ -26627,13 +25368,9 @@ async fn create_execution_profile(
 
 async fn update_execution_profile(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ExecutionProfileRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let Some(expected_revision) = input.expected_revision else {
         return (
             StatusCode::BAD_REQUEST,
@@ -26664,13 +25401,9 @@ async fn update_execution_profile(
 
 async fn set_execution_profile_default(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ExecutionProfileDefaultRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project_id = match input.into_project_id() {
         Ok(project_id) => project_id,
         Err(error) => {
@@ -26689,13 +25422,9 @@ async fn set_execution_profile_default(
 
 async fn clear_execution_profile_default(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<ExecutionProfileDefaultRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let project_id = match input.into_project_id() {
         Ok(project_id) => project_id,
         Err(error) => {
@@ -26714,12 +25443,8 @@ async fn clear_execution_profile_default(
 
 async fn project_execution_profile(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.resolve_project_execution_profile(&id).await {
         Ok(profile) => Json(profile).into_response(),
         Err(error) => api_error(error),
@@ -26775,34 +25500,7 @@ struct AgentSupervisorPolicyDefaultRequest {
     policy: factory_native::agent_roles::AgentSupervisorPolicy,
 }
 
-fn agent_actor(session: Option<Extension<factory_native::db::DeviceSessionRecord>>) -> String {
-    authenticated_operator(session.as_ref().map(|Extension(device)| device)).0
-}
-
-/// Owner-sensitive tool actions require a real browser device session. The
-/// shared bearer token is an operator credential, not an Owner identity, and
-/// the global middleware already enforces CSRF for this non-GET path.
-fn owner_device_actor(
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
-) -> Option<String> {
-    session.map(|Extension(device)| format!("device:{}", device.id))
-}
-
-fn owner_device_required() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "error": "agent tool owner action requires a browser device session",
-            "code": "OWNER_DEVICE_SESSION_REQUIRED"
-        })),
-    )
-        .into_response()
-}
-
-async fn agent_roles_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_roles_list(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_role_views().await {
         Ok(roles) => Json(json!({"roles": roles})).into_response(),
         Err(error) => api_error(error),
@@ -26811,32 +25509,22 @@ async fn agent_roles_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Re
 
 async fn agent_role_detail(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(role): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.agent_role_view(&role).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn agent_model_capabilities(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_model_capabilities(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_model_capabilities().await {
         Ok(capabilities) => Json(json!({"capabilities": capabilities})).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn agent_capability_probes(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_capability_probes(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_capability_probes().await {
         Ok(probes) => Json(json!({"probes": probes})).into_response(),
         Err(error) => api_error(error),
@@ -26845,13 +25533,8 @@ async fn agent_capability_probes(State(app): State<Arc<App>>, headers: HeaderMap
 
 async fn probe_agent_model_capability(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentCapabilityProbeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let provider = input.provider.trim();
     let model = input.model.trim();
     if provider.is_empty() || model.is_empty() {
@@ -26891,7 +25574,7 @@ async fn probe_agent_model_capability(
             factory_native::agent_roles::AgentRoleError::ProviderDisabled(provider.into()),
         ));
     }
-    match factory_native::provider_adapter::ProviderAdapter::from_kind(&settings.kind) {
+    match factory_native::provider_adapter::ProviderAdapter::from_adapter_id(&settings.kind) {
         Some(adapter) if adapter.supports_chat_completions() => {}
         _ => {
             return api_error(Error::AgentRole(
@@ -26901,7 +25584,7 @@ async fn probe_agent_model_capability(
             ));
         }
     }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     let lease = match app
         .db
         .acquire_agent_capability_probe_lease(
@@ -27105,15 +25788,10 @@ async fn probe_agent_model_capability(
 
 async fn update_agent_role(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(role): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentRoleRouteRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app
         .db
         .update_agent_role_route(&role, input.expected_revision, &input.route, &actor)
@@ -27126,15 +25804,10 @@ async fn update_agent_role(
 
 async fn update_agent_role_default(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(role): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentRoleDefaultRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app
         .db
         .update_agent_role_default(&role, input.expected_default_revision, &input.route, &actor)
@@ -27147,14 +25820,9 @@ async fn update_agent_role_default(
 
 async fn reset_agent_role(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(role): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app.db.reset_agent_role_route(&role, &actor).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => api_error(error),
@@ -27163,22 +25831,15 @@ async fn reset_agent_role(
 
 async fn agent_role_audit(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(role): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.agent_role_audit(&role).await {
         Ok(audit) => Json(json!({"audit": audit})).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn agent_policies(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_policies(State(app): State<Arc<App>>) -> Response {
     let runtime = match app.db.agent_runtime_policy_view().await {
         Ok(view) => view,
         Err(error) => return api_error(error),
@@ -27192,14 +25853,9 @@ async fn agent_policies(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
 
 async fn update_agent_runtime_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentRuntimePolicyRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app
         .db
         .update_agent_runtime_policy(input.expected_revision, &input.policy, &actor)
@@ -27212,14 +25868,9 @@ async fn update_agent_runtime_policy(
 
 async fn update_agent_runtime_policy_default(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentRuntimePolicyDefaultRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app
         .db
         .update_agent_runtime_policy_default(input.expected_default_revision, &input.policy, &actor)
@@ -27230,25 +25881,15 @@ async fn update_agent_runtime_policy_default(
     }
 }
 
-async fn reset_agent_runtime_policy(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+async fn reset_agent_runtime_policy(State(app): State<Arc<App>>) -> Response {
+    let actor = local_owner_actor();
     match app.db.reset_agent_runtime_policy(&actor).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn agent_runtime_policy_audit(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_runtime_policy_audit(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_runtime_policy_audit().await {
         Ok(audit) => Json(json!({"audit": audit})).into_response(),
         Err(error) => api_error(error),
@@ -27267,12 +25908,8 @@ fn agent_tool_scope(
 
 async fn agent_tool_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let scope = agent_tool_scope(&query);
     match app.db.agent_tool_grant_policy_view(&scope).await {
         Ok(view) => Json(view).into_response(),
@@ -27282,17 +25919,10 @@ async fn agent_tool_policy(
 
 async fn update_agent_tool_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolPolicyPutRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     let scope = agent_tool_scope(&query);
     match app
         .db
@@ -27312,17 +25942,10 @@ async fn update_agent_tool_policy(
 
 async fn reset_agent_tool_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolPolicyResetRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     let scope = agent_tool_scope(&query);
     match app
         .db
@@ -27336,12 +25959,8 @@ async fn reset_agent_tool_policy(
 
 async fn agent_tool_policy_audit(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolPolicyQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let scope = agent_tool_scope(&query);
     match app.db.agent_tool_grant_policy_audit(&scope).await {
         Ok(audit) => Json(json!({"audit": audit})).into_response(),
@@ -27349,10 +25968,7 @@ async fn agent_tool_policy_audit(
     }
 }
 
-async fn agent_tool_catalog_sources(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_tool_catalog_sources(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_tool_catalog_sources().await {
         Ok(sources) => Json(json!({"sources": sources})).into_response(),
         Err(error) => api_error(error),
@@ -27361,16 +25977,9 @@ async fn agent_tool_catalog_sources(State(app): State<Arc<App>>, headers: Header
 
 async fn register_agent_tool_source(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolSourceRegisterRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     match app
         .db
         .register_agent_tool_source(
@@ -27390,17 +25999,10 @@ async fn register_agent_tool_source(
 
 async fn trust_agent_tool_source(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(source): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolSourceTrustRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     match app
         .db
         .trust_agent_tool_source(&source, &actor, &input.reason)
@@ -27411,10 +26013,7 @@ async fn trust_agent_tool_source(
     }
 }
 
-async fn agent_tool_catalog(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_tool_catalog(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_tool_catalog().await {
         Ok(entries) => Json(json!({"entries": entries})).into_response(),
         Err(error) => api_error(error),
@@ -27423,16 +26022,9 @@ async fn agent_tool_catalog(State(app): State<Arc<App>>, headers: HeaderMap) -> 
 
 async fn register_agent_tool_entry(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolEntryRegisterRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     match app
         .db
         .register_agent_tool_entry(
@@ -27457,12 +26049,8 @@ async fn register_agent_tool_entry(
 
 async fn agent_tool_grants(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolGrantListQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .agent_tool_grants(
@@ -27480,12 +26068,8 @@ async fn agent_tool_grants(
 
 async fn agent_tool_grant(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(grant): AxumPath<String>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.agent_tool_grant(&grant).await {
         Ok(grant) => Json(grant).into_response(),
         Err(error) => api_error(error),
@@ -27494,17 +26078,10 @@ async fn agent_tool_grant(
 
 async fn revoke_agent_tool_grant(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(grant): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolGrantRevokeRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     match app
         .db
         .revoke_agent_tool_grant(&grant, &actor, &input.reason)
@@ -27517,12 +26094,8 @@ async fn revoke_agent_tool_grant(
 
 async fn agent_tool_requests(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolRequestsQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app.db.agent_tool_requests(&query.campaign_id).await {
         Ok(requests) => Json(json!({"requests": requests})).into_response(),
         Err(error) => api_error(error),
@@ -27531,14 +26104,9 @@ async fn agent_tool_requests(
 
 async fn resolve_agent_tool_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolRequestInput>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     let runner_available = tool_replan_runner_available(&app, &input.campaign_id).await;
     let mut resolution = match app
         .db
@@ -27661,12 +26229,8 @@ async fn run_tool_replan_for_app(
 
 async fn agent_tool_owner_requests(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     Query(query): Query<factory_native::agent_tools::AgentToolOwnerRequestsQuery>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match app
         .db
         .agent_tool_owner_requests(query.state.as_deref())
@@ -27679,17 +26243,10 @@ async fn agent_tool_owner_requests(
 
 async fn decide_agent_tool_owner_request(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
     AxumPath(request): AxumPath<String>,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<factory_native::agent_tools::AgentToolOwnerDecisionRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(actor) = owner_device_actor(session) else {
-        return owner_device_required();
-    };
+    let actor = local_owner_actor();
     match app
         .db
         .decide_agent_tool_owner_request(&request, input.approve, &actor, &input.reason)
@@ -27702,14 +26259,9 @@ async fn decide_agent_tool_owner_request(
 
 async fn update_agent_supervisor_policy(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentSupervisorPolicyRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app
         .db
         .update_agent_supervisor_policy(input.expected_revision, &input.policy, &actor)
@@ -27722,14 +26274,9 @@ async fn update_agent_supervisor_policy(
 
 async fn update_agent_supervisor_policy_default(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
     Json(input): Json<AgentSupervisorPolicyDefaultRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+    let actor = local_owner_actor();
     match app
         .db
         .update_agent_supervisor_policy_default(
@@ -27744,28 +26291,15 @@ async fn update_agent_supervisor_policy_default(
     }
 }
 
-async fn reset_agent_supervisor_policy(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let actor = agent_actor(session);
+async fn reset_agent_supervisor_policy(State(app): State<Arc<App>>) -> Response {
+    let actor = local_owner_actor();
     match app.db.reset_agent_supervisor_policy(&actor).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => api_error(error),
     }
 }
 
-async fn agent_supervisor_policy_audit(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn agent_supervisor_policy_audit(State(app): State<Arc<App>>) -> Response {
     match app.db.agent_supervisor_policy_audit().await {
         Ok(audit) => Json(json!({"audit": audit})).into_response(),
         Err(error) => api_error(error),
@@ -27777,6 +26311,7 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
     use serde_json::Value;
+    use std::sync::Mutex;
 
     #[test]
     fn v3_gateway_tools_are_intersected_with_the_declared_pack() {
@@ -28169,7 +26704,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subscription_funding_readiness_is_authenticated_and_never_claims_verification() {
+    async fn subscription_funding_readiness_is_local_and_never_claims_verification() {
         use tower::ServiceExt;
 
         let path = std::env::temp_dir().join(format!(
@@ -28177,23 +26712,11 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let app = test_app(&path).await;
-        let unauthenticated = api_router(app.clone())
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("GET")
-                    .uri("/funding/subscription/opencode-go")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
         let response = api_router(app.clone())
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
-                    .uri("/funding/subscription/opencode-go")
+                    .uri("/funding/providers/opencode-go")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -28227,7 +26750,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
-                    .uri("/funding/subscription/opencode")
+                    .uri("/funding/providers/unknown-provider")
                     .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -28237,19 +26760,6 @@ mod tests {
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
 
         for router in [api_router(app.clone()), office_api_router(app.clone())] {
-            let unauthenticated = router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("GET")
-                        .uri("/intake/requests/missing/funding-readiness")
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
             let missing = router
                 .oneshot(
                     axum::http::Request::builder()
@@ -28269,7 +26779,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn openspec_projection_route_requires_operator_authorization_and_bounds() {
+    async fn openspec_projection_route_is_local_and_bounds() {
         use tower::ServiceExt;
 
         let path = std::env::temp_dir().join(format!(
@@ -28278,19 +26788,6 @@ mod tests {
         ));
         let app = test_app(&path).await;
         for router in [api_router(app.clone()), office_api_router(app.clone())] {
-            let unauthenticated = router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("GET")
-                        .uri("/agentic/requests/missing/openspec")
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
             let missing = router
                 .clone()
                 .oneshot(
@@ -28333,20 +26830,6 @@ mod tests {
                 "artifactContentSha256": "a".repeat(64),
             }))
             .unwrap();
-            let archive_unauthenticated = router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("POST")
-                        .uri("/agentic/requests/missing/openspec/archive")
-                        .header("content-type", "application/json")
-                        .body(axum::body::Body::from(archive_body.clone()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(archive_unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
             let archive_missing = router
                 .clone()
                 .oneshot(
@@ -28642,7 +27125,6 @@ mod tests {
         .unwrap();
         let app = App {
             db,
-            operator_token: "operator".into(),
             worker_bootstrap_token: "bootstrap".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -28654,13 +27136,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -28735,7 +27212,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn office_projections_require_operator_and_return_core_shapes() {
+    async fn office_projections_are_local_and_return_core_shapes() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-office-projections-{}.sqlite",
@@ -28744,7 +27221,6 @@ mod tests {
         let db = Database::open(&path).await.unwrap();
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -28756,13 +27232,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -28771,50 +27242,6 @@ mod tests {
             autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         });
         let router = build_router(app);
-        for uri in [
-            "/office/overview",
-            "/office/decisions",
-            "/campaigns/missing/candidates/missing/diff",
-            "/campaigns/missing/candidates/missing/pull-request?number=1",
-            "/campaigns/missing/candidates/missing/pull-request/diff?number=1",
-            "/campaigns/missing/candidates/missing/pull-request/comments?number=1",
-            "/model/calls/unresolved",
-            "/integrations/github",
-            "/integrations/github/repositories",
-            "/projects/missing/issues",
-            "/projects/missing/issues/1",
-            "/projects/missing/github",
-        ] {
-            let request = axum::http::Request::builder()
-                .uri(uri)
-                .body(axum::body::Body::empty())
-                .unwrap();
-            assert_eq!(
-                router.clone().oneshot(request).await.unwrap().status(),
-                StatusCode::UNAUTHORIZED
-            );
-        }
-        let request = axum::http::Request::builder()
-            .method("PUT")
-            .uri("/integrations/github")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                r#"{"token":"ghp_must_not_be_accepted_without_auth_1234"}"#,
-            ))
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/projects/missing/issues/sync")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
         let request = axum::http::Request::builder()
             .uri("/integrations/github")
             .header("authorization", "Bearer operator-token")
@@ -28962,7 +27389,6 @@ mod tests {
         db.revoke_github_connection("test").await.unwrap();
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -28974,13 +27400,8 @@ mod tests {
             master_key: Some(master_key),
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: Some(root.clone()),
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -29239,7 +27660,6 @@ mod tests {
             .unwrap();
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -29251,13 +27671,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: Some(root.clone()),
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -29267,30 +27682,11 @@ mod tests {
         });
         let router = build_router(app);
 
-        let (status, _) = send(
-            &router,
-            "GET",
-            &format!("/projects/{}/sync", project.id),
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = send(
-            &router,
-            "POST",
-            &format!("/projects/{}/configure", project.id),
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-
         let (status, initial_sync) = send(
             &router,
             "GET",
             &format!("/projects/{}/sync", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29308,7 +27704,7 @@ mod tests {
             &router,
             "POST",
             &format!("/projects/{}/sync", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29318,7 +27714,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/sync", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29329,7 +27725,7 @@ mod tests {
             &router,
             "PUT",
             &format!("/projects/{}/config", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({
                 "expectedRevision": 1,
                 "allowedPaths": ["src"],
@@ -29348,7 +27744,7 @@ mod tests {
             &router,
             "POST",
             &format!("/projects/{}/configure", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29379,7 +27775,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/discovery", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29391,7 +27787,7 @@ mod tests {
             &router,
             "POST",
             &format!("/projects/{}/sync", invalid_project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29413,7 +27809,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/sync", invalid_project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -29425,7 +27821,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegation_api_requires_operator_and_rejects_autonomy() {
+    async fn delegation_api_is_local_and_rejects_autonomy() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-delegation-{}.sqlite",
@@ -29471,7 +27867,6 @@ mod tests {
         let config_hash = db.project_config(&project.id).await.unwrap().config_hash;
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -29483,13 +27878,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -29535,17 +27925,6 @@ mod tests {
             .method("POST")
             .uri("/delegations")
             .header("content-type", "application/json")
-            .body(axum::body::Body::from(delegation_body(true, &project.id)))
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/delegations")
-            .header("content-type", "application/json")
-            .header("authorization", "Bearer operator-token")
             .body(axum::body::Body::from(delegation_body(true, &project.id)))
             .unwrap();
         assert_eq!(
@@ -29701,7 +28080,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quality_routes_reject_missing_or_cross_role_credentials() {
+    async fn quality_receipt_routes_require_service_tokens() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-routes-{}.sqlite",
@@ -29709,7 +28088,6 @@ mod tests {
         ));
         let app = Arc::new(App {
             db: Database::open(&path).await.unwrap(),
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -29721,13 +28099,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -29767,7 +28140,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             router.oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
+            StatusCode::NOT_FOUND,
+            "local owner reads are direct; a service token is not required or privileged"
         );
         let _ = std::fs::remove_file(path);
     }
@@ -29791,7 +28165,6 @@ mod tests {
     ) -> Arc<App> {
         Arc::new(App {
             db: Database::open(path).await.unwrap(),
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -29803,13 +28176,8 @@ mod tests {
             master_key,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -29834,7 +28202,7 @@ mod tests {
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://provider.example/v1".into(),
                     auth_mode: "api_key".into(),
@@ -29859,7 +28227,7 @@ mod tests {
             .acquire_agent_capability_probe_lease(
                 "opencode-go",
                 "deepseek-v4.1-flash",
-                "operator-token",
+                "local-owner",
                 120,
             )
             .await
@@ -29950,7 +28318,7 @@ mod tests {
                 "opencode-go",
                 "deepseek-v4.1-flash",
                 &held_lease,
-                "operator-token",
+                "local-owner",
             )
             .await
             .unwrap();
@@ -30070,7 +28438,7 @@ mod tests {
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "deepseek-v4.1-flash".into(),
                     base_url: format!("http://{address}/v1"),
                     auth_mode: "api_key".into(),
@@ -30154,10 +28522,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_role_and_policy_writes_enforce_browser_csrf() {
+    async fn agent_role_and_policy_writes_are_local_without_browser_session() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
-            "factory-core-agent-roles-csrf-{}.sqlite",
+            "factory-core-agent-roles-local-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
         let app = test_app(&path).await;
@@ -30165,7 +28533,7 @@ mod tests {
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://provider.example/v1".into(),
                     auth_mode: "api_key".into(),
@@ -30185,45 +28553,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let session_token = "a".repeat(32);
-        let csrf_token = "b".repeat(32);
-        let now = chrono::Utc::now().timestamp_millis();
-        let session_hash = factory_native::device_session::sha256_hex(&session_token);
-        let csrf_hash = factory_native::device_session::sha256_hex(&csrf_token);
-        app.db
-            .create_device_session(factory_native::db::NewDeviceSession {
-                id: "agent-role-csrf-session",
-                name: "Agent role CSRF test",
-                session_token_sha256: &session_hash,
-                csrf_token_sha256: &csrf_hash,
-                now_ms: now,
-                expires_at_ms: now + 3_600_000,
-                created_by: "test",
-            })
-            .await
-            .unwrap();
         app.db
             .seed_agent_v3_bridge_fixture()
             .await
-            .expect("the V3 fixture Campaign for a revoke grant");
-        let assignment = app
-            .db
-            .claim_assignment(
-                "csrf-revoke-worker",
-                chrono::Utc::now().timestamp_millis(),
-                30_000,
-            )
-            .await
-            .unwrap()
-            .expect("the fixture attempt is claimable");
-        let revoke_grant_id = assignment
-            .tool_grants
-            .first()
-            .expect("the fixture claim issues a grant")
-            .grant_id
-            .clone();
-        let router = build_router(app.clone());
-        let cookie = format!("factory_session={session_token}; factory_csrf={csrf_token}");
+            .expect("the V3 fixture Campaign");
+        let router = build_router(app);
         let route_body = serde_json::json!({
             "expectedRevision": 1,
             "route": {
@@ -30242,25 +28576,6 @@ mod tests {
             }
         });
 
-        let denied = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("PUT")
-                    .uri("/agent-roles/reviewer_functional")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&route_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-
         let allowed = router
             .clone()
             .oneshot(
@@ -30269,8 +28584,6 @@ mod tests {
                     .uri("/agent-roles/reviewer_functional")
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&route_body).unwrap(),
@@ -30281,22 +28594,6 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
 
-        let denied_reset = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-policies/runtime/reset")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied_reset.status(), StatusCode::FORBIDDEN);
-
         let allowed_reset = router
             .clone()
             .oneshot(
@@ -30305,34 +28602,12 @@ mod tests {
                     .uri("/agent-policies/runtime/reset")
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(allowed_reset.status(), StatusCode::OK);
-
-        let tool_policy_body = serde_json::json!({"reason": "CSRF check"});
-        let denied_tool_reset = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/policy/reset")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&tool_policy_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied_tool_reset.status(), StatusCode::FORBIDDEN);
 
         let allowed_tool_reset = router
             .clone()
@@ -30342,11 +28617,10 @@ mod tests {
                     .uri("/agent-tools/policy/reset")
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
-                        serde_json::to_vec(&tool_policy_body).unwrap(),
+                        serde_json::to_vec(&serde_json::json!({"reason": "local owner reset"}))
+                            .unwrap(),
                     ))
                     .unwrap(),
             )
@@ -30354,291 +28628,49 @@ mod tests {
             .unwrap();
         assert_eq!(allowed_tool_reset.status(), StatusCode::OK);
 
-        let register_source_body = serde_json::json!({
-            "sourceId": "csrf-source",
-            "sourceKind": "MCP_SERVER",
-            "displayName": "CSRF source",
-            "sourceUri": "",
-            "reason": "CSRF owner write",
-        });
-        let registered_source = router
+        let owner_decision = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
-                    .uri("/agent-tools/catalog/sources")
+                    .uri("/agent-tools/owner-requests/missing/decision")
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
-                        serde_json::to_vec(&register_source_body).unwrap(),
+                        serde_json::to_vec(&serde_json::json!({
+                            "approve": true,
+                            "reason": "local owner decision",
+                        }))
+                        .unwrap(),
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(registered_source.status(), StatusCode::CREATED);
+        assert_eq!(owner_decision.status(), StatusCode::NOT_FOUND);
 
-        let trust_source_body = serde_json::json!({"reason": "CSRF trust"});
-        let trusted_source = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/catalog/sources/csrf-source/trust")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&trust_source_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(trusted_source.status(), StatusCode::OK);
-
-        let register_entry_body = serde_json::json!({
-            "toolId": "csrf-source.read",
-            "sourceId": "csrf-source",
-            "capabilityClass": "MCP_READONLY",
-            "readOnly": true,
-            "sideEffects": false,
-            "schemaJson": {"type": "object", "additionalProperties": true},
-            "defaultScope": {},
-            "roles": ["implementer"],
-            "enabled": true,
-            "reason": "CSRF owner write",
-        });
-        let registered_entry = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/catalog")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&register_entry_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(registered_entry.status(), StatusCode::CREATED);
-
-        let mut moved_policy =
-            factory_native::agent_tools::AgentToolAcquisitionPolicy::builtin_default();
-        moved_policy
-            .owner_grant_classes
-            .retain(|class| *class != factory_native::agent_tools::ToolCapabilityClass::Network);
-        moved_policy
-            .auto_grant_classes
-            .push(factory_native::agent_tools::ToolCapabilityClass::Network);
-        let moved_policy_body = serde_json::json!({
-            "expectedRevision": 1,
-            "policy": moved_policy,
-            "reason": "attempt to move an Owner class",
-        });
-        let rejected_policy = router
-            .clone()
+        let bad_origin = router
             .oneshot(
                 axum::http::Request::builder()
                     .method("PUT")
-                    .uri("/agent-tools/policy")
+                    .uri("/agent-roles/reviewer_functional")
                     .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
+                    .header("origin", "http://attacker.example")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
-                        serde_json::to_vec(&moved_policy_body).unwrap(),
+                        serde_json::to_vec(&route_body).unwrap(),
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(rejected_policy.status(), StatusCode::BAD_REQUEST);
-        let rejected_policy: Value = serde_json::from_slice(
-            &axum::body::to_bytes(rejected_policy.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(rejected_policy["code"], "AGENT_TOOL_INVALID");
-
-        let revoke_body = serde_json::json!({"reason": "CSRF revoke"});
-        let bearer_revoke = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(format!("/agent-tools/grants/{revoke_grant_id}/revoke"))
-                    .header("content-type", "application/json")
-                    .header("authorization", "Bearer operator-token")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&revoke_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bearer_revoke.status(), StatusCode::FORBIDDEN);
-        let no_csrf_revoke = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(format!("/agent-tools/grants/{revoke_grant_id}/revoke"))
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&revoke_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(no_csrf_revoke.status(), StatusCode::FORBIDDEN);
-        let owner_revoke = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(format!("/agent-tools/grants/{revoke_grant_id}/revoke"))
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&revoke_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(owner_revoke.status(), StatusCode::OK);
-        let owner_revoke: Value = serde_json::from_slice(
-            &axum::body::to_bytes(owner_revoke.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(owner_revoke["state"], "REVOKED");
-        assert_eq!(
-            app.db
-                .agent_tool_grant(&revoke_grant_id)
-                .await
-                .unwrap()
-                .state,
-            factory_native::agent_tools::AgentToolGrantState::Revoked
-        );
-
-        let owner_decision_body = serde_json::json!({"approve": true, "reason": "CSRF check"});
-        let denied_owner_decision = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/owner-requests/missing/decision")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&owner_decision_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied_owner_decision.status(), StatusCode::FORBIDDEN);
-        let allowed_owner_decision = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/owner-requests/missing/decision")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&owner_decision_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(allowed_owner_decision.status(), StatusCode::NOT_FOUND);
-
-        let probe_body = serde_json::json!({
-            "provider": "opencode-go",
-            "model": "deepseek-v4.1-flash",
-        });
-        let denied_probe = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-roles/model-capabilities/probe")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&probe_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied_probe.status(), StatusCode::FORBIDDEN);
-
-        let allowed_probe = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-roles/model-capabilities/probe")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&probe_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(allowed_probe.status(), StatusCode::CONFLICT);
-        let allowed_probe: Value = serde_json::from_slice(
-            &axum::body::to_bytes(allowed_probe.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            allowed_probe["code"],
-            "AGENT_CAPABILITY_PROBE_CREDENTIAL_REQUIRED"
-        );
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
         let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
-    async fn agent_tool_routes_require_auth_and_return_typed_owner_policy() {
+    async fn agent_tool_routes_are_local_for_owner_and_typed() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-agent-tools-routes-{}.sqlite",
@@ -30647,24 +28679,11 @@ mod tests {
         let app = test_app(&path).await;
         let router = build_router(app);
 
-        let unauthenticated = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/agent-tools/policy")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
         let policy = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/agent-tools/policy")
-                    .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -30698,7 +28717,6 @@ mod tests {
                 axum::http::Request::builder()
                     .method("PUT")
                     .uri("/agent-tools/policy")
-                    .header("authorization", "Bearer operator-token")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&serde_json::json!({
@@ -30712,83 +28730,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(stale.status(), StatusCode::FORBIDDEN);
-        let stale: Value = serde_json::from_slice(
-            &axum::body::to_bytes(stale.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(stale["code"], "OWNER_DEVICE_SESSION_REQUIRED");
-
-        let source = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/catalog/sources")
-                    .header("authorization", "Bearer operator-token")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&serde_json::json!({
-                            "sourceId": "new-mcp",
-                            "sourceKind": "MCP_SERVER",
-                            "displayName": "New MCP",
-                            "sourceUri": "",
-                            "reason": "register for review",
-                        }))
-                        .unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(source.status(), StatusCode::FORBIDDEN);
-
-        let trust = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/catalog/sources/missing/trust")
-                    .header("authorization", "Bearer operator-token")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&serde_json::json!({"reason": "bearer only"})).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(trust.status(), StatusCode::FORBIDDEN);
-
-        let entry = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/catalog")
-                    .header("authorization", "Bearer operator-token")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&serde_json::json!({
-                            "toolId": "bearer.tool",
-                            "sourceId": "workspace",
-                            "capabilityClass": "READ_REPOSITORY",
-                            "readOnly": true,
-                            "sideEffects": false,
-                            "schemaJson": {"type": "object"},
-                            "roles": ["implementer"],
-                            "enabled": true,
-                            "reason": "bearer only",
-                        }))
-                        .unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(entry.status(), StatusCode::FORBIDDEN);
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
 
         let missing_campaign = router
             .clone()
@@ -30796,7 +28738,6 @@ mod tests {
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/agent-tools/requests/resolve")
-                    .header("authorization", "Bearer operator-token")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&serde_json::json!({
@@ -30818,7 +28759,6 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/agent-tools/owner-requests?state=PENDING")
-                    .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -30827,28 +28767,12 @@ mod tests {
         assert_eq!(owner_requests.status(), StatusCode::OK);
 
         let owner_decision_body = serde_json::json!({"approve": true, "reason": "owner review"});
-        let unauthenticated_decision = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/agent-tools/owner-requests/missing/decision")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::to_vec(&owner_decision_body).unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthenticated_decision.status(), StatusCode::UNAUTHORIZED);
         let missing_decision = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/agent-tools/owner-requests/missing/decision")
-                    .header("authorization", "Bearer operator-token")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&owner_decision_body).unwrap(),
@@ -30857,34 +28781,33 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(missing_decision.status(), StatusCode::FORBIDDEN);
+        assert_eq!(missing_decision.status(), StatusCode::NOT_FOUND);
         let grants = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/agent-tools/grants?state=ACTIVE")
-                    .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(grants.status(), StatusCode::OK);
-        let bearer_revoke = router
+        let missing_revoke = router
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/agent-tools/grants/missing/revoke")
-                    .header("authorization", "Bearer operator-token")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
-                        serde_json::to_vec(&serde_json::json!({"reason": "bearer only"})).unwrap(),
+                        serde_json::to_vec(&serde_json::json!({"reason": "missing grant"}))
+                            .unwrap(),
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(bearer_revoke.status(), StatusCode::FORBIDDEN);
+        assert_eq!(missing_revoke.status(), StatusCode::NOT_FOUND);
         let _ = std::fs::remove_file(path);
     }
 
@@ -31005,7 +28928,7 @@ mod tests {
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
                     provider: planner.provider.clone(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: planner.model.clone(),
                     base_url: format!("http://{address}/v1"),
                     auth_mode: "api_key".into(),
@@ -31178,169 +29101,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_bootstrap_issues_cookie_session_and_enforces_csrf_and_revocation() {
+    async fn local_office_access_has_no_user_auth_and_preserves_origin_checks() {
         use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-local-access-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        let router = build_router(app);
 
-        let database_path = std::env::temp_dir().join(format!(
-            "factory-core-browser-session-{}.sqlite",
-            uuid::Uuid::new_v4()
-        ));
-        let code_path = std::env::temp_dir().join(format!(
-            "factory-core-bootstrap-code-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let code = "one-time-owner-confirmation";
-        std::fs::write(
-            &code_path,
-            serde_json::to_vec(&BootstrapCodeRecord {
-                code_sha256: factory_native::device_session::sha256_hex(code),
-                expires_at_ms: chrono::Utc::now().timestamp_millis() + 60_000,
-            })
-            .unwrap(),
+        let projects = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/projects")
+                    .header("host", "localhost:8765")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(projects.status(), StatusCode::OK);
+
+        let access = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/access/status")
+                    .header("host", "localhost:8765")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(access.status(), StatusCode::OK);
+        let access: Value = serde_json::from_slice(
+            &axum::body::to_bytes(access.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
         )
         .unwrap();
-        let app = Arc::new(App {
-            db: Database::open(&database_path).await.unwrap(),
-            operator_token: "operator-token".into(),
-            worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
-            verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
-            verifier_principal: "verifier-process".into(),
-            reviewer_identities: test_reviewer_identities(),
-            lead_fixture_assessor: false,
-            lead_autonomous_start: false,
-            model_gateway: None,
-            tool_gateway: None,
-            master_key: None,
-            github: factory_native::github::GitHubClient::production().unwrap(),
-            github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: Some(code_path.clone()),
-            projects_root: None,
-            allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
-            attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
-            observability: factory_native::observability::ExporterHandle::disabled(),
-            environment_builder: std::sync::RwLock::new(
-                factory_native::planning::environment::unavailable_environment_builder(),
-            ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
-        });
-        let router = build_router(app.clone());
-        let wrong_code = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/bootstrap")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({"code":"wrong-code","deviceName":"Desktop"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(wrong_code.status(), StatusCode::UNAUTHORIZED);
-        let missing_origin = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/bootstrap")
-                    .header("host", "localhost:8765")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({"code":code,"deviceName":"Desktop"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
-        let response = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/bootstrap")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({"code":code,"deviceName":"Desktop"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let cookies: Vec<String> = response
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .map(|value| value.to_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(cookies.len(), 2);
-        assert!(cookies.iter().any(|value| value.contains("HttpOnly")));
-        let session_cookie = cookies
-            .iter()
-            .find(|value| value.starts_with("factory_session="))
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
-        let csrf_cookie = cookies
-            .iter()
-            .find(|value| value.starts_with("factory_csrf="))
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
-        let status = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/projects")
-                    .header("host", "localhost:8765")
-                    .header("cookie", &session_cookie)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(status.status(), StatusCode::OK);
+        assert_eq!(access["local"]["status"], "AVAILABLE");
+        assert!(access["tailscale"]["status"].is_string());
 
-        let unauthenticated = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/projects")
-                    .header("host", "localhost:8765")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-        let reviewer_route = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/quality/candidates/candidate-1/review-config")
-                    .header("host", "localhost:8765")
-                    .header("cookie", &session_cookie)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(reviewer_route.status(), StatusCode::UNAUTHORIZED);
         let bad_origin = router
             .clone()
             .oneshot(
@@ -31348,216 +29151,105 @@ mod tests {
                     .uri("/projects")
                     .header("host", "localhost:8765")
                     .header("origin", "http://attacker.example")
-                    .header("cookie", &session_cookie)
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
         let bad_host = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/projects")
                     .header("host", "attacker.example")
-                    .header("cookie", &session_cookie)
+                    // Tailscale identity headers are never trusted as Factory access.
+                    .header("tailscale-user-login", "owner@example.invalid")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(bad_host.status(), StatusCode::BAD_REQUEST);
-        let ambiguous_auth = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/projects")
-                    .header("host", "localhost:8765")
-                    .header("cookie", &session_cookie)
-                    .header(
-                        "authorization",
-                        "Bearer reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb",
-                    )
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ambiguous_auth.status(), StatusCode::BAD_REQUEST);
 
-        let denied = router
+        for (method, uri) in [
+            ("GET", "/auth/access"),
+            ("GET", "/auth/session"),
+            ("POST", "/auth/logout"),
+            ("POST", "/auth/logout-all"),
+            ("POST", "/auth/rotate"),
+            ("POST", "/auth/bootstrap"),
+            ("GET", "/setup/status"),
+            ("GET", "/core-api/auth/session"),
+            ("GET", "/core-api/auth/access"),
+            ("GET", "/core-api/setup/status"),
+            ("POST", "/core-api/auth/bootstrap"),
+            ("POST", "/core-api/auth/device-challenges"),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("host", "localhost:8765")
+                        .header("origin", "http://localhost:8765")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{method} {uri} must not exist"
+            );
+        }
+
+        let quality_receipt = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
-                    .uri("/auth/logout")
+                    .uri("/quality/receipts")
                     .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", format!("{session_cookie}; {csrf_cookie}"))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-        let csrf = csrf_cookie.split_once('=').unwrap().1;
-        let logout = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/logout")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", format!("{session_cookie}; {csrf_cookie}"))
-                    .header(CSRF_HEADER, csrf)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(logout.status(), StatusCode::NO_CONTENT);
-        let revoked = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/projects")
-                    .header("host", "localhost:8765")
-                    .header("cookie", &session_cookie)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
-        let recovered = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/auth/session")
-                    .header("host", "localhost:8765")
-                    .header("cookie", format!("{session_cookie}; {csrf_cookie}"))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(recovered.status(), StatusCode::OK);
-        assert_eq!(
-            recovered
-                .headers()
-                .get_all(header::SET_COOKIE)
-                .iter()
-                .count(),
-            2
-        );
-        let body = axum::body::to_bytes(recovered.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(session["authenticated"], false);
-        app.db
-            .reset_owner_bootstrap("local-recovery", chrono::Utc::now().timestamp_millis())
-            .await
-            .unwrap();
-        let recovery_code = "one-time-recovery-confirmation";
-        std::fs::write(
-            &code_path,
-            serde_json::to_vec(&BootstrapCodeRecord {
-                code_sha256: factory_native::device_session::sha256_hex(recovery_code),
-                expires_at_ms: chrono::Utc::now().timestamp_millis() + 60_000,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        let reenrolled = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/bootstrap")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
                     .header("content-type", "application/json")
-                    .header("cookie", format!("{session_cookie}; {csrf_cookie}"))
-                    .body(axum::body::Body::from(
-                        serde_json::json!({
-                            "code": recovery_code,
-                            "deviceName": "Recovered workstation"
-                        })
-                        .to_string(),
-                    ))
+                    .body(axum::body::Body::from("{}"))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(reenrolled.status(), StatusCode::OK);
-        let issued_cookies = reenrolled
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .map(|value| value.to_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(issued_cookies.len(), 2);
-        assert!(issued_cookies.iter().any(|value| {
-            value.starts_with("factory_session=") && !value.contains("Max-Age=0")
-        }));
-        assert!(
-            issued_cookies.iter().any(|value| {
-                value.starts_with("factory_csrf=") && !value.contains("Max-Age=0")
-            })
-        );
-        let cookie_header = issued_cookies
-            .iter()
-            .map(|value| value.split(';').next().unwrap())
-            .collect::<Vec<_>>()
-            .join("; ");
-        let body = axum::body::to_bytes(reenrolled.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(session["authenticated"], true);
-        let persisted = router
+        assert_eq!(quality_receipt.status(), StatusCode::UNAUTHORIZED);
+
+        let worker_register = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/auth/session")
+                    .method("POST")
+                    .uri("/worker/register")
                     .header("host", "localhost:8765")
-                    .header("cookie", cookie_header)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(worker_register.status(), StatusCode::UNAUTHORIZED);
+
+        let reviewer_route = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/quality/candidates/candidate-1/review-config")
+                    .header("host", "localhost:8765")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(persisted.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(persisted.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(session["authenticated"], true);
-        let replay = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/bootstrap")
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({
-                            "code": recovery_code,
-                            "deviceName": "Replay"
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(replay.status(), StatusCode::CONFLICT);
-        let _ = std::fs::remove_file(database_path);
-        let _ = std::fs::remove_file(code_path);
+        assert_eq!(reviewer_route.status(), StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
@@ -31615,11 +29307,7 @@ mod tests {
 
         let office_get_routes = [
             "/core-api/health",
-            "/core-api/auth/session",
-            "/core-api/auth/access",
-            "/core-api/auth/devices",
-            "/core-api/auth/devices/audit",
-            "/core-api/setup/status",
+            "/core-api/access/status",
             "/core-api/settings/providers",
             "/core-api/settings/runtime",
             "/core-api/settings/providers/opencode/audit",
@@ -31709,17 +29397,6 @@ mod tests {
             ("POST", "/core-api/intake/requests/missing/cancel"),
             ("POST", "/core-api/projects/missing/execution-policy"),
             ("POST", "/core-api/model/calls/missing/resolve"),
-            ("POST", "/core-api/auth/bootstrap"),
-            ("POST", "/core-api/auth/device-challenges"),
-            ("POST", "/core-api/auth/device-challenges/missing/cancel"),
-            ("POST", "/core-api/auth/device-claims/missing"),
-            ("POST", "/core-api/auth/device-claims/missing/poll"),
-            ("POST", "/core-api/auth/devices/missing/approve"),
-            ("POST", "/core-api/auth/devices/missing/reject"),
-            ("DELETE", "/core-api/auth/devices/missing"),
-            ("POST", "/core-api/auth/logout"),
-            ("POST", "/core-api/auth/logout-all"),
-            ("POST", "/core-api/auth/rotate"),
         ];
         for (method, uri) in office_write_routes {
             let response = api_only_router
@@ -31742,6 +29419,33 @@ mod tests {
                     .get("x-factory-office-route-miss")
                     .is_none(),
                 "Office route was not registered: {method} {uri}"
+            );
+        }
+
+        for (method, uri) in [
+            ("GET", "/core-api/auth/session"),
+            ("GET", "/core-api/auth/access"),
+            ("GET", "/core-api/setup/status"),
+            ("POST", "/core-api/auth/bootstrap"),
+            ("POST", "/core-api/auth/logout-all"),
+        ] {
+            let response = api_only_router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("host", "localhost:8768")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "removed auth route must not be registered: {method} {uri}"
             );
         }
 
@@ -31824,382 +29528,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(office_directory);
     }
 
-    #[tokio::test]
-    async fn office_access_listener_pairs_and_revokes_devices_with_operator_sessions() {
-        use tower::ServiceExt;
-        let path = std::env::temp_dir().join(format!(
-            "factory-core-office-pairing-{}.sqlite",
-            uuid::Uuid::new_v4()
-        ));
-        let app = test_app(&path).await;
-        let owner = factory_native::device_session::issue_owner(
-            &app.db,
-            "Desktop",
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-        .unwrap();
-        let session_cookie = format!("factory_session={}", owner.session_token);
-        let csrf_cookie = format!("factory_csrf={}", owner.csrf_token);
-        let both_cookies = format!("{session_cookie}; {csrf_cookie}");
-        let router = build_office_access_router(Arc::clone(&app), None);
-
-        let empty = || axum::body::Body::empty();
-        let unauthenticated = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/core-api/auth/access")
-                    .header("host", "localhost:8768")
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
-        let access = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/core-api/auth/access")
-                    .header("host", "localhost:8768")
-                    .header("cookie", &session_cookie)
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(access.status(), StatusCode::OK);
-
-        let devices = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/core-api/auth/devices")
-                    .header("host", "localhost:8768")
-                    .header("cookie", &session_cookie)
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(devices.status(), StatusCode::OK);
-        let devices = axum::body::to_bytes(devices.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let devices: Value = serde_json::from_slice(&devices).unwrap();
-        assert_eq!(devices["devices"][0]["current"], true);
-
-        let challenge = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/core-api/auth/device-challenges")
-                    .header("host", "localhost:8768")
-                    .header("origin", "http://localhost:8768")
-                    .header("cookie", &both_cookies)
-                    .header(CSRF_HEADER, &owner.csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(challenge.status(), StatusCode::OK);
-        let challenge = axum::body::to_bytes(challenge.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let challenge: Value = serde_json::from_slice(&challenge).unwrap();
-        let challenge_id = challenge["challengeId"].as_str().unwrap().to_owned();
-        let verification_code = challenge["verificationCode"].as_str().unwrap().to_owned();
-
-        let claim = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(format!("/core-api/auth/device-claims/{challenge_id}"))
-                    .header("host", "localhost:8768")
-                    .header("origin", "http://localhost:8768")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({"deviceName":"Phone"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(claim.status(), StatusCode::OK);
-        let claim = axum::body::to_bytes(claim.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let claim: Value = serde_json::from_slice(&claim).unwrap();
-        assert_eq!(claim["status"], "PENDING");
-        let poll_token = claim["pollToken"].as_str().unwrap().to_owned();
-
-        let approve = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(format!("/core-api/auth/devices/{challenge_id}/approve"))
-                    .header("host", "localhost:8768")
-                    .header("origin", "http://localhost:8768")
-                    .header("cookie", &both_cookies)
-                    .header(CSRF_HEADER, &owner.csrf_token)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({"verificationCode": verification_code}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(approve.status(), StatusCode::OK);
-
-        let poll = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(format!("/core-api/auth/device-claims/{challenge_id}/poll"))
-                    .header("host", "localhost:8768")
-                    .header("origin", "http://localhost:8768")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        serde_json::json!({"pollToken": poll_token}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(poll.status(), StatusCode::OK);
-        let phone_cookie = poll
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .find(|value| value.starts_with("factory_session="))
-            .and_then(|value| value.split(';').next())
-            .unwrap()
-            .to_owned();
-        let poll_body = axum::body::to_bytes(poll.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let poll_body: Value = serde_json::from_slice(&poll_body).unwrap();
-        assert_eq!(poll_body["status"], "APPROVED");
-
-        let devices = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/core-api/auth/devices")
-                    .header("host", "localhost:8768")
-                    .header("cookie", &session_cookie)
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let devices = axum::body::to_bytes(devices.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let devices: Value = serde_json::from_slice(&devices).unwrap();
-        let phone = devices["devices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|device| device["name"] == "Phone")
-            .expect("phone session is listed");
-        assert_eq!(phone["current"], false);
-        let phone_id = phone["id"].as_str().unwrap().to_owned();
-
-        let revoke = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("DELETE")
-                    .uri(format!("/core-api/auth/devices/{phone_id}"))
-                    .header("host", "localhost:8768")
-                    .header("origin", "http://localhost:8768")
-                    .header("cookie", &both_cookies)
-                    .header(CSRF_HEADER, &owner.csrf_token)
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(revoke.status(), StatusCode::NO_CONTENT);
-
-        let revoked = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/core-api/auth/devices")
-                    .header("host", "localhost:8768")
-                    .header("cookie", &phone_cookie)
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
-
-        let audit = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/core-api/auth/devices/audit")
-                    .header("host", "localhost:8768")
-                    .header("cookie", &session_cookie)
-                    .body(empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(audit.status(), StatusCode::OK);
-        let audit = axum::body::to_bytes(audit.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let audit = String::from_utf8(audit.to_vec()).unwrap();
-        assert!(audit.contains("approved"));
-        assert!(audit.contains("revoked"));
-
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[tokio::test]
-    async fn global_revocation_invalidates_delayed_pairing_polls() {
-        use tower::ServiceExt;
-        for operation in ["logout-all", "revoke-all", "recovery"] {
-            let path = std::env::temp_dir().join(format!(
-                "factory-core-pairing-revocation-{}-{}.sqlite",
-                operation,
-                uuid::Uuid::new_v4()
-            ));
-            let app = test_app(&path).await;
-            let now = chrono::Utc::now().timestamp_millis();
-            let owner = factory_native::device_session::issue_owner(&app.db, "Desktop", now)
-                .await
-                .unwrap();
-            let session_cookie = format!("factory_session={}", owner.session_token);
-            let csrf_cookie = format!("factory_csrf={}", owner.csrf_token);
-            let both_cookies = format!("{session_cookie}; {csrf_cookie}");
-            let challenge_id = uuid::Uuid::new_v4().to_string();
-            let poll_token = format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            );
-            app.db
-                .create_device_pairing(
-                    &challenge_id,
-                    "204817",
-                    &owner.session_id,
-                    now,
-                    now.saturating_add(180_000),
-                )
-                .await
-                .unwrap();
-            app.db
-                .claim_device_pairing(
-                    &challenge_id,
-                    &factory_native::device_session::sha256_hex(&poll_token),
-                    "Phone",
-                    now + 1,
-                )
-                .await
-                .unwrap();
-            app.db
-                .decide_device_pairing(
-                    &challenge_id,
-                    true,
-                    Some("204817"),
-                    &owner.session_id,
-                    now + 2,
-                )
-                .await
-                .unwrap();
-            let router = build_office_access_router(Arc::clone(&app), None);
-            let mutation = match operation {
-                "recovery" => app
-                    .db
-                    .reset_owner_bootstrap("local-recovery", now + 3)
-                    .await
-                    .map(|_| ()),
-                route => {
-                    let uri = if route == "logout-all" {
-                        "/core-api/auth/logout-all"
-                    } else {
-                        "/core-api/auth/devices/revoke-all"
-                    };
-                    let response = router
-                        .clone()
-                        .oneshot(
-                            axum::http::Request::builder()
-                                .method("POST")
-                                .uri(uri)
-                                .header("host", "localhost:8768")
-                                .header("origin", "http://localhost:8768")
-                                .header("cookie", &both_cookies)
-                                .header(CSRF_HEADER, &owner.csrf_token)
-                                .header("content-type", "application/json")
-                                .body(axum::body::Body::from("{}"))
-                                .unwrap(),
-                        )
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status(), StatusCode::NO_CONTENT, "{operation}");
-                    Ok(())
-                }
-            };
-            mutation.expect("global revocation operation succeeds");
-
-            let poll = router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("POST")
-                        .uri(format!("/core-api/auth/device-claims/{challenge_id}/poll"))
-                        .header("host", "localhost:8768")
-                        .header("origin", "http://localhost:8768")
-                        .header("content-type", "application/json")
-                        .body(axum::body::Body::from(
-                            serde_json::json!({"pollToken": poll_token}).to_string(),
-                        ))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(poll.status(), StatusCode::OK, "{operation}");
-            assert_eq!(
-                poll.headers().get_all(header::SET_COOKIE).iter().count(),
-                0,
-                "{operation} must not issue a device session"
-            );
-            let body = axum::body::to_bytes(poll.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["status"], "CANCELLED", "{operation}");
-
-            let access = router
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri("/core-api/auth/access")
-                        .header("host", "localhost:8768")
-                        .header("cookie", &session_cookie)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(access.status(), StatusCode::UNAUTHORIZED, "{operation}");
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
     #[test]
     fn github_gateway_arguments_are_bound_to_the_project_repository() {
         assert!(github_arguments_match_scope(
@@ -32250,38 +29578,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_gateway_status_requires_operator_and_reports_disabled() {
+    async fn tool_gateway_status_is_local_and_reports_disabled() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-tool-gateway-status-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
         let router = build_router(test_app(&path).await);
-        for bearer in [
-            None,
-            Some("Bearer wrong-token"),
-            Some("Bearer bootstrap-bootstrap-bootstrap-1234"),
-        ] {
-            let mut request = axum::http::Request::builder().uri("/tool_gateway/status");
-            if let Some(bearer) = bearer {
-                request = request.header("authorization", bearer);
-            }
-            assert_eq!(
-                router
-                    .clone()
-                    .oneshot(request.body(axum::body::Body::empty()).unwrap())
-                    .await
-                    .unwrap()
-                    .status(),
-                StatusCode::UNAUTHORIZED,
-                "{bearer:?}"
-            );
-        }
         let response = router
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/tool_gateway/status")
-                    .header("authorization", "Bearer operator-token")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -32369,40 +29676,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn participant_routes_require_operator_credentials_and_validate_filters() {
+    async fn participant_routes_are_local_and_validate_filters() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-participant-routes-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
         let router = build_router(test_app(&path).await);
-        for uri in [
-            "/office/participants",
-            "/provider/sessions/missing/tool_events",
-        ] {
-            for bearer in [
-                None,
-                Some("Bearer wrong-token"),
-                Some("Bearer bootstrap-bootstrap-bootstrap-1234"),
-                Some("Bearer verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa"),
-                Some("Bearer reviewer-token-bbbbbbbbbbbbbbbbbbbbbbbb"),
-            ] {
-                let mut request = axum::http::Request::builder().uri(uri);
-                if let Some(bearer) = bearer {
-                    request = request.header("authorization", bearer);
-                }
-                assert_eq!(
-                    router
-                        .clone()
-                        .oneshot(request.body(axum::body::Body::empty()).unwrap())
-                        .await
-                        .unwrap()
-                        .status(),
-                    StatusCode::UNAUTHORIZED,
-                    "{uri} with {bearer:?}"
-                );
-            }
-        }
 
         for uri in [
             "/office/participants?role=ADMIN",
@@ -32416,7 +29696,6 @@ mod tests {
         ] {
             let request = axum::http::Request::builder()
                 .uri(uri)
-                .header("authorization", "Bearer operator-token")
                 .body(axum::body::Body::empty())
                 .unwrap();
             assert_eq!(
@@ -32428,7 +29707,6 @@ mod tests {
 
         let request = axum::http::Request::builder()
             .uri("/office/participants?limit=1&role=implementer&status=active")
-            .header("authorization", "Bearer operator-token")
             .body(axum::body::Body::empty())
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();
@@ -32448,7 +29726,6 @@ mod tests {
 
         let request = axum::http::Request::builder()
             .uri("/provider/sessions/missing/tool_events")
-            .header("authorization", "Bearer operator-token")
             .body(axum::body::Body::empty())
             .unwrap();
         assert_eq!(
@@ -32459,7 +29736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agentic_plan_and_spec_routes_require_operator_credentials() {
+    async fn agentic_plan_and_spec_routes_are_local_and_validate() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-agentic-spec-routes-{}.sqlite",
@@ -32572,15 +29849,14 @@ mod tests {
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from(body))
                 .unwrap();
-            assert_eq!(
+            assert_ne!(
                 router.clone().oneshot(request).await.unwrap().status(),
                 StatusCode::UNAUTHORIZED,
-                "{method} {uri} must require the operator credential"
+                "{method} {uri} must be reachable through local operator access"
             );
         }
         let request = axum::http::Request::builder()
             .uri("/agentic/skills/refresh")
-            .header("authorization", "Bearer operator-token")
             .body(axum::body::Body::empty())
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();
@@ -32600,7 +29876,6 @@ mod tests {
         let request = axum::http::Request::builder()
             .uri("/agentic/skills/refresh")
             .method("POST")
-            .header("authorization", "Bearer operator-token")
             .body(axum::body::Body::empty())
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();
@@ -32618,7 +29893,6 @@ mod tests {
         let request = axum::http::Request::builder()
             .uri("/agentic/requests/missing/spec/freeze")
             .method("POST")
-            .header("authorization", "Bearer operator-token")
             .header("content-type", "application/json")
             .body(axum::body::Body::from(
                 r#"{"expected_spec_sha256":"not-a-sha"}"#,
@@ -32639,7 +29913,6 @@ mod tests {
         ));
         let app = App {
             db: Database::open(&path).await.unwrap(),
-            operator_token: "operator".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -32651,13 +29924,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -32696,7 +29964,6 @@ mod tests {
         ));
         let app = Arc::new(App {
             db: Database::open(&path).await.unwrap(),
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -32708,13 +29975,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -32846,7 +30108,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_call_resolution_endpoint_is_owner_only_reasoned_and_audited() {
+    async fn model_call_resolution_endpoint_is_local_reasoned_and_audited() {
         use tower::ServiceExt;
 
         let path = std::env::temp_dir().join(format!(
@@ -32884,55 +30146,24 @@ mod tests {
         pool.close().await;
 
         let router = build_router(Arc::clone(&app));
-        async fn resolve(
-            router: &axum::Router,
-            authorization: Option<&str>,
-            reason: &str,
-        ) -> axum::response::Response {
-            let mut request = axum::http::Request::builder()
+        async fn resolve(router: &axum::Router, reason: &str) -> axum::response::Response {
+            let request = axum::http::Request::builder()
                 .method("POST")
                 .uri("/model/calls/model-call-http/resolve")
-                .header("content-type", "application/json");
-            if let Some(authorization) = authorization {
-                request = request.header("authorization", format!("Bearer {authorization}"));
-            }
-            router
-                .clone()
-                .oneshot(
-                    request
-                        .body(axum::body::Body::from(
-                            serde_json::json!({
-                                "actor": "operator",
-                                "reason": reason,
-                            })
-                            .to_string(),
-                        ))
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "actor": "operator",
+                        "reason": reason,
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            router.clone().oneshot(request).await.unwrap()
         }
 
         assert_eq!(
-            resolve(&router, None, "owner reason").await.status(),
-            StatusCode::UNAUTHORIZED,
-            "an unauthenticated caller must not resolve a model reservation"
-        );
-        assert_eq!(
-            resolve(
-                &router,
-                Some("bootstrap-bootstrap-bootstrap-1234"),
-                "owner reason"
-            )
-            .await
-            .status(),
-            StatusCode::UNAUTHORIZED,
-            "a non-owner role token must not resolve a model reservation"
-        );
-        assert_eq!(
-            resolve(&router, Some("operator-token"), "  ")
-                .await
-                .status(),
+            resolve(&router, "  ").await.status(),
             StatusCode::BAD_REQUEST,
             "a blank reason must be refused"
         );
@@ -32949,13 +30180,9 @@ mod tests {
         );
 
         assert_eq!(
-            resolve(
-                &router,
-                Some("operator-token"),
-                "provider aborted before usage"
-            )
-            .await
-            .status(),
+            resolve(&router, "provider aborted before usage")
+                .await
+                .status(),
             StatusCode::NO_CONTENT
         );
         assert_eq!(app.db.unresolved_model_call_budget().await.unwrap(), (0, 0));
@@ -32981,9 +30208,7 @@ mod tests {
         assert!(audit.detail.contains("actor=operator"));
         assert!(audit.detail.contains("provider aborted before usage"));
         assert_eq!(
-            resolve(&router, Some("operator-token"), "again")
-                .await
-                .status(),
+            resolve(&router, "again").await.status(),
             StatusCode::CONFLICT
         );
 
@@ -33034,7 +30259,6 @@ mod tests {
             .unwrap();
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -33046,13 +30270,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -33148,18 +30367,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-        let response = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri(format!("/projects/{}/refs", project.id))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
         let response = router
             .oneshot(request(format!("/projects/{}/refs", project.id)))
@@ -33275,7 +30482,6 @@ mod tests {
 
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -33287,13 +30493,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -33551,8 +30752,13 @@ mod tests {
 
         let app = test_app(&path).await;
         for (provider, kind, model, is_default) in [
-            ("opencode-go", "opencode", "deepseek-v4.1-flash", true),
-            ("codex", "codex", "gpt-6-luna", false),
+            (
+                "opencode-go",
+                "openai-chat-completions",
+                "deepseek-v4.1-flash",
+                true,
+            ),
+            ("codex", "codex-app-server", "gpt-6-luna", false),
         ] {
             app.db
                 .save_provider_settings(
@@ -33586,35 +30792,23 @@ mod tests {
             .unwrap();
         let router = build_router(app);
 
-        let (status, _) = send(&router, "GET", "/execution-profiles", None, None).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = send(
-            &router,
-            "POST",
-            "/execution-profiles",
-            None,
-            Some(profile_body("Denied")),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-
         let (status, list) = send(
             &router,
             "GET",
             "/execution-profiles",
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list["profiles"].as_array().map(Vec::len), Some(0));
-        assert_eq!(list["supportedRoutes"].as_array().map(Vec::len), Some(3));
+        assert_eq!(list["supportedRoutes"].as_array().map(Vec::len), Some(2));
 
         let (status, created) = send(
             &router,
             "POST",
             "/execution-profiles",
-            Some("operator-token"),
+            Some("local-owner"),
             Some(profile_body("Balanced")),
         )
         .await;
@@ -33634,7 +30828,7 @@ mod tests {
             &router,
             "GET",
             &format!("/execution-profiles/{profile_id}"),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -33646,7 +30840,7 @@ mod tests {
             &router,
             "POST",
             &format!("/execution-profiles/{profile_id}/default"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({"scope": "global"})),
         )
         .await;
@@ -33658,7 +30852,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/execution-profile", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -33674,7 +30868,7 @@ mod tests {
             &router,
             "PUT",
             &format!("/execution-profiles/{profile_id}"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(update),
         )
         .await;
@@ -33688,7 +30882,7 @@ mod tests {
             &router,
             "PUT",
             &format!("/execution-profiles/{profile_id}"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(stale),
         )
         .await;
@@ -33699,7 +30893,7 @@ mod tests {
             &router,
             "POST",
             "/execution-profiles",
-            Some("operator-token"),
+            Some("local-owner"),
             Some(profile_body("Conservative")),
         )
         .await;
@@ -33709,7 +30903,7 @@ mod tests {
             &router,
             "POST",
             &format!("/execution-profiles/{second_id}/default"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({"scope": "project", "project_id": project.id})),
         )
         .await;
@@ -33718,7 +30912,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/execution-profile", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -33729,7 +30923,7 @@ mod tests {
             &router,
             "GET",
             &format!("/execution-profiles/{profile_id}"),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -33739,7 +30933,7 @@ mod tests {
             &router,
             "DELETE",
             &format!("/execution-profiles/{second_id}/default"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({"scope": "project", "project_id": project.id})),
         )
         .await;
@@ -33748,7 +30942,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/execution-profile", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -33759,7 +30953,7 @@ mod tests {
             &router,
             "DELETE",
             &format!("/execution-profiles/{profile_id}/default"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({"scope": "global"})),
         )
         .await;
@@ -33768,7 +30962,7 @@ mod tests {
             &router,
             "GET",
             &format!("/projects/{}/execution-profile", project.id),
-            Some("operator-token"),
+            Some("local-owner"),
             None,
         )
         .await;
@@ -33776,19 +30970,20 @@ mod tests {
 
         let mut unsupported = profile_body("Unsupported");
         unsupported["roles"]["lead"] = role("other-provider", "deepseek-v4.1-flash");
-        let (status, error) = send(
+        let (status, draft) = send(
             &router,
             "POST",
             "/execution-profiles",
-            Some("operator-token"),
+            Some("local-owner"),
             Some(unsupported),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(draft["executable"], false);
         assert!(
-            error["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("unsupported"))
+            draft["warnings"]
+                .as_array()
+                .is_some_and(|warnings| !warnings.is_empty())
         );
 
         let mut draft = profile_body("Draft");
@@ -33798,7 +30993,7 @@ mod tests {
             &router,
             "POST",
             "/execution-profiles",
-            Some("operator-token"),
+            Some("local-owner"),
             Some(draft),
         )
         .await;
@@ -33821,7 +31016,7 @@ mod tests {
             &router,
             "POST",
             &format!("/execution-profiles/{draft_id}/default"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({"scope": "global"})),
         )
         .await;
@@ -33833,7 +31028,7 @@ mod tests {
             &router,
             "POST",
             "/execution-profiles",
-            Some("operator-token"),
+            Some("local-owner"),
             Some(cross),
         )
         .await;
@@ -33851,7 +31046,7 @@ mod tests {
             &router,
             "POST",
             &format!("/execution-profiles/{cross_id}/default"),
-            Some("operator-token"),
+            Some("local-owner"),
             Some(json!({"scope": "global"})),
         )
         .await;
@@ -34045,7 +31240,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn operator_approval_endpoint_is_authenticated_and_replay_safe() {
+    async fn operator_approval_endpoint_is_local_and_replay_safe() {
         use tower::ServiceExt;
 
         let path = std::env::temp_dir().join(format!(
@@ -34158,7 +31353,6 @@ mod tests {
         .await;
         let app = Arc::new(App {
             db,
-            operator_token: "operator-token".into(),
             worker_bootstrap_token: "bootstrap-bootstrap-bootstrap-1234".into(),
             verifier_token: "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             verifier_principal: "verifier-process".into(),
@@ -34170,13 +31364,8 @@ mod tests {
             master_key: None,
             github: factory_native::github::GitHubClient::production().unwrap(),
             github_sync: tokio::sync::Mutex::new(()),
-            enrollment_code_file: None,
             projects_root: None,
             allow_insecure_git: false,
-            setup: Mutex::new(SetupState {
-                failures: 0,
-                blocked_until_ms: 0,
-            }),
             attempt_grant_key: b"attempt-grant-key-0123456789abcdef".to_vec(),
             observability: factory_native::observability::ExporterHandle::disabled(),
             environment_builder: std::sync::RwLock::new(
@@ -34189,27 +31378,6 @@ mod tests {
         let mut body = expected.clone();
         body["idempotency_key"] = json!("api-approval");
         let request_body = serde_json::to_vec(&body).unwrap();
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri(&approve_uri)
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(request_body.clone()))
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri(&approve_uri)
-            .header("content-type", "application/json")
-            .header("authorization", "Bearer bootstrap-bootstrap-bootstrap-1234")
-            .body(axum::body::Body::from(request_body.clone()))
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
         let mut forged = body.clone();
         forged["actor"] = json!("forged-operator");
         let request = axum::http::Request::builder()
@@ -34245,7 +31413,7 @@ mod tests {
         .unwrap();
         let campaign_id = approved["campaign"]["id"].as_str().unwrap().to_string();
         let run_id = approved["run"]["id"].as_str().unwrap().to_string();
-        assert_eq!(approved["evidence"]["principal_id"], "operator-token");
+        assert_eq!(approved["evidence"]["principal_id"], LOCAL_OWNER_ACTOR);
         assert_eq!(approved["evidence"]["mode"], "OPERATOR");
         let runs_before = app
             .db
@@ -34368,7 +31536,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(withdrawal["principal_id"], "operator-token");
+        assert_eq!(withdrawal["principal_id"], LOCAL_OWNER_ACTOR);
         let request = axum::http::Request::builder()
             .uri(format!("/lead/requests/{withdrawn_request}"))
             .header("authorization", "Bearer operator-token")
@@ -34389,7 +31557,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_model_discovery_is_authenticated_typed_and_real() {
+    async fn provider_model_discovery_is_typed_and_real() {
         use factory_native::db::ProviderSettingsWrite;
         use std::io::Write;
         use tower::ServiceExt;
@@ -34440,7 +31608,7 @@ mod tests {
             .save_provider_settings(
                 &ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "deepseek-v4.1-flash".into(),
                     base_url: base_url.clone(),
                     auth_mode: "api_key".into(),
@@ -34464,7 +31632,7 @@ mod tests {
             .save_provider_settings(
                 &ProviderSettingsWrite {
                     provider: "codex".into(),
-                    kind: "codex".into(),
+                    kind: "codex-app-server".into(),
                     model: "gpt-6-luna".into(),
                     base_url: "https://api.openai.com/v1".into(),
                     auth_mode: "api_key".into(),
@@ -34485,18 +31653,6 @@ mod tests {
             .await
             .unwrap();
         let router = build_router(Arc::clone(&app));
-
-        let unauthorized = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/settings/providers/opencode-go/models")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let response = router
             .clone()
@@ -34519,7 +31675,7 @@ mod tests {
             discovery["models"],
             json!(["deepseek-v4.1-flash", "discovered-model"])
         );
-        assert_eq!(discovery["source"], "OPENCODE_GO_CATALOG_URL");
+        assert_eq!(discovery["source"], "SIBLING_CATALOG_URL");
         assert_eq!(
             discovery["catalogUrl"],
             format!("{}/v1/models", base_url.trim_end_matches("/openai/v1")).as_str()
@@ -34839,8 +31995,8 @@ mod tests {
                 operations: operations(),
                 progress: progress(),
                 auto_start: AutoStartPolicy {
-                    enabled: false,
-                    risk_classes: Vec::new(),
+                    enabled: true,
+                    risk_classes: vec![factory_native::lead::RiskClass::R0],
                 },
             }
         }
@@ -35021,21 +32177,21 @@ mod tests {
             for (provider, kind, model, base_url, is_default) in [
                 (
                     "opencode-go",
-                    "opencode",
+                    "openai-chat-completions",
                     "deepseek-v4.1-flash",
                     opencode_go_base_url,
                     true,
                 ),
                 (
                     "codex",
-                    "codex",
+                    "codex-app-server",
                     "gpt-6-luna",
                     "https://provider.example/v1",
                     false,
                 ),
                 (
                     "opencode",
-                    "opencode",
+                    "openai-chat-completions",
                     "deepseek-v4.1-flash",
                     opencode_base_url,
                     false,
@@ -35105,7 +32261,7 @@ mod tests {
             uri: &str,
             body: Option<Value>,
         ) -> (StatusCode, Value) {
-            send_as(router, method, uri, "operator-token", body).await
+            send_as(router, method, uri, "local-owner", body).await
         }
 
         async fn send_as(
@@ -35209,8 +32365,6 @@ mod tests {
                     "expected_revision": profile.revision,
                     "expected_revision_hash": profile.content_hash,
                     "project_config_hash": fixture.config.config_hash,
-                    "autonomous": true,
-                    "subscription_confirmed": true,
                     "acknowledge": true,
                     "idempotency_key": "autonomous-policy-api-key",
                 })),
@@ -35232,7 +32386,6 @@ mod tests {
                 "project_id": fixture.project_id,
                 "objective": "Implement a bounded intake endpoint.",
                 "execution_profile_id": fixture.profile.id,
-                "mode": "REVIEW_PLAN",
                 "idempotency_key": key,
             });
             if let Some(authorized_micros) = authorized_micros {
@@ -35300,7 +32453,7 @@ mod tests {
                 repository: config.repository.clone(),
                 base_commit: config.base_commit.clone(),
                 objective: lead.objective.clone(),
-                objective_sha256: factory_native::device_session::sha256_hex(&lead.objective),
+                objective_sha256: sha256_hex(&lead.objective),
                 provider: grant.route.provider.clone(),
                 model: grant.route.model.clone(),
                 allowed_paths: config.allowed_paths.clone(),
@@ -35376,10 +32529,9 @@ mod tests {
 
         #[cfg(feature = "test-support")]
         #[tokio::test]
-        async fn campaign_telemetry_route_requires_operator_and_serves_a_seeded_campaign() {
+        async fn campaign_telemetry_route_is_local_and_serves_a_seeded_campaign() {
             use axum::body::Body;
             use axum::http::{Request, StatusCode};
-            use tower::ServiceExt;
 
             // Normal Core fixture APIs only: a real temporary project, a normal
             // Action and a normal (truthfully BLOCKED_AUTHORIZATION) Campaign.
@@ -35419,7 +32571,7 @@ mod tests {
                     build_office_access_router(fixture.app.clone(), None),
                 ),
             ] {
-                let no_token = router
+                let local = router
                     .clone()
                     .oneshot(
                         Request::builder()
@@ -35431,27 +32583,9 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    no_token.status(),
-                    StatusCode::UNAUTHORIZED,
-                    "{label}: telemetry requires the operator bearer"
-                );
-
-                let wrong_token = router
-                    .clone()
-                    .oneshot(
-                        Request::builder()
-                            .method("GET")
-                            .uri(telemetry.as_str())
-                            .header("authorization", "Bearer wrong-token")
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    wrong_token.status(),
-                    StatusCode::UNAUTHORIZED,
-                    "{label}: a wrong bearer is never accepted"
+                    local.status(),
+                    StatusCode::OK,
+                    "{label}: local operator telemetry needs no bearer or cookie"
                 );
 
                 let missing = router
@@ -35460,7 +32594,6 @@ mod tests {
                         Request::builder()
                             .method("GET")
                             .uri("/campaigns/does-not-exist/telemetry")
-                            .header("authorization", "Bearer operator-token")
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -35477,7 +32610,6 @@ mod tests {
                         Request::builder()
                             .method("GET")
                             .uri(telemetry.as_str())
-                            .header("authorization", "Bearer operator-token")
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -35515,7 +32647,6 @@ mod tests {
                     Request::builder()
                         .method("GET")
                         .uri(format!("/core-api/campaigns/{}/telemetry", campaign.id))
-                        .header("authorization", "Bearer operator-token")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -35530,10 +32661,9 @@ mod tests {
 
         #[cfg(feature = "test-support")]
         #[tokio::test]
-        async fn campaign_progress_routes_list_and_resolve_holds_with_operator_auth() {
+        async fn campaign_progress_routes_are_local_and_resolve_holds() {
             use axum::body::Body;
             use axum::http::{Request, StatusCode};
-            use tower::ServiceExt;
 
             let fixture = setup_with_projects_root(
                 None,
@@ -35594,30 +32724,12 @@ mod tests {
                     "unit-office",
                 ),
             ] {
-                let unauthorized = router
-                    .clone()
-                    .oneshot(
-                        Request::builder()
-                            .method("GET")
-                            .uri(progress_uri.as_str())
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    unauthorized.status(),
-                    StatusCode::UNAUTHORIZED,
-                    "{label}: progress projection requires the operator bearer"
-                );
-
                 let read = router
                     .clone()
                     .oneshot(
                         Request::builder()
                             .method("GET")
                             .uri(progress_uri.as_str())
-                            .header("authorization", "Bearer operator-token")
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -35658,7 +32770,6 @@ mod tests {
                         Request::builder()
                             .method("GET")
                             .uri("/campaigns/does-not-exist/progress")
-                            .header("authorization", "Bearer operator-token")
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -35676,7 +32787,6 @@ mod tests {
                         Request::builder()
                             .method("POST")
                             .uri(resolve_uri.as_str())
-                            .header("authorization", "Bearer operator-token")
                             .header("content-type", "application/json")
                             .body(Body::from(
                                 json!({"resolution": "OPERATOR", "reason": "   "}).to_string(),
@@ -35693,7 +32803,6 @@ mod tests {
                         Request::builder()
                             .method("POST")
                             .uri(resolve_uri.as_str())
-                            .header("authorization", "Bearer operator-token")
                             .header("content-type", "application/json")
                             .body(Body::from(
                                 json!({
@@ -35715,7 +32824,10 @@ mod tests {
                 .unwrap();
                 assert_eq!(resolved_body["workItemId"].as_str(), Some(work_item_id));
                 assert_eq!(resolved_body["resolution"].as_str(), Some("OPERATOR"));
-                assert_eq!(resolved_body["resolvedBy"].as_str(), Some("operator-token"));
+                assert_eq!(
+                    resolved_body["resolvedBy"].as_str(),
+                    Some(LOCAL_OWNER_ACTOR)
+                );
                 assert!(resolved_body["resolvedAt"].as_str().is_some());
 
                 let replay = router
@@ -35724,7 +32836,6 @@ mod tests {
                         Request::builder()
                             .method("POST")
                             .uri(resolve_uri.as_str())
-                            .header("authorization", "Bearer operator-token")
                             .header("content-type", "application/json")
                             .body(Body::from(
                                 json!({
@@ -35744,7 +32855,6 @@ mod tests {
                         Request::builder()
                             .method("GET")
                             .uri(progress_uri.as_str())
-                            .header("authorization", "Bearer operator-token")
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -35774,7 +32884,6 @@ mod tests {
                     Request::builder()
                         .method("GET")
                         .uri(format!("/core-api/campaigns/{}/progress", campaign.id))
-                        .header("authorization", "Bearer operator-token")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -35880,7 +32989,7 @@ mod tests {
                     Some(&profile.id),
                     IntakeMode::Autonomous,
                     "auto-repair-intake",
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -36041,7 +33150,6 @@ mod tests {
 
         #[tokio::test]
         async fn license_evidence_review_fails_closed_before_any_model_call() {
-            use tower::ServiceExt;
             let fixture = setup().await;
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
@@ -36052,9 +33160,9 @@ mod tests {
                     &fixture.project_id,
                     "Review the exact ed licence evidence.",
                     Some(&fixture.profile.id),
-                    factory_native::intake::IntakeMode::ReviewPlan,
+                    factory_native::intake::IntakeMode::Autonomous,
                     "license-review-prevalidation",
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -36100,7 +33208,7 @@ mod tests {
                     &delegation.id,
                     "APPROVE_DELEGATION",
                     "owner delegate",
-                    "operator-token",
+                    "local-owner",
                 )
                 .await
                 .unwrap();
@@ -36165,7 +33273,7 @@ mod tests {
                     &wrong.id,
                     "APPROVE_DELEGATION",
                     "owner delegate",
-                    "operator-token",
+                    "local-owner",
                 )
                 .await
                 .unwrap();
@@ -36199,7 +33307,6 @@ mod tests {
 
         #[tokio::test]
         async fn license_evidence_review_does_not_replay_a_lead_only_reservation() {
-            use tower::ServiceExt;
             let fixture = setup().await;
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
@@ -36210,9 +33317,9 @@ mod tests {
                     &fixture.project_id,
                     "Replay the exact ed licence evidence review.",
                     Some(&fixture.profile.id),
-                    factory_native::intake::IntakeMode::ReviewPlan,
+                    factory_native::intake::IntakeMode::Autonomous,
                     "license-review-replay",
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -36258,7 +33365,7 @@ mod tests {
                     &delegation.id,
                     "APPROVE_DELEGATION",
                     "owner delegate",
-                    "operator-token",
+                    "local-owner",
                 )
                 .await
                 .unwrap();
@@ -37077,7 +34184,32 @@ mod tests {
                     .find(|message| message["role"] == "user")
                     .and_then(|message| message["content"].as_str())
                     .unwrap_or_default();
-                let content = if system.contains("Software Factory Planner") {
+                let content = if system.contains("Semantic Assessor") {
+                    json!({
+                        "requestKind": "CHANGE",
+                        "route": "DIRECT",
+                        "assurance": "STANDARD",
+                        "stack": {
+                            "languages": ["rust"],
+                            "packageManagers": ["cargo"],
+                            "buildTools": ["cargo"],
+                            "evidenceRefs": ["Cargo.toml"],
+                            "confidence": "high"
+                        },
+                        "files": [],
+                        "domains": [],
+                        "risk": "low",
+                        "ambiguous": false,
+                        "architectureUncertainty": false,
+                        "crossModule": false,
+                        "publicContract": false,
+                        "dataOrSchema": false,
+                        "securityBoundary": false,
+                        "skillNeeds": [],
+                        "unknowns": []
+                    })
+                    .to_string()
+                } else if system.contains("Software Factory Planner") {
                     planner_model_content()
                 } else if user.contains(
                     "bounded Intelligent Lead reviewing the exact licence identity evidence",
@@ -37196,7 +34328,7 @@ mod tests {
                 .save_provider_settings(
                     &ProviderSettingsWrite {
                         provider: "opencode-go".into(),
-                        kind: "opencode".into(),
+                        kind: "openai-chat-completions".into(),
                         model: "deepseek-v4.1-flash".into(),
                         base_url: url.clone(),
                         auth_mode: settings.auth_mode,
@@ -37229,7 +34361,7 @@ mod tests {
                     provider: "opencode-go",
                     base_url: &url,
                     credential_fingerprint: &settings_after.credential_fingerprint,
-                    principal_id: "operator-token",
+                    principal_id: "local-owner",
                     statement:
                         "Owner test declaration: Extra Usage is DISABLED for the deterministic fixture endpoint.",
                     settings_revision: settings_after.revision,
@@ -37265,7 +34397,7 @@ mod tests {
                     Some(&profile.id),
                     factory_native::intake::IntakeMode::Autonomous,
                     key,
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -37821,7 +34953,7 @@ mod tests {
                 .db
                 .withdraw_lead_request(
                     &request.lead_request_id,
-                    "operator-token",
+                    "local-owner",
                     None,
                     "owner cancelled the request",
                 )
@@ -37901,7 +35033,11 @@ mod tests {
             );
             first.expect("first preparation");
             second.expect("second preparation");
-            assert_eq!(calls.lock().unwrap().len(), 2);
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                3,
+                "one semantic triage, one Planner and one environment review"
+            );
             let artifacts = fixture.app.db.planning_artifacts(&intake_id).await.unwrap();
             assert_eq!(
                 artifacts
@@ -38027,8 +35163,8 @@ mod tests {
             let calls_after = calls.lock().unwrap().len();
             assert_eq!(
                 calls_after,
-                calls_before + 1,
-                "only the pending environment review may add a model call"
+                calls_before + 2,
+                "only semantic triage and the pending environment review may add model calls"
             );
             assert!(fixture.app.db.agentic_spec(&intake_id).await.is_ok());
             assert_eq!(
@@ -38063,7 +35199,11 @@ mod tests {
             );
             assert_eq!(http.0, StatusCode::OK, "{}", http.1);
             prepared.expect("autopilot preparation");
-            assert_eq!(calls.lock().unwrap().len(), 2);
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                3,
+                "one semantic triage, one Planner and one environment review"
+            );
             assert_eq!(
                 fixture
                     .app
@@ -39006,8 +36146,11 @@ mod tests {
 
         #[test]
         fn provider_projection_exposes_the_stored_and_required_lead_bounds() {
-            let catalog = factory_native::provider_catalog::entry("opencode-go").unwrap();
-            let view = provider_view(None, catalog, None);
+            let catalog = factory_native::provider_catalog::catalog_entries()
+                .into_iter()
+                .find(|entry| entry.provider == "opencode-go")
+                .unwrap();
+            let view = provider_view(None, &catalog, None);
             assert!(view.get("maxInputTokens").is_none());
             assert!(view.get("maxOutputTokens").is_none());
             assert_eq!(
@@ -39645,7 +36788,7 @@ mod tests {
                     .iter()
                     .all(|item| item["kind"] != "intake.plan-approval"
                         || item["subject_id"].as_str() != Some(intake_id.as_str())),
-                "the manual approval action belongs to REVIEW_PLAN only"
+                "single autonomous mode has no manual plan-approval inbox action"
             );
 
             app.db.close().await;
@@ -39672,7 +36815,7 @@ mod tests {
                 plan_revision: plan.revision,
                 plan_sha256: &plan.content_sha256,
                 status: "OWNER_APPROVED",
-                principal_id: "operator",
+                principal_id: "local-owner",
                 rationale: "The owner approved the exact plan.",
                 points: 0,
             };
@@ -39811,6 +36954,10 @@ mod tests {
                 PROVIDER_DEFAULT_MAX_OUTPUT_TOKENS
             );
             assert!(settings.max_output_tokens >= AGENTIC_LEAD_TRUNCATION_RETRY_CEILING);
+            assert!(
+                settings.input_micros_per_million > 0 && settings.output_micros_per_million > 0,
+                "a seeded connection with no catalog pricing must still persist a buildable gateway pricing baseline"
+            );
 
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
@@ -39862,7 +37009,7 @@ mod tests {
                 .save_provider_settings(
                     &ProviderSettingsWrite {
                         provider: "opencode-go".into(),
-                        kind: "opencode".into(),
+                        kind: "openai-chat-completions".into(),
                         model: "deepseek-v4.1-flash".into(),
                         base_url: url.clone(),
                         auth_mode: settings.auth_mode,
@@ -40781,7 +37928,7 @@ mod tests {
                 .save_provider_settings(
                     &ProviderSettingsWrite {
                         provider: "opencode".into(),
-                        kind: "opencode".into(),
+                        kind: "openai-chat-completions".into(),
                         model: "reviewer-model".into(),
                         base_url: review_url.clone(),
                         auth_mode: opencode_settings.auth_mode,
@@ -40805,12 +37952,13 @@ mod tests {
                 factory_native::provider_catalog::ProviderModelCatalogEntry {
                     provider: "opencode".into(),
                     status: factory_native::provider_catalog::ProviderDiscoveryStatus::Available,
-                    source: factory_native::provider_catalog::ProviderCatalogSource::OpenAiModelsEndpoint,
+                    source: factory_native::provider_catalog::ProviderCatalogSource::ModelsEndpoint,
                     catalog_url: Some(format!("{review_url}/models")),
                     models: vec!["reviewer-model".into()],
                     detail: "test discovery".into(),
                     discovered_at: chrono::Utc::now().to_rfc3339(),
-                    credential_signal: factory_native::provider_catalog::ProviderCredentialSignal::NotObserved,
+                    credential_signal:
+                        factory_native::provider_catalog::ProviderCredentialSignal::NotObserved,
                     last_known: None,
                 },
             );
@@ -40985,6 +38133,189 @@ mod tests {
 
         #[cfg(feature = "test-support")]
         #[tokio::test]
+        async fn metered_custom_provider_assesses_and_starts_without_subscription_admission() {
+            unsafe { std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1") };
+            let key = master_key();
+            let model_content = Arc::new(Mutex::new(String::new()));
+            let (model_url, model_hits) = chat_upstream_with_content(model_content.clone()).await;
+            let mut content = profile_content();
+            content.name = "Custom API key".into();
+            for role in [
+                &mut content.roles.lead,
+                &mut content.roles.implementer,
+                &mut content.roles.semantic_reviewer,
+            ] {
+                role.provider = "acme-local".into();
+                role.model = "acme-model".into();
+            }
+            let fixture = setup_with(Some(&key), &model_url, &model_url, content).await;
+            let encrypted = key.encrypt(b"acme-local-credential-1234567890").unwrap();
+            fixture
+                .app
+                .db
+                .save_provider_settings(
+                    &ProviderSettingsWrite {
+                        provider: "acme-local".into(),
+                        kind: "openai-chat-completions".into(),
+                        model: "acme-model".into(),
+                        base_url: model_url.clone(),
+                        auth_mode: "api_key".into(),
+                        credential_ciphertext: encrypted.ciphertext,
+                        credential_nonce: encrypted.nonce,
+                        credential_fingerprint: encrypted.fingerprint,
+                        enabled: true,
+                        is_default: false,
+                        max_turns: 4,
+                        max_input_tokens: 100_000,
+                        max_output_tokens: 12_000,
+                        max_cost_micros: 500_000,
+                        input_micros_per_million: 1_000,
+                        output_micros_per_million: 2_000,
+                    },
+                    "local-owner",
+                )
+                .await
+                .unwrap();
+            let (status, action) = send(
+                &fixture.router,
+                "POST",
+                "/actions",
+                Some(json!({
+                    "project_id": fixture.project_id,
+                    "objective": "Exercise a custom provider id",
+                    "provider": "acme-local",
+                    "model": "acme-model",
+                    "idempotency_key": "metered-custom-action",
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{action}");
+            assert_eq!(action["provider"], "acme-local");
+
+            let (status, policy) = enable_policy(&fixture).await;
+            assert_eq!(status, StatusCode::CREATED, "{policy}");
+            assert_eq!(policy["delegation"]["route"]["provider"], "acme-local");
+
+            let (status, created) = create_intake(&fixture, "metered-custom-provider").await;
+            assert_eq!(status, StatusCode::CREATED, "{created}");
+            let intake_id = created["id"].as_str().unwrap().to_owned();
+            let (status, readiness) = send(
+                &fixture.router,
+                "GET",
+                &format!("/intake/requests/{intake_id}/funding-readiness"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{readiness}");
+            assert_eq!(readiness["verdict"], "METERED_BILLABLE");
+            assert_eq!(readiness["requestScopedAdmissible"], true);
+            assert!(readiness["admission"].is_null());
+
+            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            let lead = fixture
+                .app
+                .db
+                .lead_request(&request.lead_request_id)
+                .await
+                .unwrap();
+            let config = fixture
+                .app
+                .db
+                .project_config(&request.project_id)
+                .await
+                .unwrap();
+            let grant = fixture
+                .app
+                .db
+                .standing_delegation_v2(&request.delegation_id)
+                .await
+                .unwrap();
+            let binding = ActionBinding {
+                id: lead.action_id.clone(),
+                project_id: lead.project_id.clone(),
+                status: factory_native::lead::ActionStatus::Pending,
+            };
+            let spec = factory_native::db::ActionSpec {
+                schema_version: 1,
+                project_id: lead.project_id.clone(),
+                repository: config.repository.clone(),
+                base_commit: config.base_commit.clone(),
+                objective: lead.objective.clone(),
+                objective_sha256: sha256_hex(&lead.objective),
+                provider: grant.route.provider.clone(),
+                model: grant.route.model.clone(),
+                allowed_paths: config.allowed_paths.clone(),
+                excluded_paths: config.excluded_paths.clone(),
+                checks: checks(),
+                dependency_plan: None,
+                dependencies_required: false,
+                environment_plan_id: None,
+                environment_plan_sha256: None,
+                environment_spec_sha256: None,
+                environment_builder_image: None,
+                environment_builder_image_digest: None,
+                environment_required: false,
+                environment_spec_id: None,
+            };
+            let (assessment, _) = factory_native::lead::fixture_lead_assessment(
+                &lead.id,
+                &config,
+                &binding,
+                &spec,
+                &lead.objective,
+                &grant,
+                chrono::Utc::now(),
+            )
+            .unwrap();
+            *model_content.lock().unwrap() = serde_json::to_string(&assessment).unwrap();
+
+            let (status, assessed) = send(
+                &fixture.router,
+                "POST",
+                &format!("/intake/requests/{intake_id}/assess"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{assessed}");
+            assert_eq!(assessed["state"], "PLAN_READY");
+            assert_eq!(*model_hits.lock().unwrap(), 1);
+            assert!(
+                fixture
+                    .app
+                    .db
+                    .active_subscription_admission_for_request(&intake_id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            let plan_hash = assessed["plan"]["plan_hash"].as_str().unwrap().to_owned();
+            seed_complete_planning(&fixture, &intake_id, ParticipantSeed::Matching).await;
+            let (status, approved) = send(
+                &fixture.router,
+                "POST",
+                &format!("/intake/requests/{intake_id}/approve"),
+                Some(json!({
+                    "expected_plan_hash": plan_hash,
+                    "rationale": "Start metered custom provider",
+                    "idempotency_key": "metered-custom-approve",
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{approved}");
+            let campaign_id = approved["campaignId"].as_str().unwrap().to_owned();
+            assert_eq!(
+                fixture
+                    .app
+                    .db
+                    .require_campaign_inference_envelope(&campaign_id)
+                    .await
+                    .unwrap(),
+                factory_native::inference_ledger::CampaignInferenceRequirement::Metered
+            );
+        }
+
+        #[tokio::test]
         async fn billable_assessment_requires_creation_amount_and_shares_request_envelope() {
             unsafe { std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1") };
             let key = master_key();
@@ -41090,7 +38421,7 @@ mod tests {
                 repository: config.repository.clone(),
                 base_commit: config.base_commit.clone(),
                 objective: lead.objective.clone(),
-                objective_sha256: factory_native::device_session::sha256_hex(&lead.objective),
+                objective_sha256: sha256_hex(&lead.objective),
                 provider: grant.route.provider.clone(),
                 model: grant.route.model.clone(),
                 allowed_paths: config.allowed_paths.clone(),
@@ -41127,7 +38458,7 @@ mod tests {
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{assessed}");
-            assert_eq!(assessed["state"], "AWAITING_APPROVAL");
+            assert_eq!(assessed["state"], "PLAN_READY");
             assert_eq!(*model_hits.lock().unwrap(), 1);
             let reservations = fixture
                 .app
@@ -41272,7 +38603,7 @@ mod tests {
 
         #[cfg(feature = "test-support")]
         #[tokio::test]
-        async fn test_support_subscription_admission_is_authenticated_and_exact() {
+        async fn test_support_subscription_admission_is_local_and_exact() {
             let fixture = setup().await;
             let path = "/test-support/subscription-dispatch-admissions";
 
@@ -41284,7 +38615,11 @@ mod tests {
                 Some(json!({"scope": "scope-a"})),
             )
             .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                status,
+                StatusCode::NO_CONTENT,
+                "local test-support access ignores unrelated bearer values"
+            );
 
             let (status, _) = send(
                 &fixture.router,
@@ -41307,7 +38642,7 @@ mod tests {
             let fixture = setup().await;
             let (status, body) = create_intake(&fixture, "request-api-1").await;
             assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(body["code"], "EXECUTION_POLICY_REQUIRED");
+            assert_eq!(body["code"], "AUTONOMOUS_POLICY_REQUIRED");
             assert_eq!(
                 body["scope"]["profile"]["revisionId"],
                 fixture.profile.revision_id
@@ -41327,7 +38662,7 @@ mod tests {
             );
             assert_eq!(
                 body["scope"]["profile"]["grantTerms"]["autonomousStart"],
-                false
+                true
             );
             assert_eq!(body["scope"]["profile"]["grantTerms"]["validityDays"], 30);
             assert_eq!(
@@ -41366,7 +38701,7 @@ mod tests {
 
             let (status, policy) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED, "{policy}");
-            assert_eq!(policy["delegation"]["autonomousStart"], false);
+            assert_eq!(policy["delegation"]["autonomousStart"], true);
             assert_eq!(
                 policy["grant"]["profile_revision"],
                 fixture.profile.revision
@@ -41477,13 +38812,13 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn intake_message_requires_operator_authentication() {
+        async fn intake_message_is_local_and_requires_an_existing_request() {
             let fixture = setup().await;
             let body = Some(json!({
                 "body": "Continue this thread.",
                 "idempotency_key": "message-auth-1",
             }));
-            let (status, _) = send_as(
+            let (status, ignored_bearer) = send_as(
                 &fixture.router,
                 "POST",
                 "/intake/requests/missing/message",
@@ -41491,7 +38826,11 @@ mod tests {
                 body.clone(),
             )
             .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "local operator access ignores unrelated bearer values: {ignored_bearer}"
+            );
             let (status, missing) = send(
                 &fixture.router,
                 "POST",
@@ -41507,7 +38846,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn request_trace_is_operator_only_bounded_and_redacted() {
+        async fn request_trace_is_local_bounded_and_redacted() {
             let fixture = setup().await;
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
@@ -41646,7 +38985,11 @@ mod tests {
                 None,
             )
             .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "local trace projection is direct; a service token is not required or privileged"
+            );
             let (status, _) = send(
                 &fixture.router,
                 "GET",
@@ -42069,20 +39412,13 @@ mod tests {
             );
             let (status, decisions) = send(&fixture.router, "GET", "/office/decisions", None).await;
             assert_eq!(status, StatusCode::OK, "{decisions}");
-            let item = decisions["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| item["kind"] == "intake.plan-approval")
-                .expect("intake approval item");
-            assert_eq!(item["blocked_reason"], "PLAN_REVIEW_REQUIRED");
             assert!(
-                item["actions"]
+                decisions["items"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .all(|action| action["kind"] != "approve_intake_plan"),
-                "the Decision Inbox must not offer approval while the plan review is pending"
+                    .all(|item| item["kind"] != "intake.plan-approval"),
+                "single autonomous mode has no manual plan-approval inbox item"
             );
 
             let pool = sqlx_sqlite::SqlitePoolOptions::new()
@@ -42153,7 +39489,7 @@ mod tests {
                     Some(&request.profile_id),
                     factory_native::intake::IntakeMode::Autonomous,
                     "autopilot-owner-declaration-fresh",
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -42215,7 +39551,7 @@ mod tests {
                     &owner.id,
                     factory_native::db::LICENSE_DELEGATION_OPTION,
                     "Owner approved the project/pin bounded delegation.",
-                    "operator-token",
+                    "local-owner",
                 )
                 .await
                 .unwrap();
@@ -42577,8 +39913,8 @@ mod tests {
                 let calls = calls.lock().unwrap();
                 assert_eq!(
                     calls.len(),
-                    2,
-                    "one Planner and one Lead environment review"
+                    3,
+                    "one semantic triage, one Planner and one Lead environment review"
                 );
             }
 
@@ -42720,7 +40056,7 @@ mod tests {
                     Some(&profile.id),
                     factory_native::intake::IntakeMode::Autonomous,
                     "request-api-autopilot-readiness",
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -43521,7 +40857,7 @@ mod tests {
             assert_eq!(state["active"], true);
             assert_eq!(state["credentialBound"], true);
             assert_eq!(
-                state["declaration"]["declaredBy"], "operator-token",
+                state["declaration"]["declaredBy"], LOCAL_OWNER_ACTOR,
                 "{state}"
             );
 
@@ -43760,7 +41096,7 @@ mod tests {
                     Some(&profile.id),
                     factory_native::intake::IntakeMode::Autonomous,
                     "request-api-autopilot-side-effects",
-                    "operator-token",
+                    "local-owner",
                     &[],
                 )
                 .await
@@ -43798,14 +41134,14 @@ mod tests {
                             provider: "opencode-go".into(),
                             model: "deepseek-v4.1-flash".into(),
                             settings_revision: "funding-only-test".into(),
-                            transport: "OPENCODE_GO_SUBSCRIPTION".into(),
+                            transport: "openai-chat-completions".into(),
                         },
                         TestRouteBinding {
                             role: TestModelRole::Implementer,
                             provider: "opencode-go".into(),
                             model: "deepseek-v4.1-flash".into(),
                             settings_revision: "funding-only-test".into(),
-                            transport: "OPENCODE_GO_SUBSCRIPTION".into(),
+                            transport: "openai-chat-completions".into(),
                         },
                     ],
                     owner_extra_usage_declarations: Vec::new(),
@@ -43986,8 +41322,6 @@ mod tests {
 
         #[tokio::test]
         async fn disposition_resolution_reevaluates_the_gate_only_when_authorized() {
-            use tower::ServiceExt;
-
             let fixture = setup().await;
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
@@ -44151,20 +41485,6 @@ mod tests {
                 "status": "RESOLVED",
                 "evidenceRefs": ["test:warning_fixed"],
             });
-            let unauthorized = fixture
-                .router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("POST")
-                        .uri(&path)
-                        .header("content-type", "application/json")
-                        .body(axum::body::Body::from(body.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
             let disposition = fixture
                 .app
                 .db
@@ -44252,46 +41572,13 @@ mod tests {
 
             let (status, decisions) = send(&fixture.router, "GET", "/office/decisions", None).await;
             assert_eq!(status, StatusCode::OK, "{decisions}");
-            let item = decisions["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| item["kind"] == "intake.plan-approval")
-                .expect("intake approval item");
-            assert_eq!(item["actionable"], true);
-            assert_eq!(item["subject_id"], intake_id);
-            assert_eq!(item["target"], format!("/requests/{intake_id}"));
-            assert!(item["revision"].is_string());
-            assert_eq!(item["project"]["id"], fixture.project_id);
-            assert_eq!(
-                item["impact"]["budget"]["operations"]["maxGenerationTokens"],
-                context.scope.operations.max_generation_tokens.get()
-            );
-            assert_eq!(
-                item["impact"]["budget"]["progress"]["diagnoseAfterStagnantCheckpoints"],
-                context
-                    .scope
-                    .progress
-                    .diagnose_after_stagnant_checkpoints
-                    .get()
-            );
-            let approve = item["actions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|action| action["kind"] == "approve_intake_plan")
-                .expect("approve action");
-            assert_eq!(
-                approve["expected_plan_hash"].as_str(),
-                Some(plan_hash.as_str())
-            );
-            assert_eq!(
-                approve["expected_profile_revision_id"].as_str(),
-                Some(profile_revision_id.as_str())
-            );
-            assert_eq!(
-                approve["expected_profile_hash"].as_str(),
-                Some(profile_hash.as_str())
+            assert!(
+                decisions["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item["kind"] != "intake.plan-approval"),
+                "single autonomous mode has no manual plan-approval inbox item"
             );
 
             let (status, stale) = send(
@@ -44342,24 +41629,11 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn issue_intake_api_is_authenticated_default_off_and_acknowledges_exact_snapshot() {
+        async fn issue_intake_api_is_local_default_off_and_acknowledges_exact_snapshot() {
             use factory_native::github::{GitHubIssue, GitHubLabel};
 
             let fixture = setup().await;
             let path = format!("/projects/{}/issue-intake", fixture.project_id);
-            let response = fixture
-                .router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("GET")
-                        .uri(&path)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             let (status, state) = send(&fixture.router, "GET", &path, None).await;
             assert_eq!(status, StatusCode::OK, "{state}");
             assert_eq!(state["enabled"], false);
@@ -44519,7 +41793,6 @@ mod tests {
                 "project_id": fixture.project_id,
                 "objective": "Deliver issue 5.",
                 "execution_profile_id": fixture.profile.id,
-                "mode": "REVIEW_PLAN",
                 "idempotency_key": "issue-links-api-foreign",
                 "issue_keys": [{"owner": "other", "repo": "widgets", "number": 5}],
             });
@@ -44668,19 +41941,6 @@ mod tests {
             assert_eq!(error["code"], "ISSUE_CLOSED");
 
             let retry_uri = "/issue-links/link-1/delivery/event-1/retry";
-            let response = fixture
-                .router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("POST")
-                        .uri(retry_uri)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             let (status, _) = send(&fixture.router, "POST", retry_uri, None).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
 
@@ -44870,7 +42130,6 @@ mod tests {
                     "project_id": fixture.project_id,
                     "objective": "Build a calculator application. You choose the stack.",
                     "execution_profile_id": fixture.profile.id,
-                    "mode": "REVIEW_PLAN",
                     "idempotency_key": key,
                     "authorized_micros": 1_000_000
                 })),
@@ -46184,7 +43443,6 @@ mod tests {
                     "project_id": project.id,
                     "objective": "Add a Node.js utility.",
                     "execution_profile_id": fixture.profile.id,
-                    "mode": "REVIEW_PLAN",
                     "idempotency_key": "environment-recompile-request",
                     "environment_constraints": {
                         "packages": [{
@@ -46259,25 +43517,6 @@ mod tests {
                     .detail
                     .contains("The builder now resolves the package.")
             );
-
-            let unauthorized = fixture
-                .router
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("POST")
-                        .uri(format!(
-                            "/agentic/requests/{intake_id}/environment/recompile"
-                        ))
-                        .header("content-type", "application/json")
-                        .body(axum::body::Body::from(
-                            json!({"rationale": "Unauthorized recompile attempt."}).to_string(),
-                        ))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
             bind_test_campaign(&fixture.path, &intake_id).await;
             let (status, conflict) = send(
@@ -46357,7 +43596,6 @@ mod tests {
                     "project_id": project.id,
                     "objective": "Add a Node.js utility.",
                     "execution_profile_id": fixture.profile.id,
-                    "mode": "REVIEW_PLAN",
                     "idempotency_key": "environment-recompile-blocked-request",
                     "environment_constraints": {
                         "packages": [{
@@ -46484,7 +43722,6 @@ mod tests {
                     "project_id": project.id,
                     "objective": "Build a calculator application. You choose the stack.",
                     "execution_profile_id": fixture.profile.id,
-                    "mode": "REVIEW_PLAN",
                     "idempotency_key": "plan-recompile-request",
                     "authorized_micros": 1_000_000
                 })),
@@ -46737,7 +43974,6 @@ mod tests {
                     "project_id": project.id,
                     "objective": "Build a calculator application. You choose the stack.",
                     "execution_profile_id": fixture.profile.id,
-                    "mode": "REVIEW_PLAN",
                     "idempotency_key": "plan-recompile-conflict-request",
                     "authorized_micros": 1_000_000
                 })),
@@ -47469,7 +44705,6 @@ mod tests {
                     "project_id": fixture.project_id,
                     "objective": "Use a package with an unknown licence.",
                     "execution_profile_id": fixture.profile.id,
-                    "mode": "REVIEW_PLAN",
                     "idempotency_key": "environment-license-blocker",
                     "environment_constraints": {
                         "packages": [{
@@ -48107,7 +45342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delivery_routes_require_the_operator_credential() {
+    async fn delivery_routes_are_local_and_reach_validation() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-delivery-routes-{}.sqlite",
@@ -48144,15 +45379,20 @@ mod tests {
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from(body))
                 .unwrap();
-            assert_eq!(
-                router.clone().oneshot(request).await.unwrap().status(),
+            let status = router.clone().oneshot(request).await.unwrap().status();
+            assert_ne!(
+                status,
                 StatusCode::UNAUTHORIZED,
-                "{method} {uri} must require the operator credential"
+                "{method} {uri} must be reachable through local operator access"
+            );
+            assert!(
+                status.is_client_error(),
+                "{method} {uri} must validate missing resources, got {status}"
             );
         }
     }
     #[tokio::test]
-    async fn license_evidence_review_routes_require_the_operator_credential() {
+    async fn license_evidence_review_routes_are_local_and_validate_missing_requests() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-license-review-auth-{}.sqlite",
@@ -48179,8 +45419,8 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 router.clone().oneshot(request).await.unwrap().status(),
-                StatusCode::UNAUTHORIZED,
-                "{method} {uri} must require the operator credential"
+                StatusCode::NOT_FOUND,
+                "{method} {uri} must be reachable through local operator access"
             );
         }
     }
@@ -48523,20 +45763,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
         assert!(app.db.lead_proposal("legacy-v1-lead").await.is_err());
-
-        // No operator credential: the route fails closed before any write.
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/test-support/p1a/seed")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                r#"{"requestId":"11111111-1111-4111-8111-111111111111"}"#,
-            ))
-            .unwrap();
-        assert_eq!(
-            router.oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
     }
     fn agent_route_body(provider: &str, model: &str, _tool_pack: &str) -> Value {
         serde_json::json!({
@@ -48568,7 +45794,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_role_reads_require_operator_auth_and_expose_defaults() {
+    async fn agent_role_reads_are_local_and_expose_defaults() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-agent-roles-{}.sqlite",
@@ -48576,15 +45802,6 @@ mod tests {
         ));
         let app = test_app(&path).await;
         let router = build_router(app);
-
-        let unauthorized = axum::http::Request::builder()
-            .uri("/agent-roles")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(unauthorized).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
 
         let response = router
             .clone()
@@ -48701,7 +45918,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_runtime_routes_require_auth_and_project_frozen_campaign_state() {
+    async fn agent_runtime_routes_are_local_and_project_frozen_campaign_state() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-agent-runtime-api-{}.sqlite",
@@ -48711,15 +45928,6 @@ mod tests {
         app.db.seed_agent_campaign_wiring_fixture().await.unwrap();
         let router = build_router(app.clone());
 
-        let unauthorized = axum::http::Request::builder()
-            .uri("/campaigns/campaign-1/agent-runtime")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(unauthorized).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-
         let topology = app
             .db
             .freeze_agent_campaign_topology(factory_native::db::FreezeAgentCampaign {
@@ -48727,7 +45935,7 @@ mod tests {
                 operation_id: "campaign-1",
                 required_roles: &factory_native::agent_runtime::campaign::PREPARATION_ROLES,
                 strict: true,
-                actor: "operator-token",
+                actor: "local-owner",
                 max_output_bytes: 65_536,
             })
             .await
@@ -48911,30 +46119,8 @@ mod tests {
         Arc::new(app)
     }
 
-    async fn owner_cookie_and_csrf(app: &Arc<App>, id: &str, name: &str) -> (String, String) {
-        let session_token = "e".repeat(32);
-        let csrf_token = "f".repeat(32);
-        let now = chrono::Utc::now().timestamp_millis();
-        app.db
-            .create_device_session(factory_native::db::NewDeviceSession {
-                id,
-                name,
-                session_token_sha256: &factory_native::device_session::sha256_hex(&session_token),
-                csrf_token_sha256: &factory_native::device_session::sha256_hex(&csrf_token),
-                now_ms: now,
-                expires_at_ms: now + 3_600_000,
-                created_by: "owner-bootstrap",
-            })
-            .await
-            .unwrap();
-        (
-            format!("factory_session={session_token}; factory_csrf={csrf_token}"),
-            csrf_token,
-        )
-    }
-
     #[tokio::test]
-    async fn v3_tool_pack_endpoint_requires_owner_csrf_and_rejects_false_read_only() {
+    async fn v3_tool_pack_endpoint_is_local_and_rejects_false_read_only() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-v3-tool-pack-owner-{}.sqlite",
@@ -48942,8 +46128,6 @@ mod tests {
         ));
         let app = test_app_with_gateway(&path).await;
         app.db.seed_agent_v3_bridge_fixture_frozen().await.unwrap();
-        let (cookie, csrf) =
-            owner_cookie_and_csrf(&app, "tool-pack-owner", "Tool pack owner").await;
         let router = build_router(app.clone());
         let uri = "/campaigns/campaign-v3-e2e/agent-runtime/tool-pack";
         let valid = serde_json::json!({
@@ -48952,38 +46136,6 @@ mod tests {
             "gatewayTools": [],
             "skills": []
         });
-
-        let bearer_only = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("authorization", "Bearer operator-token")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(serde_json::to_vec(&valid).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bearer_only.status(), StatusCode::FORBIDDEN);
-
-        let no_csrf = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(serde_json::to_vec(&valid).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
 
         // Client claims a mutating browser tool is read-only. The live catalog
         // says false; the endpoint must reject instead of persisting the lie.
@@ -49006,8 +46158,6 @@ mod tests {
                     .uri(uri)
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&false_read_only).unwrap(),
@@ -49038,8 +46188,6 @@ mod tests {
                     .uri(uri)
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&repairer).unwrap(),
@@ -49057,8 +46205,6 @@ mod tests {
                     .uri(uri)
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(serde_json::to_vec(&valid).unwrap()))
                     .unwrap(),
@@ -49145,7 +46291,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn supervision_owner_decision_requires_a_device_session_and_csrf() {
+    async fn supervision_owner_decision_is_local_without_device_session() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-agent-supervision-owner-{}.sqlite",
@@ -49198,57 +46344,9 @@ mod tests {
             .seed_agent_supervision_proposal_fixture()
             .await
             .unwrap();
-        let session_token = "c".repeat(32);
-        let csrf_token = "d".repeat(32);
-        let now = chrono::Utc::now().timestamp_millis();
-        app.db
-            .create_device_session(factory_native::db::NewDeviceSession {
-                id: "supervision-owner-session",
-                name: "Supervision owner test",
-                session_token_sha256: &factory_native::device_session::sha256_hex(&session_token),
-                csrf_token_sha256: &factory_native::device_session::sha256_hex(&csrf_token),
-                now_ms: now,
-                expires_at_ms: now + 3_600_000,
-                created_by: "owner-bootstrap",
-            })
-            .await
-            .unwrap();
         let router = build_router(app);
-        let cookie = format!("factory_session={session_token}; factory_csrf={csrf_token}");
         let body = serde_json::json!({"reason": "owner decision"});
         let uri = format!("/campaigns/campaign-1/agent-supervision/{proposal_id}/decision");
-
-        let bearer_only = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(&uri)
-                    .header("authorization", "Bearer operator-token")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bearer_only.status(), StatusCode::FORBIDDEN);
-
-        let no_csrf = router
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(&uri)
-                    .header("host", "localhost:8765")
-                    .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
 
         let owner = router
             .oneshot(
@@ -49257,8 +46355,6 @@ mod tests {
                     .uri(&uri)
                     .header("host", "localhost:8765")
                     .header("origin", "http://localhost:8765")
-                    .header("cookie", &cookie)
-                    .header(CSRF_HEADER, &csrf_token)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
                     .unwrap(),
@@ -49281,7 +46377,7 @@ mod tests {
             .save_provider_settings(
                 &factory_native::db::ProviderSettingsWrite {
                     provider: "opencode-go".into(),
-                    kind: "opencode".into(),
+                    kind: "openai-chat-completions".into(),
                     model: "deepseek-v4.1-flash".into(),
                     base_url: "https://provider.example/v1".into(),
                     auth_mode: "api_key".into(),
@@ -49666,37 +46762,10 @@ mod tests {
         let project = "project-wp10-browser";
         let request = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
         let other_request = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-        let token = Some("operator-token");
+        let token = Some("local-owner");
         let charter_uri = format!("/projects/{project}/autonomy-charter");
         let summary_uri = format!("/agentic/requests/{request}/plan-summary");
         let questions_uri = format!("/agentic/requests/{request}/questions");
-
-        for router in [&api, &office] {
-            for (method, uri, body) in [
-                ("GET", charter_uri.clone(), None),
-                ("POST", charter_uri.clone(), Some("{}")),
-                ("GET", summary_uri.clone(), None),
-                ("POST", summary_uri.clone(), Some("{}")),
-                ("GET", questions_uri.clone(), None),
-                (
-                    "POST",
-                    questions_uri.clone(),
-                    Some(r#"{"prompt":"Pick one","kind":"FREE_TEXT"}"#),
-                ),
-                (
-                    "POST",
-                    format!("{questions_uri}/missing/answer"),
-                    Some(r#"{"answer":"yes"}"#),
-                ),
-            ] {
-                let (status, _) = call(router, method, &uri, None, body).await;
-                assert_eq!(
-                    status,
-                    StatusCode::UNAUTHORIZED,
-                    "{method} {uri} must require the operator credential"
-                );
-            }
-        }
 
         let (status, charter) = call(
             &api,
@@ -49749,10 +46818,10 @@ mod tests {
         assert_eq!(second_charter["revision"], 2);
         assert_eq!(second_charter["scopeSummary"], "WP10 browser fixture");
         assert_eq!(second_charter["excludedPaths"], serde_json::json!([]));
-        assert_eq!(second_charter["budgets"]["maxCostMicros"], 100_000_000);
-        assert_eq!(second_charter["budgets"]["maxWallClockSecs"], 86_400);
-        assert_eq!(second_charter["budgets"]["maxRepairCycles"], 3);
-        assert_eq!(second_charter["budgets"]["maxToolInstalls"], 10);
+        assert_eq!(second_charter["budgets"]["maxCostMicros"], Value::Null);
+        assert_eq!(second_charter["budgets"]["maxWallClockSecs"], Value::Null);
+        assert_eq!(second_charter["budgets"]["maxRepairCycles"], Value::Null);
+        assert_eq!(second_charter["budgets"]["maxToolInstalls"], Value::Null);
         assert_eq!(
             second_charter["allowedExternalEffects"],
             serde_json::json!(["open_pr"])

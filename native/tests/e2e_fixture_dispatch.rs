@@ -1575,7 +1575,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     seed_test_provider(
         &database,
         "opencode",
-        "opencode",
+        "openai-chat-completions",
         "deepseek-v4.1-flash",
         &model_url,
     )
@@ -1745,7 +1745,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     seed_test_provider(
         &database,
         "codex",
-        "codex",
+        "codex-app-server",
         "gpt-6-luna",
         "https://api.openai.com/v1",
     )
@@ -1971,7 +1971,13 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
         1,
     );
     seed_v2_grant(&database, &grant).await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let classified = operator(
         &client,
         reqwest::Method::POST,
@@ -3980,13 +3986,6 @@ async fn campaign_cancellation_fences_a_leased_attempt_through_restart() {
     .unwrap();
     assert_eq!(runs.as_array().unwrap()[0]["status"], "RUNNING");
 
-    let unauthorized = client
-        .post(format!("{base_url}/campaigns/{campaign_id}/cancel"))
-        .json(&json!({"reason":"unauthorized"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
     let cancelled = operator(
         &client,
         reqwest::Method::POST,
@@ -4206,7 +4205,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
     seed_provider_settings(
         &root.join("factory.sqlite"),
         "opencode",
-        "opencode",
+        "openai-chat-completions",
         "deepseek-v4.1-flash",
     )
     .await;
@@ -4537,7 +4536,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::OK);
         let response = client
             .get(format!(
                 "{base_url}/provider/sessions/{session_record_id}/tool_events"
@@ -4546,7 +4545,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     let session_dir = std::fs::read_dir(&provider_session_root)
@@ -4957,7 +4956,13 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
         &v2_grant("codex-grant", &project_id, "codex", "gpt-6-luna", true, 1),
     )
     .await;
-    seed_provider_settings(&root.join("factory.sqlite"), "codex", "codex", "gpt-6-luna").await;
+    seed_provider_settings(
+        &root.join("factory.sqlite"),
+        "codex",
+        "codex-app-server",
+        "gpt-6-luna",
+    )
+    .await;
     start_request_scoped_provider_campaign_with_tools(
         &client,
         &base_url,
@@ -5006,7 +5011,7 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
         .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
-        .env("FACTORY_PROVIDER_KIND", "codex")
+        .env("FACTORY_PROVIDER_KIND", "codex-app-server")
         .env("FACTORY_FIXTURE_CODEX_GATEWAY", "1")
         .env(
             "FACTORY_PROVIDER_BINARY",
@@ -5246,7 +5251,13 @@ async fn codex_real_executable_reaches_a_candidate_and_binds_upstream_requests()
         &v2_grant("codex-grant", &project_id, "codex", "gpt-6-luna", true, 1),
     )
     .await;
-    seed_provider_settings(&root.join("factory.sqlite"), "codex", "codex", "gpt-6-luna").await;
+    seed_provider_settings(
+        &root.join("factory.sqlite"),
+        "codex",
+        "codex-app-server",
+        "gpt-6-luna",
+    )
+    .await;
     start_request_scoped_provider_campaign(
         &client,
         &base_url,
@@ -5306,7 +5317,7 @@ async fn codex_real_executable_reaches_a_candidate_and_binds_upstream_requests()
         .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
-        .env("FACTORY_PROVIDER_KIND", "codex")
+        .env("FACTORY_PROVIDER_KIND", "codex-app-server")
         .env("FACTORY_PROVIDER_BINARY", &codex)
         .env("FACTORY_PROVIDER_SESSION_ROOT", &provider_session_root)
         .env("FACTORY_PROVIDER_UPSTREAM_URL", &mock_url)
@@ -5610,7 +5621,13 @@ async fn recovery_worker_cleans_an_orphaned_provider_session_after_restart() {
         ),
     )
     .await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let started = start_request_scoped_provider_campaign(
         &client,
         &base_url,
@@ -5920,7 +5937,13 @@ async fn worker_gateway_call_is_bound_to_the_live_lease_and_audited() {
         ),
     )
     .await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let started = start_request_scoped_provider_campaign_with_tools(
         &client,
         &base_url,
@@ -6180,9 +6203,21 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
         configured.text().await.unwrap_or_default()
     );
 
-    seed_provider_settings(&database, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-    seed_provider_settings(&database, "codex", "codex", "gpt-6-luna").await;
-    seed_provider_settings(&database, "opencode", "opencode", "deepseek-v4.1-flash").await;
+    seed_provider_settings(
+        &database,
+        "opencode-go",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
+    seed_provider_settings(&database, "codex", "codex-app-server", "gpt-6-luna").await;
+    seed_provider_settings(
+        &database,
+        "opencode",
+        "openai-chat-completions",
+        "deepseek-v4.1-flash",
+    )
+    .await;
 
     let profile_response = operator(
         &client,
@@ -6243,8 +6278,6 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             "expected_revision": profile_revision,
             "expected_revision_hash": profile_hash,
             "project_config_hash": config_hash,
-            "autonomous": true,
-            "subscription_confirmed": true,
             "acknowledge": true,
             "idempotency_key": "repair-consumer-policy"
         })),
@@ -6304,7 +6337,7 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             Some(&profile_id),
             factory_native::intake::IntakeMode::Autonomous,
             "repair-consumer-intake-repair",
-            "operator-token",
+            "local-owner",
             &[],
         )
         .await
@@ -6316,7 +6349,7 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             Some(&profile_id),
             factory_native::intake::IntakeMode::Autonomous,
             "repair-consumer-intake-refused",
-            "operator-token",
+            "local-owner",
             &[],
         )
         .await

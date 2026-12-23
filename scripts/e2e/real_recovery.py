@@ -375,26 +375,19 @@ def quiescence_confirmed(
 
 
 def confirmed_by_matches(recorded_by: str, file_by: str) -> bool:
-    """Accept only the identity forms Core actually records.
+    """Accept only the identity form local Core actually records.
 
-    Core stores `format!("{principal_id}:{confirmed_by}")`. The accepted forms
-    are the exact unauthenticated value, `operator-token:<file>` and
-    `device:<non-empty id>:<file>`. Anything else is a mismatch; the value is
-    never trimmed or synthesized here.
+    Core stores `format!("{principal_id}:{confirmed_by}")` with the local
+    single-owner actor `local-owner`. The accepted forms are the exact value
+    and `local-owner:<file>`. Anything else is a mismatch; the value is never
+    trimmed or synthesized here.
     """
 
     if not file_by:
         return False
     if recorded_by == file_by:
         return True
-    if recorded_by == f"operator-token:{file_by}":
-        return True
-    prefix = "device:"
-    suffix = f":{file_by}"
-    if recorded_by.startswith(prefix) and recorded_by.endswith(suffix):
-        device_id = recorded_by[len(prefix) : -len(suffix)]
-        return bool(device_id) and ":" not in device_id
-    return False
+    return recorded_by == f"local-owner:{file_by}"
 
 
 def _is_after(value: str, reference) -> bool:
@@ -646,7 +639,7 @@ def plan_document() -> dict[str, Any]:
         "checks": [CHECKS[STATUS], CHECKS[VERSION]],
         "authorized_micros": DEFAULT_AUTHORIZED_MICROS,
         "phases": [
-            "prepare disposable real-provider stack; verify the provider route and a new operator identity",
+            "prepare disposable real-provider stack; verify the provider route and a new local-owner identity",
             "use the pre-run-bound project, execution profile and grant; post the Lead intake",
             "record the request-scoped Owner subscription admission, run the bounded assessment and approve the exact frozen plan",
             "verify the approved ActionSpec checks against the exact contract before any intervention",
@@ -677,7 +670,7 @@ def _redact_text(value: str, limit: int = 16 * 1024) -> str:
 
 
 class Api:
-    def __init__(self, base: str, token: str, timeout: float = 360.0) -> None:
+    def __init__(self, base: str, timeout: float = 360.0) -> None:
         parts = urlsplit(base)
         if not parts.scheme or not parts.netloc:
             raise ScenarioError("core API URL must be absolute")
@@ -686,7 +679,6 @@ class Api:
         # copied into the Origin header.
         self.origin = f"{parts.scheme}://{parts.netloc}"
         self.base = base.rstrip("/")
-        self.token = token
         self.last_request: tuple[str, str] = ("", "")
         self.last_error: tuple[int, str] | None = None
         self.last_error_request: tuple[str, str] | None = None
@@ -708,7 +700,6 @@ class Api:
             data=data,
             method=method,
             headers={
-                "Authorization": f"Bearer {self.token}",
                 "Accept": "application/json",
                 "Content-Type": "application/json",
                 "Origin": self.origin,
@@ -743,7 +734,6 @@ class Api:
             data=data,
             method="POST",
             headers={
-                "Authorization": f"Bearer {self.token}",
                 "Accept": "application/json",
                 "Content-Type": "application/json",
                 "Origin": self.origin,
@@ -762,13 +752,6 @@ class Api:
             except json.JSONDecodeError:
                 payload = body
             return error.code, payload
-
-
-def _operator_token(path: Path) -> str:
-    token = path.read_text(encoding="utf-8").strip()
-    if not token:
-        raise ScenarioError("operator token file is empty")
-    return token
 
 
 def _podman_compose(project: str, root: Path, git_dir: Path, args: list[str]) -> subprocess.CompletedProcess:
@@ -791,7 +774,7 @@ class Scenario:
         self.args = args
         self.root = Path(args.root).resolve()
         self.evidence = Path(args.evidence_dir)
-        self.api = Api(args.core_api, _operator_token(Path(args.operator_token_file)))
+        self.api = Api(args.core_api)
         self.git_dir = Path(args.git_dir)
         self.project = args.compose_project
         self.events_baseline = 0
@@ -859,7 +842,6 @@ class Scenario:
             "project_id": self.args.project_id,
             "objective": OBJECTIVE,
             "execution_profile_id": self.args.profile_id,
-            "mode": "REVIEW_PLAN",
             "idempotency_key": f"{self.args.authorization}:recovery-intake",
             "environment_constraints": ENVIRONMENT_CONSTRAINTS,
         }
@@ -986,9 +968,8 @@ class Scenario:
             problems.append("extraUsage")
         recorded_by = str(recorded.get("confirmedBy") or "")
         file_by = str(assumption["confirmedBy"])
-        # This driver authenticates with the operator token, so the exact
-        # Core-recorded identity is `operator-token:<file>`. A future device
-        # session must pass its real `device:<id>`; no generic suffix matches.
+        # Local Core records the single-owner actor prefix `local-owner:<file>`;
+        # no legacy operator token or device session identity is accepted.
         if not confirmed_by_matches(recorded_by, file_by):
             problems.append("confirmedBy")
         if not _is_sha256(str(record.get("receiptSha256") or "")):
@@ -2482,7 +2463,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--execute", action="store_true", help="run the live scenario (requires a prepared stack)")
     parser.add_argument("--root", default=".")
     parser.add_argument("--core-api")
-    parser.add_argument("--operator-token-file")
     parser.add_argument("--project-id")
     parser.add_argument("--profile-id", help="execution profile created by the pre-run binding")
     parser.add_argument("--authorization")
@@ -2504,7 +2484,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     errors: list[str] = []
     _require(args.core_api, "--core-api", errors)
-    _require(args.operator_token_file, "--operator-token-file", errors)
     _require(args.project_id, "--project-id", errors)
     _require(args.profile_id, "--profile-id", errors)
     _require(args.authorization, "--authorization", errors)

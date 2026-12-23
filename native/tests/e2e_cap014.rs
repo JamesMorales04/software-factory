@@ -154,7 +154,7 @@ async fn admit_test_evaluation(database: &Path, evaluation_id: &str, model_url: 
         .expect("enable fixture admission for this database");
     let settings = factory_native::db::ProviderSettingsWrite {
         provider: "opencode-go".into(),
-        kind: "opencode".into(),
+        kind: "openai-chat-completions".into(),
         model: "deepseek-v4.1-flash".into(),
         base_url: model_url.into(),
         auth_mode: "api_key".into(),

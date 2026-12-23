@@ -17,10 +17,10 @@ use uuid::Uuid;
 use crate::execution_profile::{ExecutionProfileContent, evaluate_executability};
 use crate::intake::{
     IntakeAuthorizationReason, IntakeAuthorizationState, IntakeExecutionScope, IntakeMode,
-    execution_policy_terms, validate_execution_scope,
+    execution_policy_terms, grant_matches_profile_autonomy, validate_execution_scope,
 };
 use crate::lead::{
-    ActionStatus, LeadPlanProposal, RiskClass, StandingDelegationV2, plan_hash_v2,
+    ActionStatus, LeadPlanProposal, StandingDelegationV2, plan_hash_v2,
     project_lead_request_state_with_reason,
 };
 
@@ -116,7 +116,6 @@ pub struct ExecutionPolicyGrantRecord {
     pub project_config_hash: String,
     pub acknowledged: bool,
     pub autonomous: bool,
-    pub subscription_confirmed: bool,
     pub idempotency_key: String,
     pub created_at: String,
 }
@@ -129,8 +128,6 @@ pub struct NewExecutionPolicyGrant<'a> {
     pub expected_revision_hash: &'a str,
     pub project_config_hash: &'a str,
     pub acknowledge: bool,
-    pub autonomous: bool,
-    pub subscription_confirmed: bool,
     pub idempotency_key: &'a str,
     pub principal_id: &'a str,
     pub principal_label: Option<&'a str>,
@@ -291,19 +288,18 @@ impl Database {
             mode,
         )
         .await?;
-        if mode == IntakeMode::Autonomous {
-            let policy = load_execution_policy_grant(&mut transaction, &grant.id).await?;
-            if !policy.autonomous
-                || !policy.subscription_confirmed
-                || !crate::intake::autonomous_subscription_profile(&profile.content)
-            {
-                return Err(Error::IntakeConflict {
-                    code: "AUTONOMOUS_POLICY_REQUIRED",
-                    message:
-                        "autonomous intake requires the owner-granted autonomous R0 policy with subscription confirmation and OpenCode Go subscription routes for the Lead and implementer"
-                            .into(),
-                });
-            }
+        let policy = load_execution_policy_grant(&mut transaction, &grant.id).await?;
+        let terms = execution_policy_terms(&profile.content);
+        if !policy.autonomous
+            || !terms.autonomous_start
+            || !grant_matches_profile_autonomy(&profile.content, &grant)
+        {
+            return Err(Error::IntakeConflict {
+                code: "AUTONOMOUS_POLICY_REQUIRED",
+                message:
+                    "autonomous intake requires an autonomous execution policy derived from an executable profile with explicit autoStart risk classes"
+                        .into(),
+            });
         }
         let issue_links = Database::resolve_selected_issue_links_in_tx(
             &mut transaction,
@@ -679,10 +675,12 @@ impl Database {
         })
     }
 
-    /// Create one explicit operator-authorized, non-autonomous standing
-    /// execution policy grant from an exact profile revision and project
-    /// configuration. Re-enabling exports a new grant after acknowledgement;
-    /// an existing grant is never widened or replenished.
+    /// Create one autonomous standing execution policy grant from an exact
+    /// executable profile revision and project configuration. The grant is
+    /// derived from the profile's explicit autoStart risk classes and has no
+    /// provider-name or subscription coupling. Re-enabling exports a new grant
+    /// after acknowledgement; an existing grant is never widened or
+    /// replenished.
     pub async fn create_execution_policy_grant(
         &self,
         input: NewExecutionPolicyGrant<'_>,
@@ -762,30 +760,12 @@ impl Database {
                 ),
             });
         }
-        if input.autonomous
-            && !(profile.auto_start.enabled
-                && profile.auto_start.risk_classes.contains(&RiskClass::R0))
-        {
+        let terms = execution_policy_terms(&profile);
+        if !terms.autonomous_start {
             return Err(Error::IntakeConflict {
                 code: "AUTONOMOUS_PROFILE_REQUIRED",
                 message:
-                    "autonomous execution requires the frozen profile to enable auto-start for R0"
-                        .into(),
-            });
-        }
-        if input.autonomous && !crate::intake::autonomous_subscription_profile(&profile) {
-            return Err(Error::IntakeConflict {
-                code: "AUTONOMOUS_PROFILE_REQUIRED",
-                message:
-                    "autonomous execution currently requires OpenCode Go subscription routes for both the Lead and the implementer"
-                        .into(),
-            });
-        }
-        if input.autonomous && !input.subscription_confirmed {
-            return Err(Error::IntakeConflict {
-                code: "SUBSCRIPTION_CONFIRMATION_REQUIRED",
-                message:
-                    "autonomous execution requires the one-time subscription Extra Usage confirmation"
+                    "autonomous execution requires the frozen profile to enable auto-start with explicit risk classes"
                         .into(),
             });
         }
@@ -806,15 +786,6 @@ impl Database {
                 created: false,
             });
         }
-        if config.allowed_paths.is_empty() || config.capabilities.is_empty() {
-            return Err(Error::IntakeConflict {
-                code: "PROJECT_SCOPE_REQUIRED",
-                message:
-                    "configure explicit Project paths and capabilities before granting execution"
-                        .into(),
-            });
-        }
-        let terms = execution_policy_terms(&profile);
         let mut delegation = StandingDelegationV2 {
             id: Uuid::new_v4().to_string(),
             principal_id: input.principal_id.into(),
@@ -826,12 +797,8 @@ impl Database {
             allowed_paths: config.allowed_paths.clone(),
             capabilities: config.capabilities.clone(),
             risk_classes: terms.risk_classes.clone(),
-            autonomous_start: terms.autonomous_start && input.autonomous,
-            autonomous_risk_classes: if terms.autonomous_start && input.autonomous {
-                vec![RiskClass::R0]
-            } else {
-                Vec::new()
-            },
+            autonomous_start: true,
+            autonomous_risk_classes: terms.risk_classes.clone(),
             route: crate::lead::ProviderRoute {
                 provider: profile.roles.implementer.provider.clone(),
                 model: profile.roles.implementer.model.clone(),
@@ -863,8 +830,7 @@ impl Database {
             profile_hash: profile_hash.0.clone(),
             project_config_hash: input.project_config_hash.into(),
             acknowledged: true,
-            autonomous: input.autonomous,
-            subscription_confirmed: input.subscription_confirmed,
+            autonomous: true,
             idempotency_key: input.idempotency_key.into(),
             created_at: now.clone(),
         };
@@ -872,8 +838,8 @@ impl Database {
             "INSERT INTO execution_policy_grants
              (delegation_id,project_id,principal_id,profile_id,profile_revision_id,
               profile_revision,profile_hash,project_config_hash,acknowledged,idempotency_key,created_at,
-              schema_version,autonomous,subscription_confirmed)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,2,?11,?12)",
+              schema_version,autonomous)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,2,1)",
         )
         .bind(&grant.delegation_id)
         .bind(&grant.project_id)
@@ -885,8 +851,6 @@ impl Database {
         .bind(&grant.project_config_hash)
         .bind(&grant.idempotency_key)
         .bind(&grant.created_at)
-        .bind(i64::from(input.autonomous))
-        .bind(i64::from(input.subscription_confirmed))
         .execute(&mut *transaction)
         .await?;
         sqlx::query::query("INSERT INTO idempotency VALUES (?1,?2,?3,?4)")
@@ -903,12 +867,8 @@ impl Database {
             "execution_policy_granted",
             input.principal_id,
             &format!(
-                "project={} delegation={} config={} acknowledged=true autonomous={} subscription_confirmed={}",
-                grant.project_id,
-                grant.delegation_id,
-                grant.project_config_hash,
-                grant.autonomous,
-                grant.subscription_confirmed
+                "project={} delegation={} config={} acknowledged=true autonomous={}",
+                grant.project_id, grant.delegation_id, grant.project_config_hash, grant.autonomous
             ),
             &now,
         )
@@ -919,13 +879,8 @@ impl Database {
             &delegation.id,
             "execution_policy.granted",
             &format!(
-                "project={} profile={} revision={} actor={} autonomous={} subscription_confirmed={}",
-                grant.project_id,
-                grant.profile_id,
-                grant.profile_revision,
-                actor,
-                grant.autonomous,
-                grant.subscription_confirmed
+                "project={} profile={} revision={} actor={} autonomous={}",
+                grant.project_id, grant.profile_id, grant.profile_revision, actor, grant.autonomous
             ),
         )
         .await?;
@@ -1263,11 +1218,7 @@ async fn resolve_follow_up_policy_grant_in_tx(
         || parent_policy.profile_hash != profile.content_hash
         || !parent_policy.acknowledged
         || !delegation_matches_policy_scope(&parent_grant, profile, config, parent.mode)
-    {
-        return Err(follow_up_policy_required());
-    }
-    if parent.mode == IntakeMode::Autonomous
-        && !(parent_policy.autonomous && parent_policy.subscription_confirmed)
+        || !parent_policy.autonomous
     {
         return Err(follow_up_policy_required());
     }
@@ -1300,7 +1251,6 @@ async fn resolve_follow_up_policy_grant_in_tx(
         project_config_hash: config.config_hash.clone(),
         acknowledged: true,
         autonomous: parent_policy.autonomous,
-        subscription_confirmed: parent_policy.subscription_confirmed,
         idempotency_key: format!("follow-up-grant:{scope_hash}"),
         created_at: now.clone(),
     };
@@ -1308,8 +1258,8 @@ async fn resolve_follow_up_policy_grant_in_tx(
         "INSERT INTO execution_policy_grants
          (delegation_id,project_id,principal_id,profile_id,profile_revision_id,
           profile_revision,profile_hash,project_config_hash,acknowledged,idempotency_key,created_at,
-          schema_version,autonomous,subscription_confirmed)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,2,?11,?12)",
+          schema_version,autonomous)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,2,?11)",
     )
     .bind(&grant.delegation_id)
     .bind(&grant.project_id)
@@ -1322,7 +1272,6 @@ async fn resolve_follow_up_policy_grant_in_tx(
     .bind(&grant.idempotency_key)
     .bind(&grant.created_at)
     .bind(i64::from(grant.autonomous))
-    .bind(i64::from(grant.subscription_confirmed))
     .execute(&mut *connection)
     .await?;
     sqlx::query::query("INSERT INTO idempotency VALUES (?1,?2,?3,?4)")
@@ -1339,14 +1288,13 @@ async fn resolve_follow_up_policy_grant_in_tx(
         "execution_policy_granted",
         principal_id,
         &format!(
-            "project={} delegation={} config={} source=follow_up parent={} message={} acknowledged=true autonomous={} subscription_confirmed={}",
+            "project={} delegation={} config={} source=follow_up parent={} message={} acknowledged=true autonomous={}",
             grant.project_id,
             grant.delegation_id,
             grant.project_config_hash,
             parent.id,
             message.id,
-            grant.autonomous,
-            grant.subscription_confirmed
+            grant.autonomous
         ),
         &now,
     )
@@ -1356,14 +1304,13 @@ async fn resolve_follow_up_policy_grant_in_tx(
         &delegation.id,
         "execution_policy.granted",
         &format!(
-            "project={} profile={} revision={} actor={} source=follow_up parent={} autonomous={} subscription_confirmed={}",
+            "project={} profile={} revision={} actor={} source=follow_up parent={} autonomous={}",
             grant.project_id,
             grant.profile_id,
             grant.profile_revision,
             principal_id,
             parent.id,
-            grant.autonomous,
-            grant.subscription_confirmed
+            grant.autonomous
         ),
     )
     .await?;
@@ -1464,12 +1411,6 @@ pub(super) async fn create_intake_request_in_tx(
     .bind(&now)
     .execute(&mut *transaction)
     .await?;
-    if !matches!(mode, IntakeMode::Autonomous) {
-        sqlx::query::query("UPDATE agentic_operations SET status='OBSERVED' WHERE request_id=?1")
-            .bind(&record.id)
-            .execute(&mut *transaction)
-            .await?;
-    }
     let context_json = serde_json::to_string(&serde_json::json!({
         "schema":"factory-lead-execution-context-v1",
         "projectId":project_id,
@@ -1849,20 +1790,12 @@ async fn find_matching_execution_policy_grant_in_tx(
     {
         return Ok(grant);
     }
-    match mode {
-        IntakeMode::ReviewPlan => Err(Error::IntakeConflict {
-            code: IntakeAuthorizationReason::ExecutionPolicyRequired.as_str(),
-            message:
-                "no active non-autonomous execution policy matches this Project and exact profile revision; enable governed execution explicitly"
-                    .into(),
-        }),
-        IntakeMode::Autonomous => Err(Error::IntakeConflict {
-            code: "AUTONOMOUS_POLICY_REQUIRED",
-            message:
-                "no active autonomous R0 execution policy matches this Project and exact profile revision; grant the autonomous policy explicitly"
-                    .into(),
-        }),
-    }
+    Err(Error::IntakeConflict {
+        code: "AUTONOMOUS_POLICY_REQUIRED",
+        message:
+            "no active autonomous execution policy matches this Project, principal and exact executable profile revision; grant the autonomous policy explicitly"
+                .into(),
+    })
 }
 
 fn delegation_matches_policy_scope(
@@ -1871,23 +1804,8 @@ fn delegation_matches_policy_scope(
     config: &crate::lead::ProjectConfig,
     mode: IntakeMode,
 ) -> bool {
-    let autonomy_matches = match mode {
-        IntakeMode::ReviewPlan => {
-            !grant.autonomous_start && grant.autonomous_risk_classes.is_empty()
-        }
-        IntakeMode::Autonomous => {
-            grant.autonomous_start
-                && grant.autonomous_risk_classes.contains(&RiskClass::R0)
-                && profile.content.auto_start.enabled
-                && profile
-                    .content
-                    .auto_start
-                    .risk_classes
-                    .contains(&RiskClass::R0)
-        }
-    };
-    grant.risk_classes == vec![RiskClass::R0]
-        && autonomy_matches
+    let _ = mode;
+    grant_matches_profile_autonomy(&profile.content, grant)
         && grant.route.provider == profile.content.roles.implementer.provider
         && grant.route.model == profile.content.roles.implementer.model
         && grant.route.mode == "build"
@@ -1908,7 +1826,7 @@ async fn find_reusable_execution_policy_grant_in_tx(
         "SELECT delegation_id FROM execution_policy_grants
          WHERE project_id=?1 AND principal_id=?2 AND profile_id=?3
            AND profile_revision_id=?4 AND profile_hash=?5 AND project_config_hash=?6
-           AND autonomous=?7 AND subscription_confirmed=?8
+           AND autonomous=1
          ORDER BY created_at DESC,delegation_id DESC",
     )
     .bind(input.project_id)
@@ -1917,8 +1835,6 @@ async fn find_reusable_execution_policy_grant_in_tx(
     .bind(revision_id)
     .bind(profile_hash)
     .bind(input.project_config_hash)
-    .bind(i64::from(input.autonomous))
-    .bind(i64::from(input.subscription_confirmed))
     .fetch_all(&mut *connection)
     .await?;
     for row in rows {
@@ -2052,7 +1968,7 @@ async fn load_intake_approval_context(
         if !delegation_matches_frozen_profile(&grant, &profile, intake.mode) {
             return Err(Error::IntakeConflict {
                 code: IntakeAuthorizationReason::ExecutionPolicyScopeChanged.as_str(),
-                message: "the delegation route or R0 scope no longer matches the frozen profile"
+                message: "the delegation route or risk scope no longer matches the frozen profile"
                     .into(),
             });
         }
@@ -2106,11 +2022,12 @@ async fn load_intake_approval_context(
             "proposal objective differs from the original request".into(),
         ));
     }
-    if proposal.risk_class != RiskClass::R0 {
+    if !crate::intake::execution_risk_permitted(&profile, &grant, proposal.risk_class) {
         return Err(Error::IntakeConflict {
             code: "AUTHORIZATION_UNAVAILABLE_RISK",
-            message: "explicit operator start is limited to a deterministically eligible R0 plan"
-                .into(),
+            message:
+                "the plan risk class is not permitted by the frozen profile autoStart list and autonomous grant"
+                    .into(),
         });
     }
     if !allow_started {
@@ -2129,11 +2046,10 @@ async fn load_intake_approval_context(
                     .into(),
         });
     }
-    if action_spec.allowed_paths.is_empty()
-        || action_spec
-            .allowed_paths
-            .iter()
-            .any(|path| !crate::workspace::path_covered(path, &grant.allowed_paths))
+    if action_spec
+        .allowed_paths
+        .iter()
+        .any(|path| !crate::workspace::path_covered(path, &grant.allowed_paths))
         || action_spec.provider != profile.roles.implementer.provider
         || action_spec.model != profile.roles.implementer.model
     {
@@ -2194,19 +2110,8 @@ fn delegation_matches_frozen_profile(
     profile: &ExecutionProfileContent,
     mode: IntakeMode,
 ) -> bool {
-    let autonomy_matches = match mode {
-        IntakeMode::ReviewPlan => {
-            !grant.autonomous_start && grant.autonomous_risk_classes.is_empty()
-        }
-        IntakeMode::Autonomous => {
-            grant.autonomous_start
-                && grant.autonomous_risk_classes.contains(&RiskClass::R0)
-                && profile.auto_start.enabled
-                && profile.auto_start.risk_classes.contains(&RiskClass::R0)
-        }
-    };
-    grant.risk_classes == vec![RiskClass::R0]
-        && autonomy_matches
+    let _ = mode;
+    grant_matches_profile_autonomy(profile, grant)
         && grant.route.provider == profile.roles.implementer.provider
         && grant.route.model == profile.roles.implementer.model
         && grant.route.mode == "build"
@@ -2307,12 +2212,6 @@ fn validate_execution_policy_input(input: &NewExecutionPolicyGrant<'_>) -> Resul
             message: "explicit acknowledgement is required to grant execution policy".into(),
         });
     }
-    if input.subscription_confirmed && !input.autonomous {
-        return Err(Error::IntakeConflict {
-            code: "SUBSCRIPTION_CONFIRMATION_NOT_APPLICABLE",
-            message: "subscription confirmation requires autonomous R0 execution".into(),
-        });
-    }
     if input.project_id.trim().is_empty()
         || input.project_id.len() > 128
         || input.profile_id.trim().is_empty()
@@ -2344,8 +2243,6 @@ fn execution_policy_digest(input: &NewExecutionPolicyGrant<'_>) -> String {
             input.project_config_hash,
             input.acknowledge,
             input.principal_id,
-            input.autonomous,
-            input.subscription_confirmed,
         ))
         .expect("execution policy digest serializes")
         .as_bytes(),
@@ -2369,7 +2266,6 @@ pub(super) async fn load_intake_request(
     .ok_or(Error::NotFound)?;
     let mode: String = row.try_get("mode")?;
     let mode = match mode.as_str() {
-        "REVIEW_PLAN" => IntakeMode::ReviewPlan,
         "AUTONOMOUS" => IntakeMode::Autonomous,
         _ => return Err(Error::Invalid("stored intake mode")),
     };
@@ -2493,7 +2389,7 @@ pub(super) async fn load_execution_policy_grant(
     let row = sqlx::query::query(
         "SELECT delegation_id,project_id,principal_id,profile_id,profile_revision_id,
                 profile_revision,profile_hash,project_config_hash,acknowledged,idempotency_key,
-                created_at,autonomous,subscription_confirmed
+                created_at,autonomous
          FROM execution_policy_grants WHERE delegation_id=?1",
     )
     .bind(delegation_id)
@@ -2503,7 +2399,6 @@ pub(super) async fn load_execution_policy_grant(
     let revision: i64 = row.try_get("profile_revision")?;
     let acknowledged: i64 = row.try_get("acknowledged")?;
     let autonomous: i64 = row.try_get("autonomous")?;
-    let subscription_confirmed: i64 = row.try_get("subscription_confirmed")?;
     Ok(ExecutionPolicyGrantRecord {
         delegation_id: row.try_get("delegation_id")?,
         project_id: row.try_get("project_id")?,
@@ -2516,7 +2411,6 @@ pub(super) async fn load_execution_policy_grant(
         project_config_hash: row.try_get("project_config_hash")?,
         acknowledged: acknowledged == 1,
         autonomous: autonomous == 1,
-        subscription_confirmed: subscription_confirmed == 1,
         idempotency_key: row.try_get("idempotency_key")?,
         created_at: row.try_get("created_at")?,
     })
@@ -2526,8 +2420,7 @@ pub(super) async fn load_execution_policy_grant(
 mod tests {
     use super::*;
     use crate::db::{
-        AuthenticatedOperatorApproval, ExpectedStartBinding, NewProjectConfig,
-        ProviderSettingsWrite, StartAuthority,
+        ExpectedStartBinding, NewProjectConfig, ProviderSettingsWrite, StartAuthority,
     };
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
     use crate::execution_profile::{
@@ -2536,7 +2429,7 @@ mod tests {
     };
     use crate::lead::{
         ActionBinding, AssessmentInput, Capability, CheckKind, LeadRequestState, QualityProfile,
-        SpecCheck,
+        RiskClass, SpecCheck,
     };
     use std::num::NonZeroU32;
     use std::path::PathBuf;
@@ -2547,7 +2440,7 @@ mod tests {
 
     fn route() -> ExecutionRoleRoute {
         ExecutionRoleRoute {
-            provider: "opencode-go".into(),
+            provider: "opencode".into(),
             model: "deepseek-v4.1-flash".into(),
             reasoning: Some(ReasoningEffort::Medium),
         }
@@ -2586,8 +2479,8 @@ mod tests {
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
-                enabled: false,
-                risk_classes: Vec::new(),
+                enabled: true,
+                risk_classes: vec![RiskClass::R0],
             },
         }
     }
@@ -2604,7 +2497,7 @@ mod tests {
                 credential_nonce: "nonce".into(),
                 credential_fingerprint: "fingerprint".into(),
                 enabled: true,
-                is_default: provider == "opencode-go",
+                is_default: provider == "opencode",
                 max_turns: 4,
                 max_input_tokens: 100_000,
                 max_output_tokens: 12_000,
@@ -2655,8 +2548,14 @@ mod tests {
             )
             .await
             .unwrap();
-        configure_provider(&db, "opencode-go", "opencode", "deepseek-v4.1-flash").await;
-        configure_provider(&db, "codex", "codex", "gpt-6-luna").await;
+        configure_provider(
+            &db,
+            "opencode",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
+        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
         let profile = db
             .create_execution_profile(&profile_content("Balanced"), "owner")
             .await
@@ -2676,14 +2575,18 @@ mod tests {
             expected_revision_hash: &profile.content_hash,
             project_config_hash: &config.config_hash,
             acknowledge: true,
-            autonomous: false,
-            subscription_confirmed: false,
             idempotency_key: "policy-key",
             principal_id: "operator-token",
             principal_label: None,
         })
         .await
         .unwrap()
+    }
+
+    fn autonomous_authority() -> StartAuthority {
+        StartAuthority::Autonomous(
+            crate::db::ValidatedAutonomyContext::from_deployment_policy(true).unwrap(),
+        )
     }
 
     async fn create_request(
@@ -2695,7 +2598,7 @@ mod tests {
             "project",
             "Implement a bounded intake endpoint.",
             Some(&profile.id),
-            IntakeMode::ReviewPlan,
+            IntakeMode::Autonomous,
             key,
             "operator-token",
             &[],
@@ -2827,7 +2730,7 @@ mod tests {
     fn authorization(context: &IntakeApprovalContext) -> NewCampaignAuthorization {
         NewCampaignAuthorization {
             authorization_id: format!("intake-{}", context.intake.id),
-            risk_class: "R0".into(),
+            risk_class: format!("{:?}", context.proposal.risk_class).to_ascii_uppercase(),
             execution_mode: "FIXTURE".into(),
             actor: "operator-token".into(),
             rationale: "reviewed".into(),
@@ -2864,7 +2767,7 @@ mod tests {
                 "project",
                 "Implement a bounded intake endpoint.",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "request-no-policy",
                 "operator-token",
                 &[],
@@ -2874,16 +2777,16 @@ mod tests {
         assert!(matches!(
             missing,
             Error::IntakeConflict {
-                code: "EXECUTION_POLICY_REQUIRED",
+                code: "AUTONOMOUS_POLICY_REQUIRED",
                 ..
             }
         ));
 
         let policy = create_policy(&db, &profile, &config).await;
         assert!(policy.created);
-        assert!(!policy.delegation.autonomous_start);
+        assert!(policy.delegation.autonomous_start);
         assert_eq!(policy.delegation.risk_classes, vec![RiskClass::R0]);
-        assert_eq!(policy.delegation.route.provider, "opencode-go");
+        assert_eq!(policy.delegation.route.provider, "opencode");
         assert!(policy.delegation.operations.tool_call_timeout_secs.get() >= 1);
         assert_eq!(policy.delegation.progress, progress());
         assert!(policy.delegation.expires_at > Utc::now());
@@ -2893,7 +2796,7 @@ mod tests {
                 "project",
                 "Implement a bounded intake endpoint.",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "request-key",
                 "operator-token",
                 &[],
@@ -2932,7 +2835,7 @@ mod tests {
                 "project",
                 "Implement a bounded intake endpoint.",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "request-key",
                 "operator-token",
                 &[],
@@ -2965,8 +2868,6 @@ mod tests {
                 expected_revision_hash: &profile.content_hash,
                 project_config_hash: &config.config_hash,
                 acknowledge: true,
-                autonomous: true,
-                subscription_confirmed: true,
                 idempotency_key: "autopilot-policy",
                 principal_id: "operator-token",
                 principal_label: None,
@@ -2974,7 +2875,6 @@ mod tests {
             .await
             .unwrap();
         assert!(grant.grant.autonomous);
-        assert!(grant.grant.subscription_confirmed);
         assert!(grant.delegation.autonomous_start);
         assert_eq!(
             grant.delegation.autonomous_risk_classes,
@@ -3484,7 +3384,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unfinished_autonomous_requests_exclude_review_plan_work() {
+    async fn single_autonomous_mode_queues_unfinished_work_and_has_no_review_plan_mode() {
         let (path, db, _profile, config) = fixture().await;
         let mut content = profile_content("Autopilot");
         content.auto_start = AutoStartPolicy {
@@ -3502,8 +3402,6 @@ mod tests {
             expected_revision_hash: &profile.content_hash,
             project_config_hash: &config.config_hash,
             acknowledge: true,
-            autonomous: true,
-            subscription_confirmed: true,
             idempotency_key: "autopilot-unfinished",
             principal_id: "operator-token",
             principal_label: None,
@@ -3522,25 +3420,22 @@ mod tests {
             )
             .await
             .unwrap();
-        let _ = create_policy(&db, &profile, &config).await;
-        let (review, _) = db
-            .create_intake_request(
-                "project",
-                "review work",
-                Some(&profile.id),
-                IntakeMode::ReviewPlan,
-                "review-unfinished",
-                "operator-token",
-                &[],
-            )
+        let operation = db
+            .agentic_operation_for_request(&autonomous.id)
             .await
             .unwrap();
-        let review_operation = db.agentic_operation_for_request(&review.id).await.unwrap();
-        assert_eq!(review_operation.status, "OBSERVED");
+        assert_eq!(operation.status, "QUEUED");
         let unfinished = db.unfinished_autonomous_intake_requests().await.unwrap();
         assert_eq!(unfinished.len(), 1);
         assert_eq!(unfinished[0].id, autonomous.id);
-        assert_ne!(unfinished[0].id, review.id);
+        assert_eq!(unfinished[0].mode, IntakeMode::Autonomous);
+        let stored_mode: (String,) =
+            sqlx::query_as::query_as("SELECT mode FROM intake_requests WHERE id=?1")
+                .bind(&autonomous.id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_mode.0, "AUTONOMOUS");
         let lead_id: (String,) =
             sqlx::query_as::query_as("SELECT lead_request_id FROM intake_requests WHERE id=?1")
                 .bind(&autonomous.id)
@@ -3565,13 +3460,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn autonomous_grant_rejects_non_subscription_routes() {
+    async fn autonomous_grant_accepts_non_subscription_provider_routes_and_risk_lists() {
         let (path, db, _profile, config) = fixture().await;
-        configure_provider(&db, "opencode", "opencode", "deepseek-v4.1-flash").await;
+        configure_provider(
+            &db,
+            "opencode",
+            "openai-chat-completions",
+            "deepseek-v4.1-flash",
+        )
+        .await;
         let mut content = profile_content("API key route");
         content.auto_start = AutoStartPolicy {
             enabled: true,
-            risk_classes: vec![RiskClass::R0],
+            risk_classes: vec![RiskClass::R0, RiskClass::R1],
         };
         content.roles.lead.provider = "opencode".into();
         content.roles.implementer.provider = "opencode".into();
@@ -3579,7 +3480,7 @@ mod tests {
             .create_execution_profile(&content, "owner")
             .await
             .unwrap();
-        let error = db
+        let grant = db
             .create_execution_policy_grant(NewExecutionPolicyGrant {
                 project_id: "project",
                 profile_id: &profile.id,
@@ -3587,27 +3488,106 @@ mod tests {
                 expected_revision_hash: &profile.content_hash,
                 project_config_hash: &config.config_hash,
                 acknowledge: true,
-                autonomous: true,
-                subscription_confirmed: true,
                 idempotency_key: "api-key-autopilot",
                 principal_id: "operator-token",
                 principal_label: None,
             })
             .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::IntakeConflict {
-                code: "AUTONOMOUS_PROFILE_REQUIRED",
-                ..
-            }
+            .unwrap();
+        assert!(grant.grant.autonomous);
+        assert_eq!(grant.delegation.route.provider, "opencode");
+        assert_eq!(
+            grant.delegation.risk_classes,
+            vec![RiskClass::R0, RiskClass::R1]
+        );
+        assert_eq!(
+            grant.delegation.autonomous_risk_classes,
+            vec![RiskClass::R0, RiskClass::R1]
+        );
+        let (request, created) = db
+            .create_intake_request(
+                "project",
+                "autonomous non-subscription request",
+                Some(&profile.id),
+                IntakeMode::Autonomous,
+                "api-key-request",
+                "operator-token",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(created);
+        assert_eq!(request.mode, IntakeMode::Autonomous);
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn delegation_scope_matching_is_allow_all_without_capabilities() {
+        let (path, db, profile, _config) = fixture().await;
+        let mut content = profile_content("Allow all");
+        content.auto_start = AutoStartPolicy {
+            enabled: true,
+            risk_classes: vec![RiskClass::R0],
+        };
+        let mut grant = StandingDelegationV2 {
+            id: "grant-allow-all".into(),
+            principal_id: "operator-token".into(),
+            audit_id: "audit".into(),
+            project_id: "project".into(),
+            revision: 1,
+            content_hash: String::new(),
+            objective_classes: vec![crate::lead::ObjectiveClass::Feature],
+            allowed_paths: Vec::new(),
+            capabilities: Vec::new(),
+            risk_classes: vec![RiskClass::R0],
+            autonomous_start: true,
+            autonomous_risk_classes: vec![RiskClass::R0],
+            route: crate::lead::ProviderRoute {
+                provider: content.roles.implementer.provider.clone(),
+                model: content.roles.implementer.model.clone(),
+                mode: "build".into(),
+            },
+            max_timeout_secs: content.operations.tool_call_timeout_secs.get(),
+            max_parallel: 1,
+            operations: content.operations,
+            progress: content.progress,
+            expires_at: Utc::now() + chrono::Duration::days(1),
+            revoked_at: None,
+        };
+        grant.content_hash = grant.compute_content_hash();
+        let resolved = ResolvedIntakeProfile {
+            profile_id: profile.id.clone(),
+            revision_id: profile.revision_id.clone(),
+            revision: profile.revision,
+            content_hash: content.compute_content_hash(),
+            content,
+        };
+        let config = crate::lead::ProjectConfig {
+            project_id: "project".into(),
+            revision: 2,
+            config_hash: "c".repeat(64),
+            repository: "/fixture".into(),
+            base_commit: "b".repeat(40),
+            allowed_paths: Vec::new(),
+            excluded_paths: vec!["generated".into()],
+            capabilities: Vec::new(),
+            quality_profile: QualityProfile::Generic,
+            active: true,
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        assert!(delegation_matches_policy_scope(
+            &grant,
+            &resolved,
+            &config,
+            IntakeMode::Autonomous
         ));
         db.close().await;
         let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
-    async fn policy_grant_is_acknowledged_non_autonomous_and_revocation_fences_creation() {
+    async fn policy_grant_is_acknowledged_autonomous_and_revocation_fences_creation() {
         let (path, db, profile, config) = fixture().await;
         let error = db
             .create_execution_policy_grant(NewExecutionPolicyGrant {
@@ -3617,8 +3597,6 @@ mod tests {
                 expected_revision_hash: &profile.content_hash,
                 project_config_hash: &config.config_hash,
                 acknowledge: false,
-                autonomous: false,
-                subscription_confirmed: false,
                 idempotency_key: "no-ack",
                 principal_id: "operator-token",
                 principal_label: None,
@@ -3642,8 +3620,6 @@ mod tests {
                 expected_revision_hash: &profile.content_hash,
                 project_config_hash: &config.config_hash,
                 acknowledge: true,
-                autonomous: false,
-                subscription_confirmed: false,
                 idempotency_key: "policy-key",
                 principal_id: "operator-token",
                 principal_label: None,
@@ -3661,7 +3637,7 @@ mod tests {
                 "project",
                 "Implement a bounded intake endpoint.",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "after-revoke",
                 "operator-token",
                 &[],
@@ -3671,7 +3647,7 @@ mod tests {
         assert!(matches!(
             error,
             Error::IntakeConflict {
-                code: "EXECUTION_POLICY_REQUIRED",
+                code: "AUTONOMOUS_POLICY_REQUIRED",
                 ..
             }
         ));
@@ -3684,8 +3660,6 @@ mod tests {
                 expected_revision_hash: &profile.content_hash,
                 project_config_hash: &config.config_hash,
                 acknowledge: true,
-                autonomous: false,
-                subscription_confirmed: false,
                 idempotency_key: "policy-key-2",
                 principal_id: "operator-token",
                 principal_label: None,
@@ -3694,7 +3668,7 @@ mod tests {
             .unwrap();
         assert!(second.created);
         assert_ne!(second.delegation.id, first.delegation.id);
-        assert!(!second.delegation.autonomous_start);
+        assert!(second.delegation.autonomous_start);
         let _ = std::fs::remove_file(path);
     }
 
@@ -3717,7 +3691,7 @@ mod tests {
                 "project",
                 "Implement a bounded intake endpoint.",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "stale-profile",
                 "operator-token",
                 &[],
@@ -3727,7 +3701,7 @@ mod tests {
         assert!(matches!(
             error,
             Error::IntakeConflict {
-                code: "EXECUTION_POLICY_REQUIRED",
+                code: "AUTONOMOUS_POLICY_REQUIRED",
                 ..
             }
         ));
@@ -3739,8 +3713,6 @@ mod tests {
                 expected_revision_hash: &updated.content_hash,
                 project_config_hash: &config.config_hash,
                 acknowledge: true,
-                autonomous: false,
-                subscription_confirmed: false,
                 idempotency_key: "policy-key-v2",
                 principal_id: "operator-token",
                 principal_label: None,
@@ -3777,9 +3749,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "approve-wrong-plan",
-                StartAuthority::Operator(
-                    AuthenticatedOperatorApproval::new("operator-token", None, "wrong").unwrap(),
-                ),
+                autonomous_authority(),
                 Some(&wrong_plan),
                 Some(&authorization(&context)),
             )
@@ -3801,9 +3771,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "approve-wrong-profile",
-                StartAuthority::Operator(
-                    AuthenticatedOperatorApproval::new("operator-token", None, "wrong").unwrap(),
-                ),
+                autonomous_authority(),
                 Some(&wrong_profile),
                 Some(&authorization(&context)),
             )
@@ -3811,17 +3779,11 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, Error::Conflict(_)), "{error:?}");
 
-        let approval = AuthenticatedOperatorApproval::new(
-            "operator-token",
-            None,
-            "Reviewed the frozen scope.",
-        )
-        .unwrap();
         let result = db
             .start_lead_campaign(
                 &context.lead.id,
                 "approve-key",
-                StartAuthority::Operator(approval.clone()),
+                autonomous_authority(),
                 Some(&binding(&context)),
                 Some(&authorization(&context)),
             )
@@ -3851,7 +3813,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "approve-key",
-                StartAuthority::Operator(approval),
+                autonomous_authority(),
                 Some(&binding(&context)),
                 Some(&authorization(&context)),
             )
@@ -3864,9 +3826,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "approve-second-key",
-                StartAuthority::Operator(
-                    AuthenticatedOperatorApproval::new("operator-token", None, "second").unwrap(),
-                ),
+                autonomous_authority(),
                 Some(&binding(&context)),
                 Some(&authorization(&context)),
             )
@@ -3893,8 +3853,6 @@ mod tests {
             expected_revision_hash: &profile.content_hash,
             project_config_hash: &config.config_hash,
             acknowledge: true,
-            autonomous: false,
-            subscription_confirmed: false,
             idempotency_key: "policy-operation-limited",
             principal_id: "operator-token",
             principal_label: None,
@@ -3909,9 +3867,6 @@ mod tests {
         assert_eq!(context.scope.progress, limited.progress);
         assert_eq!(context.scope.max_parallel, 1);
 
-        let approval = |rationale: &'static str| {
-            AuthenticatedOperatorApproval::new("operator-token", None, rationale).unwrap()
-        };
         let mut inflated_timeout = authorization(&context);
         inflated_timeout.operations.tool_call_timeout_secs =
             std::num::NonZeroU32::new(121).unwrap();
@@ -3919,7 +3874,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "operation-timeout",
-                StartAuthority::Operator(approval("timeout")),
+                autonomous_authority(),
                 Some(&binding(&context)),
                 Some(&inflated_timeout),
             )
@@ -3934,7 +3889,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "operation-tokens",
-                StartAuthority::Operator(approval("tokens")),
+                autonomous_authority(),
                 Some(&binding(&context)),
                 Some(&inflated_tokens),
             )
@@ -3946,7 +3901,7 @@ mod tests {
             .start_lead_campaign(
                 &context.lead.id,
                 "operation-ok",
-                StartAuthority::Operator(approval("ok")),
+                autonomous_authority(),
                 Some(&binding(&context)),
                 Some(&authorization(&context)),
             )
@@ -4172,8 +4127,6 @@ mod tests {
             expected_revision_hash: &profile.content_hash,
             project_config_hash: &config.config_hash,
             acknowledge: true,
-            autonomous: false,
-            subscription_confirmed: false,
             idempotency_key: "policy-other-principal",
             principal_id: "other-operator",
             principal_label: None,
@@ -4253,7 +4206,7 @@ mod tests {
         assert_eq!(spec.base_commit, merge_commit);
 
         // The exact parent grant terms are re-bound to the Core-advanced config;
-        // no autonomy, scope or subscription confirmation is widened.
+        // no autonomy or scope is widened.
         assert_ne!(follow_up.delegation_id, policy.delegation.id);
         let rebound = db
             .standing_delegation_v2(&follow_up.delegation_id)
@@ -4269,8 +4222,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rebound_policy.project_config_hash, advanced.config_hash);
-        assert!(!rebound_policy.autonomous);
-        assert!(!rebound_policy.subscription_confirmed);
+        assert!(rebound_policy.autonomous);
         let _ = std::fs::remove_file(path);
     }
 
@@ -4324,9 +4276,7 @@ mod tests {
             .start_lead_campaign(
                 &request.lead_request_id,
                 "withdraw-start",
-                StartAuthority::Operator(
-                    AuthenticatedOperatorApproval::new("operator-token", None, "stop").unwrap(),
-                ),
+                autonomous_authority(),
                 Some(
                     &ExpectedStartBinding::new(
                         &"a".repeat(64),
@@ -4530,7 +4480,7 @@ mod tests {
                 "project",
                 "Deliver selected issue 7",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "issue-selection-request",
                 "operator-token",
                 std::slice::from_ref(&primary),
@@ -4551,7 +4501,7 @@ mod tests {
                 "project",
                 "Deliver selected issue 7",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "issue-selection-request",
                 "operator-token",
                 std::slice::from_ref(&primary),
@@ -4566,7 +4516,7 @@ mod tests {
                 "project",
                 "Deliver selected issue 7",
                 Some(&profile.id),
-                IntakeMode::ReviewPlan,
+                IntakeMode::Autonomous,
                 "issue-selection-request",
                 "operator-token",
                 &[],
@@ -4610,7 +4560,7 @@ mod tests {
                     "project",
                     "Reject an invalid issue selection",
                     Some(&profile.id),
-                    IntakeMode::ReviewPlan,
+                    IntakeMode::Autonomous,
                     &format!("issue-selection-{code}"),
                     "operator-token",
                     &selection,

@@ -2,7 +2,7 @@
 // Starts the real Rust Core, Worker and Vite dev server in disposable state.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -17,8 +17,6 @@ const coreBin = process.env.FACTORY_CORE_BIN || join(debugDir, "factory-core");
 const supervisorBin =
   process.env.FACTORY_SUPERVISOR_BIN || join(debugDir, "factory-supervisor");
 const token = () => randomBytes(32).toString("hex");
-const operator = token();
-const enrollmentCode = randomBytes(16).toString("hex");
 const bootstrap = token();
 const verifier = token();
 const reviewer = token();
@@ -31,7 +29,6 @@ const temp = join(
 );
 const repository = join(temp, "repo");
 const database = join(temp, "factory.sqlite");
-const enrollmentCodeFile = join(temp, "enrollment-code");
 const masterKeyFile = join(temp, "master-key");
 const gatewayConfig = join(temp, "tool-gateway.json");
 const gatewayDisabled = process.env.FACTORY_E2E_GATEWAY === "disabled";
@@ -69,15 +66,6 @@ writeFileSync(
   }),
   { mode: 0o600 },
 );
-writeFileSync(
-  enrollmentCodeFile,
-  JSON.stringify({
-    codeSha256: createHash("sha256").update(enrollmentCode).digest("hex"),
-    expiresAtMs: Date.now() + 5 * 60 * 1000,
-  }),
-  { mode: 0o600 },
-);
-
 function git(args) {
   const result = spawn("git", ["-C", repository, ...args], { stdio: "ignore" });
   return new Promise((resolvePromise, reject) => {
@@ -180,15 +168,13 @@ try {
       ...process.env,
       FACTORY_DATABASE: database,
       FACTORY_BIND: `127.0.0.1:${corePort}`,
-      FACTORY_OPERATOR_TOKEN: operator,
-      FACTORY_ENROLLMENT_CODE_FILE: enrollmentCodeFile,
       FACTORY_ATTEMPT_GRANT_KEY: attemptGrantKey,
       FACTORY_WORKER_BOOTSTRAP_TOKEN: bootstrap,
       FACTORY_VERIFIER_TOKEN: verifier,
       FACTORY_REVIEWER_TOKEN: reviewer,
       FACTORY_MASTER_KEY_FILE: masterKeyFile,
-      // Managed project registration is permitted only inside the operator
-      // approved root. The fixture repository lives under this temp root.
+      // Managed project registration is permitted only inside the configured
+      // projects root. The fixture repository lives under this temp root.
       FACTORY_PROJECTS_ROOT: process.env.FACTORY_PROJECTS_ROOT?.trim() || temp,
       FACTORY_LEAD_FIXTURE_ASSESSOR: "1",
       FACTORY_ENABLE_AUTONOMOUS_START: "1",
@@ -274,11 +260,13 @@ try {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   await page.goto(viteUrl);
-  await page.getByRole("heading", { name: "Set up this Factory" }).waitFor();
-  await page.getByLabel("One-time owner confirmation").fill(enrollmentCode);
-  await page.getByLabel("This device name").fill("Rust Office E2E");
-  await page.getByRole("button", { name: "Enroll this device" }).click();
   await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
+  const access = await page.evaluate(async () => {
+    const response = await fetch("/core-api/access/status");
+    return { status: response.status, body: await response.json() };
+  });
+  assert.equal(access.status, 200);
+  assert.equal(access.body?.local?.status, "AVAILABLE");
   // Spanish shell smoke: global switch, document language, persisted locale,
   // translated navigation, narrow drawer and document overflow. Switch back to
   // English so the rest of the deterministic journey keeps its English oracles.

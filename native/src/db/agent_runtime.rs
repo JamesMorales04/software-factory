@@ -592,7 +592,7 @@ impl Database {
 
     /// Test-support only: change the fixture Campaign inference classification.
     pub async fn set_agent_campaign_inference_mode_fixture(&self, mode: &str) -> Result<(), Error> {
-        if !matches!(mode, "V1" | "V2" | "SUBSCRIPTION") {
+        if !matches!(mode, "V1" | "V2" | "SUBSCRIPTION" | "METERED") {
             return Err(Error::Invalid("test campaign inference mode"));
         }
         let _write = self.write_lock.lock().await;
@@ -5089,7 +5089,8 @@ impl Database {
             crate::inference_ledger::CampaignInferenceRequirement::EnvelopeBound {
                 ..
             }
-            | crate::inference_ledger::CampaignInferenceRequirement::Subscription => Ok(()),
+            | crate::inference_ledger::CampaignInferenceRequirement::Subscription
+            | crate::inference_ledger::CampaignInferenceRequirement::Metered => Ok(()),
             crate::inference_ledger::CampaignInferenceRequirement::LegacyV1 => {
                 Err(Error::Forbidden(
                     "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: the per-role path requires an active inference envelope or subscription admission"

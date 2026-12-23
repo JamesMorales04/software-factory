@@ -9,7 +9,7 @@
 #
 # Commands:
 #   prepare                         build/start the disposable stack and print
-#                                   the one-time owner enrollment instructions
+#                                   the direct-access instructions
 #   preflight                       read-only gate/preflight (requires the
 #                                   dry-run env contract)
 #   assess                          phase 1: real MODEL assessment
@@ -41,7 +41,7 @@ usage() {
   cat >&2 <<'USAGE'
 usage: real-provider-uat.sh <prepare|preflight|assess|execute|resume|status|down>
 
-  prepare                      start the disposable stack and print enrollment instructions
+  prepare                      start the disposable stack and print direct-access instructions
   preflight                    read-only readiness check (FACTORY_REAL_PROVIDER_DRY_RUN=1)
   assess                       create Project/Request and run the real MODEL assessment
   execute --plan-hash SHA256   approve and execute one exact frozen plan
@@ -86,8 +86,6 @@ if [[ "$RUN_ROOT" != *real-provider-uat* ]]; then
   log "FACTORY_REAL_PROVIDER_RUN_ROOT must contain real-provider-uat so cleanup is scoped"
   exit 2
 fi
-trap 'rm -f "$RUN_ROOT/operator.token"' EXIT
-
 compose() { "${COMPOSE[@]}" "$@"; }
 
 wait_for() {
@@ -124,16 +122,6 @@ require_core() {
     log "the disposable Core is not running; run prepare first"
     exit 1
   fi
-}
-
-token_file() {
-  require_core
-  local file="$RUN_ROOT/operator.token"
-  mkdir -p "$RUN_ROOT"
-  (umask 077; podman exec "$CORE" cat /config/operator.token > "$file")
-  chmod 600 "$file"
-  export FACTORY_OPERATOR_TOKEN_FILE="$file"
-  unset FACTORY_OPERATOR_TOKEN
 }
 
 create_git_fixture() {
@@ -212,16 +200,10 @@ prepare() {
   wait_core http://supervisor:8766/health 180
   wait_core http://runtime:8770/health 900
 
-  local code
-  code="$(podman exec "$CORE" /usr/local/bin/factory-core issue-bootstrap-code)"
   log ""
   log "== disposable stack is ready: $BASE"
-  if [[ "$code" == "OWNER_ALREADY_ENROLLED" || -z "$code" ]]; then
-    log "The stack is already enrolled. Open $BASE and continue with Settings."
-  else
-    log "One-time owner confirmation: $code"
-    log "Open $BASE, enroll this device with the code above, then:"
-  fi
+  log "Office opens directly against local Core with no Factory login or"
+  log "enrollment. Open $BASE, then:"
   log "1. Settings -> OpenCode Go: enter the API key directly, enable it and"
   log "   select 'Default route for Core model calls'."
   log "2. Click 'Test connection'. It must show AVAILABLE with deepseek-v4.1-flash."
@@ -270,7 +252,6 @@ run_driver() {
   fi
   command -v node >/dev/null 2>&1 || { log "node is required"; exit 1; }
   require_core
-  token_file
   export FACTORY_CORE_API_URL="$BASE/core-api"
   export FACTORY_REAL_PROVIDER_EVIDENCE_DIR="$EVIDENCE_DIR"
   export FACTORY_REAL_PROVIDER_REPOSITORY="${FACTORY_REAL_PROVIDER_REPOSITORY:-http://git-fixture:8080/repo.git}"
@@ -286,29 +267,27 @@ run_driver() {
 
 status() {
   require_core
-  token_file
   command -v python3 >/dev/null 2>&1 || { log "python3 is required for status"; exit 1; }
-  python3 - "$BASE" "$FACTORY_OPERATOR_TOKEN_FILE" <<'PY'
+  python3 - "$BASE" <<'PY'
 import json
 import sys
 import urllib.request
 
-base, token_file = sys.argv[1], sys.argv[2]
-with open(token_file, encoding="utf-8") as handle:
-    token = handle.read().strip()
+base = sys.argv[1]
 
 
 def get(path):
     request = urllib.request.Request(base + path)
-    request.add_header("authorization", "Bearer " + token)
     with urllib.request.urlopen(request, timeout=15) as response:
         return json.load(response)
 
 
 print(json.dumps(get("/health"), sort_keys=True))
+print(json.dumps(get("/core-api/access/status"), sort_keys=True))
 for provider in get("/core-api/settings/providers").get("providers", []):
     print(json.dumps({
         "provider": provider.get("provider"),
+        "adapter": provider.get("adapter"),
         "configured": provider.get("configured"),
         "enabled": provider.get("enabled"),
         "isDefault": provider.get("isDefault"),

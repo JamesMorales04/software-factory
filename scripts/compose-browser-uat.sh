@@ -149,32 +149,18 @@ if [[ "${FACTORY_UAT_SKIP_START:-0}" != "1" ]]; then
     sleep 1
   done
   wait_core http://model-fixture:8080/health 120
-  # The operator token stays in this shell only; it is never printed or
-  # written to evidence. The browser UAT enrolls a separate device session.
-  OPERATOR_TOKEN="$(podman exec "$CORE" cat /config/operator.token)"
   for _ in $(seq 1 60); do
-    if curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" \
-      "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
+    if curl -fsS "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
       break
     fi
     sleep 1
   done
-  if ! curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" \
-    "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
+  if ! curl -fsS "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
     log "Worker did not register"
-    exit 1
-  fi
-  unset OPERATOR_TOKEN
-
-  log "== issuing one-time owner confirmation"
-  BOOTSTRAP_CODE="$(podman exec "$CORE" /usr/local/bin/factory-core issue-bootstrap-code)"
-  if [[ "$BOOTSTRAP_CODE" == "OWNER_ALREADY_ENROLLED" || -z "$BOOTSTRAP_CODE" ]]; then
-    log "the disposable stack was unexpectedly already enrolled"
     exit 1
   fi
 else
   CORE="$(core_container)"
-  BOOTSTRAP_CODE="${FACTORY_BOOTSTRAP_CODE:?FACTORY_BOOTSTRAP_CODE is required with FACTORY_UAT_SKIP_START=1}"
 fi
 
 CHROMIUM_EXE="$(find_chromium)"
@@ -193,7 +179,6 @@ fi
 
 log "== driving real Chromium against $BASE"
 FACTORY_OFFICE_URL="$BASE" \
-FACTORY_BOOTSTRAP_CODE="$BOOTSTRAP_CODE" \
 CHROMIUM_EXE="$CHROMIUM_EXE" \
 FACTORY_EVIDENCE_DIR="$EVIDENCE_DIR" \
 FACTORY_MODEL_CONTEXT="$MODEL_DIR/context.json" \

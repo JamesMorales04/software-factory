@@ -195,7 +195,7 @@ impl Database {
             .and_then(|(json,)| serde_json::from_str::<ActionSpec>(json).ok())
             .is_some_and(|spec| spec.environment_required);
 
-        let environment_plan: Option<(String, String, String, String, String, String)> =
+        let environment_plan: Option<(String, String, String, i64, String, String)> =
             sqlx::query_as::query_as(
                 "SELECT id,plan_id,plan_sha256,revision,status,created_at
                  FROM environment_plans

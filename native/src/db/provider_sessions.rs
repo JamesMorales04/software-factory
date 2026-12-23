@@ -326,9 +326,10 @@ impl Database {
         let requirement =
             super::inference_ledger::campaign_requirement_in_tx(&mut transaction, &campaign_id)
                 .await?;
-        let subscription = matches!(
+        let unbounded_funding = matches!(
             &requirement,
             crate::inference_ledger::CampaignInferenceRequirement::Subscription
+                | crate::inference_ledger::CampaignInferenceRequirement::Metered
         );
         let ledger_quote = match requirement {
             crate::inference_ledger::CampaignInferenceRequirement::EnvelopeBound { .. } => Some(
@@ -345,7 +346,8 @@ impl Database {
                 })?,
             ),
             crate::inference_ledger::CampaignInferenceRequirement::LegacyV1
-            | crate::inference_ledger::CampaignInferenceRequirement::Subscription => None,
+            | crate::inference_ledger::CampaignInferenceRequirement::Subscription
+            | crate::inference_ledger::CampaignInferenceRequirement::Metered => None,
         };
         let ledger_turn_cost_bound = ledger_quote
             .as_ref()
@@ -375,7 +377,7 @@ impl Database {
             reserved_input,
             reserved_output,
             reserved_cost,
-        ) = if authorization_version == 2 && !subscription {
+        ) = if authorization_version == 2 && !unbounded_funding {
             let Some(quote) = ledger_quote.as_ref() else {
                 super::lead::record_blocking_progress_hold_in_tx(
                     &mut transaction,
@@ -396,8 +398,9 @@ impl Database {
             let (safe_input, safe_output, safe_total) = provider_turn_safe_token_bounds()?;
             let _ = quote;
             (safe_input, safe_output, safe_total, 0, 0, 0, 0, 0, 0, 0, 0)
-        } else if subscription {
-            // A subscription turn has no billable monetary envelope and no
+        } else if unbounded_funding {
+            // A subscription or metered turn has no pre-authorized monetary
+            // envelope and no
             // productivity token/time cap. The legacy reservation columns
             // hold finite technical ceilings so SQLite remains valid; no
             // executor treats them as a ceiling. Observed usage and latency are
@@ -485,7 +488,7 @@ impl Database {
         let remaining_cost = max_cost
             .saturating_sub(used_cost)
             .saturating_sub(reserved_cost);
-        let requested_output = if subscription {
+        let requested_output = if unbounded_funding {
             i64::try_from(crate::execution_policy::SAFE_MAX_MODEL_CALL_OUTPUT_TOKENS)
                 .map_err(|_| Error::Invalid("uncapped provider turn output"))?
         } else if requested_output_tokens == 0 {
@@ -533,7 +536,7 @@ impl Database {
             };
         if reservation_input <= 0
             || grant_output <= 0
-            || (!subscription && ledger_turn_cost_bound.is_none() && remaining_cost <= 0)
+            || (!unbounded_funding && ledger_turn_cost_bound.is_none() && remaining_cost <= 0)
         {
             return Err(Error::Forbidden("provider turn budget is exhausted".into()));
         }
@@ -556,7 +559,7 @@ impl Database {
         )
         .map_err(|error| Error::Invalid(error.message()))?;
         let reservation_id = Uuid::new_v4().to_string();
-        let expires_at_ms = if subscription || authorization_version >= 2 {
+        let expires_at_ms = if unbounded_funding || authorization_version >= 2 {
             crate::execution_policy::UNCAPPED_EXPIRES_AT_MS
         } else {
             now_ms
@@ -2154,7 +2157,7 @@ mod tests {
               credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
               max_output_tokens,max_cost_micros,input_micros_per_million,
               output_micros_per_million,revision,updated_at)
-             VALUES ('opencode','opencode','deepseek-v4.1-flash','http://127.0.0.1:9','api_key',
+             VALUES ('opencode','openai-chat-completions','deepseek-v4.1-flash','http://127.0.0.1:9','api_key',
                      'cipher','nonce','fingerprint',1,0,1,?1,100,1000,1000000,0,1,?2)",
         )
         .bind(i64::try_from(crate::execution_policy::SAFE_MAX_MODEL_CALL_INPUT_TOKENS + 1).unwrap())
@@ -3780,7 +3783,11 @@ mod ledger_link_tests {
                revision=excluded.revision,updated_at=excluded.updated_at",
         )
         .bind(provider)
-        .bind(if provider == "codex" { "codex" } else { "opencode" })
+        .bind(if provider == "codex" {
+            "codex-app-server"
+        } else {
+            "openai-chat-completions"
+        })
         .bind(model)
         .bind(i64::try_from(bound / 2).unwrap())
         .bind(i64::try_from(bound / 2).unwrap())

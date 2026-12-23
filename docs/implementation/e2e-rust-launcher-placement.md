@@ -45,15 +45,14 @@ destructive action.
 | `manifest` | writes manifest | invoking non-root user; no token | owned run; candidate/tree/dirty binding; never PASS when dirty/changed | Python live parity, default `scenariosRan` |
 | `diagnostics` | writes diagnostics | invoking non-root user; no token | owned run; bounded stdout/stderr/logs redacted; files mode 0600 | redaction + failure capture |
 | `cleanup` | `down -v`, removes known children/snapshots | invoking non-root user; no token | marker required; only git/model/tmp/cookie; snapshots removed only after successful down unless `--keep-snapshots`/`--keep`; failed down keeps snapshots | marker/pass/kept, down failure, symlink refusal |
-| `bind` | Core HTTP project/profile/grant | operator token from `FACTORY_OPERATOR_TOKEN` or `0600` regular file, never argv | allowlisted plain HTTP, no redirects, 1 MiB cap, output 0600 | live parity, fake apply, token confinement |
-| `provision` | copies encrypted provider row + `master.key` into disposable volumes | invoking non-root user; `--apply` now requires `--acknowledge-credential-copy`; no product token copied | source read-only mounts, fixed argv, `sqlite3` stdin, operator token `create_new`/`O_NOFOLLOW`/0600 | fake sequence, synthetic check PASS, ack/token tests |
+| `bind` | Core HTTP project/profile/grant | direct local Core HTTP; no Factory operator token | allowlisted plain HTTP, no redirects, 1 MiB cap, output 0600 | live parity, fake apply |
+| `provision` | copies encrypted provider row + `master.key` into disposable volumes | invoking non-root user; `--apply` now requires `--acknowledge-credential-copy`; no product token copied | source read-only mounts, fixed argv, `sqlite3` stdin | fake sequence, synthetic check PASS, ack tests |
 | `recovery plan/classify/checks` | none | no token; pure contract | bounded JSON | Python live parity including evidence |
 | `recovery execute` | would run paid inference / DB reconciliation | **BLOCKED**; no authorization in this slice | n/a | not run |
 
-The legacy `up`, `down`, `restart-core`, `bootstrap-code` and `status` commands
-remain in the same binary. They retain their earlier scope; `down` validates
-project/port/run ownership and `bootstrap-code` uses the fixed Compose argv,
-`create_new`, `O_NOFOLLOW`, mode 0600 and never logs the code.
+The legacy `up`, `down`, `restart-core` and `status` commands remain in the
+same binary. `down` validates project/port/run ownership; enrollment and
+bootstrap-code commands are retired with single-user local direct access.
 
 ## Trust and authority
 
@@ -71,13 +70,11 @@ project/port/run ownership and `bootstrap-code` uses the fixed Compose argv,
 
 ## Tokens and credential treatment
 
-- `bind`: token from `FACTORY_OPERATOR_TOKEN` or a regular `0600` file owned by
-  the invoking user, 1..=4096 bytes, no symlink; never argv, never `Debug`,
-  never written to the interface. The interface is rewritten atomically and
-  validated as regular, owned, mode 0600.
-- `provision`: `--apply` refuses without `--acknowledge-credential-copy`; the
-  destination operator token is created with `create_new` + `O_NOFOLLOW` +
-  mode 0600, without overwrite, and validated as regular/owned/0600.
+- `bind`: uses direct local Core HTTP without a Factory operator token.
+  Project/profile/policy output is rewritten atomically and validated as
+  regular, owned, mode 0600.
+- `provision`: `--apply` refuses without `--acknowledge-credential-copy` and
+  never copies a Factory operator token (retired for local direct access).
 - Errors expose only a bounded status/code; logs redact `authorization`,
   cookie/password/secret/token assignments and standalone `Bearer` values.
 - No prompt, raw provider response or plaintext provider credential is written
@@ -98,7 +95,7 @@ project/port/run ownership and `bootstrap-code` uses the fixed Compose argv,
 
 - `cargo test -p xtask --bin factory-e2e --locked` — 58 passed.
 - `cargo clippy -p xtask --all-targets --locked -- -D warnings` — PASS.
-- Python harness — 308 passed, 11 skipped.
+- Python harness — verified in current W1 run (304 combined E2E tests passed).
 - Rust↔Python parity — 5 passed, including live Python verdicts/evidence and
   default `scenariosRan`.
 - Podman adapter — 17 passed; runtime-broker libpod-info — 1 passed.

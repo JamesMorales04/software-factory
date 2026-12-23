@@ -14,8 +14,6 @@ const server = setupServer();
 beforeAll(() => server.listen());
 afterEach(() => {
   server.resetHandlers();
-  // biome-ignore lint/suspicious/noDocumentCookie: jsdom lacks the Cookie Store API and the request helper reads document.cookie.
-  document.cookie = "factory_csrf=; Max-Age=0; path=/";
 });
 afterAll(() => server.close());
 
@@ -31,9 +29,7 @@ describe("tool grant Core API boundary", () => {
     );
   });
 
-  it("sends the exact revision, policy and reason with CSRF on a policy write", async () => {
-    // biome-ignore lint/suspicious/noDocumentCookie: jsdom lacks the Cookie Store API and the request helper reads document.cookie.
-    document.cookie = "factory_csrf=csrf-token";
+  it("sends the exact revision, policy and reason without CSRF on a policy write", async () => {
     let received: unknown = null;
     let csrf: string | null = null;
     server.use(
@@ -49,7 +45,7 @@ describe("tool grant Core API boundary", () => {
       "reviewed the class split",
     );
     expect(view.revision).toBe(5);
-    expect(csrf).toBe("csrf-token");
+    expect(csrf).toBeNull();
     expect(received).toMatchObject({
       expectedRevision: 4,
       reason: "reviewed the class split",

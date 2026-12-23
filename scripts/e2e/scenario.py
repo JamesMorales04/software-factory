@@ -112,7 +112,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--restore", action="store_true", help="restore volumes before starting")
     parser.add_argument("--snapshot-dir", help="snapshot directory (default: <run-dir>/snapshots)")
     parser.add_argument("--keep", action="store_true", help="keep containers, volumes and run directory")
-    parser.add_argument("--fresh", action="store_true", help="discard prior state/cookies/git/model in the run directory")
+    parser.add_argument("--fresh", action="store_true", help="discard prior state/git/model in the run directory")
     parser.add_argument("--allow-dirty", action="store_true", help="allow a dirty worktree; the manifest can never be PASS")
     parser.add_argument("--no-build", action="store_true", help="start Compose without rebuilding images")
     parser.add_argument("--provider", choices=["fixture", "cassette", "real"], default=os.environ.get("FACTORY_E2E_PROVIDER", "fixture"))
@@ -379,7 +379,6 @@ def _fresh(config: Config) -> None:
     require_owned_run(config)
     for path in (
         config.state_path,
-        config.cookie_jar,
         config.run_dir / "tmp",
         config.git_dir,
         config.model_dir,

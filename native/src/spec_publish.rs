@@ -528,7 +528,7 @@ mod tests {
              (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
               profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
               submission_json,submission_hash,idempotency_key,created_at,updated_at)
-             VALUES ('request-1','project','Deliver','REVIEW_PLAN','profile-1','revision-1',1,
+             VALUES ('request-1','project','Deliver','AUTONOMOUS','profile-1','revision-1',1,
                      'profile-hash','Fixture','action-1','delegation-1','lead-1',NULL,
                      '{}','submission-hash','spec-publish-key',?1,?1)",
         ] {

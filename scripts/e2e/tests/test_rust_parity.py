@@ -78,7 +78,6 @@ class RustParityTests(unittest.TestCase):
             git_dir = None
             core_api = None
             core_database = None
-            operator_token_file = None
 
         expected = self.binding.plan_document(Args())
         self.assertEqual(json.loads(rust.stdout), expected)

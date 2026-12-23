@@ -6,7 +6,7 @@
 // acceptance or certification.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -46,22 +46,11 @@ mkdirSync(join(repository, "src"), { recursive: true });
 writeFileSync(join(repository, "src", "lib.rs"), "// fixture repository\n");
 
 const token = () => randomBytes(32).toString("hex");
-const operator = token();
 const workerBootstrap = token();
 const verifier = token();
 const attemptKey = token();
 const masterKeyFile = join(temp, "master.key");
 writeFileSync(masterKeyFile, token(), { mode: 0o600 });
-const enrollmentCode = randomBytes(16).toString("hex");
-const enrollmentFile = join(temp, "enrollment.json");
-writeFileSync(
-  enrollmentFile,
-  JSON.stringify({
-    codeSha256: createHash("sha256").update(enrollmentCode).digest("hex"),
-    expiresAtMs: Date.now() + 30 * 60 * 1000,
-  }),
-  { mode: 0o600 },
-);
 const reviewerRoles = [
   "FUNCTIONAL",
   "ARCHITECTURE",
@@ -198,45 +187,33 @@ async function check(id, control, expected, fn) {
 }
 
 async function seed() {
-  const cookies = await page.context().cookies();
-  const csrf = cookies.find((cookie) => cookie.name === "factory_csrf")?.value;
-  assert.ok(csrf, "the authenticated browser must hold a CSRF cookie");
-  const response = await page.evaluate(async (tokenValue) => {
+  const response = await page.evaluate(async () => {
     const result = await fetch("/core-api/test-support/wave12/seed", {
       method: "POST",
-      credentials: "include",
       headers: {
         "content-type": "application/json",
-        "x-factory-csrf": tokenValue,
       },
       body: "{}",
     });
     return { status: result.status, body: await result.json() };
-  }, csrf);
+  });
   assert.equal(response.status, 200, JSON.stringify(response.body));
   return response.body;
 }
 
 async function armTraceFault(requestId) {
-  const cookies = await page.context().cookies();
-  const csrf = cookies.find((cookie) => cookie.name === "factory_csrf")?.value;
-  const response = await page.evaluate(
-    async ({ id, tokenValue }) => {
-      const result = await fetch(
-        `/core-api/test-support/wave12/trace-fault/${encodeURIComponent(id)}`,
-        {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "content-type": "application/json",
-            "x-factory-csrf": tokenValue,
-          },
+  const response = await page.evaluate(async (id) => {
+    const result = await fetch(
+      `/core-api/test-support/wave12/trace-fault/${encodeURIComponent(id)}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
         },
-      );
-      return result.status;
-    },
-    { id: requestId, tokenValue: csrf },
-  );
+      },
+    );
+    return result.status;
+  }, requestId);
   assert.equal(response, 200);
 }
 
@@ -296,12 +273,10 @@ try {
       ...process.env,
       FACTORY_DATABASE: join(temp, "factory.sqlite"),
       FACTORY_BIND: `127.0.0.1:${corePort}`,
-      FACTORY_OPERATOR_TOKEN: operator,
       FACTORY_WORKER_BOOTSTRAP_TOKEN: workerBootstrap,
       FACTORY_VERIFIER_TOKEN: verifier,
       FACTORY_ATTEMPT_GRANT_KEY: attemptKey,
       FACTORY_MASTER_KEY_FILE: masterKeyFile,
-      FACTORY_ENROLLMENT_CODE_FILE: enrollmentFile,
       FACTORY_REVIEWER_IDENTITIES_JSON: reviewerIdentitiesJson,
       FACTORY_PROJECTS_ROOT: temp,
     },
@@ -376,12 +351,14 @@ try {
 
   await page.goto(viteUrl);
   await page
-    .getByRole("heading", { name: "Set up this Factory" })
+    .getByRole("heading", { name: "Home", level: 1 })
     .waitFor({ timeout: 20_000 });
-  await page.getByLabel("One-time owner confirmation").fill(enrollmentCode);
-  await page.getByLabel("This device name").fill("WP10 browser acceptance");
-  await page.getByRole("button", { name: "Enroll this device" }).click();
-  await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
+  const access = await page.evaluate(async () => {
+    const response = await fetch("/core-api/access/status");
+    return { status: response.status, body: await response.json() };
+  });
+  assert.equal(access.status, 200);
+  assert.equal(access.body?.local?.status, "AVAILABLE");
   const seeded = await seed();
   assert.equal(seeded.seeded, true);
 
@@ -404,7 +381,6 @@ try {
       const state = await page.evaluate(async (id) => {
         const response = await fetch(
           `/core-api/intake/requests/${encodeURIComponent(id)}`,
-          { credentials: "include" },
         );
         return { status: response.status, body: await response.json() };
       }, extraUsageFirst);
@@ -542,32 +518,6 @@ try {
       );
     },
   );
-  expectHttpFailure(/\/settings\/providers\/opencode-go\/extra-usage$/, 401);
-  await check(
-    "WP10-EU-006",
-    "Unauthenticated declaration write",
-    "Core rejects the declaration without the device session",
-    async () => {
-      const status = await page.evaluate(async () => {
-        const response = await fetch(
-          "/core-api/settings/providers/opencode-go/extra-usage",
-          {
-            method: "PUT",
-            credentials: "omit",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              extra_usage_disabled: true,
-              statement:
-                "I confirm OpenCode Go Extra Usage is disabled for this provider configuration.",
-              idempotency_key: "unauthorized-extra-usage",
-            }),
-          },
-        );
-        return response.status;
-      });
-      assert.equal(status, 401);
-    },
-  );
   await check(
     "WP10-EU-007",
     "Keyboard and narrow layout",
@@ -604,11 +554,7 @@ try {
       JSON.stringify(
         {
           candidate: process.env.FACTORY_SOURCE_SHA || null,
-          consoleErrors: consoleErrors.map((entry) =>
-            entry.text.includes("401") && entry.url.includes("extra-usage")
-              ? { ...entry, expected: true }
-              : entry,
-          ),
+          consoleErrors,
           pageErrors,
           httpFailures,
           results,
@@ -633,22 +579,6 @@ try {
     }
     process.exit(results.every((result) => result.result === "PASS") ? 0 : 1);
   }
-
-  await check(
-    "WP10-UI-042",
-    "Unauthorized Core read",
-    "an operator projection without the device session is rejected with 401",
-    async () => {
-      expectHttpFailure(/\/core-api\/agentic\/portfolio$/, 401);
-      const status = await page.evaluate(async () => {
-        const response = await fetch("/core-api/agentic/portfolio", {
-          credentials: "omit",
-        });
-        return response.status;
-      });
-      assert.equal(status, 401);
-    },
-  );
 
   const ids = seeded.requests;
   const tracePopulated = ids.tracePopulated;
@@ -1212,11 +1142,8 @@ try {
       await armTraceFault(traceRetry);
       const rawStatus = await page.evaluate(
         async (id) =>
-          (
-            await fetch(`/core-api/agentic/requests/${id}/trace?limit=200`, {
-              credentials: "include",
-            })
-          ).status,
+          (await fetch(`/core-api/agentic/requests/${id}/trace?limit=200`))
+            .status,
         traceRetry,
       );
       assert.equal(rawStatus, 503, "the armed Core fault must return 503");

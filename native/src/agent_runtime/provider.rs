@@ -2,7 +2,7 @@
 //!
 //! The runtime never lets a role agent call another agent. Each call receives
 //! its exact effective provider/model route and returns one typed payload; Core
-//! decodes and validates it. Deterministic tests use [`FakeAgentProvider`] with
+//! decodes and validates it. Deterministic tests use `FakeAgentProvider` with
 //! a distinct model per role, so no paid inference runs in tests.
 
 use std::time::Duration;
@@ -329,7 +329,7 @@ impl ConfiguredAgentProvider {
                 "provider {provider} is disabled"
             )));
         }
-        let adapter = crate::provider_adapter::ProviderAdapter::from_kind(&settings.kind)
+        let adapter = crate::provider_adapter::ProviderAdapter::from_adapter_id(&settings.kind)
             .ok_or_else(|| {
                 AgentProviderError::Refused(format!(
                     "provider {provider} has an unsupported adapter"

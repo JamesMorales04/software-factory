@@ -4,7 +4,7 @@
   "stages": [
     "prepare",
     "start",
-    "enroll",
+    "access",
     "import",
     "autonomous_setup",
     "autonomous_request",
@@ -16,7 +16,7 @@
   "required": [
     "prepare",
     "start",
-    "enroll",
+    "access",
     "import",
     "autonomous_setup",
     "autonomous_request",

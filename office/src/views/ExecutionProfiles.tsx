@@ -79,7 +79,6 @@ interface RoleDraft {
 interface ProfileDraft {
   id: string | null;
   expectedRevision: number | null;
-  legacyV1: boolean;
   name: string;
   description: string;
   category: ExecutionProfileCategory;
@@ -90,19 +89,18 @@ interface ProfileDraft {
   autoStartRiskClasses: ExecutionRiskClass[];
 }
 
-function routeDefaults(
-  routes: SupportedExecutionRoute[],
-  preferred: string,
-): { provider: string; model: string } {
-  const match =
-    routes.find((route) => route.provider === preferred) ?? routes[0];
-  return match
-    ? { provider: match.provider, model: match.model }
+function routeDefaults(routes: SupportedExecutionRoute[]): {
+  provider: string;
+  model: string;
+} {
+  const route = routes[0];
+  return route
+    ? { provider: route.provider, model: route.model }
     : { provider: "", model: "" };
 }
 
 function newDraft(routes: SupportedExecutionRoute[]): ProfileDraft {
-  const defaultRoute = routeDefaults(routes, "opencode-go");
+  const defaultRoute = routeDefaults(routes);
   const role = (route: { provider: string; model: string }): RoleDraft => ({
     provider: route.provider,
     model: route.model,
@@ -111,7 +109,6 @@ function newDraft(routes: SupportedExecutionRoute[]): ProfileDraft {
   return {
     id: null,
     expectedRevision: null,
-    legacyV1: false,
     name: "Balanced",
     description: "Default supported routes",
     category: "BALANCED",
@@ -136,7 +133,6 @@ function draftFromProfile(profile: ExecutionProfile): ProfileDraft {
   return {
     id: profile.id,
     expectedRevision: profile.revision,
-    legacyV1: profile.schemaVersion === 1,
     name: profile.name,
     description: profile.description,
     category: profile.category,
@@ -250,15 +246,6 @@ function routeSupportWarning(
     return t("execProfiles.warning.disabledProvider", {
       role: label,
       provider: provider.provider,
-    });
-  }
-  // The Lead role needs a chat-completions gateway. Implementers use a
-  // provider session and Semantic Reviewers use either chat completions or
-  // the adapter-native review transport, so Codex is valid for both.
-  if (role.id === "lead" && provider.kind !== "opencode") {
-    return t("execProfiles.warning.appServerProvider", {
-      role: label,
-      kind: provider.kind,
     });
   }
   const advertised = uniqueModels([
@@ -1102,12 +1089,6 @@ export function ExecutionProfiles() {
                 </ul>
               </div>
             )}
-            {draft.legacyV1 && (
-              <p className="ui-callout ui-callout--info" role="status">
-                {t("execProfiles.editor.legacyV1")}
-              </p>
-            )}
-
             <div className="grid-2">
               <Input
                 label={t("execProfiles.editor.name")}
@@ -1215,15 +1196,6 @@ export function ExecutionProfiles() {
                             <span className="execution-profile-role-note">
                               {t(role.responsibilityKey)}
                             </span>
-                            {role.id === "semanticReviewer" && provider && (
-                              <span className="execution-profile-role-note">
-                                {t(
-                                  provider.kind === "codex"
-                                    ? "execProfiles.transport.nativeReview"
-                                    : "execProfiles.transport.chatReview",
-                                )}
-                              </span>
-                            )}
                           </th>
                           <td>
                             <Select

@@ -84,19 +84,17 @@ grep -qi 'factory office' "$ROOT/office.html"
 python3 - "$FACTORY_CORE_URL" "$ROOT" <<'PY'
 import json, os, sys, urllib.request
 base, root = sys.argv[1], sys.argv[2]
-token = os.environ["FACTORY_OPERATOR_TOKEN"]
 def api(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(base + path, data=data, method=method)
     request.add_header("content-type", "application/json")
-    request.add_header("authorization", "Bearer " + token)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 project = api("POST", "/projects", {"repository": root + "/projects/demo", "idempotency_key": "preview-project"})
 pid = project["id"]
 api("PUT", f"/projects/{pid}/config", {"expectedRevision": 1, "allowedPaths": ["factory-fixture-change.txt"], "capabilities": ["repository-edit", "generic-toolchain"], "qualityProfile": "generic", "active": True})
 action = api("POST", "/actions", {
-    "project_id": pid, "objective": "developer preview fixture", "provider": "opencode", "model": "deepseek-v4.1-flash",
+    "project_id": pid, "objective": "developer preview fixture", "provider": "opencode-go", "model": "deepseek-v4.1-flash",
     "idempotency_key": "preview-action", "allowed_paths": ["factory-fixture-change.txt"],
     "checks": [
         {"id": "functional", "kind": "functional", "description": "fixture content", "command": ["grep", "-q", "fixture candidate", "factory-fixture-change.txt"], "expectExit": 0, "timeoutSecs": 30},
@@ -115,7 +113,7 @@ PY
 echo "== Waiting for candidate =="
 CANDIDATE=""
 for _ in $(seq 1 120); do
-  CANDIDATE="$(curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" "$FACTORY_CORE_URL/candidates" | python3 -c 'import json,sys; items=json.load(sys.stdin); print(items[0]["id"] if items else "")')"
+  CANDIDATE="$(curl -fsS "$FACTORY_CORE_URL/candidates" | python3 -c 'import json,sys; items=json.load(sys.stdin); print(items[0]["id"] if items else "")')"
   [ -n "$CANDIDATE" ] && break
   sleep 1
 done
@@ -134,17 +132,17 @@ FACTORY_CORE_URL="$FACTORY_CORE_URL" FACTORY_REVIEWER_TOKEN="$FACTORY_REVIEWER_T
 FACTORY_CANDIDATE_ID="$CANDIDATE" FACTORY_REVIEWER_PRINCIPAL="preview-reviewer" \
 "$BIN_DIR/factory-reviewer" | tee "$ROOT/reviewer.log"
 
-GATE="$(curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" "$FACTORY_CORE_URL/quality/candidates/$CANDIDATE/gate")"
+GATE="$(curl -fsS "$FACTORY_CORE_URL/quality/candidates/$CANDIDATE/gate")"
 echo "$GATE" | python3 -c 'import json,sys; gate=json.load(sys.stdin); assert gate["outcome"]=="ACCEPTED", gate; print("gate:", gate["outcome"])'
 echo "$GATE" > "$ROOT/gate.json"
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" "$FACTORY_CORE_URL/campaigns/$(python3 -c 'import json;print(json.load(open("'$ROOT'/ids.json"))["campaign"])')" > "$ROOT/campaign.json"
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" "$FACTORY_CORE_URL/model/calls?limit=10" > "$ROOT/model-calls.json" || true
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" "$FACTORY_CORE_URL/observability" > "$ROOT/observability.json" || true
+curl -fsS "$FACTORY_CORE_URL/campaigns/$(python3 -c 'import json;print(json.load(open("'$ROOT'/ids.json"))["campaign"])')" > "$ROOT/campaign.json"
+curl -fsS "$FACTORY_CORE_URL/model/calls?limit=10" > "$ROOT/model-calls.json" || true
+curl -fsS "$FACTORY_CORE_URL/observability" > "$ROOT/observability.json" || true
 
 echo "== Restart persistence =="
 "$BIN_DIR/factory" stop | tee "$ROOT/stop.log"
 "$BIN_DIR/factory" start | tee "$ROOT/restart.log"
-curl -fsS -H "Authorization: Bearer $FACTORY_OPERATOR_TOKEN" "$FACTORY_CORE_URL/projects" > "$ROOT/projects-after-restart.json"
+curl -fsS "$FACTORY_CORE_URL/projects" > "$ROOT/projects-after-restart.json"
 python3 - "$ROOT" <<'PY'
 import json, sys
 root = sys.argv[1]

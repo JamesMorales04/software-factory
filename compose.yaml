@@ -271,10 +271,10 @@ services:
       FACTORY_RUNTIME_ENVIRONMENT_BUILDER_PLATFORM: x86_64-linux
       FACTORY_RUNTIME_ENVIRONMENT_BUILDER_POLICY_REVISION: nix-devenv-environment-v1
       FACTORY_RUNTIME_PROVIDER_IMAGES: localhost/software-factory-provider:dev
-      # The installed stack is fail-closed for the live OpenCode route:
+      # The installed stack is fail-closed for the live adapter route:
       # the deterministic fixture adapter is selected only by the explicit
       # E2E override, never by the base deployment default.
-      FACTORY_RUNTIME_PROVIDER_KIND: ${FACTORY_PROVIDER_KIND:-opencode}
+      FACTORY_RUNTIME_PROVIDER_KIND: ${FACTORY_PROVIDER_KIND:-openai-chat-completions}
       FACTORY_RUNTIME_PROVIDER_SESSION_ROOT: /provider-sessions
       FACTORY_RUNTIME_IMPORT_IMAGES: localhost/software-factory-provider:dev=/bundles/provider-rootfs.tar
       FACTORY_RUNTIME_DEPENDENCY_IMAGE: localhost/software-factory-dependency:dev
@@ -328,9 +328,7 @@ services:
       FACTORY_DATABASE: /data/factory.sqlite
       FACTORY_OFFICE_DIR: /app/office
       FACTORY_PROJECTS_ROOT: /projects
-      FACTORY_ENROLLMENT_CODE_FILE: /data/enrollment-code
       FACTORY_MASTER_KEY_FILE: /config/master.key
-      FACTORY_OPERATOR_TOKEN_FILE: /config/operator.token
       FACTORY_WORKER_BOOTSTRAP_TOKEN_FILE: /config/worker-bootstrap.token
       FACTORY_VERIFIER_TOKEN_FILE: /config/verifier.token
       FACTORY_VERIFIER_PRINCIPAL: verifier-process
@@ -440,7 +438,7 @@ services:
       FACTORY_PROVIDER_SANDBOX: container
       # Fixture execution is an explicit deterministic-test choice, not a
       # silent fallback for an unconfigured live provider route.
-      FACTORY_PROVIDER_KIND: ${FACTORY_PROVIDER_KIND:-opencode}
+      FACTORY_PROVIDER_KIND: ${FACTORY_PROVIDER_KIND:-openai-chat-completions}
       FACTORY_PROVIDER_SESSION_ROOT: /provider-sessions
       FACTORY_RUNTIME_BROKER_URL: http://runtime:8770
       FACTORY_RUNTIME_BROKER_TOKEN_FILE: /config/runtime-broker-provider.token
@@ -621,7 +619,6 @@ services:
       - factory-config-openspec:/config:ro
     environment:
       FACTORY_CORE_URL: http://core-control:8765
-      FACTORY_OPERATOR_TOKEN_FILE: /config/operator.token
       FACTORY_OPENSPEC_REQUEST_ID: ${FACTORY_OPENSPEC_REQUEST_ID:-}
       FACTORY_OPENSPEC_WORKSPACE: /workspace
     entrypoint: ["node", "/opt/openspec/validate.mjs"]

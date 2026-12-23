@@ -1315,8 +1315,8 @@ impl Database {
         }))
     }
 
-    /// Reconcile one leased queue item into an ordinary REVIEW_PLAN intake
-    /// proposal. The observation must be a direct GitHub read made immediately
+    /// Reconcile one leased queue item into an ordinary AUTONOMOUS intake
+    /// request. The observation must be a direct GitHub read made immediately
     /// before this call. No assessment, provider call or Campaign start occurs.
     pub async fn reconcile_issue_intake_queue_item(
         &self,
@@ -1597,7 +1597,7 @@ impl Database {
             project_id,
             &objective,
             Some(&batch.profile_id),
-            IntakeMode::ReviewPlan,
+            IntakeMode::Autonomous,
             &batch.principal_id,
         )?;
         let idempotency_key = format!("issue-intake-proposal:{queue_id}");
@@ -1684,7 +1684,7 @@ impl Database {
             &mut transaction,
             project_id,
             &objective,
-            IntakeMode::ReviewPlan,
+            IntakeMode::Autonomous,
             &idempotency_key,
             profile,
             &config,

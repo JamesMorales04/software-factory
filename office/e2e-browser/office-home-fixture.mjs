@@ -78,7 +78,7 @@ const balanced = {
   },
   operations,
   progress,
-  autoStart: { enabled: false, riskClasses: [] },
+  autoStart: { enabled: true, riskClasses: ["R0"] },
   executable: true,
   warnings: [],
   createdAt: "2026-10-27T10:00:00Z",
@@ -100,7 +100,7 @@ const quality = {
 
 const provider = {
   provider: "opencode-go",
-  kind: "opencode",
+  adapter: "openai-chat-completions",
   displayName: "OpenCode Go",
   defaultModel: "deepseek-v4.1-flash",
   defaultBaseUrl: "https://opencode.ai/inference/go/openai/v1",
@@ -201,7 +201,7 @@ const request = {
   id: "fixture-request",
   projectId: project.id,
   objective: "Add a CSV export endpoint to the reporting API",
-  mode: "REVIEW_PLAN",
+  mode: "AUTONOMOUS",
   state: "AWAITING_APPROVAL",
   stateDetail: "Frozen plan ready for explicit start",
   profile: {
@@ -311,14 +311,15 @@ function json(route, body, status = 200) {
 async function mockCore(route) {
   const url = new URL(route.request().url());
   const path = url.pathname.replace(/^\/core-api/, "");
-  if (path === "/setup/status")
-    return json(route, { required: false, version: "fixture" });
-  if (path === "/auth/session")
+  if (path === "/access/status")
     return json(route, {
-      authenticated: true,
-      status: "ACTIVE",
-      bootstrapAvailable: false,
-      csrfToken: "fixture-csrf",
+      local: { status: "AVAILABLE" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
+      },
     });
   if (path === "/health")
     return json(route, { healthy: true, version: "fixture" });
@@ -353,7 +354,7 @@ async function mockCore(route) {
   if (path === "/settings/providers/opencode-go/models")
     return json(route, {
       ...provider.modelDiscovery,
-      adapter: provider.kind,
+      adapter: provider.adapter,
       credential: {
         presence: "CONFIGURED",
         validation: "NOT_OBSERVED",

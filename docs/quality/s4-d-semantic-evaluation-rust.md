@@ -47,7 +47,7 @@ cargo run --locked --bin factory-s4d-evaluate -- corpus
 cargo run --locked --bin factory-s4d-evaluate -- baseline
 cargo run --locked --bin factory-s4d-evaluate -- validate native/fixtures/s4d-evaluation-corpus.json
 cargo run --locked --bin factory-s4d-evaluate -- compare CORPUS MODEL_SHEET BASELINE_SHEET
-FACTORY_OPERATOR_TOKEN=... cargo run --locked --bin factory-s4d-evaluate -- \
+cargo run --locked --bin factory-s4d-evaluate -- \
   execute http://127.0.0.1:8765 EVALUATION_ID OUTPUT_JSON
 ```
 

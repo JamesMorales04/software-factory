@@ -483,7 +483,7 @@ mod tests {
         use std::ffi::OsStr;
 
         let provider = managed_env::provider_for_test(&[
-            ("FACTORY_PROVIDER_KIND", "opencode"),
+            ("FACTORY_PROVIDER_KIND", "openai-chat-completions"),
             (
                 "FACTORY_PROVIDER_UPSTREAM_TOKEN",
                 "super-secret-upstream-token",
@@ -494,7 +494,8 @@ mod tests {
         apply_provider_environment(&mut worker, Some(&provider));
         let worker_environment = worker.get_envs().collect::<Vec<_>>();
         assert!(worker_environment.iter().any(|(key, value)| {
-            *key == OsStr::new("FACTORY_PROVIDER_KIND") && *value == Some(OsStr::new("opencode"))
+            *key == OsStr::new("FACTORY_PROVIDER_KIND")
+                && *value == Some(OsStr::new("openai-chat-completions"))
         }));
         assert!(worker_environment.iter().any(|(key, value)| {
             *key == OsStr::new("FACTORY_PROVIDER_UPSTREAM_TOKEN")

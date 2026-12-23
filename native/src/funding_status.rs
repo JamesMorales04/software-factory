@@ -7,6 +7,9 @@
 //! for one exact intake/Lead scope. Neither projection is provider-issued
 //! entitlement, no-overage or quota evidence.
 //!
+//! Funding classification, adapter id and canonical route all come from the
+//! provider connection metadata. No provider name is matched in this module.
+//!
 //! Decision mechanism: `DETERMINISTIC`. Nothing here calls a provider, trusts a
 //! model response or turns an Owner Console observation into verified evidence.
 
@@ -14,15 +17,16 @@ use serde::Serialize;
 
 use crate::db::ScopeAdmissionRecord;
 use crate::execution_policy::OwnerControlledExtraUsage;
-use crate::subscription_admission::{TestModelRole, role_allowed, test_route};
+use crate::provider_catalog::{
+    ProviderConnection, ProviderExtraUsage, ProviderModelCache, ProviderRegistry,
+};
+use crate::subscription_admission::{TestModelRole, route_transport};
 
 /// Provider connection facts Core owns. Credential material is never included.
 #[derive(Debug, Clone)]
 pub struct ProviderFundingFacts {
-    pub kind: String,
+    pub connection: ProviderConnection,
     pub configured: bool,
-    pub enabled: bool,
-    pub model: String,
     pub settings_revision: u32,
 }
 
@@ -41,15 +45,15 @@ pub struct SubscriptionFundingStatus {
     pub scope: &'static str,
     pub request_scoped: bool,
     pub provider: String,
-    pub kind: String,
-    pub route: &'static str,
+    pub adapter: String,
+    pub route: String,
     pub configured: bool,
     pub enabled: bool,
     pub model: String,
     pub settings_revision: u32,
-    /// Provider settings only support an API-key credential today. A stored
-    /// key is not evidence that the account is billed through a subscription.
-    pub authentication_class: &'static str,
+    /// The connection's declared authentication mode. A stored key is not
+    /// evidence that the account is billed through a subscription.
+    pub authentication_class: String,
     /// Always false: no provider-issued verification contract is implemented.
     pub core_verifiable: bool,
     /// Always false: this unscoped projection cannot grant request dispatch.
@@ -68,48 +72,60 @@ const MISSING_EVIDENCE: &[&str] = &[
     "EXPLICIT_BOUNDED_SUBSCRIPTION_ADMISSION",
 ];
 
-const NOTE: &str = "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign. Core does not require a provider-issued no-overage certificate. OpenCode Go uses API-key authentication on the subscription endpoint; the Owner confirms Extra Usage is disabled in the provider Console. Dispatch remains blocked until an authenticated operator records a request-scoped bounded admission and exact route binding. Readiness for a specific request must be obtained from the request-scoped projection.";
+const NOTE: &str = "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign. Core does not require a provider-issued no-overage certificate. The connection metadata declares subscription funding; the Owner confirms Extra Usage is disabled in the provider Console when the connection marks extra usage as Owner-controlled. Dispatch remains blocked until an authenticated operator records a request-scoped bounded admission and exact route binding. Readiness for a specific request must be obtained from the request-scoped projection.";
 
-/// Project the supported subscription routes. `None` means the provider is
-/// not a subscription route at all, which the HTTP layer reports as 404.
+/// Project the subscription funding metadata of one provider connection.
+/// `None` means the connection does not declare subscription funding, which the
+/// HTTP layer reports as 404. When no configured facts are supplied, the seed
+/// registry is consulted only for connection metadata.
 pub fn project(
     provider: &str,
     facts: Option<&ProviderFundingFacts>,
 ) -> Option<SubscriptionFundingStatus> {
-    let route = match provider {
-        "opencode-go" => "GO_SUBSCRIPTION_INCLUDED",
-        "codex" => "CHATGPT_PLAN_INCLUDED",
-        _ => return None,
+    let connection = match facts {
+        Some(facts) if facts.connection.id == provider => facts.connection.clone(),
+        Some(_) => return None,
+        None => ProviderRegistry::from_defaults()
+            .ok()?
+            .connection(provider)?
+            .clone(),
     };
+    let route = connection.funding.subscription_route_label()?.to_owned();
     let mut missing_evidence = MISSING_EVIDENCE.to_vec();
-    if facts.is_none() || !facts.is_some_and(|facts| facts.configured) {
+    let configured = facts.is_some_and(|facts| facts.configured);
+    if !configured {
         missing_evidence.insert(0, "PROVIDER_CONNECTION");
     }
+    let adapter = connection.adapter.clone();
+    let model = if facts.is_some() {
+        connection.default_model.clone()
+    } else {
+        String::new()
+    };
+    let authentication_class = if configured && !connection.auth_mode.is_empty() {
+        connection.auth_mode.to_ascii_uppercase()
+    } else {
+        "UNKNOWN".to_owned()
+    };
+    let extra_usage = match connection.funding.extra_usage {
+        ProviderExtraUsage::OwnerControlled => "OWNER_ASSUMED_DISABLED_PENDING_ADMISSION",
+        ProviderExtraUsage::NotApplicable => "NOT_APPLICABLE",
+    };
     Some(SubscriptionFundingStatus {
         scope: "UNSCOPED_PROVIDER_STATUS",
         request_scoped: false,
-        provider: provider.to_owned(),
-        kind: facts.map(|facts| facts.kind.clone()).unwrap_or_else(|| {
-            if provider == "codex" {
-                "codex".into()
-            } else {
-                "opencode".into()
-            }
-        }),
+        provider: connection.id,
+        adapter,
         route,
-        configured: facts.is_some_and(|facts| facts.configured),
-        enabled: facts.is_some_and(|facts| facts.enabled),
-        model: facts.map(|facts| facts.model.clone()).unwrap_or_default(),
+        configured,
+        enabled: configured && connection.enabled,
+        model,
         settings_revision: facts.map(|facts| facts.settings_revision).unwrap_or(0),
-        authentication_class: if facts.is_some_and(|facts| facts.configured) {
-            "API_KEY"
-        } else {
-            "UNKNOWN"
-        },
+        authentication_class,
         core_verifiable: false,
         admissible: false,
         entitlement: "NOT_RECORDED",
-        extra_usage: "OWNER_ASSUMED_DISABLED_PENDING_ADMISSION",
+        extra_usage,
         balance_fallback: "NOT_RECORDED",
         no_charge_route: "EXACT_SUBSCRIPTION_ROUTE_ONLY",
         quota: FundingQuotaStatus {
@@ -130,6 +146,8 @@ pub const REQUEST_FUNDING_SCHEMA_VERSION: u32 = 1;
 const REQUEST_NOTE: &str = "Request-scoped readiness is derived from the durable Owner-confirmed admission and current provider settings. Core does not treat an API key, a provider Console observation or this projection as provider-issued no-overage evidence. requestScopedAdmissible mirrors the existing Core scope-admission guard and never bypasses it.";
 
 const RECOVERY_SCOPE: &str = "Open this readiness through an intake request so both the intake and Lead request scope are known. An unscoped provider status cannot decide a request.";
+const RECOVERY_METERED: &str = "No subscription admission is required for this billable metered provider. Core records usage without a cumulative cap; add an optional inference envelope at request creation if a monetary cap is desired.";
+const METERED_NOTE: &str = "METERED BILLABLE PROVIDER: this connection uses an API key and does not declare subscription funding. Assessment and execution are metered against technical safety ceilings only; no subscription admission or pre-authorized monetary envelope is required.";
 const RECOVERY_ADMISSION: &str = "Record a new bounded, request-scoped Owner-confirmed subscription admission for the exact provider, model and current settings revision. A previous admission is never extended or reused.";
 const RECOVERY_OWNER: &str = "Record a new Owner Extra Usage assertion that is currently valid and confirms Extra Usage is disabled. Core cannot verify the provider Console observation.";
 const RECOVERY_PROVIDER: &str =
@@ -156,6 +174,7 @@ const MISSING_SCOPE_GUARD: &str = "CORE_SCOPE_ADMISSION_GUARD";
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RequestFundingVerdict {
     AdmittedForRequest,
+    MeteredBillable,
     ScopeRequired,
     AdmissionMissing,
     AdmissionInactive,
@@ -248,8 +267,8 @@ pub struct RequestFundingStatus {
 /// never exposed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestFundingProviderFacts {
+    pub connection: ProviderConnection,
     pub configured: bool,
-    pub enabled: bool,
     pub settings_revision: String,
     pub canonical_route: bool,
 }
@@ -262,13 +281,18 @@ pub struct RequestFundingFacts<'a> {
     pub model: &'a str,
     pub provider_facts: Option<&'a RequestFundingProviderFacts>,
     pub admission: Option<&'a ScopeAdmissionRecord>,
+    pub discovery: Option<&'a ProviderModelCache>,
     /// Authoritative result of `subscription_scope_admitted` /
     /// `require_scope_admission_in_tx` for this exact intake/Lead route.
     pub scope_admitted: bool,
     pub now_ms: i64,
 }
 
-fn admission_view(admission: &ScopeAdmissionRecord) -> RequestFundingAdmissionView {
+fn admission_view(
+    admission: &ScopeAdmissionRecord,
+    connection: Option<&ProviderConnection>,
+    discovery: Option<&ProviderModelCache>,
+) -> RequestFundingAdmissionView {
     RequestFundingAdmissionView {
         admission_id: admission.admission_id.clone(),
         state: admission.state.clone(),
@@ -300,7 +324,12 @@ fn admission_view(admission: &ScopeAdmissionRecord) -> RequestFundingAdmissionVi
                 model: route.model.clone(),
                 settings_revision: route.settings_revision.clone(),
                 transport: route.transport.clone(),
-                valid: route.validate().is_ok(),
+                valid: match connection {
+                    Some(connection) if connection.id == route.provider => route
+                        .validate_against_connection(connection, discovery)
+                        .is_ok(),
+                    _ => route.validate_shape().is_ok(),
+                },
             })
             .collect(),
         receipt_sha256: admission.receipt_sha256.clone(),
@@ -316,7 +345,10 @@ pub fn project_request_scoped(facts: &RequestFundingFacts<'_>) -> RequestFunding
     let intake_request_id = facts.intake_request_id.trim();
     let lead_request_id = facts.lead_request_id.trim();
     let complete = !intake_request_id.is_empty() && !lead_request_id.is_empty();
-    let admission = facts.admission.map(admission_view);
+    let connection = facts.provider_facts.map(|provider| &provider.connection);
+    let admission = facts
+        .admission
+        .map(|admission| admission_view(admission, connection, facts.discovery));
     let mut provenance = Vec::new();
     if facts.provider_facts.is_some() {
         provenance.push("PROVIDER_SETTINGS");
@@ -352,6 +384,44 @@ pub fn project_request_scoped(facts: &RequestFundingFacts<'_>) -> RequestFunding
 
     if !complete {
         status.missing_evidence.push(MISSING_SCOPE);
+        return status;
+    }
+    if let Some(provider_facts) = facts.provider_facts
+        && !provider_facts.connection.funding.subscription
+    {
+        if !provider_facts.configured {
+            status.verdict = RequestFundingVerdict::ProviderNotConfigured;
+            status.missing_evidence.push(MISSING_PROVIDER_CONNECTION);
+            status.recovery = RECOVERY_PROVIDER;
+            return status;
+        }
+        if provider_facts.connection.id != facts.provider {
+            status.verdict = RequestFundingVerdict::RouteMismatch;
+            status.missing_evidence.push(MISSING_EXACT_ROUTE);
+            status.recovery = RECOVERY_ADMISSION;
+            return status;
+        }
+        if !provider_facts.connection.enabled {
+            status.verdict = RequestFundingVerdict::ProviderDisabled;
+            status.missing_evidence.push(MISSING_PROVIDER_ENABLED);
+            status.recovery = RECOVERY_PROVIDER;
+            return status;
+        }
+        if !provider_facts.connection.funding.billable
+            || provider_facts.connection.adapter().is_err()
+        {
+            status.verdict = RequestFundingVerdict::RouteNotAdmitted;
+            status.missing_evidence.push(MISSING_LEAD_ROUTE);
+            status.recovery = RECOVERY_ROUTE;
+            return status;
+        }
+        status.verdict = RequestFundingVerdict::MeteredBillable;
+        status.request_scoped_admissible = true;
+        status.recovery = RECOVERY_METERED;
+        status.note = METERED_NOTE;
+        status
+            .provenance
+            .push("METERED_BILLABLE_NO_SUBSCRIPTION_ADMISSION_REQUIRED");
         return status;
     }
     let Some(admission) = facts.admission else {
@@ -410,7 +480,13 @@ pub fn project_request_scoped(facts: &RequestFundingFacts<'_>) -> RequestFunding
         status.recovery = RECOVERY_PROVIDER;
         return status;
     }
-    if !provider_facts.enabled {
+    if provider_facts.connection.id != facts.provider {
+        status.verdict = RequestFundingVerdict::RouteMismatch;
+        status.missing_evidence.push(MISSING_EXACT_ROUTE);
+        status.recovery = RECOVERY_ADMISSION;
+        return status;
+    }
+    if !provider_facts.connection.enabled {
         status.verdict = RequestFundingVerdict::ProviderDisabled;
         status.missing_evidence.push(MISSING_PROVIDER_ENABLED);
         status.recovery = RECOVERY_PROVIDER;
@@ -428,13 +504,14 @@ pub fn project_request_scoped(facts: &RequestFundingFacts<'_>) -> RequestFunding
         status.recovery = RECOVERY_ROUTE;
         return status;
     }
-    let Some(route) = test_route(facts.provider, facts.model) else {
-        status.verdict = RequestFundingVerdict::RouteNotAdmitted;
-        status.missing_evidence.push(MISSING_LEAD_ROUTE);
-        status.recovery = RECOVERY_ROUTE;
-        return status;
-    };
-    if !role_allowed(route, TestModelRole::Lead) {
+    if route_transport(
+        &provider_facts.connection,
+        facts.model,
+        TestModelRole::Lead,
+        facts.discovery,
+    )
+    .is_err()
+    {
         status.verdict = RequestFundingVerdict::RouteNotAdmitted;
         status.missing_evidence.push(MISSING_LEAD_ROUTE);
         status.recovery = RECOVERY_ROUTE;
@@ -445,7 +522,9 @@ pub fn project_request_scoped(facts: &RequestFundingFacts<'_>) -> RequestFunding
             && binding.provider == facts.provider
             && binding.model == facts.model
             && binding.settings_revision == provider_facts.settings_revision
-            && binding.validate().is_ok()
+            && binding
+                .validate_against_connection(&provider_facts.connection, facts.discovery)
+                .is_ok()
     });
     if !lead_route_admitted {
         status.verdict = RequestFundingVerdict::RouteNotAdmitted;
@@ -471,30 +550,48 @@ mod tests {
     use super::*;
     use crate::db::OwnerExtraUsageBinding;
     use crate::execution_policy::OwnerBillingAssumption;
+    use crate::provider_catalog::{ModelCatalogStrategy, ProviderFundingMetadata, ProviderPricing};
     use crate::subscription_admission::TestRouteBinding;
+
+    fn connection() -> ProviderConnection {
+        ProviderConnection {
+            id: "acme-local".into(),
+            adapter: "openai-chat-completions".into(),
+            display_name: "Acme Local".into(),
+            base_url: "https://acme.example/v1".into(),
+            default_model: "acme-model-1".into(),
+            models: vec!["acme-model-1".into()],
+            enabled: true,
+            is_default: true,
+            auth_mode: "api_key".into(),
+            pricing: ProviderPricing::default(),
+            funding: ProviderFundingMetadata {
+                billable: false,
+                subscription: true,
+                extra_usage: ProviderExtraUsage::OwnerControlled,
+                subscription_route: Some("SUBSCRIPTION_INCLUDED".into()),
+                canonical_base_url: Some("https://acme.example/v1".into()),
+            },
+            catalog: ModelCatalogStrategy::ProviderBaseUrl,
+        }
+    }
 
     fn facts() -> ProviderFundingFacts {
         ProviderFundingFacts {
-            kind: "opencode".into(),
+            connection: connection(),
             configured: true,
-            enabled: true,
-            model: "deepseek-v4.1-flash".into(),
             settings_revision: 3,
         }
     }
 
     #[test]
-    fn unknown_provider_is_not_a_subscription_route() {
-        assert!(project("opencode", Some(&facts())).is_none());
-        assert!(project("fixture", None).is_none());
-    }
-
-    #[test]
-    fn a_stored_api_key_is_never_reported_as_verified_subscription_funding() {
-        let status = project("opencode-go", Some(&facts())).unwrap();
-        assert_eq!(status.route, "GO_SUBSCRIPTION_INCLUDED");
+    fn funding_status_is_derived_from_connection_metadata() {
+        let status = project("acme-local", Some(&facts())).unwrap();
+        assert_eq!(status.provider, "acme-local");
+        assert_eq!(status.adapter, "openai-chat-completions");
+        assert_eq!(status.route, "SUBSCRIPTION_INCLUDED");
         assert_eq!(status.authentication_class, "API_KEY");
-        assert_eq!(status.model, "deepseek-v4.1-flash");
+        assert_eq!(status.model, "acme-model-1");
         assert_eq!(status.settings_revision, 3);
         assert!(!status.core_verifiable);
         assert!(!status.admissible);
@@ -516,6 +613,16 @@ mod tests {
     }
 
     #[test]
+    fn billable_or_unknown_connections_are_not_subscription_routes() {
+        let mut billable = facts();
+        billable.connection.funding = ProviderFundingMetadata::default();
+        assert!(project("acme-local", Some(&billable)).is_none());
+        assert!(project("fixture", None).is_none());
+        // A mismatched facts connection is refused rather than borrowed.
+        assert!(project("other-provider", Some(&facts())).is_none());
+    }
+
+    #[test]
     fn an_unconfigured_route_reports_the_missing_connection() {
         let status = project("opencode-go", None).unwrap();
         assert!(!status.configured);
@@ -532,14 +639,13 @@ mod tests {
     #[test]
     fn a_settings_row_without_a_credential_is_not_called_api_key_authenticated() {
         let facts = ProviderFundingFacts {
-            kind: "opencode".into(),
+            connection: connection(),
             configured: false,
-            enabled: false,
-            model: "deepseek-v4.1-flash".into(),
             settings_revision: 4,
         };
-        let status = project("opencode-go", Some(&facts)).unwrap();
+        let status = project("acme-local", Some(&facts)).unwrap();
         assert!(!status.configured);
+        assert!(!status.enabled);
         assert_eq!(status.authentication_class, "UNKNOWN");
         assert_eq!(
             status.missing_evidence.first(),
@@ -548,16 +654,8 @@ mod tests {
     }
 
     #[test]
-    fn codex_is_a_known_but_blocked_subscription_route() {
-        let status = project("codex", None).unwrap();
-        assert_eq!(status.route, "CHATGPT_PLAN_INCLUDED");
-        assert_eq!(status.kind, "codex");
-        assert!(!status.admissible);
-    }
-
-    #[test]
     fn unscoped_provider_status_is_not_a_request_or_dispatch_verdict() {
-        let status = project("opencode-go", Some(&facts())).unwrap();
+        let status = project("acme-local", Some(&facts())).unwrap();
         assert_eq!(status.scope, "UNSCOPED_PROVIDER_STATUS");
         assert!(!status.request_scoped);
         assert!(!status.admissible);
@@ -574,27 +672,27 @@ mod tests {
             confirmed_at_ms: NOW_MS - 1_000,
             valid_until_ms: NOW_MS + 60_000,
             extra_usage,
-            statement: "I confirm OpenCode Go Extra Usage is disabled for this exact route.".into(),
+            statement: "I confirm upstream Extra Usage is disabled for this exact route.".into(),
         }
     }
 
     fn route(settings_revision: &str) -> TestRouteBinding {
         TestRouteBinding {
             role: TestModelRole::Lead,
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
+            provider: "acme-local".into(),
+            model: "acme-model-1".into(),
             settings_revision: settings_revision.into(),
-            transport: "OPENCODE_GO_SUBSCRIPTION".into(),
+            transport: "openai-chat-completions".into(),
         }
     }
 
     fn declaration() -> OwnerExtraUsageBinding {
         OwnerExtraUsageBinding {
             role: "lead".into(),
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
+            provider: "acme-local".into(),
+            model: "acme-model-1".into(),
             settings_revision: "7".into(),
-            base_url: "https://opencode.ai/inference/go/openai/v1".into(),
+            base_url: "https://acme.example/v1".into(),
             credential_fingerprint: "credential-fingerprint".into(),
             declaration_id: "declaration-1".into(),
         }
@@ -608,8 +706,8 @@ mod tests {
             lead_request_id: "lead-1".into(),
             test_profile_id: "test-profile-1".into(),
             execution_profile_id: "profile-1".into(),
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
+            provider: "acme-local".into(),
+            model: "acme-model-1".into(),
             settings_revision: "7".into(),
             profile_revision_id: "profile-revision-1".into(),
             profile_hash: "b".repeat(64),
@@ -626,8 +724,8 @@ mod tests {
 
     fn provider_facts() -> RequestFundingProviderFacts {
         RequestFundingProviderFacts {
+            connection: connection(),
             configured: true,
-            enabled: true,
             settings_revision: "7".into(),
             canonical_route: true,
         }
@@ -640,10 +738,11 @@ mod tests {
         RequestFundingFacts {
             intake_request_id: "intake-1",
             lead_request_id: "lead-1",
-            provider: "opencode-go",
-            model: "deepseek-v4.1-flash",
+            provider: "acme-local",
+            model: "acme-model-1",
             provider_facts: Some(provider),
             admission,
+            discovery: None,
             scope_admitted: true,
             now_ms: NOW_MS,
         }
@@ -675,6 +774,37 @@ mod tests {
         );
         assert!(status.provenance.contains(&"CORE_SCOPE_ADMISSION_GUARD"));
         assert!(status.note.contains("never bypasses it"));
+    }
+
+    #[test]
+    fn custom_provider_discovered_model_is_admitted_by_registry_and_metadata() {
+        let mut provider = provider_facts();
+        provider.connection.default_model = "acme-model-1".into();
+        provider.connection.models = vec!["acme-model-1".into()];
+        let mut admission = admission_record();
+        admission.model = "acme-discovered".into();
+        admission.routes = vec![TestRouteBinding {
+            model: "acme-discovered".into(),
+            ..route("7")
+        }];
+        let mut cache = ProviderModelCache::default();
+        cache.record(crate::provider_catalog::ProviderModelCatalogEntry {
+            provider: "acme-local".into(),
+            status: crate::provider_catalog::ProviderDiscoveryStatus::Available,
+            source: crate::provider_catalog::ProviderCatalogSource::ModelsEndpoint,
+            catalog_url: Some("https://acme.example/v1/models".into()),
+            models: vec!["acme-discovered".into()],
+            detail: "ok".into(),
+            discovered_at: "2026-10-28T00:00:00Z".into(),
+            credential_signal: crate::provider_catalog::ProviderCredentialSignal::NotObserved,
+            last_known: None,
+        });
+        let mut facts = request_facts(&provider, Some(&admission));
+        facts.model = "acme-discovered";
+        facts.discovery = Some(&cache);
+        let status = project_request_scoped(&facts);
+        assert_eq!(status.verdict, RequestFundingVerdict::AdmittedForRequest);
+        assert!(status.request_scoped_admissible);
     }
 
     #[test]
@@ -786,6 +916,23 @@ mod tests {
     }
 
     #[test]
+    fn billable_connection_is_metered_while_unknown_adapter_is_not_admitted() {
+        let admission = admission_record();
+        let mut provider = provider_facts();
+        provider.connection.funding = ProviderFundingMetadata::default();
+        let status = project_request_scoped(&request_facts(&provider, Some(&admission)));
+        assert_eq!(status.verdict, RequestFundingVerdict::MeteredBillable);
+        assert!(status.request_scoped_admissible);
+        assert!(status.missing_evidence.is_empty());
+
+        let mut provider = provider_facts();
+        provider.connection.adapter = "unknown-adapter".into();
+        let status = project_request_scoped(&request_facts(&provider, Some(&admission)));
+        assert_eq!(status.verdict, RequestFundingVerdict::RouteNotAdmitted);
+        assert!(!status.request_scoped_admissible);
+    }
+
+    #[test]
     fn non_canonical_route_is_never_admissible() {
         let mut provider = provider_facts();
         provider.canonical_route = false;
@@ -805,10 +952,11 @@ mod tests {
         let status = project_request_scoped(&RequestFundingFacts {
             intake_request_id: "intake-1",
             lead_request_id: "lead-1",
-            provider: "opencode-go",
-            model: "deepseek-v4.1-flash",
+            provider: "acme-local",
+            model: "acme-model-1",
             provider_facts: None,
             admission: Some(&admission),
+            discovery: None,
             scope_admitted: true,
             now_ms: NOW_MS,
         });
@@ -816,7 +964,7 @@ mod tests {
         assert!(!status.request_scoped_admissible);
 
         let mut provider = provider_facts();
-        provider.enabled = false;
+        provider.connection.enabled = false;
         let status = project_request_scoped(&request_facts(&provider, Some(&admission)));
         assert_eq!(status.verdict, RequestFundingVerdict::ProviderDisabled);
         assert!(!status.request_scoped_admissible);

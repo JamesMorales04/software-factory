@@ -48,7 +48,7 @@ class StageOrderTests(unittest.TestCase):
             [
                 "prepare",
                 "start",
-                "enroll",
+                "access",
                 "import",
                 "freeze",
                 "delegate",
@@ -114,7 +114,7 @@ class StageOrderTests(unittest.TestCase):
             with self.assertRaises(ScenarioError):
                 _load_scenario(str(path))
 
-    def test_autonomous_scenario_is_valid_and_skips_review_plan_stages(self) -> None:
+    def test_autonomous_scenario_is_valid_and_skips_manual_approval_stages(self) -> None:
         path = HERE.parent / "scenarios" / "autonomous-intake.json"
         name, stages, required = _load_scenario(str(path))
         self.assertEqual(name, "autonomous-intake")
@@ -444,7 +444,7 @@ class PortTests(unittest.TestCase):
         autonomous = {
             "prepare",
             "start",
-            "enroll",
+            "access",
             "import",
             "autonomous_setup",
             "autonomous_request",

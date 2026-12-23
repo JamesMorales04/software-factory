@@ -35,7 +35,7 @@ def office_routes(root: Path) -> set[str]:
 
 def core_api_paths(root: Path) -> set[str]:
     paths: set[str] = set()
-    for relative in ("native/src/bin/core.rs", "native/src/device_pairing.rs"):
+    for relative in ("native/src/bin/core.rs", "native/src/access_status.rs"):
         path = root / relative
         if path.is_file():
             paths.update(

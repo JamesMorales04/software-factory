@@ -8,7 +8,7 @@ enforces the environment switch, project marker, exact confirmation, empty
 evidence directory and ``/data`` refusal.
 
 The reset deletes transactional rows while preserving the Project, execution
-profile, provider, GitHub, charter, policy and owner-enrolment configuration
+profile, provider, GitHub, charter, policy and local access configuration
 that make a test installation usable. Schema drift fails closed: every table
 must be classified explicitly below, so a new migration cannot be silently
 deleted or silently preserved.
@@ -34,13 +34,8 @@ from pathlib import Path
 PRESERVED_TABLES = frozenset(
     {
         "_sqlx_migrations",
-        "access_security_epoch",
         "agentic_owner_charters",
         "delivery_policies",
-        "device_pairing_audit",
-        "device_pairing_challenges",
-        "device_session_audit",
-        "device_sessions",
         "environment_license_overrides",
         "execution_policy_grants",
         "execution_profile_audit",
@@ -53,7 +48,6 @@ PRESERVED_TABLES = frozenset(
         "inference_ledger_policy",
         "issue_intake_policy_heads",
         "issue_intake_policy_revisions",
-        "owner_bootstrap_claim",
         "project_configs",
         "project_discoveries",
         "project_github_bindings",
@@ -88,6 +82,7 @@ TRANSACTIONAL_TABLES = frozenset(
         "agentic_work_graphs",
         "architecture_plans",
         "attempt_specs",
+        "autonomy_exceptions",
         "attempts",
         "autonomy_repairs",
         "campaign_authorizations",

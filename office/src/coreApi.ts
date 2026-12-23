@@ -2044,8 +2044,6 @@ export interface NewLeadRequest {
   idempotency_key: string;
 }
 
-export type IntakeMode = "REVIEW_PLAN" | "AUTONOMOUS";
-
 export type IntakeState =
   | "SUBMITTED"
   | "ASSESSING"
@@ -2085,7 +2083,6 @@ export interface IntakeRequestSummary {
   id: string;
   projectId: string;
   objective: string;
-  mode: IntakeMode;
   state: IntakeState;
   stateDetail: string | null;
   profile: IntakeProfileReference;
@@ -2459,6 +2456,7 @@ export interface IntakeRequestProjection extends IntakeRequestSummary {
 
 export type RequestFundingVerdict =
   | "ADMITTED_FOR_REQUEST"
+  | "METERED_BILLABLE"
   | "SCOPE_REQUIRED"
   | "ADMISSION_MISSING"
   | "ADMISSION_INACTIVE"
@@ -2529,27 +2527,27 @@ export interface RequestFundingStatus {
   note: string;
 }
 
-export type SubscriptionFundingStatus = {
-  scope: "UNSCOPED_PROVIDER_STATUS";
-  requestScoped: false;
+export interface ProviderFundingStatusView {
   provider: string;
-  kind: string;
-  route: string;
-  configured: boolean;
-  enabled: boolean;
-  model: string;
-  settingsRevision: number;
-  authenticationClass: string;
-  coreVerifiable: false;
-  admissible: false;
-  entitlement: string;
-  extraUsage: string;
-  balanceFallback: string;
-  noChargeRoute: string;
-  quota: { state: string; reason: string };
-  missingEvidence: string[];
-  note: string;
-};
+  scope?: string;
+  requestScoped?: boolean;
+  kind?: string;
+  route?: string;
+  configured?: boolean;
+  enabled?: boolean;
+  model?: string;
+  settingsRevision?: number;
+  authenticationClass?: string;
+  coreVerifiable?: boolean;
+  admissible?: boolean;
+  entitlement?: string;
+  extraUsage?: string;
+  balanceFallback?: string;
+  noChargeRoute?: string;
+  quota?: { state: string; reason: string };
+  missingEvidence?: string[];
+  note?: string;
+}
 
 export interface RequestEnvironmentConstraints {
   nixpkgs?: string;
@@ -2590,7 +2588,6 @@ export interface NewIntakeRequest {
   project_id: string;
   objective: string;
   execution_profile_id?: string;
-  mode: IntakeMode;
   idempotency_key: string;
   issue_keys?: {
     owner: string;
@@ -2609,7 +2606,6 @@ export interface ApproveIntakeRequest {
   rationale: string;
   principal_label?: string;
   idempotency_key?: string;
-  subscription_admission_id?: string;
 }
 
 export interface IntakeMessageRequest {
@@ -2624,44 +2620,17 @@ export interface IntakeRequestFilters {
   offset?: number;
 }
 
-export interface IntakeExecutionPolicyTerms {
-  objectiveClasses: string[];
-  riskClasses: string[];
-  autonomousStart: boolean;
-  validityDays: number;
-  /** Bounded concurrent implementation capacity, not lifetime work. */
-  maxParallel: number;
-  /** Per-operation timeout, not a universal Campaign deadline. */
-  maxTimeoutSecs: number;
-  progress: ExecutionProgressPolicy;
-  operations: ExecutionOperationLimits;
-}
-
 export interface IntakeExecutionPolicyScope {
   project: {
     id: string;
     configHash: string;
-    repository: string;
-    baseCommit: string;
-    allowedPaths: string[];
-    capabilities: string[];
-    qualityProfile: string;
   } | null;
   profile: {
     id: string;
-    revisionId: string;
+    revisionId?: string;
     revision: number;
-    schemaVersion: 1 | 2;
-    name: string | null;
+    name?: string | null;
     contentHash: string;
-    executable: boolean;
-    warnings: string[];
-    operations: ExecutionOperationLimits | null;
-    progress: ExecutionProgressPolicy | null;
-    autoStart: { enabled: boolean; riskClasses: ExecutionRiskClass[] } | null;
-    implementer: ExecutionRoleRoute | null;
-    grantTerms: IntakeExecutionPolicyTerms | null;
-    legacyV1?: ExecutionProfileLegacyV1 | null;
   } | null;
 }
 
@@ -2798,7 +2767,6 @@ export interface AgenticPortfolioEntry {
   id: string;
   projectId: string;
   objective: string;
-  mode: string;
   state: string;
   route: AgenticRoute;
   assurance: AgenticAssurance;
@@ -2825,7 +2793,6 @@ export interface RepairCampaignResult {
   candidateId: string;
   baseCommit: string;
   profileId: string;
-  mode: string;
   grantDelegationId: string;
   replayed: boolean;
 }
@@ -3128,7 +3095,6 @@ export interface AgenticRequestDetail {
     id: string;
     projectId: string;
     objective: string;
-    mode: string;
     state: string;
     profile: { id: string; revision: number; name: string };
     createdAt: string;
@@ -3597,8 +3563,6 @@ export interface ExecutionPolicyRequest {
   expected_revision_hash: string;
   project_config_hash: string;
   acknowledge: true;
-  autonomous?: boolean;
-  subscription_confirmed?: boolean;
   idempotency_key: string;
 }
 
@@ -3613,7 +3577,6 @@ export interface ExecutionPolicyGrant {
   project_config_hash: string;
   acknowledged: boolean;
   autonomous: boolean;
-  subscription_confirmed: boolean;
   idempotency_key: string;
   created_at: string;
 }
@@ -3685,10 +3648,7 @@ export type ProviderDiscoveryStatus =
   | "INVALID_RESPONSE"
   | "UNSUPPORTED";
 
-export type ProviderCatalogSource =
-  | "OPENCODE_GO_CATALOG_URL"
-  | "OPENAI_MODELS_ENDPOINT"
-  | "UNSUPPORTED";
+export type ProviderCatalogSource = string;
 
 export type ProviderCredentialSignal =
   | "NOT_OBSERVED"
@@ -3732,23 +3692,24 @@ export interface ProviderModelDiscovery extends ProviderModelCatalogEntry {
 
 export interface ProviderView {
   provider: string;
-  kind: string;
+  adapter?: string;
+  kind?: string;
   displayName: string;
-  defaultModel: string;
-  defaultBaseUrl: string;
-  authModes: string[];
-  chatgptOauth: string;
-  status: string;
-  note: string;
+  defaultModel?: string;
+  defaultBaseUrl?: string;
+  authModes?: string[];
+  chatgptOauth?: string;
+  status?: string;
+  note?: string;
   configured: boolean;
   enabled: boolean;
   isDefault: boolean;
   model: string;
   baseUrl: string;
-  credentialFingerprint: string;
+  credentialFingerprint?: string;
   revision: number;
   updatedAt: string;
-  modelDiscovery: ProviderModelCatalogEntry | null;
+  modelDiscovery?: ProviderModelCatalogEntry | null;
   /**
    * Effective stored provider caps, projected by Core when a settings row
    * exists. Absence means "not reported" (no row), not a default that Office
@@ -3762,22 +3723,6 @@ export interface ProviderView {
    */
   leadOutputTokens?: number;
   leadRetryOutputTokens?: number;
-}
-
-export interface ProviderExtraUsageDeclarationView {
-  declarationId: string;
-  declaredAt: string;
-  declaredBy: string;
-  statement: string;
-  revokedAt: string | null;
-}
-
-export interface ProviderExtraUsageView {
-  provider: string;
-  baseUrl: string;
-  credentialBound: boolean;
-  active: boolean;
-  declaration: ProviderExtraUsageDeclarationView | null;
 }
 
 export interface UpdateProviderRequest {
@@ -3874,57 +3819,23 @@ export interface ExecutionAutoStartPolicy {
   riskClasses: ExecutionRiskClass[];
 }
 
-export interface LegacyExecutionRoleRoute {
-  provider: string;
-  model: string;
-  reasoning?: ExecutionReasoningEffort;
-  maxInputTokens: number;
-  maxOutputTokens: number;
-  maxCostMicros: number;
-}
-
-export interface LegacyExecutionProfileBudgets {
-  maxAttempts: number;
-  maxSessions: number;
-  maxTurns: number;
-  maxInputTokens: number;
-  maxOutputTokens: number;
-  maxCostMicros: number;
-  deadlineSecs: number;
-}
-
-/** Historical V1 caps. Readable provenance only; never current authority. */
-export interface ExecutionProfileLegacyV1 {
-  budgets?: LegacyExecutionProfileBudgets;
-  roles?: {
-    lead: LegacyExecutionRoleRoute;
-    implementer: LegacyExecutionRoleRoute;
-    semanticReviewer: LegacyExecutionRoleRoute;
-  };
-  autoStart?: ExecutionAutoStartPolicy;
-  historical?: boolean;
-}
-
 export interface ExecutionProfile {
   id: string;
   name: string;
   description: string;
   category: ExecutionProfileCategory;
-  schemaVersion: 1 | 2;
+  schemaVersion: number;
   revision: number;
   revisionId: string;
   contentHash: string;
   globalDefault: boolean;
   projectDefaults: string[];
   roles: ExecutionProfileRoles;
-  /** V2 technical operation limits; null for a historical V1 revision. */
   operations: ExecutionOperationLimits | null;
-  /** V2 progress supervision; null for a historical V1 revision. */
   progress: ExecutionProgressPolicy | null;
   autoStart: ExecutionAutoStartPolicy;
   executable: boolean;
   warnings: string[];
-  legacyV1?: ExecutionProfileLegacyV1 | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -4014,28 +3925,7 @@ export interface DelegationDetail {
   historical?: true;
 }
 
-export interface SetupStatus {
-  required: boolean;
-  version: string;
-}
-
-export interface DeviceSession {
-  id: string;
-  name: string;
-  createdAt: string | number;
-  lastActivityAt: string | number;
-  expiresAt: string | number;
-}
-
-export interface AuthSession {
-  authenticated: boolean;
-  status?: string;
-  bootstrapAvailable?: boolean;
-  csrfToken?: string;
-  device?: DeviceSession;
-}
-
-export interface AccessOverview {
+export interface AccessStatus {
   local: { status: string };
   tailscale: {
     enabled: boolean;
@@ -4045,210 +3935,7 @@ export interface AccessOverview {
   };
 }
 
-export interface DeviceSessionView extends DeviceSession {
-  status: "PENDING" | "CONNECTED" | "CANCELLED" | string;
-  current?: boolean;
-  verificationCode?: string;
-}
-
-export interface DeviceChallenge {
-  challengeId: string;
-  verificationCode: string;
-  expiresAt: string | number;
-}
-
-export interface DeviceClaim {
-  deviceId: string;
-  verificationCode: string;
-  status:
-    | "PENDING"
-    | "APPROVED"
-    | "REJECTED"
-    | "CANCELLED"
-    | "EXPIRED"
-    | string;
-  expiresAt: string | number;
-  pollToken: string;
-}
-
-export interface DeviceClaimPoll {
-  status:
-    | "PENDING"
-    | "APPROVED"
-    | "REJECTED"
-    | "CANCELLED"
-    | "EXPIRED"
-    | string;
-  verificationCode?: string;
-  expiresAt?: string | number;
-}
-
-export interface SecurityAuditEntry {
-  action: string;
-  actor: string;
-  deviceName: string | null;
-  occurredAt: string | number;
-}
-
-let csrfToken: string | null = null;
-
-export async function setupStatus(): Promise<SetupStatus> {
-  const response = await fetch(`${BASE}/setup/status`);
-  if (!response.ok) {
-    throw new CoreApiError(response.status, "Unable to read setup status.");
-  }
-  return (await response.json()) as SetupStatus;
-}
-
-export async function bootstrapOwner(
-  code: string,
-  deviceName?: string,
-): Promise<AuthSession> {
-  const response = await fetch(`${BASE}/auth/bootstrap`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code, ...(deviceName ? { deviceName } : {}) }),
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    let body: unknown = null;
-    if (text !== "") {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = text;
-      }
-    }
-    throw new CoreApiError(
-      response.status,
-      messageFromBody(response.status, text),
-      body,
-    );
-  }
-  const body = (await response.json()) as AuthSession;
-  setAuthSession(body);
-  return body;
-}
-
 const BASE = "/core-api";
-
-function setAuthSession(session: AuthSession): void {
-  csrfToken = session.csrfToken ?? readCsrfCookie();
-}
-
-function readCsrfCookie(): string | null {
-  if (typeof document === "undefined") return null;
-  const item = document.cookie
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith("factory_csrf="));
-  if (!item) return null;
-  try {
-    return decodeURIComponent(item.slice("factory_csrf=".length));
-  } catch {
-    return null;
-  }
-}
-
-export async function getAuthSession(): Promise<AuthSession> {
-  const response = await fetch(`${BASE}/auth/session`, {
-    credentials: "same-origin",
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    let body: unknown = null;
-    if (text !== "") {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = text;
-      }
-    }
-    throw new CoreApiError(
-      response.status,
-      messageFromBody(response.status, text),
-      body,
-    );
-  }
-  const session = (await response.json()) as AuthSession;
-  setAuthSession(session);
-  return session;
-}
-
-export async function logoutCurrentDevice(): Promise<void> {
-  await authPost("/auth/logout");
-  csrfToken = null;
-}
-
-export async function logoutAllDevices(): Promise<void> {
-  await authPost("/auth/logout-all");
-  csrfToken = null;
-}
-
-async function accessRequest<T>(
-  path: string,
-  init: RequestInit = {},
-): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.body !== undefined) headers.set("content-type", "application/json");
-  const method = (init.method ?? "GET").toUpperCase();
-  if (method !== "GET" && method !== "HEAD") {
-    const token = csrfToken ?? readCsrfCookie();
-    if (token) headers.set("x-factory-csrf", token);
-  }
-  const response = await fetch(`${BASE}${path}`, {
-    ...init,
-    credentials: "same-origin",
-    headers,
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    let body: unknown = null;
-    if (text !== "") {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = text;
-      }
-    }
-    throw new CoreApiError(
-      response.status,
-      messageFromBody(response.status, text),
-      body,
-    );
-  }
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
-}
-
-async function authPost(path: string): Promise<void> {
-  const headers = new Headers({ "content-type": "application/json" });
-  const token = csrfToken ?? readCsrfCookie();
-  if (token) headers.set("x-factory-csrf", token);
-  const response = await fetch(`${BASE}${path}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers,
-    body: "{}",
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    let body: unknown = null;
-    if (text !== "") {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = text;
-      }
-    }
-    throw new CoreApiError(
-      response.status,
-      messageFromBody(response.status, text),
-      body,
-    );
-  }
-}
 
 export function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -4342,14 +4029,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body !== undefined && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-  const method = (init.method ?? "GET").toUpperCase();
-  if (method !== "GET" && method !== "HEAD") {
-    const token = csrfToken ?? readCsrfCookie();
-    if (token) headers.set("x-factory-csrf", token);
-  }
   const response = await fetch(`${BASE}${path}`, {
     ...init,
-    credentials: "same-origin",
     headers,
   });
   if (!response.ok) {
@@ -4676,7 +4357,6 @@ export interface IssueIntakeDispatchResult {
     lead_request_id: string;
     action_id: string;
     objective: string;
-    mode: "REVIEW_PLAN" | "AUTONOMOUS";
   } | null;
   campaign_started: false;
   provider_calls: 0;
@@ -4781,48 +4461,7 @@ export interface AgentCapabilityProbeResult {
 }
 
 export const coreApi = {
-  getAccessOverview: () => accessRequest<AccessOverview>("/auth/access"),
-  createDeviceChallenge: () =>
-    accessRequest<DeviceChallenge>("/auth/device-challenges", {
-      method: "POST",
-      body: JSON.stringify({}),
-    }),
-  cancelDeviceChallenge: (challengeId: string) =>
-    accessRequest<DeviceSessionView>(
-      `/auth/device-challenges/${encodeURIComponent(challengeId)}/cancel`,
-      { method: "POST", body: JSON.stringify({}) },
-    ),
-  listDeviceSessions: () =>
-    accessRequest<{ devices: DeviceSessionView[] }>("/auth/devices"),
-  getSecurityAudit: () =>
-    accessRequest<{ entries: SecurityAuditEntry[] }>("/auth/devices/audit"),
-  approveDevice: (deviceId: string, verificationCode: string) =>
-    accessRequest<DeviceSessionView>(
-      `/auth/devices/${encodeURIComponent(deviceId)}/approve`,
-      { method: "POST", body: JSON.stringify({ verificationCode }) },
-    ),
-  rejectDevice: (deviceId: string) =>
-    accessRequest<DeviceSessionView>(
-      `/auth/devices/${encodeURIComponent(deviceId)}/reject`,
-      { method: "POST", body: JSON.stringify({}) },
-    ),
-  revokeDevice: (deviceId: string) =>
-    accessRequest<void>(`/auth/devices/${encodeURIComponent(deviceId)}`, {
-      method: "DELETE",
-    }),
-  claimDevice: (challengeId: string, deviceName: string) =>
-    accessRequest<DeviceClaim>(
-      `/auth/device-claims/${encodeURIComponent(challengeId)}`,
-      {
-        method: "POST",
-        body: JSON.stringify({ deviceName }),
-      },
-    ),
-  pollDeviceClaim: (challengeId: string, pollToken: string) =>
-    accessRequest<DeviceClaimPoll>(
-      `/auth/device-claims/${encodeURIComponent(challengeId)}/poll`,
-      { method: "POST", body: JSON.stringify({ pollToken }) },
-    ),
+  getAccessStatus: () => request<AccessStatus>("/access/status"),
   health: () => request<Health>("/health"),
   listProjects: () => request<Project[]>("/projects"),
   listProviders: () =>
@@ -4845,26 +4484,6 @@ export const coreApi = {
   revokeProviderCredential: (provider: string) =>
     request<ProviderView>(
       `/settings/providers/${encodeURIComponent(provider)}/credential`,
-      { method: "DELETE" },
-    ),
-  getProviderExtraUsage: (provider: string) =>
-    request<ProviderExtraUsageView>(
-      `/settings/providers/${encodeURIComponent(provider)}/extra-usage`,
-    ),
-  declareProviderExtraUsage: (
-    provider: string,
-    input: { statement: string; idempotency_key: string },
-  ) =>
-    request<ProviderExtraUsageView>(
-      `/settings/providers/${encodeURIComponent(provider)}/extra-usage`,
-      {
-        method: "PUT",
-        body: JSON.stringify({ extra_usage_disabled: true, ...input }),
-      },
-    ),
-  revokeProviderExtraUsage: (provider: string) =>
-    request<ProviderExtraUsageView>(
-      `/settings/providers/${encodeURIComponent(provider)}/extra-usage`,
       { method: "DELETE" },
     ),
   providerAudit: (provider: string) =>
@@ -5567,9 +5186,9 @@ export const coreApi = {
     request<RequestFundingStatus>(
       `/intake/requests/${encodeURIComponent(id)}/funding-readiness`,
     ),
-  getSubscriptionFunding: (provider: string) =>
-    request<SubscriptionFundingStatus>(
-      `/funding/subscription/${encodeURIComponent(provider)}`,
+  getProviderFundingStatus: (provider: string) =>
+    request<ProviderFundingStatusView>(
+      `/funding/providers/${encodeURIComponent(provider)}`,
     ),
   createIntakeRequest: (input: NewIntakeRequest) =>
     request<IntakeRequestProjection>("/intake/requests", {
@@ -5580,24 +5199,6 @@ export const coreApi = {
     request<IntakeRequestProjection>(
       `/intake/requests/${encodeURIComponent(id)}/assess`,
       { method: "POST" },
-    ),
-  createIntakeSubscriptionAdmission: (
-    id: string,
-    input: {
-      assumption_id: string;
-      confirmed_by: string;
-      confirmed_at_ms: number;
-      valid_until_ms: number;
-      /** Omit when a durable Owner provider declaration covers the route. */
-      extra_usage_disabled?: boolean;
-      statement: string;
-      test_profile_id: string;
-      idempotency_key: string;
-    },
-  ) =>
-    request<{ admissionId: string; state: string }>(
-      `/intake/requests/${encodeURIComponent(id)}/subscription-admission`,
-      { method: "POST", body: JSON.stringify(input) },
     ),
   approveIntakeRequest: (id: string, input: ApproveIntakeRequest) =>
     request<IntakeRequestProjection>(

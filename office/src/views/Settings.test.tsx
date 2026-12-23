@@ -21,7 +21,8 @@ const mocks = vi.hoisted(() => ({
   listProviderModels: vi.fn(),
   revokeProviderCredential: vi.fn(),
   providerAudit: vi.fn(),
-  getSubscriptionFunding: vi.fn(),
+  getProviderFundingStatus: vi.fn(),
+  getAccessStatus: vi.fn(),
   listExecutionProfiles: vi.fn(),
   listProjects: vi.fn(),
   getProjectExecutionProfile: vi.fn(),
@@ -143,7 +144,7 @@ describe("Settings", () => {
       configured: false,
       enabled: false,
     });
-    mocks.getSubscriptionFunding.mockReset().mockResolvedValue({
+    mocks.getProviderFundingStatus.mockReset().mockResolvedValue({
       scope: "UNSCOPED_PROVIDER_STATUS",
       requestScoped: false,
       provider: "codex",
@@ -169,6 +170,15 @@ describe("Settings", () => {
         "EXPLICIT_BOUNDED_SUBSCRIPTION_ADMISSION",
       ],
       note: "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign.",
+    });
+    mocks.getAccessStatus.mockReset().mockResolvedValue({
+      local: { status: "LOOPBACK" },
+      tailscale: {
+        enabled: false,
+        status: "DISABLED",
+        httpsEndpoint: null,
+        error: null,
+      },
     });
     mocks.providerAudit.mockReset().mockResolvedValue({
       audit: [
@@ -210,7 +220,7 @@ describe("Settings", () => {
     renderSettings();
     await screen.findByRole("heading", { name: "Settings" });
     expect(screen.getByText("Codex")).toBeDefined();
-    expect(screen.getByText("ChatGPT OAuth")).toBeDefined();
+    expect(screen.getByText("Provider authorization")).toBeDefined();
     expect(screen.getByText("Blocked")).toBeDefined();
     expect(screen.getAllByText("Model catalog").length).toBeGreaterThan(0);
     expect(screen.getByText("Credential")).toBeDefined();
@@ -515,6 +525,20 @@ describe("Settings", () => {
       screen.queryByRole("button", { name: "Save runtime policy" }),
     ).toBeNull();
     expect(mocks.updateRuntimeSettings).not.toHaveBeenCalled();
+  });
+
+  it("deep-links to the simplified access status without enrollment controls", async () => {
+    renderSettings("/settings?tab=access");
+    expect(
+      await screen.findByRole("heading", { name: "Local access" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("tab", { name: "Access" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByText("LOOPBACK")).toBeDefined();
+    expect(screen.queryByText(/Enrolled devices/)).toBeNull();
+    expect(screen.queryByText(/Pair device/)).toBeNull();
+    expect(mocks.getAccessStatus).toHaveBeenCalled();
   });
 
   it("discovers the Agents tab and opens it from the deep link", async () => {

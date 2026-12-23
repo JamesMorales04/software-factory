@@ -180,10 +180,19 @@ mod tests {
         assert!(!args.iter().any(|argument| argument == "--network=host"));
         assert!(!args.iter().any(|argument| argument.contains("podman.sock")));
         assert!(!args.iter().any(|argument| argument == "--privileged"));
-        assert!(
-            !args
-                .iter()
-                .any(|argument| argument.contains("FACTORY_OPERATOR_TOKEN"))
+        let explicit_env: Vec<&str> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| argument.as_str() == "--env")
+            .filter_map(|(index, _)| args.get(index + 1).map(String::as_str))
+            .collect();
+        assert_eq!(
+            explicit_env,
+            vec![
+                "FACTORY_BIND=0.0.0.0:8765",
+                "FACTORY_CONTAINER_MODE=1",
+                "FACTORY_DATABASE=/data/factory.sqlite",
+            ]
         );
         assert!(
             !args

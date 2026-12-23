@@ -54,16 +54,27 @@ pub struct DeclaredProviderExtraUsage {
 
 fn validate_declaration(input: &DeclareProviderExtraUsage<'_>) -> Result<(), Error> {
     let statement = input.statement.trim();
-    if input.provider != "opencode-go" {
+    let registry = crate::provider_catalog::ProviderRegistry::from_defaults().map_err(|_| {
+        Error::Invalid("Owner Extra Usage declaration requires a configured provider registry")
+    })?;
+    let Some(connection) = registry.connection(input.provider) else {
         return Err(Error::Invalid(
-            "the Owner Extra Usage declaration is only valid for opencode-go",
+            "the Owner Extra Usage declaration requires a configured Owner-controlled provider connection",
+        ));
+    };
+    if connection.funding.extra_usage
+        != crate::provider_catalog::ProviderExtraUsage::OwnerControlled
+    {
+        return Err(Error::Invalid(
+            "the Owner Extra Usage declaration is only valid for an Owner-controlled provider connection",
         ));
     }
-    if !crate::provider_catalog::is_canonical_opencode_go_base_url(input.base_url)
+    if connection.funding.canonical_base_url.is_some()
+        && !registry.is_canonical_subscription_base_url(input.provider, input.base_url)
         && !crate::provider_catalog::is_test_upstream_url(input.base_url)
     {
         return Err(Error::Invalid(
-            "the Owner Extra Usage declaration requires the canonical OpenCode Go endpoint",
+            "the Owner Extra Usage declaration requires the canonical subscription endpoint",
         ));
     }
     if input.provider.trim().is_empty()
@@ -597,7 +608,7 @@ mod tests {
         let a = "https://opencode.ai/inference/go/openai/v1";
         let settings = |base_url: &str, fingerprint: &str| super::super::ProviderSettingsWrite {
             provider: "opencode-go".into(),
-            kind: "opencode".into(),
+            kind: "openai-chat-completions".into(),
             model: "deepseek-v4.1-flash".into(),
             base_url: base_url.into(),
             auth_mode: "api_key".into(),

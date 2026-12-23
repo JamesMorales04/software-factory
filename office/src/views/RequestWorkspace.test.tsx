@@ -27,11 +27,7 @@ const mocks = vi.hoisted(() => ({
   repairCampaign: vi.fn(),
   getRequestTrace: vi.fn(),
   getAgenticSpec: vi.fn(),
-  getProviderExtraUsage: vi.fn(),
   getIntakeFundingReadiness: vi.fn(),
-  declareProviderExtraUsage: vi.fn(),
-  revokeProviderExtraUsage: vi.fn(),
-  createIntakeSubscriptionAdmission: vi.fn(),
   getPlanSummary: vi.fn(),
   savePlanSummary: vi.fn(),
   listLeadQuestions: vi.fn(),
@@ -213,7 +209,6 @@ function makeProjection(
     id: "request-1",
     projectId: "project-1",
     objective: "Add a CSV export endpoint",
-    mode: "REVIEW_PLAN",
     state: "AWAITING_APPROVAL",
     stateDetail: "Frozen plan ready for explicit start",
     profile: {
@@ -249,21 +244,6 @@ function makeProjection(
   };
 }
 
-const submitted = makeProjection({
-  state: "SUBMITTED",
-  stateDetail: null,
-  assessment: null,
-  proposal: null,
-  plan: null,
-  messages: [],
-});
-
-const planReady = makeProjection({
-  state: "PLAN_READY",
-  stateDetail: "Proposal recorded; frozen plan pending",
-  plan: null,
-});
-
 const awaiting = makeProjection();
 
 function renderRequest(locale?: Locale) {
@@ -295,21 +275,9 @@ describe("RequestWorkspace", () => {
       frozen: null,
       draft: null,
     });
-    mocks.getProviderExtraUsage.mockReset().mockResolvedValue({
-      provider: "opencode-go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      credentialBound: true,
-      active: false,
-      declaration: null,
-    });
     mocks.getIntakeFundingReadiness
       .mockReset()
       .mockRejectedValue(new CoreApiError(404, "not found"));
-    mocks.declareProviderExtraUsage.mockReset();
-    mocks.revokeProviderExtraUsage.mockReset();
-    mocks.createIntakeSubscriptionAdmission
-      .mockReset()
-      .mockResolvedValue({ admissionId: "admission-1", state: "ACTIVE" });
     mocks.getPlanSummary.mockReset().mockResolvedValue(null);
     mocks.savePlanSummary.mockReset();
     mocks.listLeadQuestions.mockReset().mockResolvedValue([]);
@@ -335,22 +303,22 @@ describe("RequestWorkspace", () => {
       candidateId: "candidate-1",
       baseCommit: "c".repeat(40),
       profileId: "profile-1",
-      mode: "AUTONOMOUS",
       grantDelegationId: "delegation-1",
       replayed: false,
     });
   });
 
-  it("runs autonomous requests without manual assessment or approval controls", async () => {
+  it("runs requests without manual assessment or approval controls", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
-        mode: "AUTONOMOUS",
         state: "AWAITING_APPROVAL",
       }),
     );
     renderRequest();
     expect(
-      await screen.findByText(/Lead autopilot is assessing, freezing/),
+      await screen.findByText(
+        /The Lead is assessing, planning and starting this request/,
+      ),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Run assessment" })).toBeNull();
     expect(
@@ -358,20 +326,21 @@ describe("RequestWorkspace", () => {
     ).toBeNull();
     expect(screen.queryByText("Subscription plan confirmation")).toBeNull();
   });
-
   it("renders the request workspace in Spanish and preserves machine identifiers", async () => {
     renderRequest("es");
     await screen.findByRole("heading", { name: "Evaluación" });
     expect(screen.getByRole("heading", { name: "Plan" })).toBeDefined();
     expect(screen.getByText("Pendiente de aprobación")).toBeDefined();
     expect(
-      screen.getByLabelText("Justificación de la aprobación"),
+      screen.getByText(
+        /El Lead está evaluando, planificando e iniciando esta solicitud/,
+      ),
     ).toBeDefined();
     expect(
-      screen.getByRole("button", {
+      screen.queryByRole("button", {
         name: "Aprobar el plan congelado e iniciar",
       }),
-    ).toBeDefined();
+    ).toBeNull();
     expect(
       screen.getByRole("heading", { name: "Detalles de la solicitud" }),
     ).toBeDefined();
@@ -379,7 +348,6 @@ describe("RequestWorkspace", () => {
     expect(screen.getAllByText("Congelado").length).toBeGreaterThan(0);
     expect(screen.getByText("Unidades de trabajo")).toBeDefined();
   });
-
   it("renders the assessment, frozen plan, authorization state and messages", async () => {
     renderRequest();
     await screen.findByRole("heading", {
@@ -394,74 +362,7 @@ describe("RequestWorkspace", () => {
     expect(screen.queryByRole("link", { name: /Open Campaign/ })).toBeNull();
   });
 
-  it("guards approval until a rationale and scope confirmation are present", async () => {
-    renderRequest();
-    const approve = await screen.findByRole("button", {
-      name: "Approve frozen plan and start",
-    });
-    expect((approve as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.type(
-      screen.getByLabelText("Approval rationale"),
-      "Reviewed the frozen plan and budget.",
-    );
-    expect((approve as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.click(
-      screen.getByRole("checkbox", {
-        name: /I reviewed the frozen scope/,
-      }),
-    );
-    expect((approve as HTMLButtonElement).disabled).toBe(false);
-    await userEvent.click(approve);
-    await waitFor(() =>
-      expect(mocks.approveIntakeRequest).toHaveBeenCalledWith("request-1", {
-        expected_plan_hash: "plan-hash",
-        rationale: "Reviewed the frozen plan and budget.",
-      }),
-    );
-    expect(await screen.findByText(/Core recorded the approval/)).toBeDefined();
-  });
-
-  it("does not enable approval or show start-ready while a required environment is not frozen", async () => {
-    mocks.getIntakeRequest.mockResolvedValue(
-      makeProjection({
-        environment: {
-          required: true,
-          status: "CORE_VALIDATED",
-          plan: null,
-          planId: null,
-          planSha256: null,
-          planRevision: null,
-          conventions: null,
-          reviews: [],
-          leadApproval: null,
-          spec: null,
-          specSha256: null,
-          builder: { descriptor: null, receipt: null },
-          licenseInventory: null,
-          blockers: [],
-        },
-      }),
-    );
-    renderRequest();
-    const approve = await screen.findByRole("button", {
-      name: "Approve frozen plan and start",
-    });
-    expect(screen.getByText(/ENVIRONMENT_PLAN_REQUIRED/)).toBeDefined();
-    expect((approve as HTMLButtonElement).disabled).toBe(true);
-    expect(
-      (screen.getByLabelText("Approval rationale") as HTMLTextAreaElement)
-        .disabled,
-    ).toBe(true);
-    expect(
-      (
-        screen.getByRole("checkbox", {
-          name: /I reviewed the frozen scope/,
-        }) as HTMLInputElement
-      ).disabled,
-    ).toBe(true);
-  });
-
-  it("shows an incomplete plan-review callout and blocks approval", async () => {
+  it("shows an incomplete plan-preparation callout without manual approval controls", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
         planning: {
@@ -481,33 +382,22 @@ describe("RequestWorkspace", () => {
       }),
     );
     renderRequest();
-    expect(await screen.findByText("Plan review incomplete")).toBeDefined();
+    expect(
+      await screen.findByText("Plan preparation in progress"),
+    ).toBeDefined();
     expect(
       screen.getByText("Missing artifacts: PLAN, WORKGRAPH."),
     ).toBeDefined();
-    expect(screen.getByText(/participant plan is not recorded/i)).toBeDefined();
-    const approve = screen.getByRole("button", {
-      name: "Approve frozen plan and start",
-    });
-    expect((approve as HTMLButtonElement).disabled).toBe(true);
     expect(
-      (screen.getByLabelText("Approval rationale") as HTMLTextAreaElement)
-        .disabled,
-    ).toBe(true);
+      screen.getByText(/participant plan is not recorded yet/i),
+    ).toBeDefined();
     expect(
-      (
-        screen.getByRole("checkbox", {
-          name: /I reviewed the frozen scope/,
-        }) as HTMLInputElement
-      ).disabled,
-    ).toBe(true);
+      screen.queryByRole("button", { name: "Approve frozen plan and start" }),
+    ).toBeNull();
     expect(
-      screen
-        .getByRole("link", { name: /Open Director plan review/ })
-        .getAttribute("href"),
-    ).toBe("/director?request=request-1");
+      screen.getByText(/Autopilot owns these deterministic steps/),
+    ).toBeDefined();
   });
-
   it("shows autopilot preparation freshness without a routine Director handoff", async () => {
     const missingEnvironment: EnvironmentStateView = {
       required: true,
@@ -527,7 +417,6 @@ describe("RequestWorkspace", () => {
     };
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
-        mode: "AUTONOMOUS",
         environment: missingEnvironment,
         planning: {
           ...readyPlanning,
@@ -563,7 +452,6 @@ describe("RequestWorkspace", () => {
   it("does not claim automatic preparation for a BLOCKED Core request with missing artifacts", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
-        mode: "AUTONOMOUS",
         state: "BLOCKED",
         stateDetail:
           "autopilot: intake conflict PLAN_ARTIFACTS_REQUIRED: required planning artifacts are missing",
@@ -601,7 +489,6 @@ describe("RequestWorkspace", () => {
   it("hands a ready pending review to the owner without pretending it is still preparing", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
-        mode: "AUTONOMOUS",
         planning: {
           ...readyPlanning,
           review: pendingReview,
@@ -633,7 +520,6 @@ describe("RequestWorkspace", () => {
   it("resumes a stopped owner wait on focus", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
-        mode: "AUTONOMOUS",
         planning: {
           ...readyPlanning,
           review: pendingReview,
@@ -663,7 +549,6 @@ describe("RequestWorkspace", () => {
   it("keeps a pending review with missing materials in preparation", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
-        mode: "AUTONOMOUS",
         planning: {
           ...readyPlanning,
           missingArtifacts: ["STACK"],
@@ -691,7 +576,7 @@ describe("RequestWorkspace", () => {
     ).toBeNull();
   });
 
-  it("blocks approval when the participant plan does not match the frozen reviewer plan", async () => {
+  it("explains a participant plan mismatch without manual approval controls", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
         planning: {
@@ -728,15 +613,10 @@ describe("RequestWorkspace", () => {
       ),
     ).toBeDefined();
     expect(
-      (
-        screen.getByRole("button", {
-          name: "Approve frozen plan and start",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+      screen.queryByRole("button", { name: "Approve frozen plan and start" }),
+    ).toBeNull();
   });
-
-  it("blocks approval while the plan review awaits the owner decision", async () => {
+  it("shows a pending owner plan review without manual approval controls", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
         planning: {
@@ -754,22 +634,18 @@ describe("RequestWorkspace", () => {
     );
     renderRequest();
     expect(
-      await screen.findByText(/plan review is awaiting the owner decision/i),
+      await screen.findByText(/waiting for the owner plan decision/i),
     ).toBeDefined();
     expect(
-      (
-        screen.getByRole("button", {
-          name: "Approve frozen plan and start",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+      screen
+        .getByRole("link", { name: /Open Director plan review/ })
+        .getAttribute("href"),
+    ).toBe("/director?request=request-1");
     expect(
-      (screen.getByLabelText("Approval rationale") as HTMLTextAreaElement)
-        .disabled,
-    ).toBe(true);
+      screen.queryByRole("button", { name: "Approve frozen plan and start" }),
+    ).toBeNull();
   });
-
-  it("explains an unavailable authorization without using it as the approval gate", async () => {
+  it("explains an unavailable authorization without manual approval controls", async () => {
     mocks.getIntakeRequest.mockResolvedValue(
       makeProjection({
         authorization: {
@@ -787,190 +663,10 @@ describe("RequestWorkspace", () => {
         )
       ).length,
     ).toBeGreaterThan(0);
-    const approve = screen.getByRole("button", {
-      name: "Approve frozen plan and start",
-    });
-    expect((approve as HTMLButtonElement).disabled).toBe(true);
     expect(
-      (screen.getByLabelText("Approval rationale") as HTMLTextAreaElement)
-        .disabled,
-    ).toBe(false);
-    expect(
-      (
-        screen.getByRole("checkbox", {
-          name: /I reviewed the frozen scope/,
-        }) as HTMLInputElement
-      ).disabled,
-    ).toBe(false);
-    await userEvent.type(
-      screen.getByLabelText("Approval rationale"),
-      "Reviewed the frozen plan and budget.",
-    );
-    await userEvent.click(
-      screen.getByRole("checkbox", {
-        name: /I reviewed the frozen scope/,
-      }),
-    );
-    expect((approve as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("reuses a persisted Extra Usage confirmation without the checkbox", async () => {
-    mocks.getProviderExtraUsage.mockResolvedValue({
-      provider: "opencode-go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      credentialBound: true,
-      active: true,
-      declaration: {
-        declarationId: "declaration-1",
-        declaredAt: "2026-11-20T00:00:00Z",
-        declaredBy: "operator-token",
-        statement:
-          "I confirm OpenCode Go Extra Usage is disabled for this provider configuration.",
-        revokedAt: null,
-      },
-    });
-    mocks.getIntakeRequest.mockResolvedValue(submitted);
-    renderRequest();
-    expect(
-      await screen.findByText(/Extra Usage is confirmed OFF/),
-    ).toBeDefined();
-    expect(
-      screen.queryByRole("checkbox", { name: /I confirm Extra Usage is OFF/ }),
+      screen.queryByRole("button", { name: "Approve frozen plan and start" }),
     ).toBeNull();
-    const subscription = screen.getByRole("button", {
-      name: "Confirm subscription",
-    });
-    expect((subscription as HTMLButtonElement).disabled).toBe(false);
-    expect(
-      screen.getByRole("button", { name: "Revoke Extra Usage confirmation" }),
-    ).toBeDefined();
-    await userEvent.click(subscription);
-    await waitFor(() =>
-      expect(mocks.createIntakeSubscriptionAdmission).toHaveBeenCalledWith(
-        "request-1",
-        expect.not.objectContaining({ extra_usage_disabled: true }),
-      ),
-    );
-    await screen.findByText(/Subscription confirmation recorded/);
   });
-
-  it("revokes the persisted Extra Usage confirmation", async () => {
-    mocks.getProviderExtraUsage.mockResolvedValue({
-      provider: "opencode-go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      credentialBound: true,
-      active: true,
-      declaration: {
-        declarationId: "declaration-1",
-        declaredAt: "2026-11-20T00:00:00Z",
-        declaredBy: "operator-token",
-        statement:
-          "I confirm OpenCode Go Extra Usage is disabled for this provider configuration.",
-        revokedAt: null,
-      },
-    });
-    mocks.revokeProviderExtraUsage.mockResolvedValue({
-      provider: "opencode-go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      credentialBound: true,
-      active: false,
-      declaration: {
-        declarationId: "declaration-1",
-        declaredAt: "2026-11-20T00:00:00Z",
-        declaredBy: "operator-token",
-        statement:
-          "I confirm OpenCode Go Extra Usage is disabled for this provider configuration.",
-        revokedAt: "2026-11-20T01:00:00Z",
-      },
-    });
-    mocks.getIntakeRequest.mockResolvedValue(submitted);
-    renderRequest();
-    const revoke = await screen.findByRole("button", {
-      name: "Revoke Extra Usage confirmation",
-    });
-    await userEvent.click(revoke);
-    await waitFor(() =>
-      expect(mocks.revokeProviderExtraUsage).toHaveBeenCalledWith(
-        "opencode-go",
-      ),
-    );
-    expect(
-      await screen.findByText(/Extra Usage confirmation revoked/),
-    ).toBeDefined();
-  });
-
-  it("persists the Extra Usage confirmation once and then hides the checkbox", async () => {
-    mocks.getIntakeRequest.mockResolvedValue(submitted);
-    mocks.declareProviderExtraUsage.mockResolvedValue({
-      provider: "opencode-go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      credentialBound: true,
-      active: true,
-      declaration: {
-        declarationId: "declaration-1",
-        declaredAt: "2026-11-20T00:00:00Z",
-        declaredBy: "operator-token",
-        statement:
-          "I confirm OpenCode Go Extra Usage is disabled for this provider configuration.",
-        revokedAt: null,
-      },
-    });
-    renderRequest();
-    const checkbox = await screen.findByRole("checkbox", {
-      name: /I confirm Extra Usage is OFF/,
-    });
-    expect(screen.queryByText(/Extra Usage is confirmed OFF/)).toBeNull();
-    await userEvent.click(checkbox);
-    await userEvent.click(
-      screen.getByRole("button", { name: "Confirm once and save" }),
-    );
-    await waitFor(() =>
-      expect(mocks.declareProviderExtraUsage).toHaveBeenCalledWith(
-        "opencode-go",
-        expect.objectContaining({ statement: expect.any(String) }),
-      ),
-    );
-    expect(
-      await screen.findByText(/Extra Usage is confirmed OFF/),
-    ).toBeDefined();
-  });
-
-  it("runs the assessment Core operation and refreshes the projection", async () => {
-    mocks.getIntakeRequest
-      .mockResolvedValueOnce(submitted)
-      .mockResolvedValue(awaiting);
-    renderRequest();
-    await screen.findByText("No assessment recorded");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Run assessment" }),
-    );
-    await waitFor(() =>
-      expect(mocks.assessIntakeRequest).toHaveBeenCalledWith("request-1"),
-    );
-    expect(
-      await screen.findByText(/Core recorded the assessment/),
-    ).toBeDefined();
-    expect((await screen.findAllByText("Frozen")).length).toBeGreaterThan(0);
-  });
-
-  it("completes the assessment and freezes the plan before approval", async () => {
-    mocks.getIntakeRequest
-      .mockResolvedValueOnce(planReady)
-      .mockResolvedValue(awaiting);
-    renderRequest();
-    expect(await screen.findByText("Not frozen")).toBeDefined();
-    await userEvent.click(
-      screen.getByRole("button", {
-        name: "Complete assessment and freeze plan",
-      }),
-    );
-    await waitFor(() =>
-      expect(mocks.assessIntakeRequest).toHaveBeenCalledWith("request-1"),
-    );
-    expect(await screen.findByText(/Core froze the plan/)).toBeDefined();
-    expect((await screen.findAllByText("Frozen")).length).toBeGreaterThan(0);
-  });
-
   it("records a durable pre-freeze operator message", async () => {
     const preFreeze = makeProjection({
       state: "PLAN_READY",
@@ -1264,67 +960,38 @@ describe("RequestWorkspace", () => {
     ).toBe("/campaigns/campaign-9");
   });
 
-  it("surfaces approval failure without clearing the operator rationale", async () => {
-    mocks.approveIntakeRequest.mockRejectedValue(
-      new CoreApiError(409, "execution profile revision is stale"),
-    );
-    renderRequest();
-    await screen.findByRole("button", {
-      name: "Approve frozen plan and start",
-    });
-    await userEvent.type(
-      screen.getByLabelText("Approval rationale"),
-      "Reviewed scope.",
-    );
-    await userEvent.click(
-      screen.getByRole("checkbox", {
-        name: /I reviewed the frozen scope/,
-      }),
-    );
-    await userEvent.click(
-      screen.getByRole("button", { name: "Approve frozen plan and start" }),
-    );
-    expect(
-      await screen.findByText(/execution profile revision is stale/),
-    ).toBeDefined();
-    expect(
-      (screen.getByLabelText("Approval rationale") as HTMLTextAreaElement)
-        .value,
-    ).toBe("Reviewed scope.");
-    expect(screen.queryByText(/Core recorded the approval/)).toBeNull();
+  it("keeps the last projection and shows offline state when a refresh fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocks.getIntakeRequest
+        .mockResolvedValueOnce(
+          makeProjection({
+            state: "SUBMITTED",
+            stateDetail: null,
+            assessment: null,
+            proposal: null,
+            plan: null,
+          }),
+        )
+        .mockRejectedValue(new Error("Core unreachable"));
+      renderRequest();
+      await screen.findByText("Keep the API backward compatible.");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100);
+      });
+      expect(
+        await screen.findByText(
+          /Core could not be refreshed: Core unreachable/,
+        ),
+      ).toBeDefined();
+      expect(
+        screen.getByText("Keep the API backward compatible."),
+      ).toBeDefined();
+      expect(screen.getByRole("button", { name: "Retry now" })).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
-
-  it("keeps the last projection and pauses actions when a refresh fails", async () => {
-    mocks.getIntakeRequest
-      .mockResolvedValueOnce(
-        makeProjection({
-          state: "SUBMITTED",
-          stateDetail: null,
-          assessment: null,
-          proposal: null,
-          plan: null,
-        }),
-      )
-      .mockRejectedValueOnce(new Error("Core unreachable"));
-    renderRequest();
-    await screen.findByText("Keep the API backward compatible.");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Run assessment" }),
-    );
-    expect(
-      await screen.findByText(/Core could not be refreshed: Core unreachable/),
-    ).toBeDefined();
-    expect(screen.getByText("Keep the API backward compatible.")).toBeDefined();
-    expect(
-      (
-        screen.getByRole("button", {
-          name: "Run assessment",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-    expect(screen.getByRole("button", { name: "Retry now" })).toBeDefined();
-  });
-
   it("distinguishes a missing request from a generic load failure", async () => {
     mocks.getIntakeRequest.mockRejectedValue(
       new CoreApiError(404, "intake request not found"),
@@ -1336,7 +1003,7 @@ describe("RequestWorkspace", () => {
     ).toBe("/");
   });
 
-  it("renders the camelCase V2 authorization risk, mode and route", async () => {
+  it("renders the camelCase V2 authorization risk and route", async () => {
     const authorization: CampaignAuthorization = {
       campaignId: "campaign-1",
       authorizationId: "authorization-1",
@@ -1557,8 +1224,6 @@ describe("RequestWorkspace", () => {
 
     expect(await screen.findByText("plan summary unavailable")).toBeTruthy();
     expect(screen.getByText("questions unavailable")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Approve frozen plan and start" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Next step" })).toBeTruthy();
   });
 });

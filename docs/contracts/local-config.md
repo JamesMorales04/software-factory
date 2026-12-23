@@ -1,6 +1,9 @@
 # Local portable configuration (`factory.local.json`)
 
-**Status:** Draft contract for W0; schema `version 1` implemented in W7.
+**Status:** Contract for W0/W1; schema `version 1` implemented in W7. W1
+wires provider registry/adapter/funding and local/Tailscale access fields into
+runtime data; provider secrets still use the existing local `master_key`
+encryption until the W7 portable-config implementation removes it.
 **Owner:** Core. **Related:** [ADR-0051](../architecture/decisions/ADR-0051-core-configurable-kernel.md).
 
 ## Purpose
@@ -14,8 +17,10 @@ work state (Campaigns, workspaces, candidates, receipts, audit log, sessions).
 - Committed example: [`factory.example.json`](../../factory.example.json) with
   placeholders and every field.
 - `.gitignore` must ignore `factory.local.json`, `*.local.json` and variants.
-- No master key or encryption-at-rest layer exists for this local product; the
-  file contains secrets in clear text locally. Recommended permissions `0600`.
+- Target state: no master key or encryption-at-rest layer exists for this
+  local product; the file contains secrets in clear text locally. Recommended
+  permissions `0600`. W1 still retains the existing provider-secret encryption
+  path until W7 replaces it.
 - Runtime config lives in the JSON; environment variables override it with
   precedence `env > config > defaults`.
 - Import accepts only the current `schemaVersion`; no legacy conversion.
@@ -37,24 +42,28 @@ here and to `factory.example.json` in the same wave.
 | `storage` | retention/pagination/artifact thresholds (technical, no productivity caps) |
 | `progress` | evidence-delta no-progress policy (`enabled`, thresholds, action) |
 
-### `access`
-
-| Field | Meaning |
-|---|---|
-| `mode` | `local` (default) or `tailscale` |
-| `tailscale` | `enabled`, `hostname`, `trustedOrigin`, optional `authKey`; Serve private, no Funnel |
-| `remoteAccessToken` | Optional static token for non-loopback requests; not required by default |
-
-Local loopback Office has no enrollment, login, device sessions, cookies or
-recovery codes. Internal process tokens are managed automatically by the stack
-and are not Owner configuration.
-
 ### `providers[]`
 
-`id`, `adapter` (e.g. `openai-chat-completions`, `codex-app-server`),
-`displayName`, `baseUrl`, `apiKey`/token, `authMode`, `defaultModel`,
-`models[]`, `enabled`, `isDefault`, `pricing`, `funding` (subscription/billable,
-extra-usage declaration if applicable), adapter metadata.
+`id` (any bounded identifier, e.g. `acme-local`), `adapter` (implemented adapter
+id: `openai-chat-completions` or `codex-app-server`), `displayName`, `baseUrl`,
+`apiKey`/token, `authMode`, `defaultModel`, `models[]`, `enabled`, `isDefault`,
+`pricing { inputMicrosPerMillion, outputMicrosPerMillion }`, `funding`:
+`{ billable, subscription, extraUsage: NOT_APPLICABLE|OWNER_CONTROLLED,
+subscriptionRoute?, canonicalBaseUrl? }`, `catalog`:
+`{ kind: PROVIDER_BASE_URL }` or `{ kind: SIBLING_CATALOG, stripSuffix,
+appendSuffix, requiresCredential }` or `{ kind: UNSUPPORTED }`. Provider/model
+values are data; no provider-name policy branches. A billable connection
+without `subscription: true` is metered against technical safety ceilings only
+(no subscription admission or pre-authorized monetary envelope required);
+`subscription: true` connections require the request-scoped Owner admission.
+
+### `access`
+
+`mode`: `local` (default; direct loopback, no login/enrollment/session/cookie/
+recovery) or `tailscale` (private Serve boundary, exact origin, no Funnel).
+`tailscale`: `{ enabled, hostname, trustedOrigin, authKey? }`;
+`remoteAccessToken` remains optional and not required by default. Tailscale
+identity headers are never trusted.
 
 ### `executionProfiles[]`
 

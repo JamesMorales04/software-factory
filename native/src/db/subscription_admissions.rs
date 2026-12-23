@@ -11,7 +11,8 @@ use crate::execution_policy::{
     ExecutionPolicyV3, FundingPolicy, OwnerBillingAssumption, ProviderEntitlement,
     QuotaObservation, SubscriptionAdmissionBasis, SubscriptionBinding, SubscriptionRoute,
 };
-use crate::subscription_admission::{TestModelRole, TestRouteBinding, role_allowed, test_route};
+use crate::provider_catalog::ProviderRegistry;
+use crate::subscription_admission::{TestModelRole, TestRouteBinding};
 use chrono::Utc;
 use sqlx::row::Row;
 use sqlx_sqlite::SqliteConnection;
@@ -152,7 +153,11 @@ fn receipt_digest(
     Ok(sha256_hex(&bytes))
 }
 
-fn validate_write(input: &ScopeAdmissionWrite, now_ms: i64) -> Result<(), Error> {
+fn validate_write(
+    input: &ScopeAdmissionWrite,
+    now_ms: i64,
+    registry: &ProviderRegistry,
+) -> Result<(), Error> {
     if input.intake_request_id.trim().is_empty()
         || input.lead_request_id.trim().is_empty()
         || input.test_profile_id.trim().is_empty()
@@ -182,8 +187,8 @@ fn validate_write(input: &ScopeAdmissionWrite, now_ms: i64) -> Result<(), Error>
     }
     for route in &input.routes {
         route
-            .validate()
-            .map_err(|reason| Error::Forbidden(reason.into()))?;
+            .validate(registry, None)
+            .map_err(|reason| Error::Forbidden(reason.to_string()))?;
     }
     let assessment_allowed = input.routes.iter().any(|route| {
         route.role == TestModelRole::Lead
@@ -206,7 +211,6 @@ impl Database {
         input: &ScopeAdmissionWrite,
     ) -> Result<ScopeAdmissionRecord, Error> {
         let now_ms = Utc::now().timestamp_millis();
-        validate_write(input, now_ms)?;
         if input.assumption.valid_until_ms > now_ms + SCOPE_ADMISSION_MAX_LIFETIME_MS {
             return Err(Error::Invalid(
                 "subscription admission validity exceeds the bounded test window",
@@ -217,9 +221,19 @@ impl Database {
         let assumption_sha256 = sha256_hex(assumption_json.as_bytes());
         let routes_json = canonical_routes(&input.routes)?;
         let receipt_sha256 = receipt_digest(input, &assumption_json, &routes_json)?;
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let registry =
+            super::provider_settings::load_provider_registry_in(&mut transaction).await?;
+        validate_write(input, now_ms, &registry)?;
         if input.owner_extra_usage_declarations.len() > 16
             || input.owner_extra_usage_declarations.iter().any(|binding| {
-                binding.provider != "opencode-go"
+                registry
+                    .connection(&binding.provider)
+                    .is_none_or(|connection| {
+                        connection.funding.extra_usage
+                            != crate::provider_catalog::ProviderExtraUsage::OwnerControlled
+                    })
                     || binding.role.trim().is_empty()
                     || binding.model.trim().is_empty()
                     || binding.settings_revision.trim().is_empty()
@@ -233,8 +247,6 @@ impl Database {
                 "subscription admission Owner declaration list is not bounded",
             ));
         }
-        let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let existing: Option<(String, String, String, String, String)> = sqlx::query_as::query_as(
             "SELECT admission_id,receipt_sha256,state,idempotency_key,request_fingerprint
              FROM subscription_scope_admissions WHERE idempotency_key=?1",
@@ -324,11 +336,14 @@ impl Database {
             }
         }
         if !input.owner_extra_usage_declarations.is_empty() {
-            for route in input
-                .routes
-                .iter()
-                .filter(|route| route.provider == "opencode-go")
-            {
+            for route in input.routes.iter().filter(|route| {
+                registry
+                    .connection(&route.provider)
+                    .is_some_and(|connection| {
+                        connection.funding.extra_usage
+                            == crate::provider_catalog::ProviderExtraUsage::OwnerControlled
+                    })
+            }) {
                 let covered = input.owner_extra_usage_declarations.iter().any(|binding| {
                     binding.role == route.role.as_str()
                         && binding.provider == route.provider
@@ -337,7 +352,7 @@ impl Database {
                 });
                 if !covered {
                     return Err(Error::Conflict(
-                        "an OpenCode Go route has no exact Owner Extra Usage binding",
+                        "an Owner-controlled route has no exact Owner Extra Usage binding",
                     ));
                 }
             }
@@ -586,12 +601,13 @@ pub(super) async fn require_scope_admission_in_tx(
         let Some((revision, base_url)) = settings else {
             continue;
         };
-        if provider == "opencode-go"
-            && !crate::provider_catalog::is_canonical_opencode_go_base_url(&base_url)
+        let registry = super::provider_settings::load_provider_registry_in(connection).await?;
+        if registry.canonical_subscription_base_url(provider).is_some()
+            && !registry.is_canonical_subscription_base_url(provider, &base_url)
             && !crate::provider_catalog::is_test_upstream_url(&base_url)
         {
             return Err(Error::Invalid(
-                "OpenCode Go admission route is not the canonical subscription endpoint",
+                "subscription admission route is not the canonical subscription endpoint",
             ));
         }
         if routes.iter().any(|route| {
@@ -599,7 +615,7 @@ pub(super) async fn require_scope_admission_in_tx(
                 && route.model == model
                 && route.role == TestModelRole::Lead
                 && route.settings_revision == revision.to_string()
-                && route.validate().is_ok()
+                && route.validate(&registry, None).is_ok()
         }) {
             return Ok(());
         }
@@ -648,12 +664,13 @@ pub(super) async fn consume_scope_admission_in_tx(
             "subscription admission does not bind this request and profile".into(),
         ));
     }
+    let registry = super::provider_settings::load_provider_registry_in(connection).await?;
     let implementer_allowed = record.routes.iter().any(|route| {
         route.role == TestModelRole::Implementer
             && route.provider == implementer_provider
             && route.model == implementer_model
             && route.settings_revision == implementer_settings_revision
-            && route.validate().is_ok()
+            && route.validate(&registry, None).is_ok()
     });
     if !implementer_allowed {
         return Err(Error::Forbidden(
@@ -694,27 +711,18 @@ pub(super) async fn insert_enabled_campaign_admission_in_tx(
     scope_sha256: &str,
 ) -> Result<(), Error> {
     let now_ms = Utc::now().timestamp_millis();
-    if implementer_provider == "codex" {
-        return Err(Error::Forbidden(
-            "Codex API-key transport cannot be admitted as ChatGPT subscription funding".into(),
-        ));
-    }
-    let route = test_route(implementer_provider, implementer_model).ok_or_else(|| {
-        Error::Forbidden("implementer route is outside the test allowlist".into())
-    })?;
-    if !role_allowed(route, TestModelRole::Implementer) {
-        return Err(Error::Forbidden(
-            "implementer route is not executable by the current adapter".into(),
-        ));
-    }
-    let subscription_route = match implementer_provider {
-        "opencode-go" => SubscriptionRoute::OpenCodeGo,
-        _ => {
-            return Err(Error::Forbidden(
-                "implementer route has no subscription funding route".into(),
-            ));
-        }
-    };
+    let registry = super::provider_settings::load_provider_registry_in(connection).await?;
+    let provider_connection = registry
+        .require_enabled(implementer_provider)
+        .map_err(|error| Error::Forbidden(error.to_string()))?;
+    crate::subscription_admission::route_transport(
+        provider_connection,
+        implementer_model,
+        TestModelRole::Implementer,
+        None,
+    )
+    .map_err(|error| Error::Forbidden(error.to_string()))?;
+    let subscription_route = SubscriptionRoute::new(implementer_provider);
     let binding = SubscriptionBinding {
         route: subscription_route,
         entitlement: ProviderEntitlement::Unknown {
@@ -812,7 +820,7 @@ mod tests {
         let db = super::super::Database::open(&path).await.unwrap();
         let settings = super::super::ProviderSettingsWrite {
             provider: "opencode-go".into(),
-            kind: "opencode".into(),
+            kind: "openai-chat-completions".into(),
             model: "deepseek-v4.1-flash".into(),
             base_url: "https://opencode.ai/inference/go/openai/v1".into(),
             auth_mode: "api_key".into(),
@@ -851,7 +859,7 @@ mod tests {
             provider: "opencode-go".into(),
             model: "deepseek-v4.1-flash".into(),
             settings_revision: "1".into(),
-            transport: "OPENCODE_GO_SUBSCRIPTION".into(),
+            transport: "openai-chat-completions".into(),
         }
     }
 

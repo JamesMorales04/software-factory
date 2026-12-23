@@ -30,6 +30,7 @@ class FakeApi:
 
     def post(self, url, payload):
         assert url == "/intake/requests", url
+        assert "mode" not in payload, "the single AUTONOMOUS contract has no mode field"
         # This is the exact moment Core may dispatch the assessment: the file
         # must already be readable and parseable.
         self.observed_context = json.loads(self.context_path.read_text(encoding="utf-8"))

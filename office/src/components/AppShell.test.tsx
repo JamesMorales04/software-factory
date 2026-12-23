@@ -58,7 +58,7 @@ function renderShell(pathname = "/projects", search = "") {
     <I18nProvider initialLocale="en">
       <ThemeProvider>
         <MemoryRouter initialEntries={[`${pathname}${search}`]}>
-          <AppShell onLock={() => undefined}>
+          <AppShell>
             <LocationProbe />
           </AppShell>
         </MemoryRouter>
@@ -138,16 +138,22 @@ describe("AppShell", () => {
     ).toBe("page");
   });
 
-  it("distinguishes Settings from the query-backed Access & Devices route", () => {
+  it("distinguishes Settings from the query-backed Access status route", () => {
     renderShell("/settings", "?tab=access");
     expect(document.querySelector(".topbar-title")?.textContent).toBe(
-      "Access & Devices",
+      "Access status",
     );
     expect(
       screen
         .getByRole("link", { name: "Settings" })
         .getAttribute("aria-current"),
     ).toBe("page");
+  });
+
+  it("shows local access without session or lock controls", () => {
+    renderShell();
+    expect(screen.getByText("Local access")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Lock Office" })).toBeNull();
   });
 
   it("can collapse and expand the desktop sidebar without losing names", async () => {

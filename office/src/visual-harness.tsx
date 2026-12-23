@@ -33,7 +33,11 @@ function participant(index: number, role: ParticipantRole): ParticipantRecord {
     attempt_id: `attempt-${index}`,
     attempt_generation: 1,
     worker_id: "worker-1",
-    requested_route: { provider: "opencode", model: "deepseek", mode: "build" },
+    requested_route: {
+      provider: "provider-a",
+      model: "model-a",
+      mode: "build",
+    },
     observed_route: null,
     route_provenance: "PROVIDER_SESSION_BINDING_REQUESTED",
     session: null,

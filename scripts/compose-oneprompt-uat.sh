@@ -21,7 +21,6 @@ EVIDENCE_DIR="${FACTORY_UAT_EVIDENCE_DIR:-/tmp/opencode/oneprompt-uat-${STAMP}}"
 RUN_ROOT="${FACTORY_UAT_RUN_ROOT:-/tmp/opencode/oneprompt-uat-run-${STAMP}}"
 GIT_DIR="$RUN_ROOT/git"
 MODEL_DIR="$RUN_ROOT/model"
-STATE_DIR="$RUN_ROOT/browser-state"
 BROWSER_IMAGE="${FACTORY_UAT_BROWSER_IMAGE:-software-factory-dev:local}"
 PROVIDER="${PODMAN_COMPOSE_PROVIDER:-/usr/bin/podman-compose}"
 KEEP="${FACTORY_UAT_KEEP:-0}"
@@ -29,7 +28,6 @@ SKIP_START="${FACTORY_UAT_SKIP_START:-0}"
 NEGATIVE="${FACTORY_UAT_NEGATIVE:-}"
 RELOAD="${FACTORY_UAT_RELOAD_PREPARATION:-0}"
 TIMEOUT="${FACTORY_UAT_TIMEOUT_SECS:-1800}"
-BOOTSTRAP_CODE=""
 CORE=""
 NETWORK=""
 PLAYWRIGHT_CORE="${FACTORY_PLAYWRIGHT_CORE:-}"
@@ -50,8 +48,8 @@ if curl -fsS --max-time 2 "$BASE/health" >/dev/null 2>&1; then
   die "port $PORT already answers /health; choose a free dedicated port"
 fi
 
-mkdir -p "$EVIDENCE_DIR" "$RUN_ROOT" "$MODEL_DIR" "$STATE_DIR"
-chmod 700 "$EVIDENCE_DIR" "$RUN_ROOT" "$STATE_DIR"
+mkdir -p "$EVIDENCE_DIR" "$RUN_ROOT" "$MODEL_DIR"
+chmod 700 "$EVIDENCE_DIR" "$RUN_ROOT"
 chmod 755 "$MODEL_DIR"
 COMPOSE=(podman compose -p "$PROJECT" -f compose.yaml -f compose.e2e.yaml)
 export COMPOSE_PROJECT_NAME="$PROJECT"
@@ -158,10 +156,6 @@ choose_browser_paths() {
 
 browser_run() {
   local phase="$1"
-  local bootstrap_env=()
-  if [[ -n "$BOOTSTRAP_CODE" ]]; then
-    bootstrap_env=(-e "FACTORY_BOOTSTRAP_CODE=$BOOTSTRAP_CODE")
-  fi
   podman run --rm \
     --userns=keep-id \
     --network "$NETWORK" \
@@ -169,7 +163,6 @@ browser_run() {
     -v "$ROOT:/work:ro" \
     -v "$EVIDENCE_DIR:/evidence:rw" \
     -v "$MODEL_DIR:/model:rw" \
-    -v "$STATE_DIR:/state:rw" \
     -e FACTORY_OFFICE_URL="http://core:8765" \
     -e FACTORY_EVIDENCE_DIR=/evidence \
     -e FACTORY_MODEL_CONTEXT=/model/context.json \
@@ -178,17 +171,14 @@ browser_run() {
     -e FACTORY_UAT_PHASE="$phase" \
     -e FACTORY_UAT_NEGATIVE="$NEGATIVE" \
     -e FACTORY_UAT_RELOAD_PREPARATION="$RELOAD" \
-    -e FACTORY_UAT_ALLOW_ENROLLED="${FACTORY_UAT_ALLOW_ENROLLED:-0}" \
     -e FACTORY_UAT_ED_HELPER="${FACTORY_UAT_ED_HELPER:-0}" \
     -e FACTORY_UAT_CANDIDATE="$(git -C "$ROOT" rev-parse HEAD)" \
     -e FACTORY_UAT_COMPOSE_PROJECT="$PROJECT" \
     -e FACTORY_UAT_BROWSER_IMAGE="$BROWSER_IMAGE" \
     -e FACTORY_UAT_TIMEOUT_SECS="$TIMEOUT" \
-    -e FACTORY_STORAGE_STATE=/state/oneprompt-storage-state.json \
     -e FACTORY_UAT_SNAPSHOT=/evidence/oneprompt-snapshot.json \
     -e FACTORY_PLAYWRIGHT_CORE="$PLAYWRIGHT_CORE" \
     -e CHROMIUM_EXE="$CHROMIUM_EXE" \
-    "${bootstrap_env[@]}" \
     --entrypoint node \
     "$BROWSER_IMAGE" /work/office/e2e-browser/one-prompt-autonomy.mjs
 }
@@ -228,31 +218,14 @@ for _ in $(seq 1 60); do
   fi
   sleep 1
 done
-OPERATOR_TOKEN="$(podman exec "$CORE" cat /config/operator.token)"
 for _ in $(seq 1 60); do
-  if curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" \
-    "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
+  if curl -fsS "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
     break
   fi
   sleep 1
 done
-if ! curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" \
-  "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
-  unset OPERATOR_TOKEN
+if ! curl -fsS "$BASE/core-api/workers" 2>/dev/null | grep -q 'compose-worker'; then
   die "Worker did not register"
-fi
-unset OPERATOR_TOKEN
-
-if [[ -z "$BOOTSTRAP_CODE" ]]; then
-  BOOTSTRAP_CODE="$(podman exec "$CORE" /usr/local/bin/factory-core issue-bootstrap-code 2>/dev/null || true)"
-  if [[ "$BOOTSTRAP_CODE" == "OWNER_ALREADY_ENROLLED" || -z "$BOOTSTRAP_CODE" ]]; then
-    if [[ "$SKIP_START" == "1" ]]; then
-      BOOTSTRAP_CODE=""
-      export FACTORY_UAT_ALLOW_ENROLLED=1
-    else
-      die "the disposable stack was unexpectedly already enrolled"
-    fi
-  fi
 fi
 
 log "== phase run: one prompt through real UI"

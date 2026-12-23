@@ -197,25 +197,9 @@ impl ProviderRoute {
                 )));
             }
         }
-        let supported = matches!(
-            (
-                self.provider.as_str(),
-                self.model.as_str(),
-                self.mode.as_str()
-            ),
-            ("codex", "gpt-6-luna", "build" | "plan")
-                | ("opencode", "deepseek-v4.1-flash", "build" | "plan")
-                | ("opencode-go", "deepseek-v4.1-flash", "build" | "plan")
-        ) || (cfg!(test)
-            && matches!(self.provider.as_str(), "codex" | "opencode" | "opencode-go")
-            && self.model == "deepseek-v4.1-flash"
-            && matches!(self.mode.as_str(), "build" | "plan"));
-        if !supported {
-            return Err(LeadError::Route(format!(
-                "unsupported provider/model/mode route: {}/{} ({})",
-                self.provider, self.model, self.mode
-            )));
-        }
+        // Shape and bounds only. Provider/model availability is data owned by
+        // the provider registry and configured connections, never a fixed
+        // provider/model allowlist in domain policy.
         Ok(())
     }
 }
@@ -340,13 +324,9 @@ impl StandingDelegation {
                 "delegation is expired or has no future expiry".into(),
             ));
         }
-        if self.objective_classes.is_empty()
-            || self.allowed_paths.is_empty()
-            || self.capabilities.is_empty()
-            || self.risk_classes.is_empty()
-        {
+        if self.objective_classes.is_empty() || self.risk_classes.is_empty() {
             return Err(LeadError::Delegation(
-                "objective classes, paths, capabilities and risk classes must be explicit".into(),
+                "objective classes and risk classes must be explicit".into(),
             ));
         }
         unique_values("objectiveClasses", &self.objective_classes)?;
@@ -358,11 +338,6 @@ impl StandingDelegation {
             if !self.risk_classes.contains(risk) {
                 return Err(LeadError::Delegation(format!(
                     "autonomous risk class {risk:?} is outside the delegation"
-                )));
-            }
-            if !matches!(risk, RiskClass::R0 | RiskClass::R1) {
-                return Err(LeadError::Delegation(format!(
-                    "autonomous risk class {risk:?} is not permitted"
                 )));
             }
         }
@@ -514,13 +489,9 @@ impl StandingDelegationV2 {
                 "delegation is expired or has no future expiry".into(),
             ));
         }
-        if self.objective_classes.is_empty()
-            || self.allowed_paths.is_empty()
-            || self.capabilities.is_empty()
-            || self.risk_classes.is_empty()
-        {
+        if self.objective_classes.is_empty() || self.risk_classes.is_empty() {
             return Err(LeadError::Delegation(
-                "objective classes, paths, capabilities and risk classes must be explicit".into(),
+                "objective classes and risk classes must be explicit".into(),
             ));
         }
         unique_values("objectiveClasses", &self.objective_classes)?;
@@ -532,11 +503,6 @@ impl StandingDelegationV2 {
             if !self.risk_classes.contains(risk) {
                 return Err(LeadError::Delegation(format!(
                     "autonomous risk class {risk:?} is outside the delegation"
-                )));
-            }
-            if !matches!(risk, RiskClass::R0 | RiskClass::R1) {
-                return Err(LeadError::Delegation(format!(
-                    "autonomous risk class {risk:?} is not permitted"
                 )));
             }
         }
@@ -2418,9 +2384,18 @@ mod tests {
         assert!(unsafe_path.validate(now()).is_err());
 
         let mut route = grant();
-        route.route.provider = "unknown-provider".into();
+        route.route.provider = "custom provider".into();
         route.content_hash = route.compute_content_hash();
         assert!(route.validate(now()).is_err());
+
+        let mut custom = grant();
+        custom.route = ProviderRoute {
+            provider: "acme-local".into(),
+            model: "acme-model-1".into(),
+            mode: "build".into(),
+        };
+        custom.content_hash = custom.compute_content_hash();
+        assert!(custom.validate(now()).is_ok());
     }
 
     #[test]
@@ -2560,13 +2535,19 @@ mod tests {
     }
 
     #[test]
-    fn supports_explicit_opencode_go_provider_route() {
+    fn provider_route_validation_is_shape_only_for_custom_connections() {
         let route = ProviderRoute {
-            provider: "opencode-go".into(),
-            model: "deepseek-v4.1-flash".into(),
-            mode: "build".into(),
+            provider: "acme-local".into(),
+            model: "acme-model-1".into(),
+            mode: "plan".into(),
         };
         assert!(route.validate().is_ok());
+        let blank = ProviderRoute {
+            provider: "acme-local".into(),
+            model: "acme model".into(),
+            mode: "build".into(),
+        };
+        assert!(blank.validate().is_err());
     }
 
     #[test]

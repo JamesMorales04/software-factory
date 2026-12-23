@@ -28,7 +28,6 @@ const request: IntakeRequestSummary = {
   id: "request-1",
   projectId: project.id,
   objective: "Fix the checkout flow",
-  mode: "REVIEW_PLAN",
   state: "AWAITING_APPROVAL",
   stateDetail: null,
   profile: {

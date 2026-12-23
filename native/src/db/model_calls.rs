@@ -69,6 +69,7 @@ async fn test_scope_admitted(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ModelCallFunding {
     Subscription,
+    Metered,
     Envelope(String),
     LegacyV1,
 }
@@ -100,16 +101,30 @@ async fn model_call_funding(
                 }
                 return Ok(ModelCallFunding::LegacyV1);
             }
-            // Production path: the exact request/Lead admission must exist.
-            // It is created by an authenticated operator before assessment.
-            super::subscription_admissions::require_scope_admission_in_tx(
-                connection,
-                objective_id,
-                provider,
-                model,
-            )
-            .await?;
-            Ok(ModelCallFunding::Subscription)
+            // Provider-agnostic funding: a subscription-funded connection needs
+            // an exact request-scoped admission; a billable API-key connection
+            // uses a request envelope when present or is metered without one.
+            let registry = super::provider_settings::load_provider_registry_in(connection).await?;
+            let provider_connection = registry
+                .require_enabled(provider)
+                .map_err(|error| Error::Forbidden(error.to_string()))?;
+            if provider_connection.funding.subscription {
+                super::subscription_admissions::require_scope_admission_in_tx(
+                    connection,
+                    objective_id,
+                    provider,
+                    model,
+                )
+                .await?;
+                return Ok(ModelCallFunding::Subscription);
+            }
+            if let Some(envelope) =
+                super::inference_ledger::find_envelope_for_request_alias(connection, objective_id)
+                    .await?
+            {
+                return Ok(ModelCallFunding::Envelope(envelope));
+            }
+            Ok(ModelCallFunding::Metered)
         }
         ModelCallRole::SemanticReviewer => {
             let campaign: Option<(String,)> = sqlx::query_as::query_as(
@@ -188,6 +203,9 @@ async fn campaign_requirement_to_funding(
         }
         crate::inference_ledger::CampaignInferenceRequirement::Subscription => {
             Ok(ModelCallFunding::Subscription)
+        }
+        crate::inference_ledger::CampaignInferenceRequirement::Metered => {
+            Ok(ModelCallFunding::Metered)
         }
     }
 }
@@ -516,7 +534,9 @@ impl Database {
         .await?;
         let ledger_envelope_id = match &funding {
             ModelCallFunding::Envelope(envelope) => Some(envelope.clone()),
-            ModelCallFunding::Subscription | ModelCallFunding::LegacyV1 => None,
+            ModelCallFunding::Subscription
+            | ModelCallFunding::Metered
+            | ModelCallFunding::LegacyV1 => None,
         };
         let (used_input, used_output, used_cost) =
             model_call_usage(&mut transaction, &input.scope_id).await?;
@@ -632,7 +652,10 @@ impl Database {
                 output,
                 quote.upper_bound_micros,
             )
-        } else if matches!(funding, ModelCallFunding::Subscription) {
+        } else if matches!(
+            funding,
+            ModelCallFunding::Subscription | ModelCallFunding::Metered
+        ) {
             // Subscription model calls have no monetary ledger, no cumulative
             // role token allowance and no fixed output/token policy ceiling.
             // Model/provider capability plus the request body bound decide what
@@ -855,13 +878,20 @@ impl Database {
             #[cfg(not(any(test, feature = "test-support")))]
             let test_admitted = false;
             if !test_admitted {
-                super::subscription_admissions::require_scope_admission_in_tx(
-                    &mut transaction,
-                    &objective_id,
-                    &provider,
-                    &model,
-                )
-                .await?;
+                let registry =
+                    super::provider_settings::load_provider_registry_in(&mut transaction).await?;
+                let provider_connection = registry
+                    .require_enabled(&provider)
+                    .map_err(|error| Error::Forbidden(error.to_string()))?;
+                if provider_connection.funding.subscription {
+                    super::subscription_admissions::require_scope_admission_in_tx(
+                        &mut transaction,
+                        &objective_id,
+                        &provider,
+                        &model,
+                    )
+                    .await?;
+                }
             }
         }
         if dispatched_at_ms.is_some() {
@@ -2340,7 +2370,7 @@ mod tests {
               credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
               max_output_tokens,max_cost_micros,input_micros_per_million,
               output_micros_per_million,revision,updated_at)
-             VALUES ('opencode-go','opencode','deepseek-v4.1-flash','http://127.0.0.1:9',
+             VALUES ('opencode-go','openai-chat-completions','deepseek-v4.1-flash','http://127.0.0.1:9',
                      'api_key','cipher','nonce','fingerprint',1,0,1,?1,?2,?3,1000000,0,1,?4)
              ON CONFLICT(provider) DO UPDATE SET
                max_input_tokens=excluded.max_input_tokens,

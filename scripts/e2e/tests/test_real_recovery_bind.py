@@ -62,7 +62,7 @@ def _canonical_projection(
         "operations": body["operations"],
         "progress": body["progress"],
         "autoStart": auto_start
-        or {"enabled": False, "riskClasses": []},
+        or {"enabled": True, "riskClasses": ["R0"]},
         "implementer": body["roles"]["implementer"],
         "legacyV1": None,
     }
@@ -92,11 +92,12 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(
             set(profile["roles"]), {"lead", "implementer", "semanticReviewer"}
         )
-        self.assertEqual(profile["auto_start"], {"enabled": False, "risk_classes": []})
+        self.assertEqual(profile["auto_start"], {"enabled": True, "risk_classes": ["R0"]})
         grant = plan["steps"][2]["request"]["body"]
         self.assertIs(grant["acknowledge"], True)
-        self.assertIs(grant["autonomous"], False)
-        self.assertIs(grant["subscription_confirmed"], False)
+        self.assertNotIn("autonomous", grant)
+        self.assertNotIn("subscription_confirmed", grant)
+        self.assertNotIn("operator_token_file", json.dumps(plan))
         self.assertNotIn("authorized_micros", json.dumps(plan))
         self.assertNotIn("Bearer", json.dumps(plan))
 
@@ -131,7 +132,7 @@ class PlanTests(unittest.TestCase):
 
 
 class ApplyTests(unittest.TestCase):
-    def test_apply_requires_an_existing_private_token_file(self):
+    def test_apply_requires_core_api_and_output(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as directory:
@@ -141,32 +142,28 @@ class ApplyTests(unittest.TestCase):
                     "--apply",
                     "--compose-project", "e2e-recovery",
                     "--project-repository", "http://git-fixture:8080/repo.git",
-                    "--core-api", "http://127.0.0.1:1",
-                    "--operator-token-file", str(Path(directory) / "missing.token"),
-                    "--output", str(Path(directory) / "interface.json"),
                 ])
             self.assertEqual(code, 2)
-            self.assertIn("does not exist", stderr.getvalue())
+            self.assertIn("missing required apply inputs", stderr.getvalue())
+            self.assertIn("--core-api", stderr.getvalue())
+            self.assertIn("--output", stderr.getvalue())
+            self.assertNotIn("operator", stderr.getvalue())
 
-    def test_apply_rejects_a_world_readable_token_file(self):
+    def test_apply_refuses_non_api_url_without_token(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as directory:
-            token = Path(directory) / "operator.token"
-            token.write_text("x" * 32, encoding="utf-8")
-            token.chmod(0o644)
             stderr = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
                 code = binding.main([
                     "--apply",
                     "--compose-project", "e2e-recovery",
                     "--project-repository", "http://git-fixture:8080/repo.git",
-                    "--core-api", "http://127.0.0.1:1",
-                    "--operator-token-file", str(token),
+                    "--core-api", "not-a-url",
                     "--output", str(Path(directory) / "interface.json"),
                 ])
             self.assertEqual(code, 2)
-            self.assertIn("group/world readable", stderr.getvalue())
+            self.assertIn("URL", stderr.getvalue())
 
 
 class ProfileContractTests(unittest.TestCase):
@@ -192,10 +189,10 @@ class ProfileContractTests(unittest.TestCase):
         )
         self.assertIn("executable", problems)
 
-    def test_enabled_auto_start_is_rejected(self):
+    def test_disabled_auto_start_is_rejected(self):
         problems = profile_contract.profile_mismatches(
             _canonical_projection(
-                auto_start={"enabled": True, "riskClasses": ["R0"]}
+                auto_start={"enabled": False, "riskClasses": []}
             ),
             provider="opencode-go",
             model="deepseek-v4.1-flash",
@@ -210,21 +207,20 @@ class GrantTests(unittest.TestCase):
             "grant": {
                 "delegation_id": "delegation-1",
                 "project_id": "project-1",
-                "principal_id": "operator-token",
+                "principal_id": "local-owner",
                 "profile_id": profile["id"],
                 "profile_revision_id": profile["revisionId"],
                 "profile_revision": profile["revision"],
                 "profile_hash": profile["contentHash"],
                 "project_config_hash": "c" * 64,
                 "acknowledged": True,
-                "autonomous": False,
-                "subscription_confirmed": False,
+                "autonomous": True,
                 "idempotency_key": "bind:grant:project-1",
                 "created_at": "2026-01-01T00:00:00Z",
             },
             "delegation": {
                 "id": "delegation-1",
-                "principalId": "operator-token",
+                "principalId": "local-owner",
                 "auditId": "audit-1",
                 "projectId": "project-1",
                 "revision": 1,
@@ -233,8 +229,8 @@ class GrantTests(unittest.TestCase):
                 "allowedPaths": ["src"],
                 "capabilities": ["repository-edit", "generic-toolchain"],
                 "riskClasses": ["R0"],
-                "autonomousStart": False,
-                "autonomousRiskClasses": [],
+                "autonomousStart": True,
+                "autonomousRiskClasses": ["R0"],
                 "route": {},
                 "maxTimeoutSecs": 600,
                 "maxParallel": 2,
@@ -265,9 +261,9 @@ class GrantTests(unittest.TestCase):
                 profile=_canonical_projection(),
             )
 
-    def test_a_grant_with_autonomy_enabled_is_rejected(self):
+    def test_a_non_autonomous_grant_is_rejected(self):
         result = self._grant()
-        result["grant"]["autonomous"] = True
+        result["grant"]["autonomous"] = False
         with self.assertRaises(binding.BindError):
             binding._verify_grant(
                 result,
@@ -279,7 +275,7 @@ class GrantTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_the_api_origin_has_no_api_path(self):
-        api = binding.Api("http://127.0.0.1:8901/core-api", "x" * 32)
+        api = binding.Api("http://127.0.0.1:8901/core-api")
         self.assertEqual(api.origin, "http://127.0.0.1:8901")
 
     def test_the_required_configuration_is_recognized(self):

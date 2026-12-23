@@ -283,7 +283,13 @@ impl Database {
         if objective.trim().is_empty() || objective.len() > 20_000 {
             return Err(Error::Invalid("objective length"));
         }
-        if !matches!(provider, "codex" | "opencode" | "opencode-go") {
+        if provider.is_empty()
+            || provider.len() > 128
+            || provider.trim() != provider
+            || provider
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
             return Err(Error::Invalid("provider"));
         }
         if model.trim().is_empty() || model.len() > 128 {

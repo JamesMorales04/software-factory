@@ -103,43 +103,6 @@ function latestConversation(
   );
 }
 
-function profileDeclaresAutopilot(
-  profile:
-    | {
-        autoStart?: {
-          enabled: boolean;
-          riskClasses: Array<string>;
-        } | null;
-      }
-    | undefined,
-): boolean {
-  return (
-    profile?.autoStart?.enabled === true &&
-    profile.autoStart.riskClasses.includes("R0")
-  );
-}
-
-function profileRunsAutopilot(
-  profile:
-    | {
-        autoStart?: {
-          enabled: boolean;
-          riskClasses: Array<string>;
-        } | null;
-        roles?: {
-          lead?: { provider: string } | null;
-          implementer?: { provider: string } | null;
-        } | null;
-      }
-    | undefined,
-): boolean {
-  return (
-    profileDeclaresAutopilot(profile) &&
-    profile?.roles?.lead?.provider === "opencode-go" &&
-    profile?.roles?.implementer?.provider === "opencode-go"
-  );
-}
-
 export function Home() {
   const navigate = useNavigate();
   const { t, formatDate, formatNumber } = useI18n();
@@ -350,10 +313,6 @@ export function Home() {
   }, [loadRecent]);
 
   const selectedProfile = profiles?.find((profile) => profile.id === profileId);
-  const autopilotSelected = profileRunsAutopilot(selectedProfile);
-  const autopilotUnsupported =
-    profileDeclaresAutopilot(selectedProfile) && !autopilotSelected;
-  const policyAutopilot = policySetup?.pending.mode === "AUTONOMOUS";
   const profileUnavailable = selectedProfile?.executable === false;
   const profileDefaultLabel = selectedProfile
     ? projectId && selectedProfile.projectDefaults.includes(projectId)
@@ -411,17 +370,14 @@ export function Home() {
       if (
         cause instanceof CoreApiError &&
         (cause.reason === "EXECUTION_POLICY_REQUIRED" ||
-          cause.reason === "AUTONOMOUS_POLICY_REQUIRED" ||
-          cause.reason === "SUBSCRIPTION_CONFIRMATION_REQUIRED")
+          cause.reason === "AUTONOMOUS_POLICY_REQUIRED")
       ) {
         const scope = policyScopeFromError(cause);
-        if (scope) {
+        if (scope?.project && scope.profile) {
           setPolicySetup({
             pending: {
               ...input,
-              ...(scope.profile === null
-                ? {}
-                : { execution_profile_id: scope.profile.id }),
+              execution_profile_id: scope.profile.id,
             },
             scope,
             policyKey: newIdempotencyKey(),
@@ -470,9 +426,6 @@ export function Home() {
       project_id: projectId,
       objective: trimmed,
       ...(profileId === "" ? {} : { execution_profile_id: profileId }),
-      mode: profileRunsAutopilot(selectedProfile)
-        ? "AUTONOMOUS"
-        : "REVIEW_PLAN",
       idempotency_key: requestKey.current,
     };
     await submitRequest(input);
@@ -499,9 +452,6 @@ export function Home() {
         expected_revision_hash: profile.contentHash,
         project_config_hash: project.configHash,
         acknowledge: true,
-        ...(policySetup.pending.mode === "AUTONOMOUS"
-          ? { autonomous: true, subscription_confirmed: true }
-          : {}),
         idempotency_key: policyKey,
       });
       await submitRequest(pending);
@@ -534,16 +484,8 @@ export function Home() {
               </span>
               <div className="home-composer-head-copy">
                 <span className="home-kicker">{t("home.lead.kicker")}</span>
-                <h2>
-                  {autopilotSelected
-                    ? t("home.composer.autopilotTitle")
-                    : t("home.composer.title")}
-                </h2>
-                <p>
-                  {autopilotSelected
-                    ? t("home.composer.autopilotDescription")
-                    : t("home.composer.description")}
-                </p>
+                <h2>{t("home.composer.title")}</h2>
+                <p>{t("home.composer.description")}</p>
               </div>
             </div>
 
@@ -695,17 +637,6 @@ export function Home() {
                     {!busy && <Send size={17} aria-hidden="true" />}
                   </Button>
                 </div>
-                {profileRunsAutopilot(selectedProfile) && (
-                  <p className="ui-callout ui-callout--info" role="status">
-                    {t("home.autopilot.hint")}
-                  </p>
-                )}
-                {autopilotUnsupported && (
-                  <p className="ui-callout ui-callout--attention" role="status">
-                    {t("home.autopilot.unsupported")}
-                  </p>
-                )}
-
                 {profilesUnavailable && (
                   <p className="ui-callout ui-callout--info" role="status">
                     {t("home.profiles.unavailable")}
@@ -790,14 +721,8 @@ export function Home() {
                 <p className="home-approval-note">
                   <ShieldCheck size={16} aria-hidden="true" />
                   <span>
-                    <strong>
-                      {autopilotSelected
-                        ? t("home.approval.autopilotTitle")
-                        : t("home.approval.title")}
-                    </strong>{" "}
-                    {autopilotSelected
-                      ? t("home.approval.autopilotBody")
-                      : t("home.approval.body")}
+                    <strong>{t("home.approval.title")}</strong>{" "}
+                    {t("home.approval.body")}
                   </span>
                 </p>
 
@@ -806,119 +731,15 @@ export function Home() {
                     className="ui-callout ui-callout--attention home-policy"
                     role="status"
                   >
-                    <h3>
-                      {policyAutopilot
-                        ? t("home.policy.autopilotTitle")
-                        : t("home.policy.title")}
-                    </h3>
-                    <p>
-                      {policyAutopilot
-                        ? t("home.policy.autopilotDescription")
-                        : t("home.policy.description")}
-                    </p>
-                    {policySetup.scope.profile && policySetup.scope.project ? (
-                      <>
-                        <dl className="request-facts">
-                          <div>
-                            <dt>{t("home.policy.profile")}</dt>
-                            <dd>
-                              {policySetup.scope.profile.name ??
-                                t("home.policy.none")}{" "}
-                              ·{" "}
-                              {t("home.policy.revision", {
-                                revision: policySetup.scope.profile.revision,
-                              })}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("home.policy.project")}</dt>
-                            <dd>{policySetup.scope.project.repository}</dd>
-                          </div>
-                          <div>
-                            <dt>{t("home.policy.allowedPaths")}</dt>
-                            <dd>
-                              {policySetup.scope.project.allowedPaths.join(
-                                ", ",
-                              ) || t("home.policy.none")}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("home.policy.capabilities")}</dt>
-                            <dd>
-                              {policySetup.scope.project.capabilities.join(
-                                ", ",
-                              ) || t("home.policy.none")}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("home.policy.implementerRoute")}</dt>
-                            <dd>
-                              {policySetup.scope.profile.implementer
-                                ? `${policySetup.scope.profile.implementer.provider}/${policySetup.scope.profile.implementer.model}`
-                                : t("home.policy.none")}
-                            </dd>
-                          </div>
-                          {policySetup.scope.profile.grantTerms && (
-                            <div>
-                              <dt>{t("home.policy.objectiveScope")}</dt>
-                              <dd>
-                                {policySetup.scope.profile.grantTerms.objectiveClasses.join(
-                                  ", ",
-                                )}{" "}
-                                ·{" "}
-                                {t("home.policy.risk", {
-                                  classes:
-                                    policySetup.scope.profile.grantTerms.riskClasses.join(
-                                      ", ",
-                                    ),
-                                })}{" "}
-                                ·{" "}
-                                {policySetup.scope.profile.grantTerms
-                                  .autonomousStart
-                                  ? t("home.policy.autonomous")
-                                  : t("home.policy.nonAutonomous")}
-                              </dd>
-                            </div>
-                          )}
-                          {policySetup.scope.profile.grantTerms && (
-                            <div>
-                              <dt>{t("home.policy.grantLifetime")}</dt>
-                              <dd>
-                                {t("home.policy.grantLifetimeValue", {
-                                  days: policySetup.scope.profile.grantTerms
-                                    .validityDays,
-                                  parallel:
-                                    policySetup.scope.profile.grantTerms
-                                      .maxParallel,
-                                })}
-                              </dd>
-                            </div>
-                          )}
-                        </dl>
-                        <p className="muted home-policy-technical">
-                          {t("home.policy.technical")}
-                        </p>
-                      </>
-                    ) : (
-                      <p className="ui-callout ui-callout--danger">
-                        {t("home.policy.scopeMissing")}
-                      </p>
-                    )}
+                    <h3>{t("home.policy.title")}</h3>
+                    <p>{t("home.policy.description")}</p>
                     <Checkbox
-                      label={
-                        policyAutopilot
-                          ? t("home.policy.acknowledgeAutopilot")
-                          : t("home.policy.acknowledge")
-                      }
+                      label={t("home.policy.acknowledge")}
                       checked={policyAcknowledged}
                       onChange={(event) =>
                         setPolicyAcknowledged(event.target.checked)
                       }
-                      disabled={
-                        policyBusy ||
-                        policySetup.scope.profile === null ||
-                        policySetup.scope.project === null
-                      }
+                      disabled={policyBusy}
                     />
                     {policyError && (
                       <p className="ui-callout ui-callout--danger" role="alert">
@@ -930,19 +751,12 @@ export function Home() {
                         type="button"
                         variant="primary"
                         busy={policyBusy}
-                        disabled={
-                          policyBusy ||
-                          !policyAcknowledged ||
-                          policySetup.scope.profile === null ||
-                          policySetup.scope.project === null
-                        }
+                        disabled={policyBusy || !policyAcknowledged}
                         onClick={() => void enablePolicy()}
                       >
                         {policyBusy
                           ? t("home.policy.enabling")
-                          : policyAutopilot
-                            ? t("home.policy.enableAutopilot")
-                            : t("home.policy.enable")}
+                          : t("home.policy.enable")}
                       </Button>
                       <Button
                         type="button"

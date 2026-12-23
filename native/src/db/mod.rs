@@ -396,6 +396,8 @@ pub const EVENTS_PAGE_MAX: usize = 500;
 pub const EVENT_KINDS: &[&str] = &[
     "action.classified",
     "autonomy.charter_activated",
+    "autonomy.exception_requested",
+    "autonomy.exception_decided",
     "autonomy.charter_saved",
     "autonomy.repair_enqueued",
     "autonomy.repair_not_enqueued",
@@ -1159,7 +1161,6 @@ fn is_sha256(value: &str) -> bool {
 }
 
 mod acceptance_oracle;
-mod access_revocation;
 mod accounting;
 mod agent_roles;
 mod agent_runtime;
@@ -1192,9 +1193,9 @@ mod agentic_knowledge;
 mod agentic_operations;
 mod agentic_participants;
 mod agentic_plans;
+mod autonomy_exceptions;
 mod delegations;
-mod device_sessions;
-pub use device_sessions::{DeviceSessionRecord, NewDeviceSession};
+pub use autonomy_exceptions::{DecideAutonomyException, NewAutonomyException};
 mod execution_profiles;
 pub use execution_profiles::{
     ExecutionProfileAudit, ExecutionProfileDefaultBinding, ExecutionProfileDefaultSource,
@@ -1324,16 +1325,12 @@ pub use workers::AssignedProviderGrant;
 mod workflow;
 pub use tool_gateway::ToolGatewayCallRecord;
 
-mod device_pairing;
 mod events;
 #[cfg(test)]
 mod issue_intake_tests;
 mod stage_telemetry;
 #[cfg(test)]
 mod tests;
-pub use device_pairing::{
-    DevicePairingPoll, DevicePairingRecord, PairingExchange, SecurityAuditEntry,
-};
 
 /// Test-only subscription dispatch admission fixtures.
 ///
