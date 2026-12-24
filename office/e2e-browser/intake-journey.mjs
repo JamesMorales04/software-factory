@@ -888,14 +888,6 @@ try {
     ),
     "the fixture provider connection must be enabled",
   );
-  if (full) {
-    await coreApi("/settings/runtime", {
-      method: "PUT",
-      body: JSON.stringify({
-        semanticReviewEnabled: true,
-      }),
-    });
-  }
   const profile = await coreApi("/execution-profiles", {
     method: "POST",
     body: JSON.stringify({

@@ -444,7 +444,6 @@ async function configureProjectAndProfile(projectId) {
     inputMicrosPerMillion: 1000,
     outputMicrosPerMillion: 2000,
   });
-  await core("PUT", "/settings/runtime", { semanticReviewEnabled: true });
   record.assertions.provider_configuration = "PASS";
 
   const profile = await core("POST", "/execution-profiles", {

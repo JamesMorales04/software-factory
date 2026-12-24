@@ -14,8 +14,6 @@ import { Settings } from "./Settings";
 
 const mocks = vi.hoisted(() => ({
   listProviders: vi.fn(),
-  getRuntimeSettings: vi.fn(),
-  updateRuntimeSettings: vi.fn(),
   updateProvider: vi.fn(),
   testProvider: vi.fn(),
   listProviderModels: vi.fn(),
@@ -91,14 +89,6 @@ describe("Settings", () => {
     document.documentElement.lang = "en";
     mocks.listProviders.mockReset().mockResolvedValue({
       providers: [provider],
-    });
-    mocks.getRuntimeSettings.mockReset().mockResolvedValue({
-      semanticReviewEnabled: false,
-      updatedAt: "2026-10-27T10:00:00Z",
-    });
-    mocks.updateRuntimeSettings.mockReset().mockResolvedValue({
-      semanticReviewEnabled: false,
-      updatedAt: "2026-10-27T10:00:00Z",
     });
     mocks.updateProvider.mockReset().mockResolvedValue(provider);
     mocks.testProvider.mockReset().mockResolvedValue({
@@ -493,7 +483,7 @@ describe("Settings", () => {
     ).toBeNull();
   });
 
-  it("deep-links to runtime policy and shows semantic review as always enabled", async () => {
+  it("deep-links to the static runtime policy without a retired settings endpoint", async () => {
     renderSettings("/settings?tab=runtime");
     await screen.findByRole("heading", {
       name: "Review and runtime policy",
@@ -514,7 +504,7 @@ describe("Settings", () => {
     expect(
       screen.queryByRole("button", { name: "Save runtime policy" }),
     ).toBeNull();
-    expect(mocks.updateRuntimeSettings).not.toHaveBeenCalled();
+    expect(mocks.listProviders).not.toHaveBeenCalled();
   });
 
   it("discovers the Agents tab and opens it from the deep link", async () => {

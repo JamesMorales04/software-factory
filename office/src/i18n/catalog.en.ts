@@ -3650,15 +3650,8 @@ export const en = {
     "This policy is separate from a provider route or Campaign authorization",
   "settings.runtime.description":
     "This policy describes reviewer model-call behavior. Reviewer calls may incur provider charges; the verifier always executes the frozen checks independently.",
-  "settings.runtime.enable":
-    "Enable reviewer model calls (paid provider route)",
   "settings.runtime.alwaysOn":
     "Reviewer model calls are always enabled for every candidate; there is no off switch. If the reviewer route is unavailable, candidates fail closed and are never accepted without review evidence.",
-  "settings.runtime.current": "Current: {mechanism} · updated {date}",
-  "settings.runtime.notLoaded": "Runtime policy not loaded.",
-  "settings.runtime.save": "Save runtime policy",
-  "settings.runtime.saved": "Runtime review policy saved.",
-  "settings.runtime.saveFailed": "Runtime policy update failed.",
   "settings.boundaries.title": "Configuration boundaries",
   "settings.boundaries.openRuntime": "Open Runtime diagnostics",
   "settings.boundaries.credentials": "Provider credentials",

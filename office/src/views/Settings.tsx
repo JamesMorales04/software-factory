@@ -14,7 +14,6 @@ import { type TabItem, Tabs } from "../components/ui/Tabs";
 import {
   CoreApiError,
   coreApi,
-  type FactorySettings,
   type ProviderAudit,
   type ProviderModelCatalogEntry,
   type ProviderView,
@@ -656,9 +655,8 @@ export function Settings() {
   const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = resolveTab(searchParams.get("tab"));
-  const needsProviderSettings = tab === "providers" || tab === "runtime";
+  const needsProviderSettings = tab === "providers";
   const [providers, setProviders] = useState<ProviderView[]>([]);
-  const [runtime, setRuntime] = useState<FactorySettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
@@ -671,12 +669,8 @@ export function Settings() {
 
   const load = useCallback(async () => {
     try {
-      const [providerResponse, runtimeSettings] = await Promise.all([
-        coreApi.listProviders(),
-        coreApi.getRuntimeSettings(),
-      ]);
+      const providerResponse = await coreApi.listProviders();
       setProviders(providerResponse.providers);
-      setRuntime(runtimeSettings);
       setLastLoadedAt(new Date().toISOString());
       setLoaded(true);
       setError(null);
@@ -818,14 +812,6 @@ export function Settings() {
             <p className="muted">{t("settings.runtime.description")}</p>
             <p className="ui-callout ui-callout--info" role="status">
               {t("settings.runtime.alwaysOn")}
-            </p>
-            <p className="muted">
-              {runtime
-                ? t("settings.runtime.current", {
-                    mechanism: "MODEL",
-                    date: formatTimestamp(runtime.updatedAt),
-                  })
-                : t("settings.runtime.notLoaded")}
             </p>
           </Panel>
           <Panel>

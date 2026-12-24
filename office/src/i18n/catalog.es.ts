@@ -3781,16 +3781,8 @@ export const es: Catalog = {
     "Esta política es independiente de una ruta de proveedor o de la autorización de una Campaña",
   "settings.runtime.description":
     "Esta política describe el comportamiento de las llamadas al modelo revisor. Las llamadas al revisor pueden incurrir en cargos del proveedor; el verificador siempre ejecuta los checks congelados de forma independiente.",
-  "settings.runtime.enable":
-    "Habilitar llamadas al modelo revisor (ruta de proveedor de pago)",
   "settings.runtime.alwaysOn":
     "Las llamadas al modelo revisor están siempre habilitadas para cada candidato; no hay interruptor de apagado. Si la ruta del revisor no está disponible, los candidatos fallan cerrado y nunca se aceptan sin evidencia de revisión.",
-  "settings.runtime.current": "Actual: {mechanism} · actualizado {date}",
-  "settings.runtime.notLoaded": "Política del entorno no cargada.",
-  "settings.runtime.save": "Guardar política del entorno",
-  "settings.runtime.saved": "Política de revisión del entorno guardada.",
-  "settings.runtime.saveFailed":
-    "No se pudo actualizar la política del entorno.",
   "settings.boundaries.title": "Límites de configuración",
   "settings.boundaries.openRuntime": "Abrir diagnóstico del entorno",
   "settings.boundaries.credentials": "Credenciales del proveedor",

@@ -345,11 +345,6 @@ async function mockCore(route) {
     });
   if (path === "/settings/providers/opencode-go/audit")
     return json(route, { audit: [] });
-  if (path === "/settings/runtime")
-    return json(route, {
-      semanticReviewEnabled: false,
-      updatedAt: "2026-10-29T10:00:00Z",
-    });
   return json(route, { error: `unmocked fixture path ${path}` }, 404);
 }
 

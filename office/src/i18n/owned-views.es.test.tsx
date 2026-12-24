@@ -76,10 +76,6 @@ vi.mock("../coreApi", () => {
         current_base_commit: "",
         stale: false,
       }),
-      getRuntimeSettings: vi.fn().mockResolvedValue({
-        semanticReviewEnabled: false,
-        updatedAt: "2026-10-27T10:00:00Z",
-      }),
       getSubscriptionFunding: vi.fn().mockResolvedValue({
         scope: "UNSCOPED_PROVIDER_STATUS",
         requestScoped: false,
@@ -428,10 +424,6 @@ describe("newly translated operational surfaces", () => {
     vi.mocked(coreApi.listProviders).mockResolvedValue({
       providers: [provider],
     });
-    vi.mocked(coreApi.getRuntimeSettings).mockResolvedValue({
-      semanticReviewEnabled: false,
-      updatedAt: "2026-10-27T10:00:00Z",
-    });
     vi.mocked(coreApi.listExecutionProfiles).mockResolvedValue({
       profiles: [],
     });
@@ -538,6 +530,30 @@ describe("newly translated operational surfaces", () => {
     expect(screen.getByLabelText("Modelo")).toBeDefined();
     expect(screen.getByText("Modelo actual")).toBeDefined();
     expect(screen.getByText("Ruta manual avanzada")).toBeDefined();
+  });
+
+  it("renders the Spanish static runtime policy without the retired toggle", async () => {
+    renderRoutes("/settings?tab=runtime", "/settings", <Settings />, "es");
+    expect(
+      await screen.findByRole("heading", {
+        name: "Política de revisión y entorno",
+      }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        /Las llamadas al modelo revisor están siempre habilitadas para cada candidato/,
+      ),
+    ).toBeDefined();
+    expect(
+      screen.queryByLabelText(
+        "Habilitar llamadas al modelo revisor (ruta de proveedor de pago)",
+      ),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Guardar política del entorno",
+      }),
+    ).toBeNull();
   });
 
   it("renders the Spanish Execution Profiles editor chrome", async () => {

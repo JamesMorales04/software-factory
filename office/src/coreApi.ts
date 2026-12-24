@@ -3940,15 +3940,6 @@ export interface ProviderTestResult extends ProviderModelCatalogEntry {
   inference: ProviderInferenceObservation;
 }
 
-export interface FactorySettings {
-  semanticReviewEnabled: boolean;
-  updatedAt: string;
-}
-
-export interface UpdateFactorySettings {
-  semanticReviewEnabled: boolean;
-}
-
 export interface ProviderAudit {
   auditId: string;
   provider: string;
@@ -4922,12 +4913,6 @@ export const coreApi = {
   listProjects: () => request<Project[]>("/projects"),
   listProviders: () =>
     request<{ providers: ProviderView[] }>("/settings/providers"),
-  getRuntimeSettings: () => request<FactorySettings>("/settings/runtime"),
-  updateRuntimeSettings: (input: UpdateFactorySettings) =>
-    request<FactorySettings>("/settings/runtime", {
-      method: "PUT",
-      body: JSON.stringify(input),
-    }),
   updateProvider: (provider: string, input: UpdateProviderRequest) =>
     request<ProviderView>(
       `/settings/providers/${encodeURIComponent(provider)}`,
