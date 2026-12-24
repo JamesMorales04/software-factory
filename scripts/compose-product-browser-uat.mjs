@@ -329,9 +329,6 @@ try {
     enabled: true,
     isDefault: true,
   });
-  await core("PUT", "/settings/runtime", {
-    semanticReviewEnabled: true,
-  });
   const profile = await core("POST", "/execution-profiles", {
     name: "Compose Browser UAT Balanced",
     description: "Deterministic Compose browser UAT profile",
@@ -604,7 +601,7 @@ try {
   );
   assert.equal(verifierReceipt.result, "PASS");
   assert.equal(reviewerReceipt.result, "PASS");
-  assert.equal(reviewerReceipt.mechanism, "MODEL");
+  assert.equal(reviewerReceipt.mechanism, "DETERMINISTIC");
   const diff = await core(
     "GET",
     `/campaigns/${approved.campaignId}/candidates/${candidate.id}/diff`,

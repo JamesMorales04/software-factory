@@ -606,16 +606,16 @@ function flowReceipts() {
       result: "PASS",
       evidence: "EXECUTED",
       findings: [],
-      mechanism: "MODEL",
-      model_provider: PROVIDER,
-      model_name: MODEL,
-      model_reservation_id: "review-reservation",
-      model_request_sha256: "2".repeat(64),
-      input_tokens: 500,
-      output_tokens: 50,
-      total_tokens: 550,
-      cost_micros: 75,
-      usage_known: true,
+      mechanism: "DETERMINISTIC",
+      model_provider: "",
+      model_name: "",
+      model_reservation_id: "",
+      model_request_sha256: "",
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost_micros: 0,
+      usage_known: false,
       received_at: "2026-10-29T15:00:00Z",
     },
   ];
@@ -768,14 +768,6 @@ async function handleFakeCoreRequest(request, response) {
         discoveredAt: "2026-10-29T15:00:00Z",
         lastKnown: null,
         credential: PROVIDER_CREDENTIAL,
-      });
-      return;
-    }
-    if (path === "/settings/runtime") {
-      send(200, {
-        semanticReviewEnabled: true,
-        semanticReviewMaxOutputTokens: 8192,
-        updatedAt: "2026-10-29T15:00:00Z",
       });
       return;
     }
@@ -1386,7 +1378,7 @@ test("fake-Core simulation exercises downstream flow without runtime acceptance"
   assert.equal(evidence.usage.provider_reported_actual_charge.observation, "VERIFIED_ZERO");
   assert.equal(evidence.usage.provider_reported_actual_charge.micros, 0);
   assert.equal(evidence.ids.candidate_commit, COMMIT);
-  assert.equal(evidence.receipts.reviewer.mechanism, "MODEL");
+  assert.equal(evidence.receipts.reviewer.mechanism, "DETERMINISTIC");
   assert.equal(evidence.quality_gate.outcome, "ACCEPTED");
   assert.equal(evidence.pr_preparation.status, "UNBOUND_READY");
   assert.equal(evidence.pr_preparation.write_attempted, false);

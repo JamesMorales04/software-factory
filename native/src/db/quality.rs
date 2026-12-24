@@ -3,14 +3,6 @@ use super::*;
 use crate::autonomy::{self, RepairDecision, RepairRequest};
 use crate::execution_policy::AutonomyPolicy;
 
-/// Frozen reviewer transport selection resolved from `agents.routes.reviewer`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReviewerSelection {
-    Deterministic,
-    Chat { provider: String, model: String },
-    Native { provider: String, model: String },
-}
-
 use chrono::Utc;
 use sqlx::row::Row;
 use sqlx_sqlite::{SqliteConnection, SqliteRow};
@@ -248,7 +240,6 @@ impl Database {
             return Ok(QualityIngestResult { receipt, gate });
         }
         ensure_receipt_available(&mut transaction, candidate_id, role, input).await?;
-        validate_model_review_receipt(&mut transaction, candidate_id, role, input).await?;
         let receipt =
             insert_receipt(&mut transaction, candidate_id, role, input, &candidate).await?;
         let gate = decide_gate(&mut transaction, candidate_id, &candidate).await?;
@@ -717,14 +708,21 @@ impl Database {
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
+    /// Canonical reviewer role verdicts linked to the immutable Gate decision.
+    pub async fn gate_role_verdict_ids(&self, candidate_id: &str) -> Result<Vec<String>, Error> {
+        let rows: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT verdict_id FROM gate_decision_role_verdicts
+             WHERE candidate_id=?1 ORDER BY verdict_id ASC",
+        )
+        .bind(candidate_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     pub async fn candidate(&self, id: &str) -> Result<CandidateRecord, Error> {
         let mut connection = self.pool.acquire().await?;
         load_candidate(&mut connection, id).await
-    }
-
-    pub async fn reviewer_selection(&self, candidate_id: &str) -> Result<ReviewerSelection, Error> {
-        let mut connection = self.pool.acquire().await?;
-        reviewer_selection_for_candidate(&mut connection, candidate_id).await
     }
 
     pub async fn gate_for_candidate(
@@ -1242,6 +1240,12 @@ fn validate_receipt_input(role: QualityRole, input: &QualityReceiptInput) -> Res
     {
         return Err(Error::Invalid("quality receipt"));
     }
+    if input.mechanism != ReviewMechanism::Deterministic {
+        return Err(Error::QualityReceipt {
+            code: "REVIEW_RECEIPT_INVALID".into(),
+            message: "model-backed quality receipts are retired; canonical reviewer evidence is a Core-validated role verdict".into(),
+        });
+    }
     if !input.oracle_digest.is_empty() && !is_sha256(&input.oracle_digest) {
         return Err(Error::Invalid("quality receipt oracle digest"));
     }
@@ -1268,29 +1272,23 @@ fn validate_receipt_input(role: QualityRole, input: &QualityReceiptInput) -> Res
         input.model_provider.as_str(),
         input.model_name.as_str(),
         input.model_reservation_id.as_str(),
+        input.model_request_sha256.as_str(),
     ] {
-        if value.len() > 200 || value.chars().any(char::is_control) {
-            return Err(Error::Invalid("quality receipt model provenance"));
+        if !value.is_empty() {
+            return Err(Error::QualityReceipt {
+                code: "REVIEW_RECEIPT_INVALID".into(),
+                message: "deterministic quality receipts cannot carry model provenance".into(),
+            });
         }
     }
-    if input.mechanism == ReviewMechanism::Deterministic
-        && (!input.model_reservation_id.is_empty()
-            || input.input_tokens != 0
-            || input.output_tokens != 0
-            || input.total_tokens != 0
-            || input.cost_micros != 0
-            || input.usage_known)
+    if input.input_tokens != 0
+        || input.output_tokens != 0
+        || input.total_tokens != 0
+        || input.cost_micros != 0
+        || input.usage_known
     {
         return Err(Error::Invalid(
             "deterministic receipt cannot claim model usage",
-        ));
-    }
-    if input.mechanism.is_model_backed()
-        && input.result != ReceiptResult::Pass
-        && input.findings.is_empty()
-    {
-        return Err(Error::Invalid(
-            "a non-passing model review requires a concrete finding",
         ));
     }
     Ok(())
@@ -1602,286 +1600,6 @@ async fn insert_receipt(
     Ok(receipt)
 }
 
-type ModelReviewReservationRow = (
-    String,
-    String,
-    String,
-    String,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-    String,
-    String,
-    String,
-    String,
-    String,
-);
-
-async fn validate_model_review_receipt(
-    connection: &mut SqliteConnection,
-    candidate_id: &str,
-    role: QualityRole,
-    input: &QualityReceiptInput,
-) -> Result<(), Error> {
-    if role != QualityRole::Reviewer || !input.mechanism.is_model_backed() {
-        return Ok(());
-    }
-    let selection = reviewer_selection_for_candidate(connection, candidate_id).await?;
-    match (&input.mechanism, &selection) {
-        (ReviewMechanism::CodexAppServer, ReviewerSelection::Native { provider, model }) => {
-            // Trust boundary: a CODEX_APP_SERVER receipt is authored by the
-            // dedicated reviewer role. Core binds the exact candidate,
-            // mechanism, frozen provider/model, no-reservation rule, known
-            // usage for approval and request-hash shape, but the App Server
-            // turn is attested by that reviewer process. A compromised
-            // reviewer token is equivalent to a compromised reviewer; see
-            // ADR-0032. This is not a provider-issued attestation.
-            if input.model_provider != *provider || input.model_name != *model {
-                return Err(Error::Forbidden(
-                    "native review provenance does not match the frozen reviewer route".into(),
-                ));
-            }
-            if input.result == ReceiptResult::Pass
-                && (!input.usage_known
-                    || !input.model_reservation_id.is_empty()
-                    || input.model_request_sha256.len() != 64
-                    || !input
-                        .model_request_sha256
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit()))
-            {
-                return Err(Error::Forbidden(
-                    "native review approval requires known usage, no reservation and a request hash"
-                        .into(),
-                ));
-            }
-            return Ok(());
-        }
-        (ReviewMechanism::Model, ReviewerSelection::Chat { provider, model }) => {
-            if input.model_provider != *provider || input.model_name != *model {
-                return Err(Error::Forbidden(
-                    "model review provenance does not match the frozen reviewer route".into(),
-                ));
-            }
-        }
-        _ => {
-            return Err(Error::Forbidden(
-                "reviewer mechanism does not match the frozen reviewer route".into(),
-            ));
-        }
-    }
-    if input.result != ReceiptResult::Pass {
-        return Ok(());
-    }
-    if !input.usage_known
-        || input.model_provider.trim().is_empty()
-        || input.model_name.trim().is_empty()
-        || input.model_reservation_id.trim().is_empty()
-        || input.model_request_sha256.len() != 64
-        || !input
-            .model_request_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(Error::Forbidden(
-            "model review approval requires settled model provenance and known usage".into(),
-        ));
-    }
-    let row: Option<ModelReviewReservationRow> = sqlx::query_as::query_as(
-        "SELECT m.role,m.provider,m.model,m.request_sha256,m.input_tokens,m.output_tokens,
-                    m.total_tokens,m.cost_micros,m.usage_known,m.state,m.scope_id,m.objective_id,
-                    m.principal_id,ac.project_id
-             FROM model_call_reservations m
-             JOIN candidates cd ON cd.id=?2
-             JOIN attempts a ON a.id=cd.attempt_id
-             JOIN runs r ON r.id=a.run_id
-             JOIN campaigns c ON c.id=r.campaign_id
-             JOIN actions ac ON ac.id=c.action_id
-             WHERE m.reservation_id=?1",
-    )
-    .bind(&input.model_reservation_id)
-    .bind(candidate_id)
-    .fetch_optional(&mut *connection)
-    .await?;
-    let Some((
-        role,
-        provider,
-        model,
-        request_sha256,
-        input_tokens,
-        output_tokens,
-        total_tokens,
-        cost_micros,
-        usage_known,
-        state,
-        scope_id,
-        objective_id,
-        principal_id,
-        _project_id,
-    )) = row
-    else {
-        return Err(Error::Forbidden(
-            "model review approval has no matching model-call reservation".into(),
-        ));
-    };
-    if role != "AGENT"
-        || state != "SETTLED"
-        || usage_known != 1
-        || scope_id != candidate_id
-        || objective_id != candidate_id
-        || principal_id != input.principal_id
-        || provider != input.model_provider
-        || model != input.model_name
-        || request_sha256 != input.model_request_sha256.to_ascii_lowercase()
-        || u64::try_from(input_tokens).ok() != Some(input.input_tokens)
-        || u64::try_from(output_tokens).ok() != Some(input.output_tokens)
-        || u64::try_from(total_tokens).ok() != Some(input.total_tokens)
-        || u64::try_from(cost_micros).ok() != Some(input.cost_micros)
-    {
-        return Err(Error::Forbidden(
-            "model review approval does not match a settled reservation for this candidate".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Resolve the frozen semantic-review route for a candidate. The Execution
-/// Profile revision is authoritative; a global env flag cannot override it.
-/// Semantic review is always enabled and cannot be disabled by operator policy.
-fn fixture_deterministic_review_fallback() -> bool {
-    std::env::var("FACTORY_E2E_DETERMINISTIC_REVIEW")
-        .ok()
-        .as_deref()
-        == Some("1")
-}
-
-async fn reviewer_selection_for_candidate_in_tx(
-    connection: &mut SqliteConnection,
-    _candidate_id: &str,
-) -> Result<ReviewerSelection, Error> {
-    let reviewer_route =
-        super::agent_roles::load_current_role_route(&mut *connection, "reviewer").await?;
-    let (provider, model) = match reviewer_route.filter(|route| !route.provider.is_empty()) {
-        Some(route) => (route.provider, route.model),
-        None => {
-            // Legacy Campaign without a frozen profile: use the enabled
-            // default connection only as an explicit, non-substituting route.
-            let legacy: Option<(String, String, String, String)> = sqlx::query_as::query_as(
-                "SELECT provider,kind,model,base_url FROM provider_settings
-                 WHERE is_default=1 AND enabled=1 AND credential_ciphertext<>'' LIMIT 1",
-            )
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some((provider, _kind, model, base_url)) = legacy else {
-                if fixture_deterministic_review_fallback() {
-                    return Ok(ReviewerSelection::Deterministic);
-                }
-                return Err(Error::Unavailable(
-                    "semantic review is enabled but no reviewer route is configured".into(),
-                ));
-            };
-            if fixture_deterministic_review_fallback()
-                && matches!(base_url.as_str(), "" | "http://127.0.0.1:9/v1")
-            {
-                return Ok(ReviewerSelection::Deterministic);
-            }
-            (provider, model)
-        }
-    };
-    let settings: Option<(String, bool, String, String)> = sqlx::query_as::query_as(
-        "SELECT kind,enabled,credential_ciphertext,base_url FROM provider_settings WHERE provider=?1",
-    )
-    .bind(&provider)
-    .fetch_optional(&mut *connection)
-    .await?;
-    let native_review = std::env::var("FACTORY_ENABLE_CODEX_REVIEW").as_deref() == Ok("1");
-    let Some((kind, enabled, credential, base_url)) = settings else {
-        if provider == "codex" && native_review {
-            // The dedicated reviewer container owns the ChatGPT login; Core
-            // has no provider_settings credential for it. The reviewer adapter
-            // verifies its own auth and returns fail-closed evidence if absent.
-            return Ok(ReviewerSelection::Native { provider, model });
-        }
-        if fixture_deterministic_review_fallback() {
-            return Ok(ReviewerSelection::Deterministic);
-        }
-        return Err(Error::Unavailable(format!(
-            "reviewer provider {provider} is not configured"
-        )));
-    };
-    if fixture_deterministic_review_fallback()
-        && matches!(base_url.as_str(), "" | "http://127.0.0.1:9/v1")
-    {
-        return Ok(ReviewerSelection::Deterministic);
-    }
-    if !enabled {
-        if fixture_deterministic_review_fallback() {
-            return Ok(ReviewerSelection::Deterministic);
-        }
-        return Err(Error::Unavailable(format!(
-            "reviewer provider {provider} is disabled"
-        )));
-    }
-    let adapter = crate::provider_adapter::ProviderAdapter::from_kind(&kind).ok_or_else(|| {
-        Error::Unavailable(format!("reviewer provider kind {kind} is unsupported"))
-    })?;
-    match adapter.review_transport() {
-        Some(crate::provider_adapter::ReviewTransport::ChatCompletions) => {
-            if credential.is_empty() {
-                if fixture_deterministic_review_fallback() {
-                    return Ok(ReviewerSelection::Deterministic);
-                }
-                return Err(Error::Unavailable(format!(
-                    "reviewer provider {provider} has no stored credential"
-                )));
-            }
-            Ok(ReviewerSelection::Chat { provider, model })
-        }
-        Some(crate::provider_adapter::ReviewTransport::NativeAdapter) => {
-            Ok(ReviewerSelection::Native { provider, model })
-        }
-        None => {
-            if fixture_deterministic_review_fallback() {
-                return Ok(ReviewerSelection::Deterministic);
-            }
-            Err(Error::Unavailable(format!(
-                "reviewer provider {provider} has no review transport"
-            )))
-        }
-    }
-}
-
-async fn candidate_has_frozen_profile(
-    connection: &mut SqliteConnection,
-    candidate_id: &str,
-) -> Result<bool, Error> {
-    let row: Option<(Option<String>,)> = sqlx::query_as::query_as(
-        "SELECT epr.content_json
-         FROM candidates cd
-         JOIN attempts a ON a.id=cd.attempt_id
-         JOIN runs r ON r.id=a.run_id
-         JOIN campaigns c ON c.id=r.campaign_id
-         LEFT JOIN campaign_execution_profile_bindings b ON b.campaign_id=c.id
-         LEFT JOIN lead_start_evidence e ON e.campaign_id=c.id
-         LEFT JOIN execution_profile_revisions epr
-           ON epr.revision_id = COALESCE(b.profile_revision_id, e.profile_revision_id)
-         WHERE cd.id=?1",
-    )
-    .bind(candidate_id)
-    .fetch_optional(&mut *connection)
-    .await?;
-    Ok(row.and_then(|(raw,)| raw).is_some())
-}
-
-async fn reviewer_selection_for_candidate(
-    connection: &mut SqliteConnection,
-    candidate_id: &str,
-) -> Result<ReviewerSelection, Error> {
-    reviewer_selection_for_candidate_in_tx(connection, candidate_id).await
-}
-
 #[derive(Debug, Clone, Default)]
 struct ReviewerRequirement {
     count: usize,
@@ -2022,21 +1740,649 @@ fn actionable_findings(reviewer: &QualityReceiptRecord) -> Vec<crate::review::Re
 struct EvaluatedGate {
     decision: crate::quality::GateDecision,
     verifier: QualityReceiptRecord,
+    /// Legacy deterministic quality receipts linked through
+    /// `gate_decision_reviewers`. Canonical role verdicts are linked through
+    /// `gate_decision_role_verdicts` instead.
     reviewers: Vec<QualityReceiptRecord>,
+    canonical_verdict_ids: Vec<String>,
+    repair_reviewer: Option<QualityReceiptRecord>,
 }
 
-async fn evaluate_gate_decision(
+struct CanonicalReviewReceipt {
+    verdict_id: String,
+    receipt: crate::agent_runtime::review_fleet::ReviewReceipt,
+}
+
+struct CombinedCanonicalReviewReceipt {
+    verdict_id: String,
+    receipt: crate::output_contracts::CombinedReviewReceipt,
+}
+
+#[derive(Default)]
+struct CanonicalReviewEvidence {
+    receipts: Vec<CanonicalReviewReceipt>,
+    combined: Option<CombinedCanonicalReviewReceipt>,
+}
+
+impl CanonicalReviewEvidence {
+    fn verdict_ids(&self) -> Vec<String> {
+        let mut ids = self
+            .receipts
+            .iter()
+            .map(|receipt| receipt.verdict_id.clone())
+            .collect::<Vec<_>>();
+        if let Some(combined) = &self.combined {
+            ids.push(combined.verdict_id.clone());
+        }
+        ids
+    }
+}
+
+fn canonical_receipt_error(detail: impl Into<String>) -> Error {
+    Error::QualityReceipt {
+        code: "REVIEW_RECEIPT_INVALID".into(),
+        message: detail.into(),
+    }
+}
+
+fn review_fleet_gate_error(error: crate::agent_runtime::review_fleet::ReviewFleetError) -> Error {
+    Error::QualityReceipt {
+        code: error.code().to_owned(),
+        message: error.to_string(),
+    }
+}
+
+fn canonical_route_matches_session(
+    route: &crate::output_contracts::ReviewRouteEvidence,
+    session_provider: &str,
+    session_model: &str,
+    session_route_revision: i64,
+    session_role: &str,
+    session_campaign: &str,
+    campaign_id: &str,
+) -> bool {
+    session_role == "reviewer"
+        && session_campaign == campaign_id
+        && route.provider == session_provider
+        && route.model == session_model
+        && i64::from(route.route_revision) == session_route_revision
+        && route.route_revision > 0
+}
+
+/// Canonical reviewer evidence is persisted only as `role_verdicts` rows bound
+/// to a `factory.handoff.v1` review handoff and a reviewer `agent_sessions`
+/// row. The Gate reads them back fresh and revalidates shape, digest, session,
+/// principal, candidate and route binding before calling
+/// `validate_review_gate_receipts`. No model-backed `quality_receipts` row can
+/// enter this path.
+async fn load_canonical_review_evidence(
+    connection: &mut SqliteConnection,
+    campaign_id: &str,
+    candidate: &CandidateRecord,
+) -> Result<Option<CanonicalReviewEvidence>, Error> {
+    type VerdictRow = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+    );
+    let rows: Vec<VerdictRow> = sqlx::query_as::query_as(
+        "SELECT v.verdict_id,v.handoff_id,v.schema,v.output_json,v.output_sha256,
+                v.validation,h.envelope_json,s.session_id,s.role,s.campaign_id,
+                s.principal_id,s.provider,s.model,s.route_revision
+         FROM role_verdicts v
+         JOIN agent_handoffs h ON h.handoff_id=v.handoff_id
+         JOIN agent_sessions s ON s.session_id=v.session_id
+         WHERE h.campaign_id=?1
+           AND v.role='reviewer'
+           AND v.validation='VALID'
+           AND v.schema IN (?2,?3)
+         ORDER BY v.created_at,v.verdict_id",
+    )
+    .bind(campaign_id)
+    .bind(crate::agent_runtime::review_fleet::REVIEW_RECEIPT_SCHEMA)
+    .bind(crate::agent_runtime::review_fleet::REVIEW_COMBINED_RECEIPT_SCHEMA)
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut evidence = CanonicalReviewEvidence::default();
+    for (
+        verdict_id,
+        _handoff_id,
+        schema,
+        output_json,
+        output_sha256,
+        validation,
+        envelope_json,
+        session_id,
+        session_role,
+        session_campaign,
+        session_principal,
+        session_provider,
+        session_model,
+        session_route_revision,
+    ) in rows
+    {
+        if validation != "VALID" {
+            continue;
+        }
+        let envelope: crate::agent_handoff::HandoffEnvelope = serde_json::from_str(&envelope_json)
+            .map_err(|_| canonical_receipt_error("stored review handoff envelope is invalid"))?;
+        if envelope.campaign_id != campaign_id {
+            return Err(canonical_receipt_error(
+                "stored review handoff belongs to another Campaign",
+            ));
+        }
+        if envelope.constraints.candidate_sha.as_deref() != Some(candidate.commit_sha.as_str()) {
+            // Historical verdicts for another candidate in the same Campaign
+            // are never evidence for this candidate.
+            continue;
+        }
+        if sha256_hex(output_json.as_bytes()) != output_sha256 {
+            return Err(canonical_receipt_error(
+                "stored review verdict output digest does not match its payload",
+            ));
+        }
+        if envelope.task != crate::agent_handoff::HandoffTask::Review
+            || envelope.to_role != "reviewer"
+            || envelope.to_session_id.as_deref() != Some(session_id.as_str())
+            || envelope.expected_schema != schema
+        {
+            return Err(canonical_receipt_error(
+                "stored review verdict does not match its frozen review handoff",
+            ));
+        }
+        if schema == crate::agent_runtime::review_fleet::REVIEW_RECEIPT_SCHEMA {
+            let receipt =
+                crate::agent_runtime::review_fleet::decode_review_receipt(output_json.as_bytes())
+                    .map_err(review_fleet_gate_error)?;
+            if receipt.campaign_id != campaign_id
+                || receipt.operation_id != envelope.operation_id
+                || receipt.candidate_sha != candidate.commit_sha
+                || receipt.reviewer_session_id != session_id
+                || receipt.reviewer_principal_id != session_principal
+                || receipt.reviewer_mode != crate::execution_profile::ReviewMode::Independent
+                || !canonical_route_matches_session(
+                    &receipt.route,
+                    &session_provider,
+                    &session_model,
+                    session_route_revision,
+                    &session_role,
+                    &session_campaign,
+                    campaign_id,
+                )
+            {
+                return Err(canonical_receipt_error(
+                    "stored independent review receipt does not match its frozen session, principal or candidate",
+                ));
+            }
+            if let Some(role) = envelope.constraints.reviewer_role.as_deref() {
+                let parsed = crate::planning::ReviewerRole::parse(role).ok_or_else(|| {
+                    canonical_receipt_error("stored review handoff role is not canonical")
+                })?;
+                if receipt.reviewer_role != parsed {
+                    return Err(canonical_receipt_error(
+                        "stored independent review receipt role does not match its handoff",
+                    ));
+                }
+            }
+            evidence.receipts.push(CanonicalReviewReceipt {
+                verdict_id,
+                receipt,
+            });
+        } else if schema == crate::agent_runtime::review_fleet::REVIEW_COMBINED_RECEIPT_SCHEMA {
+            if evidence.combined.is_some() {
+                return Err(canonical_receipt_error(
+                    "duplicate combined review receipt for the candidate",
+                ));
+            }
+            let receipt: crate::output_contracts::CombinedReviewReceipt =
+                crate::output_contracts::decode_typed(
+                    "reviewer",
+                    "combined-review",
+                    output_json.as_bytes(),
+                )
+                .map_err(|error| canonical_receipt_error(error.to_string()))?;
+            if receipt.schema != crate::output_contracts::SCHEMA_COMBINED_REVIEW_RECEIPT
+                || receipt.campaign_id != campaign_id
+                || receipt.operation_id != envelope.operation_id
+                || receipt.candidate_sha != candidate.commit_sha
+                || receipt.reviewer_session_id != session_id
+                || receipt.reviewer_principal_id != session_principal
+                || receipt.reviewer_mode != crate::execution_profile::ReviewMode::Combined
+                || !canonical_route_matches_session(
+                    &receipt.route,
+                    &session_provider,
+                    &session_model,
+                    session_route_revision,
+                    &session_role,
+                    &session_campaign,
+                    campaign_id,
+                )
+            {
+                return Err(canonical_receipt_error(
+                    "stored combined review receipt does not match its frozen session, principal or candidate",
+                ));
+            }
+            evidence.combined = Some(CombinedCanonicalReviewReceipt {
+                verdict_id,
+                receipt,
+            });
+        } else {
+            return Err(canonical_receipt_error(
+                "stored reviewer verdict has an unsupported schema",
+            ));
+        }
+    }
+    if evidence.receipts.is_empty() && evidence.combined.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(evidence))
+    }
+}
+
+async fn review_floor_for_candidate_in_tx(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+) -> Result<crate::execution_profile::ReviewPolicy, Error> {
+    use crate::agentic::{Assurance, ParticipantPlan};
+    use crate::execution_profile::ExecutionProfileContent;
+    use crate::planning::PlanningLane;
+    use crate::planning::route::ReviewFloorInput;
+
+    let row: Option<(String, String)> = sqlx::query_as::query_as(
+        "SELECT r.campaign_id,COALESCE(ca.risk_class,'R0')
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         LEFT JOIN campaign_authorizations ca ON ca.campaign_id=r.campaign_id
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let (campaign_id, risk_class) = row.ok_or(Error::NotFound)?;
+    let risk = match risk_class.as_str() {
+        "R1" => crate::lead::RiskClass::R1,
+        "R2" => crate::lead::RiskClass::R2,
+        "R3" => crate::lead::RiskClass::R3,
+        _ => crate::lead::RiskClass::R0,
+    };
+    let participant_row: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT pp.plan_json
+         FROM intake_requests ir
+         JOIN agentic_participant_plans pp ON pp.request_id=ir.id
+         WHERE ir.campaign_id=?1
+         ORDER BY pp.updated_at DESC, pp.request_id DESC LIMIT 1",
+    )
+    .bind(&campaign_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let participant =
+        participant_row.and_then(|(raw,)| serde_json::from_str::<ParticipantPlan>(&raw).ok());
+    let (lane, assurance) = participant
+        .as_ref()
+        .map(|plan| {
+            (
+                crate::agentic::lane_for_route(plan.route).unwrap_or(PlanningLane::Direct),
+                plan.assurance,
+            )
+        })
+        .unwrap_or((PlanningLane::Direct, Assurance::Standard));
+    let profile_row: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT epr.content_json
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         JOIN campaigns c ON c.id=r.campaign_id
+         LEFT JOIN campaign_execution_profile_bindings b ON b.campaign_id=c.id
+         LEFT JOIN lead_start_evidence e ON e.campaign_id=c.id
+         JOIN execution_profile_revisions epr
+           ON epr.revision_id = COALESCE(b.profile_revision_id,e.profile_revision_id)
+         WHERE cd.id=?1
+         LIMIT 1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let project_policy = profile_row
+        .and_then(|(raw,)| serde_json::from_str::<ExecutionProfileContent>(&raw).ok())
+        .map(|content| content.review_policy)
+        .unwrap_or_default();
+    let mut input = ReviewFloorInput::new(lane, assurance, risk);
+    input.project_policy = project_policy;
+    Ok(crate::planning::route::deterministic_review_floor(&input))
+}
+
+fn canonical_receipt_result(
+    result: crate::agent_runtime::review_fleet::ReviewResult,
+) -> ReceiptResult {
+    use crate::agent_runtime::review_fleet::ReviewResult;
+    match result {
+        ReviewResult::Pass => ReceiptResult::Pass,
+        ReviewResult::ChangesRequested => ReceiptResult::ChangesRequested,
+        ReviewResult::NotTested => ReceiptResult::NotTested,
+    }
+}
+
+fn canonical_receipt_evidence(
+    evidence: crate::agent_runtime::review_fleet::ReviewEvidence,
+) -> EvidenceKind {
+    use crate::agent_runtime::review_fleet::ReviewEvidence;
+    match evidence {
+        ReviewEvidence::Executed => EvidenceKind::Executed,
+        ReviewEvidence::Mocked => EvidenceKind::Mocked,
+        ReviewEvidence::Unknown => EvidenceKind::Unknown,
+    }
+}
+
+fn canonical_finding_severity(
+    severity: crate::agent_runtime::review_fleet::ReviewSeverity,
+) -> crate::review::FindingSeverity {
+    use crate::agent_runtime::review_fleet::ReviewSeverity;
+    match severity {
+        ReviewSeverity::Critical => crate::review::FindingSeverity::Critical,
+        ReviewSeverity::Blocking => crate::review::FindingSeverity::Blocking,
+        ReviewSeverity::Warning => crate::review::FindingSeverity::Warning,
+        ReviewSeverity::Info => crate::review::FindingSeverity::Info,
+    }
+}
+
+fn canonical_repair_findings(
+    receipt_id: &str,
+    findings: &[crate::agent_runtime::review_fleet::ReviewFinding],
+) -> Vec<crate::review::ReviewFinding> {
+    findings
+        .iter()
+        .filter(|finding| finding.status != crate::planning::FindingStatus::Refuted)
+        .map(|finding| {
+            let severity = canonical_finding_severity(finding.severity);
+            crate::review::ReviewFinding {
+                id: format!("{receipt_id}:{}", finding.id),
+                severity,
+                category: crate::review::FindingCategory::Functional,
+                message: finding.message.clone(),
+                points: severity.canonical_points(),
+                rationale: "canonical reviewer finding from a Core role verdict".into(),
+                evidence_refs: finding
+                    .evidence_refs
+                    .iter()
+                    .map(|reference| reference.reference.clone())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn synthetic_canonical_reviewer_record(
+    candidate: &CandidateRecord,
+    receipt_id: &str,
+    principal_id: &str,
+    result: ReceiptResult,
+    evidence: EvidenceKind,
+    findings: Vec<crate::review::ReviewFinding>,
+) -> QualityReceiptRecord {
+    QualityReceiptRecord {
+        receipt_id: receipt_id.to_owned(),
+        candidate_id: candidate.id.clone(),
+        role: QualityRole::Reviewer,
+        principal_id: principal_id.to_owned(),
+        reviewer_role: None,
+        oracle_digest: String::new(),
+        action_spec_sha256: candidate.action_spec_sha256.clone(),
+        commit_sha: candidate.commit_sha.clone(),
+        tree_sha: candidate.tree_sha.clone(),
+        result,
+        evidence,
+        findings,
+        mechanism: ReviewMechanism::Deterministic,
+        model_provider: String::new(),
+        model_name: String::new(),
+        model_reservation_id: String::new(),
+        model_request_sha256: String::new(),
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cost_micros: 0,
+        usage_known: false,
+        received_at: Utc::now().to_rfc3339(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_canonical_review_gate(
+    connection: &mut SqliteConnection,
+    candidate: &CandidateRecord,
+    verifier: &QualityReceiptRecord,
+    evidence: &CanonicalReviewEvidence,
+    requirement: &ReviewerRequirement,
+    policy: GatePolicy,
+) -> Result<(crate::quality::GateDecision, Option<QualityReceiptRecord>), Error> {
+    let floor = review_floor_for_candidate_in_tx(connection, &candidate.id).await?;
+    let mut required_roles = if requirement.roles.is_empty() {
+        floor
+            .required_specializations
+            .iter()
+            .map(|specialization| crate::planning::ReviewerRole::from(*specialization))
+            .collect::<Vec<_>>()
+    } else {
+        requirement.roles.clone()
+    };
+    required_roles.sort();
+    required_roles.dedup();
+    let plan = crate::planning::ReviewerPlan {
+        roles: required_roles.clone(),
+        required: required_roles,
+        independent_principals: true,
+    };
+    let receipts = evidence
+        .receipts
+        .iter()
+        .map(|entry| entry.receipt.clone())
+        .collect::<Vec<_>>();
+    let combined = evidence.combined.as_ref().map(|entry| &entry.receipt);
+    if let Err(error) = crate::agent_runtime::review_fleet::validate_review_gate_receipts(
+        &floor,
+        &plan,
+        &receipts,
+        combined,
+        &candidate.implementer_id,
+    ) {
+        return Ok((
+            crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![format!("{}: {error}", error.code())],
+            },
+            None,
+        ));
+    }
+    // Frozen principal assignments, when present, still bind exact identities.
+    let assignment_mismatch = if let Some(combined) = combined {
+        combined.specializations.iter().any(|role| {
+            requirement
+                .assignments
+                .get(role)
+                .is_some_and(|expected| expected != &combined.reviewer_principal_id)
+        })
+    } else {
+        receipts.iter().any(|receipt| {
+            requirement
+                .assignments
+                .get(&receipt.reviewer_role)
+                .is_some_and(|expected| expected != &receipt.reviewer_principal_id)
+        })
+    };
+    if requirement.assignments_match_roles() == false && !requirement.assignments.is_empty() {
+        return Ok((
+            crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![
+                    "reviewer plan does not bind every required role to an authenticated principal"
+                        .into(),
+                ],
+            },
+            None,
+        ));
+    }
+    if assignment_mismatch {
+        return Ok((
+            crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![
+                    "reviewer principal does not match the frozen role assignment".into(),
+                ],
+            },
+            None,
+        ));
+    }
+
+    let mut gate_reviewers = Vec::new();
+    let mut repair_reviewer = None;
+    let mut critical_finding = false;
+    let mut blocking_on_pass = false;
+    for entry in &evidence.receipts {
+        let receipt = &entry.receipt;
+        let result = canonical_receipt_result(receipt.result);
+        let evidence_kind = canonical_receipt_evidence(receipt.evidence);
+        gate_reviewers.push(crate::quality::ReviewerReceipt {
+            receipt_id: receipt.receipt_id.clone(),
+            principal_id: receipt.reviewer_principal_id.clone(),
+            action_spec_hash: candidate.action_spec_sha256.clone(),
+            candidate_commit_sha: candidate.commit_sha.clone(),
+            candidate_tree_sha: candidate.tree_sha.clone(),
+            result,
+            evidence: evidence_kind,
+        });
+        critical_finding |= receipt.findings.iter().any(|finding| {
+            finding.severity == crate::agent_runtime::review_fleet::ReviewSeverity::Critical
+                && finding.status != crate::planning::FindingStatus::Refuted
+        });
+        blocking_on_pass |= receipt.result
+            == crate::agent_runtime::review_fleet::ReviewResult::Pass
+            && receipt.findings.iter().any(|finding| {
+                matches!(
+                    finding.severity,
+                    crate::agent_runtime::review_fleet::ReviewSeverity::Blocking
+                        | crate::agent_runtime::review_fleet::ReviewSeverity::Critical
+                ) && finding.status != crate::planning::FindingStatus::Refuted
+            });
+        let findings = canonical_repair_findings(&receipt.receipt_id, &receipt.findings);
+        if !findings.is_empty() && repair_reviewer.is_none() {
+            repair_reviewer = Some(synthetic_canonical_reviewer_record(
+                candidate,
+                &receipt.receipt_id,
+                &receipt.reviewer_principal_id,
+                result,
+                evidence_kind,
+                findings,
+            ));
+        }
+    }
+    if let Some(entry) = &evidence.combined {
+        let receipt = &entry.receipt;
+        let result = canonical_receipt_result(receipt.result);
+        let evidence_kind = canonical_receipt_evidence(receipt.evidence);
+        gate_reviewers.push(crate::quality::ReviewerReceipt {
+            receipt_id: receipt.receipt_id.clone(),
+            principal_id: receipt.reviewer_principal_id.clone(),
+            action_spec_hash: candidate.action_spec_sha256.clone(),
+            candidate_commit_sha: candidate.commit_sha.clone(),
+            candidate_tree_sha: candidate.tree_sha.clone(),
+            result,
+            evidence: evidence_kind,
+        });
+        critical_finding |= receipt.findings.iter().any(|finding| {
+            finding.severity == crate::agent_runtime::review_fleet::ReviewSeverity::Critical
+                && finding.status != crate::planning::FindingStatus::Refuted
+        });
+        blocking_on_pass |= receipt.result
+            == crate::agent_runtime::review_fleet::ReviewResult::Pass
+            && receipt.findings.iter().any(|finding| {
+                matches!(
+                    finding.severity,
+                    crate::agent_runtime::review_fleet::ReviewSeverity::Blocking
+                        | crate::agent_runtime::review_fleet::ReviewSeverity::Critical
+                ) && finding.status != crate::planning::FindingStatus::Refuted
+            });
+        let findings = canonical_repair_findings(&receipt.receipt_id, &receipt.findings);
+        if !findings.is_empty() && repair_reviewer.is_none() {
+            repair_reviewer = Some(synthetic_canonical_reviewer_record(
+                candidate,
+                &receipt.receipt_id,
+                &receipt.reviewer_principal_id,
+                result,
+                evidence_kind,
+                findings,
+            ));
+        }
+    }
+    let reviewer_refs = gate_reviewers.iter().collect::<Vec<_>>();
+    let mut decision = crate::quality::evaluate_quality_gate_with_reviewers(
+        &FrozenActionSpec {
+            hash: candidate.action_spec_sha256.clone(),
+        },
+        &crate::quality::CandidateRevision {
+            commit_sha: candidate.commit_sha.clone(),
+            tree_sha: candidate.tree_sha.clone(),
+            action_spec_hash: candidate.action_spec_sha256.clone(),
+        },
+        &candidate.implementer_id,
+        Some(&to_verifier_receipt(verifier)),
+        &reviewer_refs,
+        policy,
+    );
+    if critical_finding
+        && matches!(
+            decision.outcome,
+            GateOutcome::Accepted | GateOutcome::RepairRequired
+        )
+    {
+        decision = crate::quality::GateDecision {
+            outcome: GateOutcome::HumanRequired,
+            reasons: vec!["critical review finding requires human review".into()],
+        };
+    }
+    if blocking_on_pass && decision.outcome == GateOutcome::Accepted {
+        decision = crate::quality::GateDecision {
+            outcome: GateOutcome::RepairRequired,
+            reasons: vec!["reviewer approval contradicts a blocking finding".into()],
+        };
+    }
+    Ok((decision, repair_reviewer))
+}
+
+async fn evaluate_legacy_gate_decision(
     connection: &mut SqliteConnection,
     candidate_id: &str,
     candidate: &CandidateRecord,
-) -> Result<Option<EvaluatedGate>, Error> {
-    let verifier = load_receipt_by_role(connection, candidate_id, QualityRole::Verifier).await?;
-    let Some(verifier) = verifier.as_ref() else {
-        return Ok(None);
-    };
-    let reviewer_records =
-        load_receipts_by_role(connection, candidate_id, QualityRole::Reviewer).await?;
-    let requirement = reviewer_requirement_for_candidate(connection, candidate_id).await?;
+    verifier: &QualityReceiptRecord,
+    reviewer_records: &[QualityReceiptRecord],
+    requirement: &ReviewerRequirement,
+    policy: GatePolicy,
+) -> Result<Option<(crate::quality::GateDecision, Option<QualityReceiptRecord>)>, Error> {
+    if reviewer_records
+        .iter()
+        .any(|receipt| receipt.mechanism.is_model_backed())
+    {
+        return Ok(Some((
+            crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![
+                    "REVIEW_RECEIPT_INVALID: legacy model-backed reviewer receipts are not accepted; canonical reviewer evidence is a role verdict".into(),
+                ],
+            },
+            None,
+        )));
+    }
     let reviewer_failed = reviewer_records.iter().any(|receipt| {
         matches!(
             receipt.result,
@@ -2049,22 +2395,15 @@ async fn evaluate_gate_decision(
     let mut assignment_mismatch = false;
     let mut unrequired_role = false;
     let mut roleless_receipt = false;
-    for receipt in &reviewer_records {
-        // The same principal never counts twice, even if historical or
-        // malformed rows exist.
+    for receipt in reviewer_records {
         principals.insert(receipt.principal_id.as_str());
         let Some(role) = receipt.reviewer_role else {
-            // A legacy receipt with no role cannot be silently included once
-            // the frozen plan requires role coverage.
             if !requirement.roles.is_empty() {
                 roleless_receipt = true;
             }
             continue;
         };
         if !requirement.roles.is_empty() && !requirement.roles.contains(&role) {
-            // A historical or foreign receipt for a role outside the frozen
-            // plan is not ignored: it makes the Gate fail closed. A legacy
-            // candidate with no frozen role requirement accepts any role.
             unrequired_role = true;
             continue;
         }
@@ -2079,8 +2418,6 @@ async fn evaluate_gate_decision(
         && !assignment_mismatch
         && principals.len() >= requirement.count
         && covered_roles.len() >= requirement.roles.len();
-
-    let (policy, risk_class) = load_gate_policy(connection, candidate_id).await?;
     let reviewer_values = reviewer_records
         .iter()
         .map(to_reviewer_receipt)
@@ -2100,21 +2437,6 @@ async fn evaluate_gate_decision(
         &reviewer_refs,
         policy,
     );
-    if let Some(oracle) = acceptance_oracle_for_candidate_in_tx(connection, candidate_id).await? {
-        if let Err(error) = oracle.validate() {
-            decision = crate::quality::GateDecision {
-                outcome: GateOutcome::Blocked,
-                reasons: vec![format!("acceptance oracle is invalid: {error}")],
-            };
-        } else if let Err(error) = oracle.verify_digest(&verifier.oracle_digest) {
-            decision = crate::quality::GateDecision {
-                outcome: GateOutcome::NotTested,
-                reasons: vec![format!(
-                    "verifier receipt acceptance oracle digest is missing or mismatched: {error}"
-                )],
-            };
-        }
-    }
     if !reviewer_records.is_empty() && assignment_set_invalid {
         decision = crate::quality::GateDecision {
             outcome: GateOutcome::Blocked,
@@ -2141,11 +2463,6 @@ async fn evaluate_gate_decision(
             reasons: vec!["reviewer principal does not match the frozen role assignment".into()],
         };
     }
-    // A passing reviewer set waits until the deterministic plan's reviewer
-    // count and required role coverage are satisfied, so an incoming
-    // independent reviewer cannot be invalidated by an early Gate. A failing
-    // verifier or reviewer, malformed evidence or an unknown receipt still
-    // decides immediately.
     if !coverage_ok && !reviewer_failed {
         let only_missing_reviewer = decision.outcome == GateOutcome::NotTested
             && decision
@@ -2156,10 +2473,7 @@ async fn evaluate_gate_decision(
             return Ok(None);
         }
     }
-    for reviewer in &reviewer_records {
-        // A critical finding is a hard human stop even if a malformed or
-        // historical receipt also claimed PASS. A PASS with a blocking finding
-        // is contradictory and can never accept the candidate.
+    for reviewer in reviewer_records {
         if reviewer
             .findings
             .iter()
@@ -2186,15 +2500,9 @@ async fn evaluate_gate_decision(
             };
         }
     }
-    // Every reviewer finding is a durable disposition. A missing or OPEN
-    // disposition blocks acceptance even when the reviewer receipt itself
-    // passed; the finding must be repaired, resolved with evidence or refuted
-    // by an authenticated owner. Informational findings on a passing, executed
-    // review are observations: they remain visible in the receipt and
-    // disposition ledger but do not block an otherwise accepted Gate.
     let mut open_findings = 0usize;
     let mut observations = 0usize;
-    for reviewer in &reviewer_records {
+    for reviewer in reviewer_records {
         for finding in &reviewer.findings {
             if informational_observation(reviewer, finding) {
                 observations += 1;
@@ -2228,71 +2536,6 @@ async fn evaluate_gate_decision(
             "{observations} informational reviewer finding(s) recorded as observations"
         ));
     }
-    match reviewer_selection_for_candidate_in_tx(connection, candidate_id).await {
-        Ok(ReviewerSelection::Deterministic) => {
-            if decision.outcome == GateOutcome::Accepted
-                && reviewer_records
-                    .iter()
-                    .any(|receipt| receipt.mechanism.is_model_backed())
-            {
-                decision = crate::quality::GateDecision {
-                    outcome: GateOutcome::NotTested,
-                    reasons: vec![
-                        "semantic review route is unavailable; model-backed reviewer evidence is not accepted"
-                            .into(),
-                    ],
-                };
-            }
-        }
-        Ok(selection) => {
-            if decision.outcome == GateOutcome::Accepted
-                && reviewer_records
-                    .iter()
-                    .any(|receipt| !receipt.mechanism.is_model_backed())
-            {
-                let expected = match selection {
-                    ReviewerSelection::Chat { .. } => "MODEL",
-                    ReviewerSelection::Native { .. } => "CODEX_APP_SERVER",
-                    ReviewerSelection::Deterministic => unreachable!(),
-                };
-                decision = crate::quality::GateDecision {
-                    outcome: GateOutcome::NotTested,
-                    reasons: vec![format!(
-                        "reviewer mechanism does not match the frozen {expected} route"
-                    )],
-                };
-            }
-        }
-        Err(Error::Unavailable(reason)) => {
-            if decision.outcome == GateOutcome::Accepted {
-                if !candidate_has_frozen_profile(connection, candidate_id).await?
-                    && reviewer_records
-                        .iter()
-                        .all(|receipt| !receipt.mechanism.is_model_backed())
-                {
-                    // Legacy Campaign without a frozen Execution Profile keeps
-                    // deterministic pre-review compatibility. Any model-backed
-                    // receipt still fails closed explicitly below.
-                } else if reviewer_records
-                    .iter()
-                    .any(|receipt| receipt.mechanism.is_model_backed())
-                {
-                    decision = crate::quality::GateDecision {
-                        outcome: GateOutcome::NotTested,
-                        reasons: vec![format!(
-                            "{reason}; model-backed reviewer evidence is not accepted"
-                        )],
-                    };
-                } else {
-                    decision = crate::quality::GateDecision {
-                        outcome: GateOutcome::NotTested,
-                        reasons: vec![reason],
-                    };
-                }
-            }
-        }
-        Err(error) => return Err(error),
-    }
     if reviewer_records.is_empty()
         && decision
             .reasons
@@ -2300,6 +2543,137 @@ async fn evaluate_gate_decision(
             .any(|reason| reason == "independent reviewer receipt is missing")
     {
         return Ok(None);
+    }
+    let repair_reviewer = reviewer_records
+        .iter()
+        .find(|reviewer| {
+            reviewer
+                .findings
+                .iter()
+                .any(|finding| is_actionable_finding(reviewer, finding))
+        })
+        .cloned();
+    Ok(Some((decision, repair_reviewer)))
+}
+
+async fn evaluate_gate_decision(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+    candidate: &CandidateRecord,
+) -> Result<Option<EvaluatedGate>, Error> {
+    let verifier = load_receipt_by_role(connection, candidate_id, QualityRole::Verifier).await?;
+    let Some(verifier) = verifier.as_ref() else {
+        return Ok(None);
+    };
+    let reviewer_records =
+        load_receipts_by_role(connection, candidate_id, QualityRole::Reviewer).await?;
+    let requirement = reviewer_requirement_for_candidate(connection, candidate_id).await?;
+    let (policy, risk_class) = load_gate_policy(connection, candidate_id).await?;
+    let campaign_id: (String,) = sqlx::query_as::query_as(
+        "SELECT r.campaign_id FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         WHERE cd.id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    let canonical =
+        match load_canonical_review_evidence(connection, &campaign_id.0, candidate).await {
+            Ok(canonical) => canonical,
+            Err(Error::QualityReceipt { code, message }) => {
+                let decision = crate::quality::GateDecision {
+                    outcome: GateOutcome::Blocked,
+                    reasons: vec![format!("{code}: {message}")],
+                };
+                let decision = crate::quality::apply_salvage_review_policy(
+                    decision,
+                    candidate.final_source,
+                    risk_class.as_deref(),
+                );
+                return Ok(Some(EvaluatedGate {
+                    decision,
+                    verifier: verifier.clone(),
+                    reviewers: Vec::new(),
+                    canonical_verdict_ids: Vec::new(),
+                    repair_reviewer: None,
+                }));
+            }
+            Err(error) => return Err(error),
+        };
+    let legacy_model_receipt = reviewer_records
+        .iter()
+        .any(|receipt| receipt.mechanism.is_model_backed());
+
+    let (mut decision, legacy_linked, canonical_verdict_ids, repair_reviewer) = if let Some(
+        canonical,
+    ) =
+        canonical.as_ref()
+    {
+        if legacy_model_receipt {
+            (
+                    crate::quality::GateDecision {
+                        outcome: GateOutcome::Blocked,
+                        reasons: vec![
+                            "REVIEW_RECEIPT_INVALID: legacy model-backed reviewer receipts are not accepted".into(),
+                        ],
+                    },
+                    Vec::new(),
+                    canonical.verdict_ids(),
+                    None,
+                )
+        } else {
+            let (decision, repair_reviewer) = evaluate_canonical_review_gate(
+                connection,
+                candidate,
+                verifier,
+                canonical,
+                &requirement,
+                policy,
+            )
+            .await?;
+            (
+                decision,
+                Vec::new(),
+                canonical.verdict_ids(),
+                repair_reviewer,
+            )
+        }
+    } else {
+        let Some((decision, repair_reviewer)) = evaluate_legacy_gate_decision(
+            connection,
+            candidate_id,
+            candidate,
+            verifier,
+            &reviewer_records,
+            &requirement,
+            policy,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        (
+            decision,
+            reviewer_records.clone(),
+            Vec::new(),
+            repair_reviewer,
+        )
+    };
+    if let Some(oracle) = acceptance_oracle_for_candidate_in_tx(connection, candidate_id).await? {
+        if let Err(error) = oracle.validate() {
+            decision = crate::quality::GateDecision {
+                outcome: GateOutcome::Blocked,
+                reasons: vec![format!("acceptance oracle is invalid: {error}")],
+            };
+        } else if let Err(error) = oracle.verify_digest(&verifier.oracle_digest) {
+            decision = crate::quality::GateDecision {
+                outcome: GateOutcome::NotTested,
+                reasons: vec![format!(
+                    "verifier receipt acceptance oracle digest is missing or mismatched: {error}"
+                )],
+            };
+        }
     }
     decision = crate::quality::apply_salvage_review_policy(
         decision,
@@ -2309,7 +2683,9 @@ async fn evaluate_gate_decision(
     Ok(Some(EvaluatedGate {
         decision,
         verifier: verifier.clone(),
-        reviewers: reviewer_records,
+        reviewers: legacy_linked,
+        canonical_verdict_ids,
+        repair_reviewer,
     }))
 }
 
@@ -2345,6 +2721,16 @@ async fn decide_gate(
         .execute(&mut *connection)
         .await?;
     }
+    for verdict_id in &evaluated.canonical_verdict_ids {
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO gate_decision_role_verdicts (candidate_id,verdict_id)
+             VALUES (?1,?2)",
+        )
+        .bind(&gate.candidate_id)
+        .bind(verdict_id)
+        .execute(&mut *connection)
+        .await?;
+    }
     record_event(
         connection,
         candidate_id,
@@ -2353,12 +2739,7 @@ async fn decide_gate(
     )
     .await?;
     project_gate_to_run(connection, candidate_id, &gate).await?;
-    if let Some(reviewer) = evaluated.reviewers.iter().find(|reviewer| {
-        reviewer
-            .findings
-            .iter()
-            .any(|finding| is_actionable_finding(reviewer, finding))
-    }) {
+    if let Some(reviewer) = evaluated.repair_reviewer.as_ref() {
         record_gate_repair_authorization(
             connection,
             &gate,
@@ -2386,6 +2767,26 @@ async fn reevaluate_gate_for_candidate_in_tx(
     if current.outcome == evaluated.decision.outcome
         && current.reasons == evaluated.decision.reasons
     {
+        for reviewer in &evaluated.reviewers {
+            sqlx::query::query(
+                "INSERT OR IGNORE INTO gate_decision_reviewers (candidate_id,reviewer_receipt_id)
+                 VALUES (?1,?2)",
+            )
+            .bind(candidate_id)
+            .bind(&reviewer.receipt_id)
+            .execute(&mut *connection)
+            .await?;
+        }
+        for verdict_id in &evaluated.canonical_verdict_ids {
+            sqlx::query::query(
+                "INSERT OR IGNORE INTO gate_decision_role_verdicts (candidate_id,verdict_id)
+                 VALUES (?1,?2)",
+            )
+            .bind(candidate_id)
+            .bind(verdict_id)
+            .execute(&mut *connection)
+            .await?;
+        }
         return Ok(Some(current));
     }
     let gate = GateRecord {
@@ -2405,6 +2806,26 @@ async fn reevaluate_gate_for_candidate_in_tx(
     .bind(&gate.decided_at)
     .execute(&mut *connection)
     .await?;
+    for reviewer in &evaluated.reviewers {
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO gate_decision_reviewers (candidate_id,reviewer_receipt_id)
+             VALUES (?1,?2)",
+        )
+        .bind(candidate_id)
+        .bind(&reviewer.receipt_id)
+        .execute(&mut *connection)
+        .await?;
+    }
+    for verdict_id in &evaluated.canonical_verdict_ids {
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO gate_decision_role_verdicts (candidate_id,verdict_id)
+             VALUES (?1,?2)",
+        )
+        .bind(candidate_id)
+        .bind(verdict_id)
+        .execute(&mut *connection)
+        .await?;
+    }
     record_event(
         connection,
         candidate_id,

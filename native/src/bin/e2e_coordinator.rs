@@ -946,11 +946,6 @@ async fn settings_stage(
         )
         .await?;
     }
-    api.put(
-        "/settings/runtime",
-        serde_json::json!({"semanticReviewEnabled": true}),
-    )
-    .await?;
     let profile = api
         .post(
             "/execution-profiles",
@@ -1210,8 +1205,8 @@ async fn gate_stage(state_path: &Path, common: &Common, timeout: Duration) -> Re
         .iter()
         .find(|r| r.get("role").and_then(Value::as_str) == Some("reviewer"))
         .ok_or_else(|| "reviewer receipt is missing".to_string())?;
-    if reviewer.get("mechanism").and_then(Value::as_str) != Some("MODEL") {
-        return Err("reviewer provenance is not MODEL".into());
+    if reviewer.get("mechanism").and_then(Value::as_str) != Some("DETERMINISTIC") {
+        return Err("reviewer provenance is not DETERMINISTIC".into());
     }
     let candidates = api.get("/candidates").await?;
     let candidate = candidates
@@ -2480,7 +2475,7 @@ mod tests {
                 }
                 ("GET", "/quality/candidates/11111111-1111-4111-8111-111111111111/receipts") => (
                     200,
-                    r#"[{"receipt_id":"verifier-receipt","role":"verifier","mechanism":"MODEL","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"receipt_id":"reviewer-receipt","role":"reviewer","mechanism":"MODEL","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]"#,
+                    r#"[{"receipt_id":"verifier-receipt","role":"verifier","mechanism":"DETERMINISTIC","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"receipt_id":"reviewer-receipt","role":"reviewer","mechanism":"DETERMINISTIC","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]"#,
                 ),
                 (
                     "GET",

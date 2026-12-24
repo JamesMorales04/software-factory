@@ -1189,10 +1189,6 @@ fn office_api_router(app: Arc<App>) -> Router {
         .route("/setup/status", get(setup_status))
         .route("/settings/providers", get(provider_settings_list))
         .route(
-            "/settings/runtime",
-            get(runtime_settings).put(update_runtime_settings),
-        )
-        .route(
             "/settings/providers/{provider}",
             axum::routing::put(update_provider_settings),
         )
@@ -1694,10 +1690,6 @@ fn api_router(app: Arc<App>) -> Router {
             get(subscription_funding_readiness),
         )
         .route("/settings/providers", get(provider_settings_list))
-        .route(
-            "/settings/runtime",
-            get(runtime_settings).put(update_runtime_settings),
-        )
         .route("/quality/candidates/{id}/review-config", get(review_config))
         .route(
             "/settings/providers/{provider}",
@@ -2117,7 +2109,10 @@ fn api_router(app: Arc<App>) -> Router {
             "/worker/integrated_candidate",
             post(worker_integrated_candidate),
         )
-        .route("/quality/receipts", post(quality_receipt))
+        .route(
+            "/quality/deterministic-receipts",
+            post(deterministic_quality_receipt),
+        )
         .route("/model/calls", get(model_calls).post(model_call))
         .route("/model/calls/unresolved", get(unresolved_model_calls))
         .route("/model/calls/{id}/resolve", post(resolve_model_call))
@@ -2886,7 +2881,7 @@ fn api_error(error: Error) -> Response {
             factory_native::execution_policy::SubscriptionFundingRefusal::InvalidEvidence,
         ) => StatusCode::FORBIDDEN,
         Error::SubscriptionFunding(_) => StatusCode::SERVICE_UNAVAILABLE,
-        Error::PortableConfig(_) => StatusCode::BAD_REQUEST,
+        Error::PortableConfig(_) | Error::QualityReceipt { .. } => StatusCode::BAD_REQUEST,
         Error::Sqlx(_) | Error::Migrate(_) | Error::File(_) => StatusCode::INTERNAL_SERVER_ERROR,
         Error::AgentRole(ref error) => match error {
             factory_native::agent_roles::AgentRoleError::UnknownRole(_) => StatusCode::NOT_FOUND,
@@ -2932,6 +2927,9 @@ fn api_error(error: Error) -> Response {
             Json(json!({"error": error.to_string(), "code": error.code()})),
         )
             .into_response();
+    }
+    if let Error::QualityReceipt { code, message } = &error {
+        return (status, Json(json!({"error": message, "code": code}))).into_response();
     }
     if let Error::AgentRole(error) = &error {
         return (
@@ -3001,12 +2999,6 @@ struct ProviderSettingsInput {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct RuntimeSettingsInput {
-    semantic_review_enabled: bool,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkerProviderQuery {
     provider: String,
@@ -3014,34 +3006,6 @@ struct WorkerProviderQuery {
     worker_id: String,
     attempt_id: String,
     generation: i64,
-}
-
-async fn runtime_settings(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    match app.db.factory_settings().await {
-        Ok(settings) => Json(settings).into_response(),
-        Err(error) => api_error(error),
-    }
-}
-
-async fn update_runtime_settings(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(input): Json<RuntimeSettingsInput>,
-) -> Response {
-    if !authorized(&headers, &app.operator_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    match app
-        .db
-        .update_factory_settings(input.semantic_review_enabled, "office-operator")
-        .await
-    {
-        Ok(settings) => Json(settings).into_response(),
-        Err(error) => api_error(error),
-    }
 }
 
 async fn review_config(
@@ -12319,7 +12283,11 @@ async fn model_call(
     }
 }
 
-async fn quality_receipt(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn deterministic_quality_receipt(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let Some(identity) = quality_identity(&app, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -29746,7 +29714,7 @@ mod tests {
         };
         let wrong_principal = axum::http::Request::builder()
             .method("POST")
-            .uri("/quality/receipts")
+            .uri("/quality/deterministic-receipts")
             .header("content-type", "application/json")
             .header(
                 "authorization",
@@ -29761,7 +29729,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let wrong_role = axum::http::Request::builder()
             .method("POST")
-            .uri("/quality/receipts")
+            .uri("/quality/deterministic-receipts")
             .header("content-type", "application/json")
             .header(
                 "authorization",
@@ -29815,7 +29783,7 @@ mod tests {
         let router = build_router(app);
         let request = axum::http::Request::builder()
             .method("POST")
-            .uri("/quality/receipts")
+            .uri("/quality/deterministic-receipts")
             .header("content-type", "application/json")
             .body(axum::body::Body::from("{}"))
             .unwrap();
@@ -29825,7 +29793,7 @@ mod tests {
         );
         let request = axum::http::Request::builder()
             .method("POST")
-            .uri("/quality/receipts")
+            .uri("/quality/deterministic-receipts")
             .header("content-type", "application/json")
             .header("authorization", "Bearer operator-token")
             .body(axum::body::Body::from("{}"))
@@ -31721,7 +31689,6 @@ mod tests {
             "/core-api/auth/devices/audit",
             "/core-api/setup/status",
             "/core-api/settings/providers",
-            "/core-api/settings/runtime",
             "/core-api/settings/providers/opencode/audit",
             "/core-api/settings/providers/opencode/models",
             "/core-api/projects",
@@ -31778,7 +31745,6 @@ mod tests {
             );
         }
         let office_write_routes = [
-            ("PUT", "/core-api/settings/runtime"),
             ("PUT", "/core-api/settings/providers/opencode"),
             ("POST", "/core-api/settings/providers/unknown/test"),
             ("DELETE", "/core-api/settings/providers/unknown/credential"),
@@ -31855,11 +31821,11 @@ mod tests {
                 "Bearer bootstrap-bootstrap-bootstrap-1234",
             ),
             (
-                "/quality/receipts",
+                concat!("/quality/", "receipts"),
                 "Bearer verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
             ),
             (
-                "/core-api/quality/receipts",
+                concat!("/core-api/quality/", "receipts"),
                 "Bearer verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
             ),
             (
@@ -32788,7 +32754,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_calls_reject_free_role_prompts_and_runtime_review_setting_stays_on() {
+    async fn model_calls_reject_free_role_prompts_and_runtime_setting_route_is_removed() {
         use tower::ServiceExt;
         let path = std::env::temp_dir().join(format!(
             "factory-core-model-calls-restricted-{}.sqlite",
@@ -32796,17 +32762,20 @@ mod tests {
         ));
         let app = test_app(&path).await;
         let router = build_router(Arc::clone(&app));
-        let disabled = axum::http::Request::builder()
-            .method("PUT")
-            .uri("/settings/runtime")
-            .header("authorization", "Bearer operator-token")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(r#"{"semanticReviewEnabled":false}"#))
-            .unwrap();
-        assert_eq!(
-            router.clone().oneshot(disabled).await.unwrap().status(),
-            StatusCode::CONFLICT
-        );
+        for method in ["GET", "PUT"] {
+            let removed = axum::http::Request::builder()
+                .method(method)
+                .uri("/settings/runtime")
+                .header("authorization", "Bearer operator-token")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(r#"{}"#))
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(removed).await.unwrap().status(),
+                StatusCode::NOT_FOUND,
+                "{method} /settings/runtime"
+            );
+        }
         for role in ["lead", "agent"] {
             let request = axum::http::Request::builder()
                 .method("POST")
@@ -40685,16 +40654,6 @@ mod tests {
                 .enable_test_subscription_fixture_mode()
                 .await
                 .unwrap();
-            let (status, enabled) = send(
-                &fixture.router,
-                "PUT",
-                "/settings/runtime",
-                Some(json!({
-                    "semanticReviewEnabled": true,
-                })),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{enabled}");
             let (status, _) = enable_policy(&fixture).await;
             assert_eq!(status, StatusCode::CREATED);
 
@@ -43739,15 +43698,14 @@ mod tests {
                     .to_string(),
                 ),
             ] {
-                let model_backed = role == "reviewer";
                 sqlx::query::query(
                     "INSERT INTO quality_receipts
                      (receipt_id,candidate_id,role,principal_id,reviewer_role,action_spec_sha256,
                       commit_sha,tree_sha,result,evidence,findings_json,mechanism,model_provider,
                       model_name,model_reservation_id,model_request_sha256,input_tokens,
                       output_tokens,total_tokens,cost_micros,usage_known,received_at)
-                     VALUES (?1,?2,?3,?4,'',?5,?6,?7,'PASS','EXECUTED',?8,?10,?11,
-                             ?12,?13,?14,?15,?15,?15,0,?15,?9)",
+                     VALUES (?1,?2,?3,?4,'',?5,?6,?7,'PASS','EXECUTED',?8,'DETERMINISTIC',
+                             '','','','',0,0,0,0,0,?9)",
                 )
                 .bind(receipt_id)
                 .bind(&candidate_id)
@@ -43758,24 +43716,6 @@ mod tests {
                 .bind("b".repeat(40))
                 .bind(findings)
                 .bind(&now)
-                .bind(if model_backed {
-                    "MODEL"
-                } else {
-                    "DETERMINISTIC"
-                })
-                .bind(if model_backed { "opencode-go" } else { "" })
-                .bind(if model_backed {
-                    "deepseek-v4.1-flash"
-                } else {
-                    ""
-                })
-                .bind(if model_backed { "reservation-1" } else { "" })
-                .bind(if model_backed {
-                    "c".repeat(64)
-                } else {
-                    String::new()
-                })
-                .bind(if model_backed { 1_i64 } else { 0_i64 })
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -47728,7 +47668,7 @@ mod tests {
             let (status, missing) = send_as(
                 &fixture.router,
                 "POST",
-                "/quality/receipts",
+                "/quality/deterministic-receipts",
                 "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
                 Some(receipt("oracle-receipt-missing", None)),
             )
@@ -47738,7 +47678,7 @@ mod tests {
             let (status, mismatch) = send_as(
                 &fixture.router,
                 "POST",
-                "/quality/receipts",
+                "/quality/deterministic-receipts",
                 "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
                 Some(receipt("oracle-receipt-mismatch", Some(&"c".repeat(64)))),
             )
@@ -47748,7 +47688,7 @@ mod tests {
             let (status, accepted) = send_as(
                 &fixture.router,
                 "POST",
-                "/quality/receipts",
+                "/quality/deterministic-receipts",
                 "verifier-token-aaaaaaaaaaaaaaaaaaaaaaaa",
                 Some(receipt("oracle-receipt-valid", Some(&digest))),
             )

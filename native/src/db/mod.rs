@@ -67,6 +67,8 @@ pub enum Error {
     AgentTool(#[from] crate::agent_tools::AgentToolError),
     #[error("portable configuration: {0}")]
     PortableConfig(#[from] crate::portable_config::PortableConfigError),
+    #[error("quality receipt rejected ({code}): {message}")]
+    QualityReceipt { code: String, message: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1336,6 +1338,7 @@ pub use agentic_plans::{
     AgenticSpecIssueRecord, AgenticSpecPublicationRecord, AgenticSpecRecord,
     AgenticWorkGraphRecord, NewAgenticSpecDraft, NewAgenticSpecPublication, NewAgenticWorkGraph,
 };
+pub use project_configs::NewProjectConfig;
 pub use provider_extra_usage::{
     DeclareProviderExtraUsage, DeclaredProviderExtraUsage, ProviderExtraUsageDeclaration,
 };
@@ -1344,10 +1347,8 @@ pub use subscription_admissions::{
     OwnerExtraUsageBinding, ScopeAdmissionRecord, ScopeAdmissionWrite,
     subscription_request_fingerprint,
 };
-mod runtime_settings;
-pub use project_configs::NewProjectConfig;
-pub use runtime_settings::FactorySettings;
 mod projects;
+mod runtime_settings;
 pub use projects::{ProjectCampaignSummary, ProjectDiscoveryRecord, RegisterProjectSource};
 mod planning;
 #[cfg(feature = "test-support")]

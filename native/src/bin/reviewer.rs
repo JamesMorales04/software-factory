@@ -182,7 +182,7 @@ async fn run_candidate(
     let outcome = deterministic_outcome(inspection).await?;
     let receipt = config
         .client
-        .post(config.core.join("quality/receipts")?)
+        .post(config.core.join("quality/deterministic-receipts")?)
         .bearer_auth(&config.token)
         .json(&json!({
             "candidate_id": candidate_id,

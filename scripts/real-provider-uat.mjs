@@ -1251,13 +1251,6 @@ export async function preflight(client, gate) {
     `${gate.provider} catalog rejected the stored credential`,
   );
 
-  const runtime = await client.get("/settings/runtime");
-  assert(
-    runtime.payload?.semanticReviewEnabled === true,
-    "SEMANTIC_REVIEW_DISABLED",
-    "review scheduling is disabled; the independent reviewer would be DETERMINISTIC, not a real MODEL reviewer",
-  );
-
   const workers = await client.get("/workers");
   assert(
     Array.isArray(workers.payload) && workers.payload.length > 0,
@@ -1289,9 +1282,6 @@ export async function preflight(client, gate) {
       models: Array.isArray(catalogPayload.models)
         ? catalogPayload.models.filter((item) => item === gate.model)
         : [],
-    },
-    runtime: {
-      semanticReviewEnabled: runtime.payload.semanticReviewEnabled === true,
     },
     workers: workers.payload.map((worker) => worker.worker_id ?? worker.workerId ?? "unknown"),
     subscription: {
@@ -2051,13 +2041,21 @@ async function finishExecution(client, gate, state, pre, startedAt, projection) 
     "the verifier receipt is not bound to the exact candidate commit/tree",
   );
   assert(reviewer.result === "PASS", "REVIEWER_NOT_PASS", `reviewer result is ${reviewer.result}`);
-  assert(reviewer.mechanism === "MODEL", "REVIEWER_NOT_MODEL", `reviewer mechanism is ${reviewer.mechanism}`);
   assert(
-    reviewer.model_provider === gate.provider && reviewer.model_name === gate.model,
-    "REVIEWER_ROUTE_MISMATCH",
-    "the reviewer receipt does not name the authorized provider/model",
+    reviewer.mechanism === "DETERMINISTIC",
+    "REVIEWER_NOT_DETERMINISTIC",
+    `reviewer mechanism is ${reviewer.mechanism}`,
   );
-  assert(reviewer.usage_known === true, "REVIEWER_USAGE_UNKNOWN", "the reviewer receipt has unknown usage");
+  assert(
+    reviewer.model_provider === "" && reviewer.model_name === "",
+    "REVIEWER_MODEL_PROVENANCE_FORBIDDEN",
+    "a deterministic reviewer receipt cannot carry model provenance",
+  );
+  assert(
+    reviewer.usage_known === false,
+    "REVIEWER_USAGE_UNEXPECTED",
+    "a deterministic reviewer receipt carries no model usage",
+  );
   assert(
     reviewer.commit_sha === candidate.commit_sha && reviewer.tree_sha === candidate.tree_sha,
     "REVIEWER_BINDING_MISMATCH",

@@ -956,7 +956,7 @@ async fn failing_frozen_check_produces_repair_required_gate_not_accepted() {
     assert_eq!(gate["outcome"], "REPAIR_REQUIRED");
 
     let reviewer = client
-        .post(format!("{base_url}/quality/receipts"))
+        .post(format!("{base_url}/quality/deterministic-receipts"))
         .bearer_auth(REVIEWER_TOKEN)
         .json(&json!({
             "candidate_id": candidate_id,

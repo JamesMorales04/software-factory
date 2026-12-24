@@ -2059,6 +2059,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn canonical_reviewer_agent_model_calls_feed_the_reviewer_stage_metrics() {
+        let (path, db) = temp_db("canonical-reviewer-calls").await;
+        seed_project_action_campaign(&db).await;
+        seed_accepted_cycle(&db).await;
+        sqlx::query::query(
+            "INSERT INTO model_call_reservations
+             (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+              purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+              max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
+              response_text,state,expires_at_ms,created_at,updated_at)
+             VALUES ('reviewer-call','AGENT','reviewer:1','project','campaign','attempt',
+                     'opencode','deepseek-v4.1-flash',
+                     'agent:reviewer:factory.review_receipt.v1',?1,4000,2000,6000,1000,
+                     100,20,120,7,1,'{}','SETTLED',0,
+                     '2026-11-24T10:00:05Z','2026-11-24T10:00:05Z')",
+        )
+        .bind("d".repeat(64))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let view = db.campaign_stage_telemetry("campaign").await.unwrap();
+        let reviewer = stage(&view, Stage::Reviewer);
+        assert_eq!(reviewer.usage.calls, 1);
+        assert_eq!(reviewer.usage.measured_calls, 1);
+        assert_eq!(reviewer.usage.input_tokens, 100);
+        assert_eq!(reviewer.usage.output_tokens, 20);
+        assert_eq!(reviewer.usage.cost_micros, 7);
+        assert_eq!(reviewer.usage.coverage, UsageCoverage::Known);
+        assert_eq!(reviewer.retries, 0);
+
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn unknown_campaign_is_not_found() {
         let (path, db) = temp_db("missing").await;
         assert!(matches!(

@@ -538,7 +538,7 @@ def gate(context: Context) -> None:
     reviewer = next((receipt for receipt in receipts if receipt.get("role") == "reviewer"), None)
     require(verifier is not None, "intake verifier receipt is missing")
     require(reviewer is not None, "intake reviewer receipt is missing")
-    assert_equal(reviewer.get("mechanism"), "MODEL", "intake reviewer provenance")
+    assert_equal(reviewer.get("mechanism"), "DETERMINISTIC", "intake reviewer provenance")
 
     candidate_commit = next(
         (candidate["commit_sha"] for candidate in candidates if candidate["id"] == candidate_id),
@@ -706,10 +706,6 @@ def _configure_fixture_providers(context: Context) -> None:
             "enabled": True,
             "isDefault": True,
         },
-    )
-    context.api.put(
-        "/settings/runtime",
-        {"semanticReviewEnabled": True},
     )
 
 

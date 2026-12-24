@@ -2477,6 +2477,15 @@ pub fn validate_review_gate_receipts(
     required
         .validate()
         .map_err(ReviewFleetError::FleetInvalid)?;
+    floor
+        .validate()
+        .map_err(|error| ReviewFleetError::FleetInvalid(error.to_string()))?;
+    let floor_roles = floor
+        .required_specializations
+        .iter()
+        .map(|specialization| ReviewerRole::from(*specialization))
+        .collect::<BTreeSet<_>>();
+    let plan_roles = required.required.iter().copied().collect::<BTreeSet<_>>();
     let requires_independent = floor.minimum_mode == ReviewMode::Independent;
     if let Some(combined) = combined {
         if requires_independent {
@@ -2491,6 +2500,11 @@ pub fn validate_review_gate_receipts(
                 detail: "a review cannot mix one combined receipt with independent receipts".into(),
             });
         }
+        // Shape/domain validation stays first: a malformed mode or duplicate
+        // specialization is a REVIEW_RECEIPT_INVALID receipt before Gate policy
+        // compares it with the frozen plan. The policy branches below keep
+        // REVIEW_MODE_INSUFFICIENT / REVIEW_PLAN_INCOMPLETE for well-formed
+        // receipts or plans that omit a mandatory floor specialization.
         let combined_raw =
             serde_json::to_vec(combined).map_err(|_| ReviewFleetError::ReceiptRejected {
                 code: "REVIEW_RECEIPT_INVALID",
@@ -2502,6 +2516,12 @@ pub fn validate_review_gate_receipts(
                 detail: error.to_string(),
             },
         )?;
+        if !floor_roles.is_subset(&plan_roles) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_PLAN_INCOMPLETE",
+                detail: "the frozen reviewer plan omits a mandatory floor specialization".into(),
+            });
+        }
         if combined.reviewer_mode != output_contracts::ReviewMode::Combined {
             return Err(ReviewFleetError::ReceiptRejected {
                 code: "REVIEW_MODE_INSUFFICIENT",
@@ -2527,6 +2547,12 @@ pub fn validate_review_gate_receipts(
             ));
         }
         return Ok((ReviewMode::Combined, false));
+    }
+    if !floor_roles.is_subset(&plan_roles) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_PLAN_INCOMPLETE",
+            detail: "the frozen reviewer plan omits a mandatory floor specialization".into(),
+        });
     }
     if receipts.is_empty() {
         return Err(ReviewFleetError::ReceiptRejected {
@@ -4635,6 +4661,77 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+    }
+
+    #[test]
+    fn gate_floor_rejects_a_plan_that_omits_a_mandatory_specialization() {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        use crate::planning::ReviewerRole;
+
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: vec![ReviewerSpecialization::Security],
+        };
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], None, "implementer").unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+        let reduced_plan = ReviewerPlan {
+            roles: vec![ReviewerRole::Functional],
+            required: vec![ReviewerRole::Functional],
+            independent_principals: true,
+        };
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: vec![ReviewerSpecialization::CodeQuality],
+        };
+        let error = validate_review_gate_receipts(&floor, &reduced_plan, &[], None, "implementer")
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+    }
+
+    #[test]
+    fn combined_receipt_shape_validation_precedes_plan_policy_checks() {
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: Vec::new(),
+        };
+        // Strict combined-review schema domain validation runs first.
+        let mut wrong_mode = simple_combined(plan.required.clone());
+        wrong_mode.reviewer_mode = ReviewMode::Independent;
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&wrong_mode), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        let duplicate = simple_combined(vec![ReviewerRole::Functional, ReviewerRole::Functional]);
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&duplicate), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        let mut invalid = simple_combined(plan.required.clone());
+        invalid.schema_sha256 = "0".repeat(64);
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&invalid), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        // Well-shaped receipts reach the deterministic plan coverage checks.
+        let missing = simple_combined(vec![ReviewerRole::Functional]);
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&missing), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+
+        let mut extra = simple_combined(plan.required.clone());
+        extra.specializations.push(ReviewerRole::Security);
+        let error = validate_review_gate_receipts(&floor, &plan, &[], Some(&extra), "implementer")
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
     }
 
     #[test]
