@@ -299,3 +299,37 @@ No se editó implementación de producción (`native/src/**`, `office/**`,
 
 No se modificaron archivos existentes de implementación, Office, scripts E2E
 existentes ni documentación existente.
+
+## 8. Actualización de integración final R2 — 2026-12-23
+
+Tras integrar R2-1 (`65dd4b00`), R2-2 (`f5831f92`), R2-3 (`47b05574`), R2-4
+(`5bf848dd`), R2-5 (`537338e7`), R2-4b (`317b6752`) y R2-1b (`0e7db04e`):
+
+- **Hallazgos §5 resueltos**: `validate_review_gate_receipts` valida las
+  especializaciones del piso; R2-1 retiró `semantic_review_enabled` y
+  `/quality/receipts` (reemplazado por `/quality/deterministic-receipts`);
+  `bin/core.rs` usa bundles canónicos para stack/planner/spec/triage; los 3
+  scripts/Office/e2e-browser sin `semanticReviewEnabled`; los tests legacy de
+  `db/tests.rs` fueron migrados/retirados; `lead_model.rs` ya no contiene
+  constructores libres. `native/tests/e2e_dispatch_negative.rs` usa la ruta
+  determinista; `native/README.md` quedó actualizado por R2-1.
+- **Verificación final en rama integrada**:
+  - `cargo fmt --all -- --check` → PASS
+  - `cargo check -p factory-native --all-targets --features test-support` → PASS
+  - `cargo test -p factory-native --test refactor_2_gate_quality` → **7/7 PASS**
+  - `cargo test -p factory-native --bin factory-core --features test-support`
+    → **172/172 PASS** (R2-1b)
+  - `cargo test -p factory-native --lib --features test-support agent_roles`
+    → 35/35; `lead_model` 14/14; `planning` 205/205; `db::lead` 54/54 (R2-1b)
+  - Office: `npm run typecheck` PASS; `npx vitest run` → **66 archivos / 624
+    tests PASS**
+  - `python3 scripts/ci/audit-refactor-2.py --quiet-exclusions` → **findings=0
+    PASS**
+  - `python3 scripts/ci/audit-agent-execution-cutover.py --quiet-exclusions`
+    → **findings=0 PASS**
+- **Pendiente/limitación honesta**: suite completa `cargo test -p
+  factory-native --lib` y pruebas reales Compose/Podman/provider/Office
+  Chromium/Tailscale/Windows siguen `NOT_TESTED`/`BLOCKED` en este entorno.
+  El botón de refresco/supersession de Skills sigue sin endpoint para crear una
+  revisión sucesora concreta; la UI lo muestra deshabilitado con explicación
+  honesta.
