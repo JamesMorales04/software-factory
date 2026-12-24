@@ -26757,7 +26757,37 @@ async fn create_intake_subscription_admission(
         idempotency_key: input.idempotency_key,
     };
     match app.db.create_subscription_scope_admission(&write).await {
-        Ok(record) => Json(record).into_response(),
+        Ok(admission) => {
+            // A recorded request-scoped admission is the prerequisite the
+            // autonomous runner was waiting for. Re-enqueue the same request
+            // once when no runner is already executing it; the runner still
+            // revalidates every authority and readiness guard before any model
+            // call or Campaign start. The autopilot's own internal call happens
+            // while the request is in flight, so it does not double-enqueue.
+            let intake_id = record.id.clone();
+            let withdrawn = app
+                .db
+                .lead_withdrawal(&record.lead_request_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            let in_flight = app
+                .autopilot_in_flight
+                .lock()
+                .await
+                .contains(&intake_id);
+            if !in_flight
+                && !withdrawn
+                && app.lead_autonomous_start
+                && admission.state == "ACTIVE"
+                && record.mode == factory_native::intake::IntakeMode::Autonomous
+                && record.campaign_id.is_none()
+            {
+                enqueue_autopilot(&app, &intake_id).await;
+            }
+            Json(admission).into_response()
+        }
         Err(error) => api_error(error),
     }
 }
