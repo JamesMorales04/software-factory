@@ -1,6 +1,7 @@
 # ADR-0032 — Dedicated Codex ChatGPT authentication and native review
 
 **Status:** Accepted by the Product Owner on 2026-11-05.
+**Amended by:** ADR-0052 (cutover implementation-status clarification; accepted target decision unchanged).
 **Relates to:** ADR-0010 (frozen candidate quality pipeline), ADR-0018
 (native Rust), ADR-0024/0025 (container-native and Office parity), ADR-0031
 (Owner-confirmed subscription admission).

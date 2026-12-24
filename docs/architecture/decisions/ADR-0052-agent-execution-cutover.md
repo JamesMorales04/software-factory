@@ -2,6 +2,7 @@
 
 **Status:** Accepted — 2026-12-23
 **Supersedes:** the migration-era route duality described in ADR-0037 and ADR-0049.
+**Amends:** ADR-0009 (historical evidence path alignment; decision unchanged) and ADR-0032 (implementation-status clarification: the historical Compose Codex login/status/native-review flow is not implemented by the cutover; accepted target decision unchanged).
 **Related:** [agent-execution-cutover contract](../../contracts/agent-execution-cutover.md),
 [agent roles contract](../../contracts/agent-roles.md),
 [structured model outputs](../../engineering/structured-model-outputs.md).

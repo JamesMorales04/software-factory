@@ -8,6 +8,8 @@ supersedes: null
 
 # ADR-0009: TRUSTED_LOCAL execution mode with accepted local-access risk
 
+- **Amended by:** ADR-0052 (updated historical evidence paths only; decision unchanged)
+
 ## Context and problem
 
 SEC-01 observed facts remain valid: a host Paseo agent read a synthetic canary outside its workspace (D1 FAIL), a same-UID process read a colocated synthetic credential (D2-C FAIL), and mandatory mediation of every native tool path was never proven (D3-D2 NOT TESTED). See [SEC-01 results](../../evidence/history/security/SEC-01-results-2026-10-18.md).
